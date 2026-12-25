@@ -1295,7 +1295,8 @@ Every cached row is keyed by `server_id` (§9.2). Two accounts on one physical s
 is "active" for playback at a time.** A queue may not mix items from different `server_id`s. Account UI lists saved servers directly, with Add Server alongside them. A form
 begun there (another server, another password) never takes the open account's place: covers, downloads and play from
 outside go by the open account while somebody types, and closing the page drops the form and leaves the account as it
-was. A sign-in already on its way goes on, and the page comes back only to say that it failed. On iPhone and
+was. A sign-in already on its way goes on, and the page comes back only to say that it failed; a server
+other than the open one is never tried again by itself. On iPhone and
 iPad the keyboard's Return goes on to the first field still empty, and signs in once all three are filled in. Switching
 the active account stops playback, finalizes the current scrobble session, and restores its saved queue
 and resume position; each account keeps its own library and downloads. This
