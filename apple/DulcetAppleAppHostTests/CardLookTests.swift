@@ -16,7 +16,7 @@ final class CardLookTests: XCTestCase {
             : AnyView(DulcetRootView(store: store))
         let controller = UIHostingController(rootView: root)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let window = scene.map(UIWindow.init(windowScene:)) ?? UIWindow()
+        let window = UIWindow(windowScene: try XCTUnwrap(scene, "no scene to draw in"))
         window.frame = CGRect(origin: .zero, size: size)
         window.overrideUserInterfaceStyle = style
         window.traitOverrides.preferredContentSizeCategory = text
