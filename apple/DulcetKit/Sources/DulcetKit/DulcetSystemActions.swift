@@ -161,7 +161,7 @@ public final class DulcetSystemActions {
         }
     }
 
-    public func shuffleLibrary() async throws {
+    public func shuffleLibrary(next: Bool? = nil) async throws {
         let choice = store?.playbackChoice
         let session = try await readySession()
         let generation = session.readerGeneration
@@ -173,26 +173,26 @@ public final class DulcetSystemActions {
         let own = session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
         // Without the server and with none of them on the device it is what else is downloaded.
         if session.myLibrary.availability == .available, !own.isEmpty {
-            try enqueue(own, kind: .library, name: DulcetStrings.myLibraryTitle, id: nil, shuffle: true, after: choice)
+            try enqueue(own, kind: .library, name: DulcetStrings.myLibraryTitle, id: nil, shuffle: true, after: choice, next: next)
             return
         }
         guard session.myLibrary.availability != .unknown else { throw Failure.unavailable }
-        try await shuffleServerLibrary(after: choice)
+        try await shuffleServerLibrary(after: choice, next: next)
     }
 
     /// All the music on the server, on and on, as Shuffle on the Songs page plays it. Without the server, what is downloaded here.
     public func shuffleServerLibrary() async throws { try await shuffleServerLibrary(after: store?.playbackChoice) }
 
-    private func shuffleServerLibrary(after choice: Int?) async throws {
+    private func shuffleServerLibrary(after choice: Int?, next: Bool? = nil) async throws {
         let session = try await readySession()
         if session.serverAnswers, let songs = try? await window(.shuffleSongs).playableTracks, !songs.isEmpty, let store {
             let name = store.serverSourceName(orList: DulcetStrings.librarySongs)
-            try enqueue(songs, kind: .library, name: name, id: nil, shuffle: true, after: choice)
-            store.queueFeeder.begin(.shuffle, named: name, queued: songs, in: session)
+            try enqueue(songs, kind: .library, name: name, id: nil, shuffle: true, after: choice, next: next)
+            if next == nil { store.queueFeeder.begin(.shuffle, named: name, queued: songs, in: session) }
             return
         }
         try Task.checkCancellation()
-        try enqueue(try await window(.downloaded).playableTracks, kind: .library, name: DulcetStrings.libraryDownloaded, id: nil, shuffle: true, after: choice)
+        try enqueue(try await window(.downloaded).playableTracks, kind: .library, name: DulcetStrings.libraryDownloaded, id: nil, shuffle: true, after: choice, next: next)
     }
 
     /// Starts a station, or goes on with it where it is the one that is paused.
@@ -210,10 +210,10 @@ public final class DulcetSystemActions {
         guard store.snapshot.nowPlaying?.stationID == station.key else { throw Failure.unavailable }
     }
 
-    public func playFavourites(shuffle: Bool = false) async throws {
+    public func playFavourites(shuffle: Bool = false, next: Bool? = nil) async throws {
         let publication = try await window(.favourites)
         guard !publication.items.isEmpty else { throw Failure.noFavourites }
-        try enqueue(publication.playableTracks, kind: .library, name: DulcetStrings.readerFavorites, id: nil, shuffle: shuffle)
+        try enqueue(publication.playableTracks, kind: .library, name: DulcetStrings.readerFavorites, id: nil, shuffle: shuffle, next: next)
     }
 
     public func addCurrent(toPlaylist name: String) async throws {
@@ -287,12 +287,16 @@ public final class DulcetSystemActions {
     }
 
     func enqueue(_ tracks: [DulcetTrack], kind: DulcetPlaybackQueueSourceKind, name: String, id: DulcetProviderItemID?, shuffle: Bool = false, startingAt start: Int = 0,
-                 after choice: Int? = nil) throws {
+                 after choice: Int? = nil, next: Bool? = nil) throws {
         // Something else was asked for meanwhile, here or to Siri.
         try Task.checkCancellation()
         if let choice, let store, store.playbackChoice != choice { throw CancellationError() }
         guard let store, !tracks.isEmpty else { throw Failure.unavailable }
         guard tracks.allSatisfy({ $0.id.providerInstanceID == store.librarySession?.account?.providerInstanceID }) else { throw Failure.changedAccount }
+        if let next {
+            let addition = DulcetQueueAddition(tracks: shuffle ? tracks.shuffled() : tracks, sourceKind: kind, sourceID: id, sourceDisplayName: name)
+            return store.editQueue(next ? .playNext(addition) : .playLater(addition))
+        }
         store.playTracks(.init(tracks: tracks, sourceKind: kind, sourceID: id, sourceDisplayName: name, startIndex: shuffle ? nil : start, shuffle: shuffle))
     }
 

@@ -341,17 +341,18 @@ private final class DulcetSpokenLooking {
 
 extension DulcetSystemActions {
     /// Plays the nearest thing to what was asked for, and never asks back: somebody may be driving.
-    public func play(_ wish: DulcetSpokenWish, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil) async throws {
+    public func play(_ wish: DulcetSpokenWish, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil, next: Bool? = nil) async throws {
         switch wish {
-        case .anything: try await playSomething()
-        case .library: try await shuffleLibrary()
-        case .favourites: try await playFavourites(shuffle: shuffle)
-        case .similar: try await playSimilar()
+        case .anything where next == nil: try await playSomething()
+        case .anything, .library: try await shuffleLibrary(next: next)
+        case .favourites: try await playFavourites(shuffle: shuffle, next: next)
+        case .similar: try await playSimilar(next: next)
         case let .music(requests):
             guard let match = try await find(requests) else { throw Failure.notFound }
+            if let next { return try await add(match, next: next) }
             return try await play(match, shuffle: shuffle, repeats: repeats)
         }
-        await setRepeat(repeats)
+        if next == nil { await setRepeat(repeats) }
     }
 
     private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "SpokenMusic")
@@ -477,9 +478,7 @@ extension DulcetSystemActions {
         let songs = try await songs(of: match)
         var tracks = songs.first
         if let rest = songs.rest { for await more in rest { tracks += more } }
-        guard let store, !tracks.isEmpty else { throw Failure.unavailable }
-        let addition = DulcetQueueAddition(tracks: tracks, sourceKind: match.source, sourceID: match.sourceID, sourceDisplayName: match.title)
-        store.editQueue(next ? .playNext(addition) : .playLater(addition))
+        try enqueue(tracks, kind: match.source, name: match.title, id: match.sourceID, next: next)
     }
 
     /// What can start now, and what comes behind it.
@@ -551,12 +550,12 @@ extension DulcetSystemActions {
     }
 
     /// A station from the song that plays.
-    public func playSimilar() async throws {
+    public func playSimilar(next: Bool? = nil) async throws {
         _ = try await readySession()
         guard let store else { throw Failure.connect }
         guard let track = store.snapshot.nowPlaying?.current else { throw Failure.nothingPlaying }
         let songs = try await window(.listenNowStation(track.id)).playableTracks
-        try enqueue(songs, kind: DulcetPlaybackSource.station.kind, name: DulcetStrings.stationName(track.title), id: DulcetPlaybackSource.station.id)
+        try enqueue(songs, kind: DulcetPlaybackSource.station.kind, name: DulcetStrings.stationName(track.title), id: DulcetPlaybackSource.station.id, next: next)
     }
 }
 

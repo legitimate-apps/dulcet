@@ -41,7 +41,8 @@ final class DulcetSiriKitHandler: NSObject, @preconcurrency INPlayMediaIntentHan
                 }
             } else {
                 let wish: DulcetSpokenWish = switch id { case "library": .library; case "favourites": .favourites; case "similar": .similar; default: .anything }
-                try await actions.play(wish, shuffle: shuffle, repeats: repeats)
+                let next: Bool? = switch intent.playbackQueueLocation { case .next: true; case .later: false; default: nil }
+                try await actions.play(wish, shuffle: shuffle, repeats: repeats, next: next)
             }
             return INPlayMediaIntentResponse(code: .success, userActivity: nil)
         } catch {

@@ -9126,7 +9126,8 @@ with Apple Intelligence (iOS 27, macOS 27), and SiriKit's `INPlayMediaIntent`, h
 SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported`, `INSupportedMediaCategories` and
 `NSSiriUsageDescription`, so §22.3's allowlist has these three. `INAlternativeAppNames` lets the DEV app answer to
 "Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled; an album and a
-playlist play in their order. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
+playlist play in their order. Play Next and Play Last insert the requested songs, including collections
+such as Favorites, without interrupting the current song. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
