@@ -74,7 +74,8 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
      * Legacy CBR MP3 uses a sparse, range-addressable cache. Other zero-offset transcodes
      * are cached once complete, so a repeat request is served from disk
      * with an exact length and byte ranges. A first request that asks for a range waits for the
-     * whole transcode; one without a range streams live while the cache file is written beside it.
+     * whole transcode, one conversion for all who ask meanwhile; one without a range streams live while the cache
+     * file is written beside it.
      */
     suspend fun transcode(call: Call, media: Media, format: OutputFormat, bitrate: Int, channels: Int?, offset: Int, legacy: Boolean = false) {
         val type = ContentType.parse(format.contentType)
@@ -87,7 +88,9 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             return
         }
         val identity = withContext(Dispatchers.IO) { SourceIdentity.read(media.path) }
-        val stamp = "${media.path}|$identity|${format.name}|$bitrate|${channels ?: 0}"
+        // The mark leaves behind the FLACs kept before their header named the song's length.
+        val made = if (format == OutputFormat.FLAC) "flac-2" else format.name
+        val stamp = "${media.path}|$identity|$made|$bitrate|${channels ?: 0}"
         fun digest(value: String) = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
             .take(16).joinToString("") { "%02x".format(it) }
         if (legacy && format == OutputFormat.MP3 && channels == null && bitrate in Mp3Layout.rates &&
@@ -110,23 +113,16 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             if (serveReady()) return@withContext
             Files.createDirectories(cached.parent)
             if (call.ktor.request.headers[HttpHeaders.Range] != null) {
-                val temporary = Files.createTempFile(cached.parent, key, ".part")
-                var process: Process? = null
-                try {
-                    process = ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch)
-                    Files.newOutputStream(temporary).use { out -> process.inputStream.copyTo(out) }
-                    if (process.waitFor() == 0) Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-                } finally {
-                    process?.destroyForcibly()
-                    Files.deleteIfExists(temporary)
-                }
+                ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch)
                 if (serveReady()) return@withContext
             }
             val temporary = Files.createTempFile(cached.parent, key, ".part")
+            // Only ffmpeg can write a FLAC's length into the header of the file it keeps.
+            val alone = format == OutputFormat.FLAC
             val process = try {
-                ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch)
+                ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch, file = temporary.takeIf { alone })
             } catch (error: Exception) { Files.deleteIfExists(temporary); throw error }
-            try { call.ktor.respond(ProcessContent(call, process, type, temporary, cached)) }
+            try { call.ktor.respond(ProcessContent(call, process, type, temporary, cached, copies = !alone)) }
             catch (error: Exception) { process.destroyForcibly(); Files.deleteIfExists(temporary); throw error }
         }
     }
@@ -483,11 +479,13 @@ private class ProcessContent(
     override val contentType: ContentType,
     private val temporary: Path?,
     private val cached: Path?,
+    /** Off where ffmpeg writes [temporary] itself. */
+    private val copies: Boolean = true,
 ) : OutgoingContent.WriteChannelContent() {
     override val status: HttpStatusCode = HttpStatusCode.OK
     override suspend fun writeTo(channel: ByteWriteChannel) {
         var complete = false
-        val copy = temporary?.let { Files.newOutputStream(it) }
+        val copy = temporary?.takeIf { copies }?.let { Files.newOutputStream(it) }
         try {
             withContext(Dispatchers.IO) {
                 val input = process.inputStream
