@@ -60,6 +60,36 @@ class RadioStationsTest {
         assertEquals(mapOf("R1/3" to 2.0), held)
     }
 
+    @Test fun `a song of a station waved off after some seconds is a skip, and nothing else is`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        val skips = ctx.radioSkips
+        skips.given(alice.id, "you", "one", 0, listOf("a", "b", "c", "d", "e", "f"))
+        skips.given(alice.id, "you", "two", 0, listOf("x", "y"))
+        /** Plays the songs one after another, each beginning so many seconds after the one before, and says what counted as waved off. */
+        fun after(vararg songs: Pair<String, Int>, device: (Int) -> String = { "phone" }, heard: String? = null): Set<String> {
+            var at = 1_000_000L
+            ctx.db.write {
+                execute("DELETE FROM radio_skip"); skips.started(this, alice.id, "phone", "-", 0)
+                songs.forEachIndexed { i, (id, seconds) -> at += seconds * 1000L; if (i > 0 && songs[i - 1].first == heard) skips.heard(this, alice.id, listOf(heard)); skips.started(this, alice.id, device(i), id, at) }
+            }
+            return skips.of(alice.id, Long.MAX_VALUE).keys
+        }
+        assertEquals(setOf("a"), after("a" to 0, "a" to 10, "b" to 5), "an app says every few seconds that it still plays")
+        assertEquals(setOf("c"), after("a" to 0, "b" to 1, "c" to 2, "d" to 9), "looking for one")
+        assertEquals(emptySet(), after("a" to 0, "b" to 100), "paused, no line, or simply heard")
+        assertEquals(emptySet(), after("a" to 0, "b" to 40, heard = "a"), "short, and counted as played")
+        assertEquals(emptySet(), after("a" to 0, "d" to 10), "picked by hand")
+        assertEquals(emptySet(), after("a" to 0, "album" to 10, "b" to 10), "something else")
+        assertEquals(emptySet(), after("a" to 0, "x" to 10), "a new station")
+        assertEquals(emptySet(), after("a" to 0, "b" to 10, device = { if (it == 0) "phone" else "car" }), "another device")
+        // An artist: not for one evening, not while they hear as many, and only for some weeks.
+        val day = 86_400_000L
+        assertEquals(1.0, RadioSkips.artist(listOf(100 * day, 100 * day + 1, 100 * day + 2), 0, 101 * day))
+        assertEquals(0.5, RadioSkips.artist(listOf(100 * day, 103 * day), 0, 104 * day))
+        assertEquals(1.0, RadioSkips.artist(listOf(100 * day, 103 * day), 1, 104 * day))
+        assertEquals(1.0, RadioSkips.artist(listOf(100 * day, 103 * day), 0, 150 * day))
+    }
+
     @Test fun `no two songs side by side are by one artist while others are left`() = world {
         val alice = ctx.users.create("alice", "password", false)
         rock(10)

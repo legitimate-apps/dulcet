@@ -74,8 +74,11 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             val now = System.currentTimeMillis()
             val client = call.param("c") ?: ""
+            // Two devices of one kind on one line look the same here; a device that changes its line looks like another, and then nothing is concluded.
+            val device = "$client ${ctx.config.clientAddresses.resolve(call.ktor)} ${call.ktor.request.headers["User-Agent"]}"
             db.write {
-                if (submission) ctx.serviceSongs.heard(this, call.user.id, ids, now)
+                if (submission) { ctx.serviceSongs.heard(this, call.user.id, ids, now); ctx.radioSkips.heard(this, call.user.id, ids) }
+                else ids.lastOrNull()?.let { ctx.radioSkips.started(this, call.user.id, device, it, now) }
                 ids.forEachIndexed { index, id ->
                     if(catalog.kindOf(id)!=null && !ctx.access.canReadCatalog(call.user.id,"track",id)) throw SubsonicError.notFound()
                     // An id this server does not hold is accepted and dropped, as other servers do.

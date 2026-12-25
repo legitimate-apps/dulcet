@@ -392,7 +392,9 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     // ---- orders --------------------------------------------------------------------------------
 
     /** One supply of songs a station draws from, with how often each should come up. */
-    private class Lane(val picks: List<Pick>, val weight: (Pick) -> Double, val artistGap: Int, val albumGap: Int = ALBUM_GAP)
+    private class Lane(val picks: List<Pick>, val weight: (Pick) -> Double, val artistGap: Int, val albumGap: Int = ALBUM_GAP) {
+        fun resting(rest: Map<Song, Double>) = if (rest.isEmpty()) this else Lane(picks, { weight(it) * (rest[it.song] ?: 1.0) }, artistGap, albumGap)
+    }
 
     /**
      * Shares the lane out between artists before songs, so a thousand songs by one artist are not a
@@ -504,6 +506,8 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             similar(library, library.artists.getValue(seed), answer).forEach { (id, close) -> if (id !in listener.artists) closeness.merge(id, close * sqrt(listener.loyalty.getValue(seed)), Double::plus) }
         }
         fun picks(artists: Collection<String>) = artists.flatMap { id -> library.artists.getValue(id).songs }.filter { it !in listener.refused }.map { it.pick }
+        // What they waved off lately rests. Only from before the session, so its order stays as it is.
+        val rest = ctx.radioSkips.of(user, session.since).entries.mapNotNull { (id, skipped) -> library.songOf[id]?.let { it to RadioSkips.own(skipped, session.since) } }.toMap()
         // The songs they come back to have a lane of their own, as wide as there are enough of them not to hear the same ones every day.
         val brings = ctx.serviceSongs.brings(user)
         val theirs = picks(listener.loyal)
@@ -513,9 +517,9 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         fun share(id: String) = listener.loyalty.getValue(id).pow(LOYALTY)
         // Here an artist counts by those songs alone, or the one song heard twice would come as often as twenty favourites of another's.
         val most = again.groupBy { it.song.artistId }.mapValues { (_, own) -> own.sumOf { listener.loved.getValue(it.song) } }
-        val loved = Lane(if (wide > 0) again else emptyList(), { listener.loved.getValue(it.song) / most.getValue(it.song.artistId).pow(1 - LOYALTY) }, minOf(LOVED_GAP, most.size / 2))
-        val familiar = lane(if (wide > 0) theirs.filter { it.song !in listener.loved } else theirs, 1.0, season, { 1 + 2 * sqrt(listener.liked[it] ?: 0.0) }) { id, _ -> share(id) }
-        val others = lane(picks(closeness.keys), HITS, season) { id, fame -> closeness.getValue(id) * (fame + 100).pow(0.3) }
+        val loved = Lane(if (wide > 0) again else emptyList(), { (rest[it.song] ?: 1.0) * listener.loved.getValue(it.song) / most.getValue(it.song.artistId).pow(1 - LOYALTY) }, minOf(LOVED_GAP, most.size / 2))
+        val familiar = lane(if (wide > 0) theirs.filter { it.song !in listener.loved } else theirs, 1.0, season, { 1 + 2 * sqrt(listener.liked[it] ?: 0.0) }) { id, _ -> share(id) }.resting(rest)
+        val others = lane(picks(closeness.keys), HITS, season) { id, fame -> closeness.getValue(id) * (fame + 100).pow(0.3) }.resting(rest)
         val turn = DailyTurn(session.seed("you", -1))
         val parts = if (brings) listOf(wide, 7 - wide, 1) else listOf(wide, 5 - wide, 6)
         // It opens on a song by one of the artists they play most: one they come back to, or one the artist is known for.
@@ -611,6 +615,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         // Unheard, Keep Going and the decades are the library's own; the others also bring songs from the services, to those who have them.
         val songs = if (station.id.substringBefore(':') !in MIXED) mine(offset + size).drop(offset)
             else ctx.serviceSongs.station(user, station.id, "${pinned.random}~${pinned.since}", pinned.seed(station.id, -2), offset, size, { leading(library, station.id) }, ::mine)
+        ctx.radioSkips.given(user, station.id, pinned.random, offset, songs)
         return Page(station.id, station.title, pinned.text(pinned.similar ?: similar), songs)
     }
 
