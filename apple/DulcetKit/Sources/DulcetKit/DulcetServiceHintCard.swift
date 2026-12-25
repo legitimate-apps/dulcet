@@ -19,8 +19,9 @@ struct DulcetServiceHintCard: View {
             case .page: abovePlayer
             }
         }
-        // It stands on something else and passes, like the notices, so its text stops growing where theirs does.
-        .dynamicTypeSize(...DulcetPlaybackNoticeStack.largestTextSize)
+        // It stands on something else and passes, like the notices, so its text stops growing where theirs does,
+        // and on a cover, which large text makes smaller, before that.
+        .dynamicTypeSize(...(place == .player ? .xxxLarge : DulcetPlaybackNoticeStack.largestTextSize))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.service-hint")
     }
@@ -35,6 +36,7 @@ struct DulcetServiceHintCard: View {
             onCover(covers: 1, names: true)
             onCover(covers: 1, names: false)
             onCover(covers: 0, names: false)
+            onCover(covers: 0, names: false, isShort: true)
         }
         .background {
             let shape = RoundedRectangle(cornerRadius: DulcetMetrics.serviceHintCornerRadius, style: .continuous)
@@ -46,12 +48,12 @@ struct DulcetServiceHintCard: View {
         .tint(.white)
     }
 
-    private func onCover(covers: Int, names: Bool) -> some View {
+    private func onCover(covers: Int, names: Bool, isShort: Bool = false) -> some View {
         VStack(spacing: DulcetSpacing.sm) {
             HStack(alignment: .top, spacing: DulcetSpacing.sm) {
                 HStack(spacing: DulcetSpacing.sm) {
                     fan(covers, size: DulcetMetrics.serviceHintCoverSize, overlap: DulcetMetrics.serviceHintCoverOverlap)
-                    Text(DulcetStrings.serviceHintStation)
+                    Text(isShort ? DulcetStrings.serviceHintTitle : DulcetStrings.serviceHintStation)
                         .font(.callout.weight(.semibold))
                         .dulcetForeground(.primaryTextOnArtworkTint)
                         .fixedSize(horizontal: false, vertical: true)
@@ -65,7 +67,8 @@ struct DulcetServiceHintCard: View {
                         .fontWeight(.semibold)
                         .minimumScaleFactor(0.7)
                         .lineLimit(1)
-                        .frame(maxWidth: .infinity)
+                        // It shrinks a little before the covers beside the words go.
+                        .frame(idealWidth: 0, maxWidth: .infinity)
                         .padding(.vertical, DulcetSpacing.xxs)
                 }
                 .buttonStyle(.dulcetProminent)
@@ -77,6 +80,7 @@ struct DulcetServiceHintCard: View {
                         .dulcetForeground(.secondaryTextOnArtworkTint)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                        .frame(idealWidth: 0, maxWidth: .infinity)
                 }
             }
         }
@@ -189,7 +193,7 @@ struct DulcetServiceHintCard: View {
     }
 }
 
-/// The hint on the player's cover, as wide as the cover less a margin and never taller.
+/// The hint on the player's cover, as wide as the cover less a margin and never taller; past its edges on a very small one.
 struct DulcetServiceHintOnCover: ViewModifier {
     let size: CGFloat
     let scale: CGFloat
@@ -199,6 +203,7 @@ struct DulcetServiceHintOnCover: ViewModifier {
 
     func body(content: Content) -> some View {
         let isShown = store.serviceHint.isShown && !isHidden
+        let width = size < DulcetMetrics.serviceHintSmallestCover ? DulcetMetrics.serviceHintWidthPastCover : size
         content.overlay {
             ZStack(alignment: .bottom) {
                 if isShown {
@@ -208,7 +213,7 @@ struct DulcetServiceHintOnCover: ViewModifier {
                 }
             }
             .padding(DulcetSpacing.xs)
-            .frame(width: size, height: size)
+            .frame(width: width, height: size)
             .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous))
             // It belongs to the cover, and shrinks with it while paused.
             .scaleEffect(scale)

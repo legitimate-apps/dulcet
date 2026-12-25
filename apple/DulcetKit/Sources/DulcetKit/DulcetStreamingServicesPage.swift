@@ -10,6 +10,7 @@ struct DulcetStreamingServicesPage: View {
     /// Opened over the player, with nothing to go back to.
     var isSheet = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Asked about before it goes: the menu opens where Connect stood a moment ago.
     @State private var leaving: DulcetStreamingConnection?
 
@@ -50,15 +51,29 @@ struct DulcetStreamingServicesPage: View {
         }
     }
 
+    @ViewBuilder
     private func row(_ service: String, account: String? = nil, @ViewBuilder trailing: () -> some View) -> some View {
-        HStack(spacing: DulcetSpacing.md) {
-            DulcetStreamingServiceIcon(service: service, kind: services.kinds[service])
-            VStack(alignment: .leading, spacing: 0) {
-                Text(DulcetStreamedSong.name(of: service)).dulcetForeground(.primaryTextOnWindow)
-                if let account { Text(account).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
+        let kind = services.kinds[service]
+        let words = VStack(alignment: .leading, spacing: 0) {
+            Text(DulcetStreamedSong.name(of: service)).dulcetForeground(.primaryTextOnWindow)
+            if let account { Text(account).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
+        }
+        if dynamicTypeSize.isAccessibilitySize {
+            // Large text: the name has the whole width, and what can be done stands under it.
+            VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                HStack(spacing: DulcetSpacing.md) {
+                    DulcetStreamingServiceIcon(service: service, kind: kind)
+                    words
+                }
+                trailing()
             }
-            Spacer(minLength: DulcetSpacing.sm)
-            trailing()
+        } else {
+            HStack(spacing: DulcetSpacing.md) {
+                DulcetStreamingServiceIcon(service: service, kind: kind)
+                words
+                Spacer(minLength: DulcetSpacing.sm)
+                trailing().fixedSize()
+            }
         }
     }
 
@@ -103,7 +118,8 @@ struct DulcetStreamingServicesPage: View {
     private func needs(_ service: String) -> String? {
         guard let kind = services.kinds[service] else { return nil }
         let words = [kind.needs, kind.isTried ? nil : DulcetStrings.streamingUntested].compactMap { $0 }
-        return words.isEmpty ? nil : words.joined(separator: " · ")
+        // Each on its own line: beside the button there is no room for both.
+        return words.isEmpty ? nil : words.joined(separator: "\n")
     }
 
     private func offered(_ service: String) -> some View {
