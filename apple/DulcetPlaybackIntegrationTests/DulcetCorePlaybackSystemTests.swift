@@ -5994,7 +5994,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
-    func testExplicitRetryCannotBypassOSOfflineAndWorksWhenNetworkReturns() async throws {
+    func testExplicitRetryWaitsOfflineAndStartsWhenTheNetworkReturns() async throws {
         let fixture = makeFixture(tracks: ["a"], downloadController: EmptyLocalDownloads())
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
@@ -6002,14 +6002,16 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
         fixture.controller.setNetworkAvailable(false)
         fixture.controller.send(.retry)
-        try await Task.sleep(for: .milliseconds(50))
+        let waiting = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying)
+        XCTAssertEqual(waiting.phase, .buffering)
+        XCTAssertTrue(waiting.isPlaying)
+        XCTAssertFalse(waiting.progressBegan)
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
-        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.attemptId, first.rawValue)
 
         fixture.controller.setNetworkAvailable(true)
-        fixture.controller.send(.retry)
         let retried = try await fixture.waitForPrepare(rawID: "a", after: 1)
         XCTAssertNotEqual(retried, first)
+        XCTAssertEqual(fixture.session(ofPrepare: retried), fixture.session(ofPrepare: first))
     }
 
     func testExplicitRetryCannotOpenASavedDeviceOnlyAccountWire() async throws {

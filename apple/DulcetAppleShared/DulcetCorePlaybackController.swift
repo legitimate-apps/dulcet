@@ -10,7 +10,8 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     func setOutputLostWithoutItemHandler(_ handler: (@Sendable () -> Void)?)
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?)
-    func presentWaitingSelection(_ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID, silencing: Bool)
+    func presentWaitingSelection(_ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID,
+        silencing: Bool, onActivationRefused: (@Sendable () -> Void)?)
     func setWaitingSelectionPlaying(_ isPlaying: Bool)
     func setRemoteCommandRouter(_ router: (any DulcetRemotePlaybackCommandRouting)?)
     func updateRemoteCommandCapabilities(
@@ -50,7 +51,8 @@ extension DulcetCorePlaybackEngine {
     func leaveGroup() {}
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {}
-    func presentWaitingSelection(_ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID, silencing: Bool) {
+    func presentWaitingSelection(_ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID,
+        silencing: Bool, onActivationRefused: (@Sendable () -> Void)?) {
         withdrawPausedSelection(for: nil)
     }
     func setWaitingSelectionPlaying(_ isPlaying: Bool) {}
@@ -1936,6 +1938,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func retryCurrentEntry() {
         guard account != nil else { return }
         clearCurrentEntryRecoveryBudget()
+        // An offline retry may select the song now. Permission to contact the server still waits.
+        let allowUnavailable = permitsRemoteProbe || (!networkAvailable && wireClient != nil)
         var transition: ApplePlaybackQueueTransitionDto
         var recoveringHeldRoute = heldRouteFailureAttempt != nil &&
             heldRouteFailureAttempt == queueClient.snapshot().snapshot?.currentSession?.attemptId
@@ -1943,20 +1947,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             transition = queueClient.retryCurrentForRouteRecovery(shouldAutoPlay: true)
             if transition.errorKind == nil && transition.startDirective == nil {
                 recoveringHeldRoute = false
-                transition = permitsRemoteProbe ? queueClient.retryCurrentAllowingUnavailableCurrent() : queueClient.retryCurrent()
+                transition = allowUnavailable ? queueClient.retryCurrentAllowingUnavailableCurrent() : queueClient.retryCurrent()
             }
         } else {
-            transition = permitsRemoteProbe ? queueClient.retryCurrentAllowingUnavailableCurrent() : queueClient.retryCurrent()
+            transition = allowUnavailable ? queueClient.retryCurrentAllowingUnavailableCurrent() : queueClient.retryCurrent()
         }
         guard transition.errorKind == nil else { return publishFailure() }
-        guard transition.startDirective != nil else { return }
-        if let directive = transition.startDirective, directive.shouldAutoPlay {
+        guard let directive = transition.startDirective else { return }
+        routePlaybackWanted = directive.shouldAutoPlay
+        if directive.shouldAutoPlay {
             artworkFetchGate?.beginOpening(id: directive.attemptId)
         }
         if recoveringHeldRoute { resetRouteRecoveryClock() }
         publishPreparing()
-        start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe,
-            preservingRouteRecovery: recoveringHeldRoute)
+        start(directive, allowsUnavailableServerProbe: permitsRemoteProbe,
+            preservingRouteRecovery: recoveringHeldRoute, isRetry: true)
     }
 
     /// Play after a stop: the selected entry again, as a new session (spec §12.1), resuming where
@@ -2391,7 +2396,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func start(_ directive: ApplePlaybackStartDirectiveDto?, allowsUnavailableServerProbe: Bool = false,
         preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false,
-        continuingAtBoundary: Bool = false) {
+        continuingAtBoundary: Bool = false, isRetry: Bool = false) {
         let waiting = startAwaitingConnection, settling = attemptAwaitingLocalMedia
         followsWaitingSong = waiting != nil
         attemptAwaitingLocalMedia = nil
@@ -2419,7 +2424,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         retireStart(releasingArtworkGate: false)
         activeDirectiveIdentity = directive.attemptId
-        if continuingAtBoundary { boundaryTransportRecoveryAttempt = directive.attemptId }
+        if continuingAtBoundary || isRetry { boundaryTransportRecoveryAttempt = directive.attemptId }
         retryLimitReachedForCurrentTrack = false
         if !preservingRouteRecovery {
             resetRouteRecovery()
@@ -2443,7 +2448,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         cancelArtwork(sessionID: directive.playbackSessionId)
         let nextTrack = catalog[DulcetProviderItemID(providerInstanceID: directive.providerInstanceId, rawID: directive.rawId)]
         if shouldAutoPlay {
-            presentWaitingSelection(nextTrack, directive: directive)
+            presentWaitingSelection(nextTrack, directive: directive, isRetry: isRetry)
         } else if !presentsPausedSelection {
             engine.withdrawPausedSelection(for: nil)
         }
@@ -2856,12 +2861,20 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     /// The coming song on the Lock Screen and in the car while nothing of it is here yet.
-    private func presentWaitingSelection(_ track: DulcetTrack?, directive: ApplePlaybackStartDirectiveDto) {
+    private func presentWaitingSelection(_ track: DulcetTrack?, directive: ApplePlaybackStartDirectiveDto, isRetry: Bool) {
 #if os(iOS) || os(macOS)
         guard let snapshot = queueClient.snapshot().snapshot, let session = snapshot.currentSession,
               session.attemptId == directive.attemptId else { return engine.withdrawPausedSelection(for: nil) }
+        let attempt = directive.attemptId
+        let refused: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, isCurrentStart(attempt), routePlaybackWanted else { return }
+                send(.pause)
+            }
+        }
         engine.presentWaitingSelection(systemSelection(track, snapshot: snapshot, session: session,
-            position: directive.resumePositionMilliseconds), attemptID: .init(directive.attemptId), silencing: true)
+            position: directive.resumePositionMilliseconds), attemptID: .init(attempt), silencing: true,
+            onActivationRefused: isRetry ? refused : nil)
 #else
         engine.withdrawPausedSelection(for: nil)
 #endif
@@ -2875,7 +2888,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               let track = catalog[DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)]
         else { return }
         engine.presentWaitingSelection(systemSelection(track, snapshot: snapshot, session: session,
-            position: presentedElapsed(session).playbackMilliseconds), attemptID: .init(session.attemptId), silencing: true)
+            position: presentedElapsed(session).playbackMilliseconds), attemptID: .init(session.attemptId),
+            silencing: true, onActivationRefused: nil)
 #endif
     }
 

@@ -4195,6 +4195,22 @@ struct AVPlayerEngineTests {
         engine.withdrawPausedSelection(for: next.attemptID)
         _ = await engine.probeQueueLivenessForTesting()
         #expect(controls.clearCount == clears + 1 && audioSession.deactivationCount == 1, "giving up lets go of both")
+
+        let activations = audioSession.activationCount
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(audioSession.activationCount == activations, "a passive retry cannot take the audio")
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true) {
+            Issue.record("The person's retry was refused")
+        }
+        try await waitUntil("Try Again did not hold the wait", engine: engine) { silence.isPlaying }
+        #expect(audioSession.activationCount == activations + 1)
+        #expect(controls.publications.last?.isPlaying == true)
+        engine.setWaitingSelectionPlaying(false)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(controls.publications.last?.isPlaying == false && !silence.isPlaying)
+        #expect(clock.fireScheduledDeadline())
+        #expect(audioSession.deactivationCount == 2 && controls.clearCount == clears + 1)
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
