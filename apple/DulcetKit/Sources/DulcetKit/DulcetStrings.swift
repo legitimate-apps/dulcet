@@ -785,6 +785,7 @@ enum DulcetStrings {
     static let genresChooseOne = text("genres.chooseOne", "Select a Genre")
     static let findInGenres = text("find.genres", "Find in Genres")
     static let artistsChooseOne = text("artists.chooseOne", "Select an Artist")
+    static let allArtists = text("artists.all", "All Artists")
     static let miniPlayerWindow = text("miniPlayer.window", "Mini Player")
     static let miniPlayerNothing = text("miniPlayer.nothing", "Not Playing")
     static let miniPlayerSwitch = text("miniPlayer.switch", "Switch to Mini Player")

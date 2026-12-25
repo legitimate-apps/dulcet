@@ -39,6 +39,8 @@ enum DulcetMetrics {
 #endif
     static let joinLargeDigitsSize: CGFloat = 56
     static let joinPanelWidth: CGFloat = 560
+    static let macSignInWidth: CGFloat = 480
+    static let macSignInIconSize: CGFloat = 80
     static let joinSheetSize = CGSize(width: 460, height: 520)
     static let joinSquareCornerRadius: CGFloat = 16
     static let joinSymbolSize: CGFloat = 48

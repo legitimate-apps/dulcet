@@ -385,7 +385,8 @@ public struct DulcetSettingsView: View {
                 // alone is not enough, nor a frame alone: elsewhere on the Mac the form fixes
                 // itself at its full content height, so the pane tells it the height to scroll in.
                 .environment(\.dulcetSettingsPaneHeight, Self.accountPaneHeight(on: NSScreen.main))
-                .frame(width: Self.paneWidth, height: Self.accountPaneHeight(on: NSScreen.main))
+                // Signed out it is only the sign-in form, and the window as tall as that.
+                .frame(width: Self.paneWidth, height: store.hasNoAccount ? nil : Self.accountPaneHeight(on: NSScreen.main))
                 .tabItem { Label(DulcetStrings.accountSection, systemImage: "person.crop.circle") }
                 .tag(DulcetSettingsPane.account)
             DulcetPlaybackSettingsPage(store: store)

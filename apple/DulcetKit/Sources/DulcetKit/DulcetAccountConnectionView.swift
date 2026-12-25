@@ -241,10 +241,30 @@ struct DulcetAccountConnectionView: View {
         }
 #endif
         focusedControl = target
+#if os(macOS)
+        if target == .password { focusPasswordField() }
+#endif
         return target
     }
 
 #if os(macOS)
+    /// In the Settings window the focus value alone leaves the keyboard with the window (OBSERVED on macOS 27.3).
+    private func focusPasswordField() {
+        Task { @MainActor in
+            for _ in 0..<20 {
+                guard focusedControl == .password || focusedControl == nil, let anchor = windowAnchor.view, let window = anchor.window,
+                      !(window.firstResponder is NSTextView) else { return }
+                if let field = Self.secureField(in: Self.enclosingHostingView(of: anchor)), field.isEnabled { window.makeFirstResponder(field) }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
+    private static func secureField(in view: NSView?) -> NSSecureTextField? {
+        guard let view else { return nil }
+        return view as? NSSecureTextField ?? view.subviews.lazy.compactMap { secureField(in: $0) }.first
+    }
+
     /// The SwiftUI hosting view this form is drawn in: the nearest `NSHostingView` above `view`.
     private static func enclosingHostingView(of view: NSView) -> NSView? {
         var current = view.superview
@@ -343,10 +363,8 @@ struct DulcetAccountConnectionView: View {
                 moveFocus(to: .primaryAction)
             case let (_, .failed(failure)):
                 let target = DulcetAccountConnectionFocus.after(failure.kind, fieldsShown: Self.showsFieldsOnFailure)
-#if !os(macOS)
                 // The field takes the cursor once it is no longer disabled, and has come up to its place.
                 if target == .password { DispatchQueue.main.async { moveFocus(to: target) }; return }
-#endif
                 moveFocus(to: target)
             case (_, .connected):
                 moveFocus(to: nil)
@@ -870,9 +888,13 @@ struct DulcetAccountConnectionView: View {
 #elseif os(macOS)
         // A Mac form submits from a default push button at its bottom trailing edge, as the
         // system's account sign-in forms do; the window's toolbar stays the pane picker.
-        VStack(spacing: 0) {
-            nativeAccountForm
-            if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+        if settingsPaneHeight == nil, !store.snapshot.accountConnection.isConnected {
+            macSignInPage
+        } else {
+            VStack(spacing: 0) {
+                nativeAccountForm
+                if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+            }
         }
 #else
         nativeAccountForm
@@ -880,6 +902,28 @@ struct DulcetAccountConnectionView: View {
     }
 
 #if os(macOS)
+    /// All the window shows until somebody is signed in.
+    private var macSignInPage: some View {
+        GeometryReader { window in
+            ScrollView {
+                VStack(spacing: DulcetSpacing.md) {
+                    DulcetAppIcon(size: DulcetMetrics.macSignInIconSize)
+                    Text(DulcetStrings.accountConnectTitle)
+                        .font(.title.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("dulcet.account-connect.title")
+                    VStack(spacing: 0) {
+                        nativeAccountForm.scrollContentBackground(.hidden)
+                        macPrimaryActionBar
+                    }
+                }
+                .frame(width: DulcetMetrics.macSignInWidth)
+                .padding(.bottom, DulcetSpacing.xl)
+                .frame(maxWidth: .infinity, minHeight: window.size.height)
+            }
+        }
+    }
+
     private var macPrimaryActionBar: some View {
         HStack(spacing: DulcetSpacing.sm) {
             if isConnecting {
@@ -1078,7 +1122,8 @@ struct DulcetAccountConnectionView: View {
 #endif
         .accessibilityIdentifier("dulcet.account.settingsForm")
 #if os(macOS)
-        .dulcetMacAccountFormHeight(settingsPaneHeight)
+        .dulcetMacAccountFormHeight(settingsPaneHeight == nil || store.hasNoAccount ? .content
+            : store.snapshot.accountConnection.isConnected ? .pane(settingsPaneHeight ?? 0) : .aboveButton)
         .frame(minWidth: 480)
 #endif
     }
@@ -1095,8 +1140,10 @@ struct DulcetAccountConnectionView: View {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 if showsLocalHTTPConsent { Text(DulcetStrings.allowLocalHTTPHint) }
 #if os(macOS)
-                Text(DulcetStrings.accountShortFooter)
-                    .accessibilityIdentifier("dulcet.account-connect.title")
+                if settingsPaneHeight != nil {
+                    Text(DulcetStrings.accountShortFooter)
+                        .accessibilityIdentifier("dulcet.account-connect.title")
+                }
 #endif
             }
         }
@@ -1803,6 +1850,10 @@ extension DulcetCredentialInputKind {
 #endif
 
 #if os(macOS)
+/// How tall the Mac's account form is: all of what is in it, or the Settings window's pane, where it scrolls,
+/// less the button that stands under it until the account is connected.
+enum DulcetMacAccountFormHeight: Equatable { case content, pane(CGFloat), aboveButton }
+
 private struct DulcetSettingsPaneHeightKey: EnvironmentKey {
     static let defaultValue: CGFloat? = nil
 }
@@ -1815,14 +1866,13 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// In the Settings window the form fills the pane's height and scrolls inside it; anywhere
-    /// else on the Mac it keeps its full content height.
-    @ViewBuilder func dulcetMacAccountFormHeight(_ paneHeight: CGFloat?) -> some View {
-        if let paneHeight {
-            self.frame(height: paneHeight)
-        } else {
-            self.fixedSize(horizontal: false, vertical: true)
-        }
+    /// One view for all three, so the form keeps its place and its cursor when the account connects.
+    func dulcetMacAccountFormHeight(_ height: DulcetMacAccountFormHeight) -> some View {
+        var pane: CGFloat?
+        if case let .pane(height) = height { pane = height }
+        return fixedSize(horizontal: false, vertical: height == .content)
+            .frame(height: pane)
+            .frame(maxHeight: height == .aboveButton ? .infinity : nil)
     }
 }
 #if os(macOS)
