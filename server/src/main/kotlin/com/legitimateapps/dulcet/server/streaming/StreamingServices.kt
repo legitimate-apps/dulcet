@@ -481,15 +481,16 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 val browser = BROWSER[flow.service]
                 val fields = step["entries"].objects().filter { it.text("key") !in OURS[flow.service].orEmpty() }
                 val errors = step["errors"] as? JsonObject ?: JsonObject(emptyMap())
-                // Nothing to decide on it: Apple Music's first page only leads to the next one.
-                val asks = fields.any { it.text("type") !in NOTES && it.text("advanced") != "true" && (it.text("required") == "true" || it["options"].objects().isNotEmpty()) }
+                // Nothing to decide on it: Apple Music's first page only leads to the next one. A sign-in that stopped working is
+                // asked for anew, though Music Assistant would do with the old one.
+                val asks = isSignIn || fields.any { it.text("type") !in NOTES && it.text("advanced") != "true" && (it.text("required") == "true" || it["options"].objects().isNotEmpty()) }
                 if (!asks && errors.isEmpty() && flow.skipped++ < 3) return present(flow, submit(flow, JsonObject(emptyMap())), origin)
                 val url = browser?.page?.takeIf { isSignIn }
                 answer("form", "error" to ServiceWords.error(flow.service, errors.text("base")), "url" to url, "fields" to fields.map { field ->
                     val type = field.text("type")
                     JsonObject(j(
                         "key" to field.text("key"), "type" to if (field["options"].objects().isNotEmpty()) "choice" else when (type) { "secure_string" -> "secret"; "boolean" -> "switch"; in NOTES -> "note"; else -> "text" },
-                        "cookie" to browser?.cookies?.get(field.text("key")), "whole" to (true.takeIf { flow.service == YOUTUBE && isSignIn }), "label" to if (field.text("key") == SPOTIFY_KEY) "API key" else field.text("label"), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Get the Key".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to (field.text("required") == "true"), "advanced" to (field.text("advanced") == "true"),
+                        "cookie" to browser?.cookies?.get(field.text("key")), "whole" to (true.takeIf { flow.service == YOUTUBE && isSignIn }), "label" to if (field.text("key") == SPOTIFY_KEY) "API key" else field.text("label"), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Get the Key".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to (field.text("required") == "true" || field.text("key") == browser?.cookies?.keys?.first()), "advanced" to (field.text("advanced") == "true"),
                         "value" to (field.text("value") ?: field.text("default_value")).takeIf { type != "secure_string" }, "error" to ServiceWords.error(flow.service, field.text("key")?.let(errors::text)),
                         "options" to field["options"].objects().map { j("value" to it.text("value"), "title" to (it.text("title") ?: it.text("value"))) },
                     ).filterValues { it != JsonNull })
