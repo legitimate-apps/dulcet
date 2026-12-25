@@ -121,6 +121,7 @@ class Scanner(
     /**
      * A first import is shown in parts: reading a large library takes hours, and until something is written nobody can
      * play anything. Each part is twice the one before, up to what is [rehearsed]; a stop loses no more than one part.
+     * More new songs at once than can be [rehearsed] come in parts later on too.
      */
     private fun scanInParts(force: Boolean): ScanResult {
         progress.set(0)
@@ -198,14 +199,17 @@ class Scanner(
         }
         val (waiting, due) = differing.partition { file -> unreadable[file.relative]?.let { it.identity == file.stamp(identity(file.relative)) && started < it.due } == true }
         val importing = existing.isEmpty() || db.read { firstImportGoesOn() }
-        val changed = if (importing) {
+        // What a scan found is written in one go, and everybody else who writes waits for that.
+        val inParts = importing || due.size > rehearsedChanges
+        val changed = if (inParts) {
+            val most = if (importing) part else rehearsedChanges / 2
             // A song that moved is recognized when its old and its new place are seen at once.
             val gone = removed.mapTo(HashSet()) { existing.getValue(it).size }
             val (moved, others) = due.filter { it.relative !in tried }.partition { it.size in gone }
-            partial = moved.size + others.size > part
-            if (partial) moved + others.take(endOfPart(others, (part - moved.size).coerceAtLeast(0))) else moved + others
+            partial = moved.size + others.size > most
+            if (partial) moved + others.take(endOfPart(others, (most - moved.size).coerceAtLeast(0))) else moved + others
         } else due
-        if (importing) changed.mapTo(tried) { it.relative }
+        if (inParts) changed.mapTo(tried) { it.relative }
         val taken = changed.mapTo(HashSet()) { it.relative }
         val waitingPaths = (waiting + due.filter { it.relative !in taken }).map { it.relative }.toSet()
         val unchanged = files.size - differing.size
@@ -521,7 +525,7 @@ class Scanner(
             val tracksJson=pending("track_ids",trackIds);val albumsJson=pending("album_ids",albumIds);val artistsJson=pending("artist_ids",artistIds)
             execute("INSERT INTO wishlist_scan_pending VALUES('pending',?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET scan_id=excluded.scan_id,track_ids=excluded.track_ids,album_ids=excluded.album_ids,artist_ids=excluded.artist_ids,next_attempt=0",scanId,tracksJson,albumsJson,artistsJson)
             }
-            if (partial) execute("INSERT INTO meta(key,value) VALUES(?,'going on') ON CONFLICT(key) DO NOTHING", FIRST_IMPORT)
+            if (importing && partial) execute("INSERT INTO meta(key,value) VALUES(?,'going on') ON CONFLICT(key) DO NOTHING", FIRST_IMPORT)
             else if (importing) execute("DELETE FROM meta WHERE key=?", FIRST_IMPORT)
             execute("INSERT INTO meta(key,value) VALUES('discover_scan_stamp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",scanId)
             execute("INSERT INTO meta(key, value) VALUES('last_scan', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", Instant.ofEpochMilli(now).toString())
