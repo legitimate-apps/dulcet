@@ -530,6 +530,7 @@
 "sidebar.home" = "Home";
 "sidebar.new" = "New";
 "home.empty.title" = "Nothing Played Yet";
+"home.scanning.title" = "Your Server Is Adding Music";
 "home.hearTheRest" = "Hear the Rest";
 "home.because" = "Because You Play";
 "home.becauseArtist" = "Because You Play %@";

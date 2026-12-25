@@ -172,6 +172,12 @@ private struct DulcetHomeStart: View {
         return window.freshness != .loading
     }
 
+    /// The server answered, and has no music yet.
+    private var hasNoMusic: Bool { isEmpty(newest) && isEmpty(random) && unanswered == nil }
+
+    /// A new server is still reading its music.
+    private var isScanning: Bool { [newest, random].contains { $0.window?.coverage == .unverifiedScanning } }
+
     /// Nobody can say that there is nothing on a server that didn't answer.
     private var unanswered: DulcetReaderUnavailableReason? {
         for model in [random, newest] {
@@ -184,7 +190,10 @@ private struct DulcetHomeStart: View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xl) {
             if isEmpty(newest), isEmpty(random), let unanswered {
                 DulcetReaderUnavailableView(reason: unanswered, subject: .list)
-            } else if isEmpty(newest), isEmpty(random) {
+            } else if hasNoMusic, isScanning {
+                DulcetStateMessage(symbol: "music.note.house", title: DulcetStrings.homeScanningTitle)
+                    .embeddedInScrollingPage()
+            } else if hasNoMusic {
                 DulcetStateMessage(symbol: "music.note.house", title: DulcetStrings.homeEmptyTitle) {
                     DulcetStateMessageAction(action: DulcetStateAction(DulcetStrings.findMusic, isDefaultAction: false,
                         accessibilityIdentifier: "dulcet.listenNow.findMusic") { store.navigate(to: .browse) })
@@ -199,6 +208,13 @@ private struct DulcetHomeStart: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear(perform: open)
         .onDisappear { newest.close(); random.close() }
+        // The first albums of a new server come while somebody looks at this page.
+        .task(id: hasNoMusic) {
+            while hasNoMusic, (try? await Task.sleep(for: isScanning ? .seconds(4) : .seconds(20))) != nil {
+                newest.close(); random.close()
+                open()
+            }
+        }
         .onChange(of: newest.window?.hasContent == true || random.window?.hasContent == true, initial: true) { page.showsServerMusic = $1 }
         .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
     }
