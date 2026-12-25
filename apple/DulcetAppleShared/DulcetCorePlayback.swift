@@ -332,7 +332,8 @@ private final class DulcetCorePlaybackRequestContext: DulcetPlaybackRequestAutho
             return .rejected(error: .transport, refreshReason: nil)
         }
         let outcome = selected.client.validateResponsePrefix(plan: plan, statusCode: Int32(response.statusCode),
-            contentType: response.contentType, contentLength: length, body: response.body)
+            contentType: response.contentType, contentLength: length, body: response.body,
+            acceptRanges: response.acceptRanges, contentRange: response.contentRange)
         guard outcome.accepted, outcome.contentLength > 0 else {
             return .rejected(error: Self.failure(for: outcome.errorKind), refreshReason: .validationFailed)
         }

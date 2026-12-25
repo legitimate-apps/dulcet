@@ -344,12 +344,14 @@ public class ApplePlaybackWireClient(
         contentType: String?,
         contentLength: Long,
         body: NSData,
+        acceptRanges: String? = null,
+        contentRange: String? = null,
     ): ApplePlaybackValidationOutcomeDto = try {
         val bytes = body.toByteArray()
         val response = AuthenticatedEndpointResponse(
             statusCode = statusCode, body = bytes, redactedUrl = "<redacted-url>",
             headers = AuthenticatedEndpointResponseHeaders(contentType = contentType,
-                contentLength = null, retryAfter = null, acceptRanges = null, contentRange = null),
+                contentLength = null, retryAfter = null, acceptRanges = acceptRanges, contentRange = contentRange),
             requestTrace = syntheticApplePlaybackTrace(),
         )
         val validation = PlaybackStreamValidator.validate(response, plan.corePlan.acceptedContainers())
@@ -362,7 +364,7 @@ public class ApplePlaybackWireClient(
             ApplePlaybackValidationOutcomeDto(false, -1, false, "protocol", "ValidationFailed",
                 PlaybackErrorResponseShape.UnexpectedSuccessfulPayload.name, -1)
         } else {
-            ApplePlaybackValidationOutcomeDto(true, contentLength, false, null, null, null, -1,
+            ApplePlaybackValidationOutcomeDto(true, contentLength, validation.supportsByteRanges, null, null, null, -1,
                 validation.container.name)
         }
     } catch (_: Throwable) {
