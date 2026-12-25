@@ -314,7 +314,18 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
 
     /** The same recording at one of the services of [userId], asked in the order they are in. */
     /** [isMeant]: somebody chose this very song, so film music and Christmas are no reason to leave it out. */
-    internal suspend fun resolve(userId: String, row: OpenSongRow, isMeant: Boolean = false): ServiceSong? = services.of(userId).filter { it.working }.firstNotNullOfOrNull { quietly { resolve(userId, row, it, isMeant) } }
+    internal suspend fun resolve(userId: String, row: OpenSongRow, isMeant: Boolean = false): ServiceSong? {
+        val sources = services.of(userId).filter { it.working }
+        return if (isMeant) sources.firstAnswer { resolve(userId, row, it, true) } else sources.firstNotNullOfOrNull { quietly { resolve(userId, row, it, false) } }
+    }
+
+    /** What the first service that has it says. Fails when none has it and one of them gave no answer: that one may. */
+    private suspend fun <T : Any> List<StreamingServices.Source>.firstAnswer(ask: suspend (StreamingServices.Source) -> T?): T? {
+        var silent: Exception? = null
+        for (source in this) try { ask(source)?.let { return it } } catch (error: CancellationException) { throw error } catch (_: UpstreamNotFound) {} catch (error: Exception) { silent = error }
+        silent?.let { throw it }
+        return null
+    }
 
     /** The track's id at that connection. Its own address names only the service, and would play from any account there. */
     private fun at(track: JsonObject, source: StreamingServices.Source) =
@@ -352,15 +363,29 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     private fun onAlbum(songs: List<JsonObject>, row: OpenSongRow) = songs.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
         ?: songs.filter { SongTitles.work(name(it)) == SongTitles.work(row.title) && SongTitles.sameVersion(name(it), row.title) }.minByOrNull { abs(seconds(it) - row.seconds) }
 
-    /** The songs of one album at the first service that has it, for each of [rows] its own or null; nothing where no service does. */
-    internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>): List<ServiceSong?>? = services.of(userId).filter { it.working }.firstNotNullOfOrNull { source ->
+    /** The songs of one album, each at the first service whose edition has it, for each of [rows] its own or null; nothing where no service has the album. */
+    internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>): List<ServiceSong?>? {
+        val all = arrayOfNulls<ServiceSong>(rows.size)
+        try {
+            services.of(userId).filter { it.working }.firstAnswer { source ->
+                album(userId, title, artist, tracks, rows, source)?.forEachIndexed { n, song -> if (all[n] == null) all[n] = song }
+                all.takeIf { found -> found.all { it != null } }
+            }
+        } catch (error: CancellationException) { throw error } catch (error: Exception) {
+            // What is there already plays; the others are asked for one by one.
+            if (all.all { it == null }) throw error
+        }
+        return all.asList().takeIf { found -> found.any { it != null } }
+    }
+
+    private suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>, source: StreamingServices.Source): List<ServiceSong?>? {
         val albums = (services.ask(userId, "music/search") {
             put("search_query", "$artist $title"); putJsonArray("media_types") { add("album") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
         } as? JsonObject)?.get("albums").objects().filter { album ->
             at(album, source) != null && SongTitles.album(name(album)) == SongTitles.album(title) && album["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), artist) }
         }
         // Editions of one name: the one that holds most of what is asked for.
-        albums.take(EDITIONS).firstNotNullOfOrNull { album ->
+        return albums.take(EDITIONS).firstNotNullOfOrNull { album ->
             val on = services.ask(userId, "music/albums/album_tracks") { put("item_id", at(album, source)); put("provider_instance_id_or_domain", source.instance) }.objects().filter { at(it, source) != null }
             val matched = rows.map { row -> onAlbum(on, row)?.let { song(userId, row, it, source, album) } }
             matched.takeIf { found -> found.any { it != null } && (found.all { it != null } || tracks == null || on.size >= tracks || album === albums.last()) }

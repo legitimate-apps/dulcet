@@ -174,8 +174,11 @@ struct DulcetServiceHintWatch: ViewModifier {
                 hint.isInFront = { active }
                 if active { hint.cameToFront() } else { hint.wentAway() }
             }
-            .onChange(of: store.librarySession?.streamingServices?.connections.filter(\.isWorking).map(\.id) ?? []) { old, new in
-                if !Set(new).subtracting(old).isEmpty { hint.connected() }
+            .onChange(of: store.librarySession?.streamingServices?.arrivals ?? 0) { old, new in
+                if new > old { hint.connected() }
+            }
+            .onChange(of: isActive && store.librarySession?.isOnline == true) { _, isBack in
+                if isBack { Task { await store.librarySession?.streamingServices?.cameBack() } }
             }
     }
 }
