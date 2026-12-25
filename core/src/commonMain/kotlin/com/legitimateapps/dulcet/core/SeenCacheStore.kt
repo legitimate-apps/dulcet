@@ -614,6 +614,9 @@ internal class BoundSeenCache internal constructor(
 
     internal fun depthValue(category: String, rawId: String): String? =
         depthQueries.selectEntry(serverId, category, rawId).executeAsOneOrNull()
+    internal fun putDepthValue(category: String, rawId: String, value: String) {
+        depthQueries.putEntry(serverId, category, rawId, value, 0)
+    }
     internal fun localTracks(): List<CachedTrack> = depthQueries.localTracks(serverId).executeAsList()
         .mapNotNull { track(it) }
         .sortedByCatalogKey(stripArticles = false, { it.record?.title.orEmpty() }, { it.rawId })

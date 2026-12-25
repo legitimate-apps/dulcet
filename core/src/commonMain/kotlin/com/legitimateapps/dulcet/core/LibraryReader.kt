@@ -197,9 +197,28 @@ internal class LibraryReader(
         }
         if(revision!=extensionRevision)throw ReaderSendRefused()
         extensionAnswer=result
+        runCatching { cache.putDepthValue(CAPABILITY_CATEGORY, FORM_POST_CAPABILITY, if (1 in result["formPost"].orEmpty()) "1" else "0") }
         result
     }
     private fun invalidateExtensions(){extensionRevision++;extensionAnswer=null}
+
+    /** Last known `formPost` capability for this server: live answer first, then remembered from the last session. */
+    internal fun rememberedFormPost(): Boolean =
+        extensionAnswer?.let { 1 in it["formPost"].orEmpty() }
+            ?: (runCatching { cache.depthValue(CAPABILITY_CATEGORY, FORM_POST_CAPABILITY) }.getOrNull() == "1")
+
+    /** Refreshes `formPost` once per connection when online, falling back to what was last remembered. */
+    internal suspend fun resolveFormPost(): Boolean {
+        if (extensionAnswer == null && online) {
+            try {
+                readOpenSubsonicExtensions()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+            }
+        }
+        return rememberedFormPost()
+    }
 
     private suspend fun validateIdentity(): DomainError? {
         val generation = identityGeneration
@@ -2686,6 +2705,9 @@ private const val SILENCE_STEP_MILLIS = 1_000L
 
 /** The longest a silent line is given, once the server has answered for it more than once. */
 private const val SILENCE_MAX_MILLIS = 24_000L
+
+private const val CAPABILITY_CATEGORY = "server.capability"
+private const val FORM_POST_CAPABILITY = "formPost"
 
 /** 413 or 414: the request was too large for the server or a proxy. The same request never fits. */
 internal val DomainError.Server.HttpStatus.tooLarge: Boolean get() = status == 413 || status == 414

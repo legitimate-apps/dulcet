@@ -814,9 +814,8 @@ private fun productionComposer(
         AppleLibraryReaderComposition(
             // The download source is the same database's `download` table, where this device keeps
             // downloads; tvOS keeps none (§14.5) and is given no source.
-            // Playlist editing reaches the shells through [AppleLibraryPlaylistClient]. The account
-            // does not carry the server's extensions, so `formPost` is off: without it an edit is
-            // batched within the parameter budget (§18.6), never refused for want of it.
+            // Playlist editing reaches the shells through [AppleLibraryPlaylistClient], using the
+            // server's advertised `formPost` capability (remembered across launches).
             session = LibraryReaderSession(
                 opened.database, cache, live, scope,
                 LibraryReaderConfig(keepsWholeAlbumList = true),
@@ -825,7 +824,7 @@ private fun productionComposer(
                 } else {
                     DownloadedTrackSource.None
                 },
-                formPost = false,
+                formPost = null,
                 foreground = foreground,
                 identityAuthorization = authorization::currentToken,
                 validateServerIdentity = {

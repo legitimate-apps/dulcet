@@ -934,8 +934,8 @@ internal class LibraryReaderSession(
     config: LibraryReaderConfig = LibraryReaderConfig(),
     downloads: DownloadedTrackSource = DownloadedTrackSource.None,
     otherOutboxes: ReconnectOutboxes = ReconnectOutboxes.None,
-    /** Required: whether the account's server advertises the OpenSubsonic `formPost` extension (§18.6). */
-    formPost: Boolean,
+    /** Whether the server advertises `formPost` (§18.6); null discovers and remembers it from the server. */
+    formPost: Boolean? = null,
     /** Required: whether the app is in the foreground at construction (§16.14). */
     foreground: Boolean,
     /**
@@ -1008,20 +1008,22 @@ internal class LibraryReaderSession(
 
     val favourites = LibraryFavourites(reader, outbox).also { favouritesRef = it }
 
-    /** Playlist editing (§18.6): create, rename, add, remove, reorder, delete — shown at once. */
+    private val usesFormPost: () -> Boolean = { formPost ?: reader.rememberedFormPost() }
+
+    /** Playlist editing (§18.6): create, rename, add, remove, reorder, delete, shown at once. */
     val playlists = PlaylistEditor(database, { reader }, formPost).also { playlistsRef = it }
 
     /** Who is in a playlist, and which shared ones were opened (§29.9). */
-    val playlistPeople = PlaylistPeople(reader, discoverStore, formPost).also { peopleRef = it }
+    val playlistPeople = PlaylistPeople(reader, discoverStore, usesFormPost).also { peopleRef = it }
 
     /** What the person sorts their playlists into (§29.9). One made here is put into its folder once the server has it. */
-    val playlistFolders = PlaylistFolders(database, reader, formPost).also { folders ->
+    val playlistFolders = PlaylistFolders(database, reader, usesFormPost).also { folders ->
         foldersRef = folders
         playlists.addOutcomeListener { if (it is PlaylistEditOutcome.Created) folders.launchFlush() }
     }
 
     /** Playlists the server keeps to rules (§29.9). */
-    val smartPlaylists = SmartPlaylists(reader, discoverStore, formPost)
+    val smartPlaylists = SmartPlaylists(reader, discoverStore, usesFormPost)
 
     /**
      * My Library (§29.9): offered only while the account's server advertises `dulcetLibrary`; on
@@ -1037,7 +1039,7 @@ internal class LibraryReaderSession(
     val radio = RadioReader(reader, discoverStore)
 
     /** Playlists made on request (§30.6): nothing of it is there without a maker on the server. */
-    val playlistMaker = PlaylistMakerReader(reader, discoverStore, formPost)
+    val playlistMaker = PlaylistMakerReader(reader, discoverStore, usesFormPost)
     val streamingServices = StreamingServicesReader(reader)
 
     private val searches = mutableListOf<LibrarySearchSession>()
