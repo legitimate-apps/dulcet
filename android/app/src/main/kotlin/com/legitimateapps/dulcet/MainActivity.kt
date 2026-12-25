@@ -168,6 +168,7 @@ internal fun AccountConnectScreen(
                 serverName = runCatching { java.net.URI(storedAccount.normalizedBaseUrl).host }.getOrNull()
                     ?.takeIf { it.isNotBlank() } ?: storedAccount.normalizedBaseUrl,
                 username = storedAccount.username,
+                activeServerId = storedAccount.providerInstanceId,
                 requestSignOut = viewModel.signOut::request,
                 savedServers = viewModel.savedAccounts(), selectServer = viewModel::switchServer,
                 addServer = viewModel::addServer,

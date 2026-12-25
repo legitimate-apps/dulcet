@@ -34,6 +34,7 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
 internal class AccountActions(
     val serverName: String,
     val username: String,
+    val activeServerId: String? = null,
     val savedServers: List<StoredAccount> = emptyList(),
     val selectServer: (String) -> Unit = {},
     val addServer: (() -> Unit)? = null,

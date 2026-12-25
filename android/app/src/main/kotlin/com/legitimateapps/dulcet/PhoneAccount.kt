@@ -119,7 +119,7 @@ private fun AccountHome(actions: AccountActions, back: () -> Unit, services: Str
             )
             AccountHeading(stringResource(R.string.settings_servers))
             actions.savedServers.forEach { server ->
-                val active = actions.isActiveServer(server)
+                val active = server.id == actions.activeServerId
                 SettingRow(
                     title = server.serverName,
                     leading = { Icon(DulcetIcons.LibraryMusic, null) },
@@ -217,11 +217,6 @@ private fun AccountHeading(text: String) {
         color = MaterialTheme.colorScheme.primary,
     )
 }
-
-/** The saved server the app is signed in to: the same user on the same host the account holds. */
-private fun AccountActions.isActiveServer(server: StoredAccount): Boolean =
-    server.username == username &&
-        (runCatching { java.net.URI(server.serverUrl).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: server.serverUrl) == serverName
 
 @Composable
 private fun AccountMonogram(username: String) {
