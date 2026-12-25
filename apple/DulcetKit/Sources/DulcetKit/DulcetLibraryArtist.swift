@@ -113,8 +113,9 @@ extension DulcetPresentationStore {
     func playMyLibraryArtist(_ artist: DulcetReaderItem, _ albums: [DulcetLibraryArtistAlbum], shuffle: Bool) {
         guard let session = librarySession else { return }
         var read: [Int: [DulcetTrack]] = [:]
+        let stillWanted = beginReaderPlay()
         let finish = {
-            guard read.count == albums.count else { return }
+            guard read.count == albums.count, stillWanted() else { return }
             self.playReaderTracks(albums.indices.flatMap { read[$0] ?? [] }, shuffle: shuffle,
                                   sourceKind: .artist, sourceID: artist.id, sourceName: artist.displayTitle)
         }

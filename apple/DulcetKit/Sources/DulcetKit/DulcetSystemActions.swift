@@ -149,8 +149,9 @@ public final class DulcetSystemActions {
         guard item.id.providerInstanceID == store?.librarySession?.account?.providerInstanceID else { throw Failure.changedAccount }
         switch item.kind {
         case .album where downloaded:
+            let choice = store?.notePlaybackChoice()
             let session = try await readySession(patience: 0)
-            try enqueue(try await window(.downloadedAlbum(rawID: item.id.rawID), in: session).playableTracks, kind: .album, name: item.displayTitle, id: item.id, shuffle: shuffle)
+            try enqueue(try await window(.downloadedAlbum(rawID: item.id.rawID), in: session).playableTracks, kind: .album, name: item.displayTitle, id: item.id, shuffle: shuffle, after: choice)
         case .album: try await playContainer(.album(rawID: item.id.rawID), name: item.displayTitle, kind: .album, id: item.id, shuffle: shuffle)
         case .playlist: try await playContainer(.playlist(rawID: item.id.rawID), name: item.displayTitle, kind: .playlist, id: item.id, shuffle: shuffle)
         case .artist: try await playArtist(.artist(rawID: item.id.rawID), name: item.displayTitle, id: item.id, shuffle: shuffle)
@@ -162,7 +163,7 @@ public final class DulcetSystemActions {
     }
 
     public func shuffleLibrary() async throws {
-        let choice = store?.playbackChoice
+        let choice = store?.notePlaybackChoice()
         let session = try await readySession()
         let generation = session.readerGeneration
         for _ in 0..<100 where session.myLibrary.availability == .unknown {
@@ -181,7 +182,7 @@ public final class DulcetSystemActions {
     }
 
     /// All the music on the server, on and on, as Shuffle on the Songs page plays it. Without the server, what is downloaded here.
-    public func shuffleServerLibrary() async throws { try await shuffleServerLibrary(after: store?.playbackChoice) }
+    public func shuffleServerLibrary() async throws { try await shuffleServerLibrary(after: store?.notePlaybackChoice()) }
 
     private func shuffleServerLibrary(after choice: Int?) async throws {
         let session = try await readySession()
@@ -211,9 +212,10 @@ public final class DulcetSystemActions {
     }
 
     public func playFavourites(shuffle: Bool = false) async throws {
+        let choice = store?.notePlaybackChoice()
         let publication = try await window(.favourites)
         guard !publication.items.isEmpty else { throw Failure.noFavourites }
-        try enqueue(publication.playableTracks, kind: .library, name: DulcetStrings.readerFavorites, id: nil, shuffle: shuffle)
+        try enqueue(publication.playableTracks, kind: .library, name: DulcetStrings.readerFavorites, id: nil, shuffle: shuffle, after: choice)
     }
 
     public func addCurrent(toPlaylist name: String) async throws {
@@ -259,7 +261,7 @@ public final class DulcetSystemActions {
     }
 
     func playContainer(_ query: DulcetLibraryQuery, name: String, kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID, shuffle: Bool = false) async throws {
-        let choice = store?.playbackChoice
+        let choice = store?.notePlaybackChoice()
         var tracks: [DulcetTrack] = []
         do { tracks = try await window(query).playableTracks } catch Failure.unavailable {}
         // An album that was never opened with the server is known only by its downloads.
@@ -268,7 +270,7 @@ public final class DulcetSystemActions {
     }
 
     private func playArtist(_ query: DulcetLibraryQuery, name: String, id: DulcetProviderItemID, shuffle: Bool = false) async throws {
-        let choice = store?.playbackChoice
+        let choice = store?.notePlaybackChoice()
         let artist = try await window(query)
         var tracks: [DulcetTrack] = []
         var asksServer = true

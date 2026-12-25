@@ -440,7 +440,7 @@ extension DulcetSystemActions {
     public func play(_ match: DulcetSpokenMatch, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil) async throws {
         // Asking for an artist every morning shouldn't start with the same song every morning.
         let shuffle = shuffle || match.kind == .artist || match.kind == .genre
-        let choice = store?.playbackChoice
+        let choice = store?.notePlaybackChoice()
         var songs = try await songs(of: match)
         Self.log.notice("start stage spoken songs \(songs.first.count, privacy: .public)")
         try enqueue(songs.first, kind: match.source, name: match.title, id: match.sourceID, shuffle: shuffle, after: choice)

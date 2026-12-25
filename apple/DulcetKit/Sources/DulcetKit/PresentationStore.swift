@@ -1077,9 +1077,21 @@ public final class DulcetPresentationStore {
     /// Adds songs to a queue started from a whole list before it runs out.
     @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 
-    /// A playback choice that sends nothing yet: a station tapped, whose songs are still loading.
-    public func notePlaybackChoice() {
+    /// A playback choice whose songs are still loading.
+    @discardableResult
+    public func notePlaybackChoice() -> Int {
         playbackChoice += 1
+        return playbackChoice
+    }
+
+    func beginReaderPlay() -> @MainActor () -> Bool {
+        let choice = notePlaybackChoice()
+        let session = librarySession
+        let generation = session?.readerGeneration
+        return { [weak self, weak session] in
+            guard let self, let session else { return false }
+            return playbackChoice == choice && librarySession === session && session.readerGeneration == generation
+        }
     }
 
     public func playLibrary(shuffle: Bool) {

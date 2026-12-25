@@ -3389,6 +3389,9 @@ written whole. It is the same in Songs of a picked library. Every other
 list plays all it shows: an album, a playlist, an artist, a genre, Favorites, Downloaded. Shuffle All
 is a server sample of 500 songs, or offline every downloaded song.
 
+On Apple a Play that needs a list of songs belongs to the reader and the choice that asked for it.
+A later playback choice cancels the earlier Play even while both lists are loading.
+
 **Editing (revision 106).** Every edit names a `QueueEntryId`, never a track, because a track may
 be queued twice. *Play Next* inserts immediately after the current entry in the order given; *Play
 Later* appends; both start playback only when there is no queue to add to. *Move* places an entry at
