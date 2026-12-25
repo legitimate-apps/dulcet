@@ -1103,6 +1103,8 @@ class DownloadPolicyTest {
                 rangeStart = 0,
             )!!
             assertTrue(offline.appendCacheWrite(write.writeId, bytes, 0))
+            assertIs<DownloadPromotionResult.Promoted>(offline.finishCacheWrite(write.writeId,
+                DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(bytes.size.toLong())), NOW))
             return engine.record(id)!!
         }
 
