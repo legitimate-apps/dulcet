@@ -31,6 +31,9 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
         /** They ask for something only somebody who runs programs of their own has: connected at Music Assistant, not from an app. */
         val TECHNICAL = setOf("neteasecloudmusic", "zvuk_music")
 
+        /** Connected without a hitch, and no song ever came: Bandcamp's search gives no lengths to know a song by, and on 2026-12-25 it answered a server with a page for browsers. */
+        val SILENT = setOf("bandcamp")
+
         fun name(id: String) = ALL[id]?.name ?: id.replace('_', ' ').replaceFirstChar(Char::uppercase)
         fun isSymbol(id: String) = id.startsWith(PREFIX) && id.removePrefix(PREFIX) in ALL
         fun symbol(id: String): ByteArray? = if (isSymbol(id)) ServiceKind::class.java.getResourceAsStream("/streaming/${id.removePrefix(PREFIX)}.png")?.use { it.readBytes() } else null
