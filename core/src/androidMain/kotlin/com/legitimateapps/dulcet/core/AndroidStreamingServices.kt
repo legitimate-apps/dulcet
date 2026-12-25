@@ -4,6 +4,16 @@ public class AndroidStreamingPageOutcome internal constructor(public val page: S
 
 public class AndroidStreamingStepOutcome internal constructor(public val step: StreamingStep?, public val error: DomainError? = null)
 
+/** What the services have of the songs asked for. Those in neither [songs] nor [missing] are still being looked for. */
+public class AndroidStreamingSongs internal constructor(
+    public val songs: Map<String, AndroidTrack>,
+    public val waiting: List<String>,
+    public val missing: List<String>,
+    public val albumFound: Boolean?,
+)
+
+public class AndroidStreamingSongsOutcome internal constructor(public val songs: AndroidStreamingSongs?, public val error: DomainError? = null)
+
 /**
  * The person's streaming services (spec §29.11), through the account's open reader. Every call
  * returns at once and completes on the main thread; a null page or step was not read.
@@ -26,6 +36,23 @@ public class AndroidStreamingServices(private val reader: AndroidLibraryReader) 
 
     public fun cancel(id: String): Unit = step({}) { it.cancel(id); null }
 
+    /** Looks for songs the library lacks, at most 25, in the order they would play. */
+    public fun find(songs: List<StreamingWanted>, album: StreamingWantedAlbum?, completion: (AndroidStreamingSongsOutcome) -> Unit) {
+        reader.operation(completion, { AndroidStreamingSongsOutcome(null, null) }) { session ->
+            try {
+                val provider = session.reader.cache.serverId
+                val answer = session.streamingServices.find(songs, album)
+                val found = LinkedHashMap<String, AndroidTrack>(answer.found.size)
+                for ((key, record) in answer.found) {
+                    found.putIfAbsent(key, record.toAndroidTrack(provider))
+                }
+                AndroidStreamingSongsOutcome(AndroidStreamingSongs(found, answer.waiting, answer.missing, answer.albumFound), null)
+            } catch (failure: LibraryRequestFailure) {
+                AndroidStreamingSongsOutcome(null, failure.error)
+            }
+        }
+    }
+
     private fun page(completion: (AndroidStreamingPageOutcome) -> Unit, work: suspend (StreamingServicesReader) -> StreamingServicesPage): Unit =
         read(completion, ::AndroidStreamingPageOutcome, work)
 
@@ -42,3 +69,17 @@ public class AndroidStreamingServices(private val reader: AndroidLibraryReader) 
         }
     }
 }
+
+internal fun CacheTrackRecord.toAndroidTrack(providerInstanceId: String): AndroidTrack = AndroidTrack(
+    providerInstanceId = providerInstanceId,
+    rawId = rawId,
+    title = title,
+    artist = credits.joinToString { it.name }.takeIf { it.isNotBlank() },
+    album = albumTitle,
+    durationMilliseconds = durationMilliseconds,
+    artworkKey = artworkKey,
+    albumRawId = albumRawId,
+    service = service,
+    isrc = isrc,
+    artistRawId = credits.firstNotNullOfOrNull { it.artistRawId },
+)

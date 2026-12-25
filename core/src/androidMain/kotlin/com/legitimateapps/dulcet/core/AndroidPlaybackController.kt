@@ -351,8 +351,12 @@ public class AndroidPlaybackController internal constructor(
     // read. So whatever is held is always the current resolution's. Close cancels the resolution,
     // and a closed controller applies nothing.
     private val heldAdditions = mutableListOf<HeldAddition>()
+    private val heldPlacements = mutableListOf<HeldPlacement>()
     private var droppedAdditions: AndroidDroppedAdditions? = null
     private var droppedAdditionsSequence = 0L
+    private val mutableQueueEpoch = MutableStateFlow(0L)
+    /** Bumped whenever the queue is replaced, stopped, cleared, or closed, so late fillers stop at once. */
+    public val queueEpoch: StateFlow<Long> = mutableQueueEpoch
     @Volatile private var closed = false
     public val isClosed: Boolean get() = closed
     // Presentation metadata by opaque identity. It never decides what plays: the core queue does.
@@ -816,6 +820,7 @@ public class AndroidPlaybackController internal constructor(
         val admittedTracks = tracks.map(::withKnownDuration)
         val admittedStartIndex = startIndex
         requestGeneration++
+        mutableQueueEpoch.value++
         heldQueueAuthorization = null
         val previousWantsPlay = wantsPlay
         wantsPlay = true
@@ -856,6 +861,7 @@ public class AndroidPlaybackController internal constructor(
             captureEdit(queue.setAutoplay(preferences.getBoolean("autoplay", true)))
             captureEdit(queue.setCrossfade(crossfadeSeconds.seconds))
             applyHeldAdditions()
+            applyHeldPlacements()
             return transition.startDirective
         }
         fun holdSelectionForContact(): Boolean {
@@ -1073,7 +1079,7 @@ public class AndroidPlaybackController internal constructor(
     public fun stop() {
         if (!live()) return
         resetRouteRecovery()
-        requestGeneration++; resolution?.cancel(); startJob?.cancel(); wantsPlay = false
+        requestGeneration++; mutableQueueEpoch.value++; resolution?.cancel(); startJob?.cancel(); wantsPlay = false
         heldStart = null; heldQueueAuthorization = null; needsReconnect = false
         queueConfirmation = null
         dropHeldAdditions()
@@ -1203,6 +1209,91 @@ public class AndroidPlaybackController internal constructor(
         val sourceRawId: String?,
     )
 
+    private class HeldPlacement(
+        val tracks: List<Pair<Int, AndroidTrack>>,
+        val order: List<String>,
+        val source: AndroidQueueSource,
+        val sourceName: String,
+        val sourceRawId: String?,
+    )
+
+    /**
+     * Songs found late, each at its place in [order], the list this queue was started from
+     * ([PlaybackQueueController.place]). One call for all songs of an answer. When [expectedEpoch]
+     * is given and no longer matches [queueEpoch], nothing is touched.
+     */
+    public fun place(
+        tracks: List<Pair<Int, AndroidTrack>>,
+        order: List<String>,
+        source: AndroidQueueSource,
+        sourceName: String,
+        sourceRawId: String? = null,
+        expectedEpoch: Long? = null,
+    ): Boolean {
+        if (!live()) return false
+        if (expectedEpoch != null && mutableQueueEpoch.value != expectedEpoch) return false
+        val named = source == AndroidQueueSource.Album || source == AndroidQueueSource.Artist || source == AndroidQueueSource.Playlist
+        require(named == !sourceRawId.isNullOrBlank()) { "Album, artist and playlist queues, and only they, name a source" }
+        if (tracks.isEmpty() || tracks.any { (at, track) -> at !in order.indices || track.providerInstanceId != account.providerInstanceId }) return false
+        val admitted = tracks.map { (at, track) -> at to withKnownDuration(track) }
+        if (queueLoading()) {
+            heldPlacements += HeldPlacement(admitted, order, source, sourceName, sourceRawId)
+            return true
+        }
+        if (!ownsActiveQueue() || queue.snapshot().entries.isEmpty()) return false
+        return applyPlace(admitted, order, source, sourceName, sourceRawId)
+    }
+
+    private fun applyHeldPlacements() {
+        val held = heldPlacements.toList()
+        heldPlacements.clear()
+        for (placement in held) {
+            placement.tracks.forEach { (_, track) -> remember(track) }
+            captureEdit(queue.place(
+                placement.tracks.map { (at, track) ->
+                    at to PlaybackQueueItem(
+                        ProviderItemId(track.providerInstanceId, track.rawId),
+                        track.durationMilliseconds?.milliseconds,
+                        track.albumRawId ?: if (placement.source == AndroidQueueSource.Album) placement.sourceRawId else null,
+                    )
+                },
+                placement.order,
+                QueueSourceContext(
+                    placement.source.kind(),
+                    placement.sourceRawId?.let { ProviderItemId(account.providerInstanceId, it) },
+                    placement.sourceName.ifBlank { placement.source.name },
+                ),
+            ))
+        }
+    }
+
+    private fun applyPlace(
+        tracks: List<Pair<Int, AndroidTrack>>,
+        order: List<String>,
+        source: AndroidQueueSource,
+        sourceName: String,
+        sourceRawId: String?,
+    ): Boolean {
+        tracks.forEach { (_, track) -> remember(track) }
+        return edit {
+            queue.place(
+                tracks.map { (at, track) ->
+                    at to PlaybackQueueItem(
+                        ProviderItemId(track.providerInstanceId, track.rawId),
+                        track.durationMilliseconds?.milliseconds,
+                        track.albumRawId ?: if (source == AndroidQueueSource.Album) sourceRawId else null,
+                    )
+                },
+                order,
+                QueueSourceContext(
+                    source.kind(),
+                    sourceRawId?.let { ProviderItemId(account.providerInstanceId, it) },
+                    sourceName.ifBlank { source.name },
+                ),
+            )
+        }
+    }
+
     /** True while a new queue is resolving: the core still holds the queue it will replace. */
     private fun queueLoading(): Boolean = resolution?.isActive == true
 
@@ -1223,6 +1314,7 @@ public class AndroidPlaybackController internal constructor(
 
     /** Drops the held additions with the resolution they were for, and says so when there were any. */
     private fun dropHeldAdditions() {
+        heldPlacements.clear()
         if (heldAdditions.isEmpty()) return
         val tracks = heldAdditions.sumOf { it.tracks.size }
         heldAdditions.clear()
@@ -1306,7 +1398,7 @@ public class AndroidPlaybackController internal constructor(
      */
     public fun clearUpcoming(): Boolean {
         if (!live() || queueLoading() || refuseForeignQueue()) return false
-        return edit { queue.clearUpcoming() }
+        return edit { queue.clearUpcoming() }.also { if (it) mutableQueueEpoch.value++ }
     }
 
     /**
@@ -2299,6 +2391,8 @@ public class AndroidPlaybackController internal constructor(
         skipNotice = null
         droppedAdditions = null
         queueConfirmation = null
+        heldPlacements.clear()
+        mutableQueueEpoch.value++
         mutableState.value = mutableState.value.copy(skipNotice = null, droppedAdditions = null, queueConfirmation = null)
         resolution?.cancel(); startJob?.cancel(); retryDelivery.cancel(); artworkJob?.cancel(); metadataFill?.cancel()
         timerHandler.removeCallbacks(timerTick)

@@ -244,7 +244,22 @@ internal fun PhoneApp(
         val controller = playback ?: return@LaunchedEffect
         if (untitled.isNotEmpty()) library.seenTracks(untitled) { tracks -> controller.rememberTracks(tracks) }
     }
-    val playingRawId = playbackState.queue.getOrNull(playbackState.currentIndex ?: -1)?.track?.rawId
+    val playingTrack = playbackState.queue.getOrNull(playbackState.currentIndex ?: -1)?.track.takeIf { playbackState.hasSession }
+    val playingRawId = playingTrack?.rawId
+    val outsidePlayback = remember(library, plays, provider, playingTrack, playback) {
+        OutsidePlaybackHost(
+            services = library.streamingServices,
+            playback = plays,
+            provider = provider,
+            playingTrack = playingTrack,
+            queueTrack = playback?.let { controller ->
+                { track, insertion, source, sourceName, sourceRawId ->
+                    if (!controller.addToQueue(listOf(track), insertion, source, sourceName, sourceRawId)) queueEditRefused(context)
+                }
+            },
+            showNotice = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() },
+        )
+    }
     // Search lives above the pages, so Back from a result's page returns to the query and results.
     val searchPresenter = rememberSearchPresenter(account, dependencies)
     val searchActivation = remember(context) {
@@ -337,6 +352,7 @@ internal fun PhoneApp(
         val saved = rememberSaveableStateHolder()
         CompositionLocalProvider(LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
             LocalCreateStation provides createStation,
+            LocalOutsidePlayback provides outsidePlayback,
             LocalPlayingPage provides playingPage(playbackState, playback)) {
         when {
             route in LibraryRouteIds -> saved.SaveableStateProvider(route!!) {
@@ -406,7 +422,7 @@ internal fun PhoneApp(
             }, (if (playback != null) { result, insertion ->
                 if (!queueSearchResult(playback, provider, result, insertion, libraryName)) queueEditRefused(context)
             } else null), myLibrary = myLibrarySession.takeIf { split }, elsewhere = remember(discoverSession) {
-                    PhoneSearchElsewhere(discoverSession, openDiscoverArtist, openDiscoverAlbum)
+                    PhoneSearchElsewhere(discoverSession, openDiscoverArtist, openDiscoverAlbum, openDiscoverLibrary)
                 }.takeIf { discoverPublication?.access?.requestsAvailable == true },
                     places = SearchedSongPlaces(actions.addToPlaylist, actions.openAlbum, actions.openArtist, library)) }
         }

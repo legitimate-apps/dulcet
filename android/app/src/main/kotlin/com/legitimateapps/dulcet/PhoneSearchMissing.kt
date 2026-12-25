@@ -2,12 +2,14 @@ package com.legitimateapps.dulcet
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -15,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -25,15 +28,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import com.legitimateapps.dulcet.core.DiscoverItem
+import com.legitimateapps.dulcet.core.DiscoverLibraryRef
 import com.legitimateapps.dulcet.core.DiscoverResult
 import com.legitimateapps.dulcet.core.WishFilter
 import com.legitimateapps.dulcet.core.WishSource
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
+import com.legitimateapps.dulcet.library.OutsideSong
 import com.legitimateapps.dulcet.search.MissingFromServer
 import com.legitimateapps.dulcet.search.SearchPlace
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -62,6 +69,7 @@ internal class PhoneSearchElsewhere(
     val session: DiscoverWishlistSession,
     val openArtist: (String) -> Unit,
     val openAlbum: (String) -> Unit,
+    val openLibrary: (DiscoverLibraryRef) -> Unit = {},
 )
 
 /** What the page knows about [query] from outside the server. */
@@ -87,6 +95,10 @@ internal class PhoneSearchMissing(private val elsewhere: PhoneSearchElsewhere, p
             else -> item.albumTarget?.let { album -> { elsewhere.openAlbum(album.mbid) } }
         }
     }
+
+    fun openArtist(item: DiscoverItem): (() -> Unit)? =
+        item.artistItem?.let { ref -> { elsewhere.openLibrary(ref) } }
+            ?: item.artistTarget?.let { target -> { elsewhere.openArtist(target.mbid) } }
 }
 
 /**
@@ -96,6 +108,8 @@ internal class PhoneSearchMissing(private val elsewhere: PhoneSearchElsewhere, p
 @Composable
 internal fun rememberSearchMissing(elsewhere: PhoneSearchElsewhere?, query: String): PhoneSearchMissing? {
     if (elsewhere == null) return null
+    val outsideHost = LocalOutsidePlayback.current
+    LaunchedEffect(outsideHost?.services) { outsideHost?.services?.know() }
     val missing = remember(elsewhere.session, query) { PhoneSearchMissing(elsewhere, query) }
     val publication by elsewhere.session.publication.collectAsState()
     LaunchedEffect(missing) {
@@ -154,31 +168,82 @@ private fun MissingRow(missing: PhoneSearchMissing, item: DiscoverItem, index: I
     val canAsk = access?.canAddWish == true && item.wishable && item.target != null ||
         publication?.wishes?.any { it.isFor(item.target) && !it.isRefused } == true
     var refused by remember(session, item.id) { mutableStateOf(false) }
-    PhoneMediaRow(
-        title = item.title,
-        supporting = {
-            val held = item.availability.takeIf { it.status == "partlyHeld" }
-            val known = held?.matchedTrackCount; val total = held?.totalTrackCount
-            MetadataText(
-                listOfNotNull(
-                    stringResource(R.string.discover_not_saved).takeIf { refused },
-                    discoverSingularKind(item.kind), item.artist,
-                    if (known != null && total != null) stringResource(R.string.restyle_discover_partial, known, total)
-                    else displayReleaseYear(item.year, item.releaseDate),
-                ).metadataLine(), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        },
-        leading = {
-            DiscoverArtwork(session, item.artworkId, item.title, DulcetSizes.rowArt, entity = when (item.kind) {
-                "artist" -> ArtworkEntity.Artist
-                "song" -> ArtworkEntity.Song
-                else -> ArtworkEntity.Album
-            })
-        },
-        trailing = if (canAsk) ({ SearchRequest(session, item, "$index") { refused = it } }) else null,
-        modifier = Modifier.testTag("search.missing.$index"),
-        onClick = missing.open(item),
-        titleMaxLines = if (isLargeText()) 2 else 1,
-    )
+    val outside = rememberOutsidePlayback(enabled = item.kind == "song")
+    val looking = outside != null && outside.isLooking(item)
+    val playing = outside != null && outside.isPlaying(item)
+    var stillOnPage by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) { onDispose { stillOnPage = false } }
+    val openAlbum = missing.open(item)
+    val openArtist = missing.openArtist(item)
+    val searchName = stringResource(R.string.tab_search)
+    val nothingPlayable = stringResource(SharedR.string.library_nothing_playable)
+    val onClick: (() -> Unit)? = if (outside != null) ({
+        outside.songs.play(
+            songs = listOf(OutsideSong(item)),
+            playback = outside.playback,
+            source = AndroidQueueSource.Search,
+            name = searchName,
+            otherwise = openAlbum?.let { go -> { if (stillOnPage) go() } },
+            onNothingPlayable = { if (stillOnPage) outside.showNotice(nothingPlayable) },
+        )
+    }) else openAlbum
+    var menuOpen by remember(item.id) { mutableStateOf(false) }
+    val hasMenu = outside != null && (openAlbum != null || openArtist != null)
+    val row: @Composable () -> Unit = {
+        PhoneMediaRow(
+            title = item.title,
+            supporting = {
+                val held = item.availability.takeIf { it.status == "partlyHeld" }
+                val known = held?.matchedTrackCount; val total = held?.totalTrackCount
+                MetadataText(
+                    listOfNotNull(
+                        stringResource(R.string.discover_not_saved).takeIf { refused },
+                        discoverSingularKind(item.kind), item.artist,
+                        if (known != null && total != null) stringResource(R.string.restyle_discover_partial, known, total)
+                        else displayReleaseYear(item.year, item.releaseDate),
+                    ).metadataLine(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            },
+            leading = {
+                LookingCoverOverlay(looking) {
+                    DiscoverArtwork(session, item.artworkId, item.title, DulcetSizes.rowArt, entity = when (item.kind) {
+                        "artist" -> ArtworkEntity.Artist
+                        "song" -> ArtworkEntity.Song
+                        else -> ArtworkEntity.Album
+                    })
+                }
+            },
+            trailing = if (canAsk || playing) ({
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
+                    if (playing) RowStatusBox(RowStatus.Playing, "search.missing.$index.playing")
+                    if (canAsk) SearchRequest(session, item, "$index") { refused = it }
+                }
+            }) else null,
+            modifier = Modifier.testTag("search.missing.$index"),
+            onClick = onClick,
+            onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
+            titleColor = if (playing) MaterialTheme.colorScheme.primary else Color.Unspecified,
+            titleMaxLines = if (isLargeText()) 2 else 1,
+        )
+    }
+    if (hasMenu) {
+        Box {
+            row()
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                if (openAlbum != null) PhoneMenuItem(
+                    text = { Text(stringResource(R.string.library_go_to_album)) },
+                    leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
+                    onClick = { menuOpen = false; openAlbum() },
+                    modifier = Modifier.testTag("search.missing.$index.album"),
+                )
+                if (openArtist != null) PhoneMenuItem(
+                    text = { Text(stringResource(R.string.library_go_to_artist)) },
+                    leadingIcon = { Icon(DulcetIcons.Person, null) },
+                    onClick = { menuOpen = false; openArtist() },
+                    modifier = Modifier.testTag("search.missing.$index.artist"),
+                )
+            }
+        }
+    } else row()
 }
 
 /** The albums among these that the page already shows as the server's, by their place there: some of their songs are missing. */

@@ -11,12 +11,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,14 +38,83 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import com.legitimateapps.dulcet.core.AndroidQueueInsertion
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import com.legitimateapps.dulcet.core.AndroidTrack
+import com.legitimateapps.dulcet.core.DiscoverItem
 import com.legitimateapps.dulcet.core.DiscoverResult
 import com.legitimateapps.dulcet.core.WishSource
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
+import com.legitimateapps.dulcet.library.ServiceSongs
+import com.legitimateapps.dulcet.library.StreamingServicesSession
+import com.legitimateapps.dulcet.playback.PlaybackBinding
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.RequestArrow
 import com.legitimateapps.dulcet.ui.songRequest
 import com.legitimateapps.dulcet.ui.streamingServiceName
+
+/** Everything a page showing songs from outside needs to play them through a connected streaming service. */
+@Stable
+internal class OutsidePlaybackHost(
+    val services: StreamingServicesSession,
+    val playback: PlaybackBinding,
+    val provider: String,
+    val playingTrack: AndroidTrack?,
+    val queueTrack: ((AndroidTrack, AndroidQueueInsertion, AndroidQueueSource, String, String?) -> Unit)? = null,
+    val showNotice: (String) -> Unit,
+)
+
+internal val LocalOutsidePlayback = androidx.compose.runtime.staticCompositionLocalOf<OutsidePlaybackHost?> { null }
+
+/** Active only while a working streaming service is connected; null otherwise so pages change nothing without one. */
+@Stable
+internal class ActiveOutsidePlayback(
+    val host: OutsidePlaybackHost,
+    val state: ServiceSongs.State,
+) {
+    val songs: ServiceSongs get() = host.services.songs
+    val playback: PlaybackBinding get() = host.playback
+    val provider: String get() = host.provider
+    val playingTrack: AndroidTrack? get() = host.playingTrack
+    fun track(item: DiscoverItem): AndroidTrack? = state.track(item)
+    fun isLooking(item: DiscoverItem): Boolean = state.looking == item.id
+    fun isPlaying(item: DiscoverItem): Boolean = state.isPlaying(item, playingTrack)
+    fun showNotice(message: String) = host.showNotice(message)
+}
+
+@Composable
+internal fun rememberOutsidePlayback(enabled: Boolean = true): ActiveOutsidePlayback? {
+    val host = LocalOutsidePlayback.current ?: return null
+    LaunchedEffect(host.services) { host.services.know() }
+    if (!enabled) return null
+    val services by host.services.state.collectAsState()
+    if (!services.canPlay) return null
+    val songs by host.services.songs.state.collectAsState()
+    return ActiveOutsidePlayback(host, songs)
+}
+
+/** Over a song row's cover while the service is looking for it; draws nothing otherwise. */
+@Composable
+internal fun LookingCoverOverlay(looking: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    if (!looking) { content(); return }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        content()
+        Box(
+            Modifier.matchParentSize()
+                .clip(RoundedCornerShape(DulcetSpacing.s))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = LOOKING_SCRIM_ALPHA))
+                .testTag("service.song.looking"),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                Modifier.size(DulcetSizes.progressIndicator),
+                strokeWidth = DulcetPlayerSizes.miniProgressThickness,
+            )
+        }
+    }
+}
+
+private const val LOOKING_SCRIM_ALPHA = 0.72f
 
 /** The service a song is played from, between the player's times. */
 @Composable

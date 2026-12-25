@@ -643,10 +643,12 @@ internal fun TrackRowVisual(
     number: Int,
     modifier: Modifier,
     playing: Boolean = false,
+    looking: Boolean = false,
     unavailable: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     titleMaxLines: Int = 2,
     enabled: Boolean = true,
     rank: Int? = null,
@@ -669,9 +671,15 @@ internal fun TrackRowVisual(
                 rank != null -> RankedLeading(rank) { leading?.invoke() }
                 leading != null -> leading()
                 else -> Box(Modifier.width(DulcetSizes.numberSlot), contentAlignment = Alignment.Center) {
-                    if (playing) Icon(DulcetIcons.MusicNote, stringResource(R.string.up_next_playing), tint = accent)
-                    else Text(number.toString(), numberTag?.let { Modifier.testTag(it) } ?: Modifier,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    when {
+                        looking -> androidx.compose.material3.CircularProgressIndicator(
+                            Modifier.size(DulcetSizes.progressIndicator).testTag("service.song.looking"),
+                            strokeWidth = DulcetPlayerSizes.miniProgressThickness,
+                        )
+                        playing -> Icon(DulcetIcons.MusicNote, stringResource(R.string.up_next_playing), tint = accent)
+                        else -> Text(number.toString(), numberTag?.let { Modifier.testTag(it) } ?: Modifier,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
         } },
@@ -685,7 +693,14 @@ internal fun TrackRowVisual(
             // Only a trailing IconButton carries the 12 dp of empty box that the optical offset takes back.
             if (trailing != null) TrailingSlot(content) else CentredSlot(content)
         }),
-        modifier = modifier.centredSlots().let { base -> if (onClick != null) base.clickable(enabled = enabled, onClick = onClick) else base },
+        modifier = modifier.centredSlots().let { base ->
+            when {
+                onClick != null && onLongClick != null -> base.combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
+                onClick != null -> base.clickable(enabled = enabled, onClick = onClick)
+                onLongClick != null -> base.combinedClickable(enabled = enabled, onClick = {}, onLongClick = onLongClick)
+                else -> base
+            }
+        },
     )
 }
 

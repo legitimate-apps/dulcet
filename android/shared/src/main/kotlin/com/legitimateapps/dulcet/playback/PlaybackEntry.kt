@@ -109,17 +109,27 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
 public class PlaybackBinding {
     private var controller: AndroidPlaybackController? = null
     private var held: ((AndroidPlaybackController) -> Unit)? = null
+    private val mutableChoices = kotlinx.coroutines.flow.MutableStateFlow(0)
 
     /** Counts what was chosen to play, so a slower choice can tell that a later one was made. */
-    public var choices: Int = 0
-        private set
+    public val choices: Int get() = mutableChoices.value
+    public val choiceFlow: kotlinx.coroutines.flow.StateFlow<Int> get() = mutableChoices
+    /** The controller now bound, if any. */
+    public val boundController: AndroidPlaybackController? get() = controller
 
     /** Whether a Play is waiting for the service to bind. */
     public val holding: Boolean get() = held != null
 
+    /** Records a playback choice that has not sent anything yet, cancelling any slower one. */
+    public fun noteChoice(): Int {
+        val next = mutableChoices.value + 1
+        mutableChoices.value = next
+        return next
+    }
+
     /** Runs [action] on the bound controller now, or holds it, replacing any held, until one binds. */
     public fun play(action: (AndroidPlaybackController) -> Unit) {
-        choices++
+        noteChoice()
         val bound = controller
         android.util.Log.d("DulcetPlaybackBinding", "play binding=${System.identityHashCode(this)} bound=${bound != null}")
         if (bound != null) { held = null; action(bound) } else held = action

@@ -651,7 +651,7 @@ internal fun ConnectionNotices(
 @Composable
 internal fun AlbumTrackRow(session: LibrarySession, current: AndroidLibraryPublication, position: Int, item: AndroidLibraryItem.Track, playingRawId: String?,
     actions: PhoneActions, downloads: Map<String, AndroidDownloadStatus>, requests: DownloadRequests, myLibrary: MyLibrarySession?,
-    onUnavailable: () -> Unit, onPlay: () -> Unit = {}) {
+    onUnavailable: () -> Unit, onClickOverride: (() -> Unit)? = null, onPlay: () -> Unit = {}) {
     val album = current.header as? AndroidLibraryItem.Album
     TrackRow(item, position + 1, item.rawId == playingRawId, Modifier.testTag("album.track.$position"),
         albumArtist = album?.artistName,
@@ -670,7 +670,7 @@ internal fun AlbumTrackRow(session: LibrarySession, current: AndroidLibraryPubli
         onRate = { session.setRating(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId), it) },
         library = trackLibraryAction(myLibrary, item)) {
         onPlay()
-        actions.playAlbum(current, position, false)
+        onClickOverride?.invoke() ?: actions.playAlbum(current, position, false)
     }
 }
 

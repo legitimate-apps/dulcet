@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
+import com.legitimateapps.dulcet.library.OutsideSong
 import com.legitimateapps.dulcet.library.ageWords
 import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -39,6 +41,8 @@ import com.legitimateapps.dulcet.ui.ArtworkEntity
 internal fun ReadOutsideShelves(session: DiscoverWishlistSession): DiscoverPublication? {
     val publication by session.publication.collectAsState()
     val access = publication?.access
+    val outsideHost = LocalOutsidePlayback.current
+    LaunchedEffect(outsideHost?.services) { outsideHost?.services?.know() }
     LaunchedEffect(session, access?.requestsAvailable, access?.canReadWishlist) {
         if (access?.requestsAvailable != true) return@LaunchedEffect
         session.refreshHome()
@@ -60,8 +64,10 @@ internal fun LazyListScope.outsideShelves(session: DiscoverWishlistSession, publ
                 DulcetSectionHeader(shelfTitle(id), onSeeAll = { actions.openRoute("discoverShelf:$id") }, seeAllTag = "$tag.all",
                     seeAllLabel = stringResource(R.string.discover_see_all))
                 if (id == "topSongs") {
+                    val title = shelfTitle(id)
                     SongColumns("$tag.items", items.size) { index ->
-                        ShelfMusicItem(session, items[index], "$tag.item.${items[index].id}", WishSource("shelf", id), actions, rank = index + 1)
+                        ShelfMusicItem(session, items[index], "$tag.item.${items[index].id}", WishSource("shelf", id), actions, rank = index + 1,
+                            songs = items, songIndex = index, listTitle = title)
                     }
                     return@Column
                 }
@@ -165,9 +171,12 @@ internal fun PhoneDiscoverShelf(session: DiscoverWishlistSession, id: String, ac
                         shelfEmpty(id), publication?.connection, retry = reader::refresh)
                 }
             }
-            itemsIndexed(listed(id, page?.items.orEmpty()), key = { _, item -> item.id }) { index, item ->
+            val listedItems = listed(id, page?.items.orEmpty())
+            itemsIndexed(listedItems, key = { _, item -> item.id }) { index, item ->
                 ShelfMusicItem(session, item, "discover.shelf.$id.item.${item.id}", WishSource("shelf", id), actions, Modifier.bleedKeyline(),
-                    rank = (index + 1).takeIf { id == "topSongs" || id == "topAlbums" })
+                    rank = (index + 1).takeIf { id == "topSongs" || id == "topAlbums" },
+                    songs = listedItems.takeIf { id == "topSongs" }, songIndex = index.takeIf { id == "topSongs" },
+                    listTitle = shelfTitle(id).takeIf { id == "topSongs" })
             }
             items(page?.playlists.orEmpty(), key = { it.id }) { playlist ->
                 ShelfPlaylistRow(session, playlist, "discover.shelf.$id.playlist.${playlist.id}", { actions.openRoute("discoverPlaylist:${playlist.id}") }, Modifier.bleedKeyline())
@@ -201,6 +210,11 @@ internal fun PhoneDiscoverPlaylist(session: DiscoverWishlistSession, mbid: Strin
     val playableEntries = if (offline) matchedEntries.filter { item ->
         shelfLibraryRoute(item, publication?.providerInstanceId)?.let(isDownloaded) == true
     } else matchedEntries
+    val outside = rememberOutsidePlayback(enabled = !offline)
+    val allEntries = page?.entries.orEmpty().map { it.item }
+    val nothingPlayable = stringResource(SharedR.string.library_nothing_playable)
+    var stillOnPage by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) { onDispose { stillOnPage = false } }
     val barList = rememberLazyListState()
     val scrollBehavior = rememberPositionTintedBar { barList.firstVisibleItemIndex > 0 || barList.firstVisibleItemScrollOffset > 0 }
     Column(Modifier.fillMaxSize()) {
@@ -227,17 +241,34 @@ internal fun PhoneDiscoverPlaylist(session: DiscoverWishlistSession, mbid: Strin
                             artworkSpacing = DulcetSpacing.l,
                             metadata = summary.trackCount?.let { pluralStringResource(R.plurals.discover_playlist_songs, it, it) },
                             status = {
-                                if (matchedEntries.isNotEmpty()) Text(
+                                if (outside == null && matchedEntries.isNotEmpty()) Text(
                                     stringResource(R.string.discover_shelves_partial, matchedEntries.size, summary.trackCount ?: matchedEntries.size),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.testTag("$tag.availability"))
                             },
-                            actions = if (matchedEntries.isNotEmpty() && playMatches != null) ({
-                                PlayShuffleButtons(
-                                    onPlay = { playMatches(summary.title, playableEntries, false) },
-                                    onShuffle = { playMatches(summary.title, playableEntries, true) },
-                                    enabled = playableEntries.isNotEmpty(), tagPrefix = tag)
-                            }) else null)
+                            actions = when {
+                                outside != null && allEntries.isNotEmpty() -> ({
+                                    fun playOutside(shuffle: Boolean) {
+                                        val list = allEntries.map { item ->
+                                            OutsideSong(item, ref = shelfLibraryRoute(item, outside.provider)?.takeIf { it.type == "song" })
+                                        }
+                                        outside.songs.play(list, outside.playback, shuffle = shuffle,
+                                            source = AndroidQueueSource.Library, name = summary.title,
+                                            onNothingPlayable = { if (stillOnPage) outside.showNotice(nothingPlayable) })
+                                    }
+                                    PlayShuffleButtons(
+                                        onPlay = { playOutside(false) },
+                                        onShuffle = { playOutside(true) },
+                                        enabled = true, tagPrefix = tag)
+                                })
+                                matchedEntries.isNotEmpty() && playMatches != null -> ({
+                                    PlayShuffleButtons(
+                                        onPlay = { playMatches(summary.title, playableEntries, false) },
+                                        onShuffle = { playMatches(summary.title, playableEntries, true) },
+                                        enabled = playableEntries.isNotEmpty(), tagPrefix = tag)
+                                })
+                                else -> null
+                            })
                     }
                 }
             }
@@ -245,8 +276,9 @@ internal fun PhoneDiscoverPlaylist(session: DiscoverWishlistSession, mbid: Strin
                 DulcetSectionHeader(stringResource(R.string.discover_pages_tracks), Modifier.bleedKeyline(),
                     role = SectionRole.Detail)
             }
-            items(page?.entries.orEmpty(), key = { it.position }) { entry ->
-                ShelfMusicItem(session, entry.item, "$tag.entry.${entry.position}", WishSource("playlist", mbid), actions, position = entry.position)
+            itemsIndexed(page?.entries.orEmpty(), key = { _, entry -> entry.position }) { entryIndex, entry ->
+                ShelfMusicItem(session, entry.item, "$tag.entry.${entry.position}", WishSource("playlist", mbid), actions, position = entry.position,
+                    songs = allEntries, songIndex = entryIndex, listTitle = page?.summary?.title, outsideEnabled = !offline)
             }
             if (page?.nextCursor != null) item("more") { ShelfMore("$tag.more", reader.loading, reader::more) }
             item("credit") { ShelfCredit() }
@@ -262,7 +294,8 @@ internal fun shelfLibraryRoute(item: DiscoverItem, provider: String?): DiscoverL
 
 @Composable
 private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem, tag: String, source: WishSource,
-    actions: PhoneActions, modifier: Modifier = Modifier, card: Boolean = false, position: Int? = null, rank: Int? = null) {
+    actions: PhoneActions, modifier: Modifier = Modifier, card: Boolean = false, position: Int? = null, rank: Int? = null,
+    songs: List<DiscoverItem>? = null, songIndex: Int? = null, listTitle: String? = null, outsideEnabled: Boolean = true) {
     val publication by session.publication.collectAsState()
     val state = publication
     val wish = (state?.wishes.orEmpty() + state?.home?.recentWishes.orEmpty()).firstOrNull {
@@ -270,12 +303,27 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
     }
     val recognized = item.kind in setOf("artist", "album", "song")
     val local = if (recognized) shelfLibraryRoute(item, state?.providerInstanceId) else null
+    val openAlbum: (() -> Unit)? = item.albumTarget?.let { target -> { actions.openRoute("discoverAlbum:${target.mbid}") } }
+    val outside = rememberOutsidePlayback(enabled = outsideEnabled && !card && item.kind == "song" && songs != null && songIndex != null)
+    val looking = outside != null && outside.isLooking(item)
+    val playing = outside != null && outside.isPlaying(item)
+    val nothingPlayable = stringResource(SharedR.string.library_nothing_playable)
+    var stillOnPage by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) { onDispose { stillOnPage = false } }
     val open: (() -> Unit)? = when {
+        outside != null && songs != null && songIndex != null -> ({
+            val list = songs.drop(songIndex).map { song ->
+                OutsideSong(song, ref = shelfLibraryRoute(song, outside.provider)?.takeIf { it.type == "song" })
+            }
+            outside.songs.play(list, outside.playback, source = AndroidQueueSource.Library, name = listTitle.orEmpty(),
+                otherwise = openAlbum?.let { go -> { if (stillOnPage) go() } },
+                onNothingPlayable = { if (stillOnPage) outside.showNotice(nothingPlayable) })
+        })
         local != null -> ({ actions.openDiscoverLibrary(local) })
         item.target != null && item.kind == "artist" -> ({ actions.openRoute("discoverArtist:${item.target!!.mbid}") })
         item.target != null && item.kind == "album" -> ({ actions.openRoute("discoverAlbum:${item.target!!.mbid}") })
         // A song that isn't here opens the album it was found on.
-        item.albumTarget != null -> ({ actions.openRoute("discoverAlbum:${item.albumTarget!!.mbid}") })
+        openAlbum != null -> openAlbum
         else -> null
     }
     var failure by remember(session, tag) { mutableStateOf<DiscoverFailure?>(null) }
@@ -346,10 +394,12 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
         )
     } else if (position != null) {
         CuratedEntryRow(position, item.title, supporting, open, modifier.bleedKeyline().testTag(tag),
+            playing = playing, looking = looking,
             trailing = more.takeIf { canAsk || hasActions })
     } else {
         val trailing: @Composable () -> Unit = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
+                if (playing) RowStatusBox(RowStatus.Playing, "$tag.playing")
                 if (wish?.pending == true) DiscoverSyncStatus("$tag.sync")
                 more()
             }
@@ -357,11 +407,15 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
         PhoneMediaRow(title = item.title, supporting = supporting,
             leading = {
                 val art: @Composable () -> Unit = { Box(Modifier.clearAndSetSemantics {}) {
-                    DiscoverArtwork(session, item.artworkId, item.title, DulcetSizes.rowArt, entity = item.artworkEntity())
+                    LookingCoverOverlay(looking) {
+                        DiscoverArtwork(session, item.artworkId, item.title, DulcetSizes.rowArt, entity = item.artworkEntity())
+                    }
                 } }
                 if (rank == null) art() else RankedLeading(rank, art)
-            }, trailing = trailing.takeIf { canAsk || hasActions || wish?.pending == true },
-            modifier = modifier.testTag(tag), onClick = open, titleMaxLines = if (rank != null && !isLargeText()) 1 else 2)
+            }, trailing = trailing.takeIf { playing || canAsk || hasActions || wish?.pending == true },
+            modifier = modifier.testTag(tag), onClick = open,
+            titleColor = if (playing) MaterialTheme.colorScheme.primary else Color.Unspecified,
+            titleMaxLines = if (rank != null && !isLargeText()) 1 else 2)
     }
 }
 
@@ -371,9 +425,10 @@ private val NOT_SAVED = DiscoverFailure("storage", null, false)
 @Composable
 internal fun CuratedEntryRow(
     position: Int, title: String, supporting: @Composable () -> Unit, onClick: (() -> Unit)?,
-    modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier, playing: Boolean = false, looking: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
-    TrackRowVisual(title, supporting, position, modifier, onClick = onClick, trailing = trailing,
+    TrackRowVisual(title, supporting, position, modifier, playing = playing, looking = looking, onClick = onClick, trailing = trailing,
         numberTag = "curated.number")
 }
 

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.pluralStringResource
+import com.legitimateapps.dulcet.core.AndroidQueueInsertion
+import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.core.DiscoverAvailability
 import com.legitimateapps.dulcet.core.DiscoverFailure
 import com.legitimateapps.dulcet.core.DiscoverFeatureAccess
@@ -74,6 +77,8 @@ internal fun DiscoverDetailHeader(
     openLibrary: (DiscoverLibraryRef) -> Unit,
     playLibrary: ((DiscoverLibraryRef) -> Unit)? = null,
     openArtist: ((String) -> Unit)? = null,
+    hideAvailability: Boolean = false,
+    playAlbumAll: ((Boolean) -> Unit)? = null,
 ) {
     val publication by session.publication.collectAsState()
     val access = publication?.access
@@ -94,7 +99,7 @@ internal fun DiscoverDetailHeader(
         metadata = metadata,
         status = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                if (!isWhole && item.availability.songsHere() == null) DiscoverAvailabilityText(item.availability, tag = "discover.availability.${item.kind}.0")
+                if (!isWhole && !hideAvailability && item.availability.songsHere() == null) DiscoverAvailabilityText(item.availability, tag = "discover.availability.${item.kind}.0")
                 (saveError ?: wish?.error)?.let { failure ->
                     Text(stringResource(if (failure.retryable) R.string.discover_waiting else R.string.discover_not_saved),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -104,6 +109,18 @@ internal fun DiscoverDetailHeader(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.m)) {
             when {
+                playAlbumAll != null -> {
+                    Button({ playAlbumAll(false) }, Modifier.testTag("discover.play.${item.kind}.0")) {
+                        Icon(DulcetIcons.Play, null, Modifier.size(DulcetSizes.icon))
+                        Spacer(Modifier.width(DulcetSpacing.s))
+                        Text(stringResource(R.string.action_play))
+                    }
+                    FilledTonalButton({ playAlbumAll(true) }, Modifier.testTag("discover.shuffle.${item.kind}.0")) {
+                        Icon(DulcetIcons.Shuffle, null, Modifier.size(DulcetSizes.icon))
+                        Spacer(Modifier.width(DulcetSpacing.s))
+                        Text(stringResource(R.string.action_shuffle))
+                    }
+                }
                 play != null -> Button({ playLibrary?.invoke(play) }, Modifier.testTag("discover.play.${item.kind}.0")) {
                     Icon(DulcetIcons.Play, null, Modifier.size(DulcetSizes.icon))
                     Spacer(Modifier.width(DulcetSpacing.s))
@@ -138,26 +155,55 @@ internal fun DiscoverTrackRow(
     index: Int,
     source: WishSource,
     openLibrary: (DiscoverLibraryRef) -> Unit,
+    canStream: Boolean = false,
+    streamed: AndroidTrack? = null,
+    playing: Boolean = false,
+    looking: Boolean = false,
+    albumWaiting: Boolean = false,
+    onPlay: (() -> Unit)? = null,
+    onQueue: ((AndroidTrack, AndroidQueueInsertion) -> Unit)? = null,
 ) {
     val publication by session.publication.collectAsState()
     val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
+    var queueMenu by remember(session, item.id) { mutableStateOf(false) }
     val here = item.libraryRefs(wish).firstOrNull()
     val notHere = stringResource(R.string.discover_not_held)
+    val unavailable = here == null && (!canStream || streamed == null)
+    val isAsked = wish?.isWaiting() == true || wish?.wish?.state == "unavailable"
+    val canQueue = canStream && here == null && streamed != null && onQueue != null
     Column(Modifier.bleedKeyline().fillMaxWidth()) {
-        TrackRowVisual(
-            title = item.title,
-            supporting = null,
-            number = item.position ?: index + 1,
-            modifier = Modifier.testTag("discover.item.${item.kind}.$index").semantics { if (here == null) stateDescription = notHere },
-            unavailable = here == null,
-            trailing = {
-                if (here == null && wish?.isWaiting() == true) DiscoverRequest(session, item, index, source, wish, publication?.access) { saveError = it }
-                else DiscoverItemActions(session, item, index, source, wish, publication?.access, openLibrary) { saveError = it }
-            },
-            onClick = here?.let { ref -> { openLibrary(ref) } },
-            titleMaxLines = if (isLargeText()) 2 else 1,
-        )
+        Box {
+            TrackRowVisual(
+                title = item.title,
+                supporting = null,
+                number = item.position ?: index + 1,
+                modifier = Modifier.testTag("discover.item.${item.kind}.$index").semantics { if (unavailable) stateDescription = notHere },
+                playing = playing,
+                looking = looking,
+                unavailable = unavailable,
+                trailing = {
+                    when {
+                        canStream && here == null -> {
+                            if (isAsked || !albumWaiting) DiscoverRequest(session, item, index, source, wish, publication?.access) { saveError = it }
+                        }
+                        here == null && wish?.isWaiting() == true -> DiscoverRequest(session, item, index, source, wish, publication?.access) { saveError = it }
+                        else -> DiscoverItemActions(session, item, index, source, wish, publication?.access, openLibrary) { saveError = it }
+                    }
+                },
+                onClick = here?.let { ref -> { openLibrary(ref) } } ?: onPlay,
+                onLongClick = if (canQueue) ({ queueMenu = true }) else null,
+                titleMaxLines = if (isLargeText()) 2 else 1,
+            )
+            if (canQueue) DropdownMenu(expanded = queueMenu, onDismissRequest = { queueMenu = false }) {
+                QueueInsertionItems(
+                    tag = "discover.item.${item.kind}.$index",
+                    close = { queueMenu = false },
+                    onPlayNext = { onQueue(streamed, AndroidQueueInsertion.PlayNext) },
+                    onAddToQueue = { onQueue(streamed, AndroidQueueInsertion.AddToQueue) },
+                )
+            }
+        }
         (saveError ?: wish?.error)?.let { failure ->
             Text(stringResource(if (failure.retryable) R.string.discover_waiting else R.string.discover_not_saved),
                 Modifier.padding(horizontal = DulcetSpacing.pageGutter), color = MaterialTheme.colorScheme.error)

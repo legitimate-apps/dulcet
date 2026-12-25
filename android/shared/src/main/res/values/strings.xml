@@ -78,6 +78,8 @@
     <string name="download_album_complete">Downloaded</string>
     <string name="library_plays_on_reconnect">Not downloaded. It\'ll play when you reconnect.</string>
     <string name="library_artist_nothing_playable">Nothing on this artist\'s albums can play right now.</string>
+    <string name="library_nothing_playable">Nothing here can play right now.</string>
+    <string name="discover_not_streamed">\u201C%1$s\u201D isn\u2019t available to stream.</string>
     <string name="library_try_again">Try again</string>
     <string name="library_sign_in_again">Sign in again</string>
     <string name="library_dismiss">Dismiss</string>

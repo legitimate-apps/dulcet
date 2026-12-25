@@ -554,6 +554,44 @@ public class AndroidLibraryReader internal constructor(
         }
     }
 
+    /**
+     * One exact account-scoped library song, for playing a held song in a list from outside. Uses
+     * this reader's cache, offline rule and identity fence; returns null when unavailable offline or
+     * not found. Completes once on the main thread.
+     */
+    public fun lookupLibrarySong(reference: DiscoverLibraryRef, completion: (AndroidTrack?) -> Unit) {
+        operation(completion, { null }) { session ->
+            val library = session.reader
+            val serverId = library.cache.serverId
+            if (reference.providerInstanceId != serverId || reference.type != "song" || reference.id.isBlank()) return@operation null
+            val valid = library.captureRequestAuthorization()
+            if (!valid()) return@operation null
+            val id = reference.id
+            if (library.online) {
+                val (sent, track) = try {
+                    val sent = library.send("getSong", mapOf("id" to id))
+                    sent.requireOk("getSong", mapOf("id" to id))
+                    if (!valid()) return@operation null
+                    sent to (parseLookupSong(sent.response.body, id) ?: return@operation null)
+                } catch (_: LibraryRequestFailure) {
+                    return@operation null
+                }
+                if (track.service != null) return@operation track.toAndroidTrack(serverId)
+                library.cache.writeEntities(CacheWriteStamp(sent.issueSeq, library.cache.now(), null),
+                    CacheEntitySource.SongLookup, CacheEntities(tracks = listOf(track)))
+                val album = track.albumRawId
+                if (album != null && library.cache.track(id)?.row?.gone == true) {
+                    library.readAlbumDetail(album)
+                    if (!valid()) return@operation null
+                }
+            }
+            val cached = library.cache.track(id)?.takeUnless { it.row.gone || it.metadataMissing } ?: return@operation null
+            val playability = library.trackPlayability(id, library.downloads.localTrackRawIds(serverId))
+            if (playability == LibraryPlayability.UnavailableOffline) return@operation null
+            cached.record?.toAndroidTrack(serverId)
+        }
+    }
+
     // ---- Connection lifecycle ------------------------------------------------------------------------------
 
     /** Every completed reconnect, including the reader's timer retries; closing stops delivery. */

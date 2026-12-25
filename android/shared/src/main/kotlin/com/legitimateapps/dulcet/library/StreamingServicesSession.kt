@@ -32,8 +32,13 @@ public class StreamingServicesSession internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watching: Job? = null
     private var arriving: Job? = null
+    private var known = false
+    private var knowing = false
     private val mutableState = MutableStateFlow(State())
     public val state: StateFlow<State> = mutableState.asStateFlow()
+
+    /** The songs outside the server's library that a connected streaming service plays. */
+    public val songs: ServiceSongs = ServiceSongs(reader, services) { mutableState.value.canPlay }
 
     public data class State(
         /** The first is asked first. */
@@ -56,10 +61,19 @@ public class StreamingServicesSession internal constructor(
         val offered: List<String> get() = unconnected(available)
         /** Those nobody has tried yet, for a place of their own. */
         val offeredBelow: List<String> get() = unconnected(more)
+        /** A service is connected and working, so songs the server lacks can play from it. */
+        val canPlay: Boolean get() = connections.any { it.working }
         private fun unconnected(services: List<String>) = services.filter { service -> connections.none { it.own && it.service == service } }
     }
 
-    public fun refresh(): Unit = services.page { take(it.page) }
+    /** Reads what is connected once, for a page that only plays from it. */
+    public fun know() {
+        if (known || knowing) return
+        knowing = true
+        services.page { knowing = false; take(it.page) }
+    }
+
+    public fun refresh(): Unit = services.page { knowing = false; take(it.page) }
 
     /** Moves the connection at [from] to [to] in the order they are asked. */
     public fun move(from: Int, to: Int) {
@@ -100,7 +114,9 @@ public class StreamingServicesSession internal constructor(
 
     private fun take(page: StreamingServicesPage?) {
         if (page == null) return
+        known = true
         rememberStreamingServiceNames(page.about.associate { it.service to it.name })
+        if (mutableState.value.connections != page.service) songs.forget()
         mutableState.value = mutableState.value.copy(connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
     }
 
@@ -151,7 +167,7 @@ public class StreamingServicesSession internal constructor(
         }
     }
 
-    override fun close() { scope.cancel() }
+    override fun close() { songs.close(); scope.cancel() }
 
     private companion object {
         const val STEP_READ_MILLIS = 2_000L

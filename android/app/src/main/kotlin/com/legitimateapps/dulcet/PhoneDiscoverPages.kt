@@ -46,17 +46,23 @@ import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.delay
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
+import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import com.legitimateapps.dulcet.downloads.AccountDownloadRequests
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.MyLibrarySession
+import com.legitimateapps.dulcet.library.OutsideAlbum
+import com.legitimateapps.dulcet.library.OutsideSong
 import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.library.rememberSurface
+import com.legitimateapps.dulcet.library.toTrack
 import androidx.compose.ui.platform.LocalContext
 import com.legitimateapps.dulcet.core.DiscoverAlbum
 import com.legitimateapps.dulcet.core.DiscoverArtist
 import com.legitimateapps.dulcet.core.DiscoverFailure
+import com.legitimateapps.dulcet.core.DiscoverItem
 import com.legitimateapps.dulcet.core.DiscoverLibraryRef
 import com.legitimateapps.dulcet.core.DiscoverOperation
 import com.legitimateapps.dulcet.core.DiscoverPage
@@ -86,6 +92,8 @@ internal fun PhoneDiscoverArtist(
     back: () -> Unit,
 ) {
     LaunchedEffect(session) { session.refreshWishlist(WishFilter()) }
+    val outsideHost = LocalOutsidePlayback.current
+    LaunchedEffect(outsideHost?.services) { outsideHost?.services?.know() }
     var artist by remember(session, mbid) { mutableStateOf<DiscoverArtist?>(null) }
     var error by remember(session, mbid) { mutableStateOf<DiscoverFailure?>(null) }
     var actionError by remember(session, mbid) { mutableStateOf<DiscoverFailure?>(null) }
@@ -250,6 +258,61 @@ internal fun PhoneDiscoverAlbum(
     val own = if (library != null && held != null) library.album(held.id) else null
     var note by remember(mbid) { mutableStateOf<String?>(null) }
     val downloadedOnly = publication?.connection == "offline" || error?.code in setOf("unauthorized", "offline")
+    val outside = rememberOutsidePlayback(enabled = !downloadedOnly)
+    val context = LocalContext.current
+    var stillOnPage by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) { onDispose { stillOnPage = false } }
+    val selectedEdition = album?.editions?.firstOrNull { it.releaseId == selectedRelease }
+    val songCount = selectedEdition?.trackCount ?: selectedAlbum?.tracks?.takeIf { it.nextCursor == null }?.items?.size
+    val albumTracks = selectedAlbum?.tracks?.items.orEmpty()
+    val lacking = if (outside != null && selectedAlbum != null) {
+        albumTracks.filter { song ->
+            val wish = asked.firstOrNull { it.isFor(song.target) }
+            song.libraryRefs(wish).isEmpty()
+        }
+    } else emptyList()
+    val lackingIds = remember(lacking) { lacking.map { it.id } }
+    LaunchedEffect(outside?.songs, selectedAlbum?.item?.id, selectedRelease, lackingIds) {
+        val currentAlbum = selectedAlbum ?: return@LaunchedEffect
+        if (outside == null || lacking.isEmpty()) return@LaunchedEffect
+        outside.songs.findAlbum(lacking, currentAlbum.item, songCount)
+    }
+    val songsPlaying: Int? = if (outside != null && selectedAlbum != null && albumTracks.any { outside.track(it) != null }) {
+        albumTracks.count { song ->
+            val wish = asked.firstOrNull { it.isFor(song.target) }
+            song.libraryRefs(wish).isNotEmpty() || outside.track(song) != null
+        }
+    } else null
+    val albumWaiting = album?.item?.let { header -> asked.firstOrNull { it.isFor(header.target) }?.isWaiting() == true } == true
+    fun playAll(from: DiscoverItem? = null, shuffle: Boolean = false) {
+        val active = outside ?: return
+        val currentAlbum = selectedAlbum ?: return
+        val ownHeader = own?.header as? AndroidLibraryItem.Album
+        val ownTracks = own?.items.orEmpty()
+            .filterIsInstance<AndroidLibraryItem.Track>()
+            .filter { it.playability != AndroidLibraryPlayability.UnavailableOffline }
+            .mapNotNull { t -> t.toTrack(active.provider, ownHeader)?.let { t.rawId to it } }
+            .toMap()
+        val outsideSongs = albumTracks.map { song ->
+            val wish = asked.firstOrNull { it.isFor(song.target) }
+            val ref = song.libraryRefs(wish).firstOrNull { it.providerInstanceId == active.provider && it.type == "song" }
+            OutsideSong(song, ref = ref, track = ref?.let { ownTracks[it.id] })
+        }
+        val startIndex = from?.let { target -> albumTracks.indexOfFirst { it.id == target.id }.coerceAtLeast(0) } ?: 0
+        val source = if (held != null) AndroidQueueSource.Album else AndroidQueueSource.Library
+        active.songs.play(
+            songs = outsideSongs,
+            playback = active.playback,
+            start = startIndex,
+            album = OutsideAlbum(currentAlbum.item, songCount),
+            shuffle = shuffle,
+            source = source,
+            sourceRawId = held?.id,
+            name = currentAlbum.item.title,
+            otherwise = from?.let { tapped -> { if (stillOnPage) active.showNotice(context.getString(SharedR.string.discover_not_streamed, tapped.title)) } },
+            onNothingPlayable = { if (stillOnPage) active.showNotice(context.getString(SharedR.string.library_nothing_playable)) },
+        )
+    }
     val tracks = androidx.compose.foundation.lazy.rememberLazyListState()
     val scrollBehavior = rememberPositionTintedBar { tracks.firstVisibleItemIndex > 0 || tracks.firstVisibleItemScrollOffset > 0 }
     Column(Modifier.fillMaxSize().testTag("discover.album.surface")) {
@@ -270,15 +333,22 @@ internal fun PhoneDiscoverAlbum(
                         }
                     }
                     album?.item?.let { header ->
-                        val selectedEdition = album?.editions?.firstOrNull { it.releaseId == selectedRelease }
+                        val total = songCount ?: albumTracks.size.takeIf { songsPlaying != null && it > 0 }
+                        val countLine = when {
+                            songsPlaying != null && total != null && songsPlaying < total ->
+                                stringResource(R.string.discover_songs_here, songsPlaying, pluralStringResource(R.plurals.album_song_count, total, total)).replace(" ", "\u00a0")
+                            songsPlaying != null && total != null ->
+                                pluralStringResource(R.plurals.discover_pages_track_count, total, total).replace(" ", "\u00a0")
+                            else ->
+                                header.availability.songsHere().takeIf { !header.isWholeAlbum(asked) }
+                                    ?: total?.let { pluralStringResource(R.plurals.discover_pages_track_count, it, it).replace(" ", "\u00a0") }
+                        }
                         DiscoverDetailHeader(
                             session = session,
                             item = header,
                             source = WishSource("album", mbid),
                             headerTag = "discover.album.header",
-                            metadata = listOfNotNull(displayReleaseYear(header.year, header.releaseDate),
-                                header.availability.songsHere().takeIf { !header.isWholeAlbum(asked) } ?: (selectedEdition?.trackCount ?: selectedAlbum?.tracks?.takeIf { it.nextCursor == null }?.items?.size)?.let { pluralStringResource(R.plurals.discover_pages_track_count, it, it).replace(" ", "\u00a0") })
-                                .metadataLine(),
+                            metadata = listOfNotNull(displayReleaseYear(header.year, header.releaseDate), countLine).metadataLine(),
                             artwork = {
                                 DiscoverArtwork(session, header.artworkId, header.title, null,
                                     Modifier.detailHeroArt(),
@@ -287,6 +357,8 @@ internal fun PhoneDiscoverAlbum(
                             openLibrary = openLibrary,
                             playLibrary = playLibrary?.let { play -> { ref -> play(ref, downloadedOnly) } },
                             openArtist = openArtist,
+                            hideAvailability = songsPlaying != null,
+                            playAlbumAll = if (outside != null && albumTracks.isNotEmpty()) ({ shuffle -> playAll(null, shuffle) }) else null,
                         )
                     }
                 }
@@ -344,8 +416,27 @@ internal fun PhoneDiscoverAlbum(
                 val wish = asked.firstOrNull { it.isFor(item.target) }
                 val position = item.libraryRefs(wish).firstOrNull()?.let { ref -> own?.items?.indexOfFirst { it.rawId == ref.id } } ?: -1
                 val track = own?.items?.getOrNull(position) as? AndroidLibraryItem.Track
-                if (library != null && own != null && track != null) Box(Modifier.bleedKeyline()) { library.Song(own, position, track) { note = it } }
-                else DiscoverTrackRow(session, item, index, WishSource("album", mbid), openLibrary)
+                if (library != null && own != null && track != null) Box(Modifier.bleedKeyline()) {
+                    library.Song(own, position, track,
+                        onClickOverride = if (outside != null && lacking.isNotEmpty()) ({ playAll(item, false) }) else null) { note = it }
+                } else DiscoverTrackRow(
+                    session = session,
+                    item = item,
+                    index = index,
+                    source = WishSource("album", mbid),
+                    openLibrary = openLibrary,
+                    canStream = outside != null,
+                    streamed = outside?.track(item),
+                    playing = outside != null && outside.isPlaying(item),
+                    looking = outside != null && outside.isLooking(item),
+                    albumWaiting = albumWaiting,
+                    onPlay = if (outside != null) ({ playAll(item, false) }) else null,
+                    onQueue = outside?.host?.queueTrack?.let { queue ->
+                        val source = if (held != null) AndroidQueueSource.Album else AndroidQueueSource.Library
+                        val albumName = selectedAlbum?.item?.title.orEmpty()
+                        ({ serviceTrack, insertion -> queue(serviceTrack, insertion, source, albumName, held?.id) })
+                    },
+                )
             }
             // The rest of a long album comes by itself; the button is left for when that failed.
             if (selectedAlbum?.tracks?.nextCursor != null && error != null) item("more") {
@@ -367,12 +458,12 @@ internal class PhoneAlbumLibrary(private val session: LibrarySession, private va
     fun album(rawId: String): AndroidLibraryPublication? = rememberSurface(session, "album:$rawId") { openAlbum(rawId) }.state.collectAsState().value
 
     @Composable
-    fun Song(album: AndroidLibraryPublication, position: Int, track: AndroidLibraryItem.Track, say: (String?) -> Unit) {
+    fun Song(album: AndroidLibraryPublication, position: Int, track: AndroidLibraryItem.Track, onClickOverride: (() -> Unit)? = null, say: (String?) -> Unit) {
         val context = LocalContext.current
         val requests = remember(context) { AccountDownloadRequests.of(context) }
         val resources = libraryResources()
         AlbumTrackRow(session, album, position, track, playingRawId, actions, rememberDownloadStatuses(requests), requests, myLibrary,
-            onUnavailable = { say(resources.getString(SharedR.string.library_plays_on_reconnect)) }) { say(null) }
+            onUnavailable = { say(resources.getString(SharedR.string.library_plays_on_reconnect)) }, onClickOverride = onClickOverride) { say(null) }
     }
 }
 
