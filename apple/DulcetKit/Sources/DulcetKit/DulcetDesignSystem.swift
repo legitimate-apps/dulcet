@@ -94,7 +94,9 @@ extension DulcetMetrics {
     static let folderSymbolShare: CGFloat = 0.4
     /// The line around a folder that takes what is dragged over it.
     static let dropOutlineWidth: CGFloat = 2
-    /// The dots around a playlist nobody has had made yet, and the distance from one to the next.
+    /// The sign on a playlist that is only an idea yet, as a share of its cover, up to `coverButtonSize`.
+    static let ideaSignShare: CGFloat = 0.36
+    /// The dots around a playlist while it is being made, and the distance from one to the next.
     static let outlineDotSize: CGFloat = 3
     static let outlineDotSpacing: CGFloat = 8
     /// The circle at the top of the page of an artist without a photo.
@@ -917,7 +919,11 @@ struct DulcetStackedAtAccessibilitySizesLabelStyle: LabelStyle {
 
 struct DulcetArtworkView: View {
     /// What the picture stands for, which decides what is drawn while there is none.
-    enum Role { case cover, artist }
+    enum Role {
+        case cover, artist
+        /// An artist's photo that fills a card. While there is none the card stays plain.
+        case photo
+    }
     let artwork: DulcetArtwork
     let size: CGFloat
     var muted = false
@@ -1038,7 +1044,7 @@ struct DulcetArtworkView: View {
     /// designed fallback is drawn instead, so every surface has one look.
     private func isStock(_ image: CGImage) -> Bool {
         switch role {
-        case .artist: DulcetStockArtistImage.isStock(image)
+        case .artist, .photo: DulcetStockArtistImage.isStock(image)
         case .cover: DulcetStockAlbumImage.isStock(image)
         }
     }
@@ -1226,6 +1232,8 @@ struct DulcetArtworkSurface: View {
                     .interpolation(.high)
                     .scaledToFill()
                     .frame(width: size, height: size)
+            } else if role == .photo {
+                Rectangle().fill(.fill.tertiary)
             } else if role == .artist {
                 quietTile(symbol: "music.mic")
             } else if isComing {
