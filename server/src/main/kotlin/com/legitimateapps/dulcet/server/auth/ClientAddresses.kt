@@ -11,9 +11,8 @@ class ClientAddresses(trustedProxies: List<String> = emptyList()) {
     fun isTrustedProxy(peer: String): Boolean = literal(peer)?.let(::trusted) == true
 
     fun resolve(call: ApplicationCall): String {
-        if (networks.isEmpty()) return call.request.local.remoteHost
         // CIO's remoteHost performs reverse DNS and can cache that hostname in the socket.
-        // Read remoteAddress first so trust decisions use the numeric socket peer.
+        // Read remoteAddress so both trust decisions and direct buckets use the numeric socket peer.
         return resolve(call.request.local.remoteAddress, call.request.headers)
     }
 
