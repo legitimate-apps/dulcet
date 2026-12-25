@@ -1258,6 +1258,26 @@ struct DulcetSearchFieldEdge: ViewModifier {
     }
 }
 
+/// Over the keyboard the iPhone's search field floats and takes no room from the page: what stands at its foot moves up.
+struct DulcetAboveSearchField: ViewModifier {
+#if os(iOS)
+    @State private var keyboardIsUp = false
+    @Environment(\.isSearching) private var isSearching
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
+
+    func body(content: Content) -> some View {
+#if os(iOS)
+        content
+            .padding(.bottom, keyboardIsUp && isSearching && horizontalSizeClass == .compact ? DulcetMetrics.minimumTouchTarget + DulcetSpacing.md : 0)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardIsUp = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardIsUp = false }
+#else
+        content
+#endif
+    }
+}
+
 private struct DulcetSearchResultMenuItems: View {
     @Environment(DulcetPresentationStore.self) private var store
     let result: DulcetSearchResult
