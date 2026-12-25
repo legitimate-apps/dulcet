@@ -214,12 +214,15 @@ final class DulcetShelfPageModel {
         }
     }
 
+    /// The server's own music stands in for a new listener's shelves.
+    var showsServerMusic = false
+
     /// Whether there is something on the page that the account's status may not push down.
     var statusFloats: Bool {
 #if os(tvOS)
         false
 #else
-        !layout.isComplete || !layout.shown.isEmpty
+        !layout.isComplete || !layout.shown.isEmpty || showsServerMusic
 #endif
     }
 

@@ -106,7 +106,7 @@ struct DulcetListenNowView: View {
         DulcetShelfPagePictures(page: page, next: store.librarySession?.newPage, width: width)
         // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
         DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(page: page, width: width) }
-        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) { DulcetHomeStart(width: width) }
+        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) { DulcetHomeStart(page: page, width: width) }
 #endif
         ForEach(DulcetListenNowShelf.home) { shelf in
             DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
@@ -190,6 +190,7 @@ private struct DulcetHomeStart: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var newest = DulcetLibraryWindowModel(query: .listenNow(.newest))
     @State private var random = DulcetLibraryWindowModel(query: .listenNow(.random))
+    let page: DulcetShelfPageModel
     let width: CGFloat
 
     private func isEmpty(_ model: DulcetLibraryWindowModel) -> Bool {
@@ -214,6 +215,7 @@ private struct DulcetHomeStart: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear(perform: open)
         .onDisappear { newest.close(); random.close() }
+        .onChange(of: newest.window?.hasContent == true || random.window?.hasContent == true, initial: true) { page.showsServerMusic = $1 }
         .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
     }
 

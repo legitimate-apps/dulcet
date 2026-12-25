@@ -1053,6 +1053,7 @@ struct DulcetLibraryShelf: View {
     var subtitle: (DulcetReaderItem) -> String? = { _ in nil }
     let seeAll: () -> Void
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var settledWidth: CGFloat?
     @State private var generation = 0
 
@@ -1062,7 +1063,7 @@ struct DulcetLibraryShelf: View {
             // A row, as the headings above it are: a list's own header would stay at the top with the covers under it.
             header.dulcetHideListRowSeparator()
 #endif
-            let grid = DulcetArtworkGrid(items: Array(items.prefix(limit)), width: width) { item, _, size in
+            let grid = DulcetArtworkGrid(items: Array(items.prefix(shownCount)), width: width) { item, _, size in
                 DulcetReaderTile(item: item, width: size, subtitle: subtitle(item), showsLibraryButtonOnCover: offersAdd)
             }
             Group {
@@ -1081,6 +1082,15 @@ struct DulcetLibraryShelf: View {
             header
 #endif
         }
+    }
+
+    /// `limit` or a few more, so the last row of covers is a whole one wherever there are enough.
+    private var shownCount: Int {
+        let columns = DulcetResponsiveGridLayout.covers(
+            availableWidth: max(0, width - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)),
+            compact: width < 600, accessibility: textSize.isAccessibilitySize).gridItems.count
+        guard columns > 0, items.count > limit else { return items.count }
+        return min((limit + columns - 1) / columns, items.count / columns) * columns
     }
 
     private var header: some View {
