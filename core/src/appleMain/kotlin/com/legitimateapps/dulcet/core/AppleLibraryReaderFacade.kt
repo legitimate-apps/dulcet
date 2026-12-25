@@ -431,6 +431,24 @@ public class AppleLibraryReaderClient internal constructor(
         }
 
     /**
+     * Sends pending changes before signing out (§14.7): flushes the reader's outboxes via
+     * reconnect and, if the server answered, drains unsent plays within a short bound.
+     */
+    public fun submitPendingChanges(completion: (AppleLibraryReaderConnection) -> Unit): AppleLibraryReaderOperation =
+        operation(completion, failed = ::failedConnection) { session ->
+            val outcome = session.reader.reconnect()
+            if (outcome is ReaderConnectionOutcome.Read) {
+                try {
+                    composition?.flushOtherChanges?.invoke()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                }
+            }
+            session.connection(outcome)
+        }
+
+    /**
      * Whether signing in to the saved account is under way. While it is, songs that are not on this
      * device read as `streamable`, though nothing is sent yet: the shell holds a song tapped now
      * until the sign-in ends. False when it fails; an answer or an unreachable report ends it too.
@@ -772,6 +790,7 @@ internal class AppleLibraryReaderComposition(
     val session: LibraryReaderSession,
     val searchConfig: LibrarySearchConfig = LibrarySearchConfig(searchLyrics = true),
     val pendingOtherChanges: () -> Long? = { 0L },
+    val flushOtherChanges: suspend () -> Unit = {},
     val release: () -> Unit = {},
 )
 
@@ -837,9 +856,22 @@ private fun productionComposer(
                 } else {
                     DownloadedTrackSource.None
                 },
-                otherOutboxes = ReconnectOutboxes {
-                    val outbox = PersistentScrobbleOutbox(opened.database, scrobbleClock)
-                    if (outbox.pending(ServerId(account.providerInstanceId)).isEmpty()) return@ReconnectOutboxes
+                formPost = null,
+                foreground = foreground,
+                identityAuthorization = authorization::currentToken,
+                validateServerIdentity = validateIdentity,
+            ),
+            pendingOtherChanges = {
+                try {
+                    PersistentScrobbleOutbox(opened.database, scrobbleClock)
+                        .pending(ServerId(account.providerInstanceId)).size.toLong()
+                } catch (_: Throwable) {
+                    null
+                }
+            },
+            flushOtherChanges = {
+                val outbox = PersistentScrobbleOutbox(opened.database, scrobbleClock)
+                if (outbox.pending(ServerId(account.providerInstanceId)).isNotEmpty()) {
                     val sender = ScrobbleEndpointSender(
                         PlaybackEndpointAccount(
                             providerInstanceId = account.providerInstanceId,
@@ -866,18 +898,6 @@ private fun productionComposer(
                     } finally {
                         sender.close()
                     }
-                },
-                formPost = null,
-                foreground = foreground,
-                identityAuthorization = authorization::currentToken,
-                validateServerIdentity = validateIdentity,
-            ),
-            pendingOtherChanges = {
-                try {
-                    PersistentScrobbleOutbox(opened.database, scrobbleClock)
-                        .pending(ServerId(account.providerInstanceId)).size.toLong()
-                } catch (_: Throwable) {
-                    null
                 }
             },
             release = {

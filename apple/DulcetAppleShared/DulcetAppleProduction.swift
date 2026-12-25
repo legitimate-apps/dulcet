@@ -1278,6 +1278,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         return DulcetCoreReaderCancellable(listener: nil) { operation.cancel() }
     }
 
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        let operation = client.submitPendingChanges { connection in
+            let copy = Self.copy(connection)
+            MainActor.assumeIsolated { completion(copy) }
+        }
+        return DulcetCoreReaderCancellable(listener: nil) { operation.cancel() }
+    }
+
     func downloadsChanged() {
         // The reader's own `downloadsChanged()` already tells My Library its local set changed
         // (§16.14, round 18): a second publish here made every download event rebuild the

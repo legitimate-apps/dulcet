@@ -113,6 +113,8 @@ public protocol DulcetLibraryReading: AnyObject {
     func connect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
     @discardableResult
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
+    @discardableResult
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
     /// Republishes local download playability without contacting the server.
     func downloadsChanged()
     func rejectServerIdentity()
@@ -151,6 +153,9 @@ public extension DulcetLibraryReading {
     func songWaits(_ waits: Bool) {}
     func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        reconnect(completion: completion)
+    }
 }
 
 /// Part of a list, read for a queue.
@@ -1541,7 +1546,7 @@ public final class DulcetLibrarySession {
             completion(false)
             return
         }
-        observeConnection(start: reader.reconnect) { connection in
+        observeConnection(start: reader.submitPendingChanges) { connection in
             completion(connection.epochKnown)
         }
     }
