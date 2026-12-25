@@ -16,6 +16,8 @@ class DiscoverService(private val ctx:ServerContext) {
     companion object { const val ARTIST_TILE_EDGE=500;private const val OPEN_PATIENCE=4_000L;private const val HEAD_START=1_000L
         /** A page's own cover fills it, a list's is a thumbnail. Both sources have these two sizes. */
         private const val LARGE="-large";private const val PAGE=500
+        /** An album page comes with all its songs, so that Play is for the whole album. */
+        private const val ALBUM_SONGS=100
         const val TOP_SONGS="topSongs";const val TOP_ALBUMS="topAlbums";private const val TOP_PLAYLISTS="topPlaylists"
         /** Whether a shelf's entries are playlists and not items. */
         fun holdsPlaylists(shelf:String)=shelf==TOP_PLAYLISTS
@@ -253,7 +255,7 @@ class DiscoverService(private val ctx:ServerContext) {
         val editions=metadata.value.sortedWith(compareBy<Edition> { it.releaseDate ?: "9999" }.thenBy { it.releaseMbid })
         val selected=if(releaseId==null)editions.firstOrNull() else editions.firstOrNull { it.releaseMbid==canonicalMbid(releaseId) } ?: throw ApiProblem(404,"not-found")
         val matching=ctx.discoverMatcher.session(userId)
-        val tracks=if(selected==null)DiscoverPage(emptyList(),null,metadata.age) else albumTracks(userId,group,selected.releaseMbid,PageRequest(),matching)
+        val tracks=if(selected==null)DiscoverPage(emptyList(),null,metadata.age) else albumTracks(userId,group,selected.releaseMbid,PageRequest(ALBUM_SONGS),matching)
         return DiscoverAlbumPage(withArtist(userId,project(userId,item.value,editions,matching)).forPage(),editions,selected?.releaseMbid,tracks)
     }
     private suspend fun albumOf(group:String)=coroutineScope { val album=async { ctx.musicBrainz.album(group) };val editions=ctx.musicBrainz.editions(group);album.await() to editions }
