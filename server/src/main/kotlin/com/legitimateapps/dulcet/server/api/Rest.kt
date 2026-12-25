@@ -21,10 +21,11 @@ import io.ktor.server.routing.route
 import io.ktor.http.HttpMethod
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.ApiAuth
+import com.legitimateapps.dulcet.server.v1.BodyRead
 import com.legitimateapps.dulcet.server.v1.DeviceKey
 import com.legitimateapps.dulcet.server.v1.hash
 import com.legitimateapps.dulcet.server.v1.hasBody
-import com.legitimateapps.dulcet.server.v1.readTextLimited
+import com.legitimateapps.dulcet.server.v1.readBodyLimited
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 
@@ -180,26 +181,37 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         val merged = LinkedHashMap<String, MutableList<String>>()
         // Parsed here rather than by Ktor, whose parsers keep only the first 1000 parameters: a
         // playlist replace sends one songId per entry.
-        fun merge(encoded: String) = encoded.split('&').forEach { pair ->
-            if (pair.isEmpty()) return@forEach
-            val eq = pair.indexOf('=')
-            fun decode(text: String) = runCatching { java.net.URLDecoder.decode(text, Charsets.UTF_8) }.getOrDefault(text)
-            val key = decode(if (eq < 0) pair else pair.substring(0, eq))
-            merged.getOrPut(key) { ArrayList() }.add(if (eq < 0) "" else decode(pair.substring(eq + 1)))
+        fun merge(encoded: String): Boolean {
+            for (pair in encoded.split('&')) {
+                if (pair.isEmpty()) continue
+                val eq = pair.indexOf('=')
+                fun decode(text: String) = runCatching { java.net.URLDecoder.decode(text, Charsets.UTF_8) }.getOrDefault(text)
+                val key = decode(if (eq < 0) pair else pair.substring(0, eq))
+                if (key !in merged && merged.size >= MAX_REST_FIELDS) return false
+                merged.getOrPut(key) { ArrayList() }.add(if (eq < 0) "" else decode(pair.substring(eq + 1)))
+            }
+            return true
         }
-        merge(call.request.queryString())
+        if (!merge(call.request.queryString())) { call.respond(HttpStatusCode.BadRequest); return }
+        val key = call.request.headers[io.ktor.http.HttpHeaders.Authorization]
         var body: String? = null
         if (call.request.httpMethod == HttpMethod.Post && call.request.hasBody()) {
             val type = call.request.contentType()
             val limit = if (directory || lyricSearch) 65536 else MAX_REST_BODY
+            suspend fun readRestBody(): String? = when (val read = call.readBodyLimited(limit) { auth?.deviceKey(key) is DeviceKey.Good }) {
+                is BodyRead.Ok -> read.text
+                BodyRead.TooLarge -> { call.respond(HttpStatusCode.PayloadTooLarge); null }
+                BodyRead.TimedOut -> { call.respond(HttpStatusCode.RequestTimeout); null }
+                BodyRead.Busy -> { call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, "5"); call.respondText("Too many large requests", ContentType.Text.Plain, HttpStatusCode.TooManyRequests); null }
+            }
             if (type.match(ContentType.Application.FormUrlEncoded)) {
-                val text = call.readTextLimited(limit) ?: run { call.respond(HttpStatusCode.PayloadTooLarge); return }
-                merge(text)
+                val text = readRestBody() ?: return
+                if (!merge(text)) { call.respond(HttpStatusCode.BadRequest); return }
             } else if (lyricSearch) {
                 call.respond(HttpStatusCode.UnsupportedMediaType)
                 return
             } else {
-                body = call.readTextLimited(limit) ?: run { call.respond(HttpStatusCode.PayloadTooLarge); return }
+                body = readRestBody() ?: return
             }
         }
         val format = when (merged["f"]?.firstOrNull()) {
@@ -207,7 +219,6 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             "jsonp" -> Format.JSONP
             else -> Format.XML
         }
-        val key = call.request.headers[io.ktor.http.HttpHeaders.Authorization]
         if (directory && (format != Format.JSON || !ApiAuth.holdsDeviceKey(key) &&
             (merged["p"] != null || merged["t"]?.size != 1 || merged["s"]?.size != 1 || merged["u"]?.size != 1))) {
             call.respond(Envelope.render(Envelope.error(10, "Directory requires JSON and salted token form authentication"), Format.JSON, null)); return
@@ -312,6 +323,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
 
     companion object {
         private const val MAX_REST_BODY = 2 * 1024 * 1024
+        private const val MAX_REST_FIELDS = 100
         private const val ACCOUNT_GUESSES = 300
         val anonymous = User(id = "", name = "", isAdmin = false)
 

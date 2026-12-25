@@ -8,10 +8,13 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.util.AttributeKey
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import io.ktor.utils.io.*
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Semaphore
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import java.util.Base64
 import kotlinx.serialization.json.*
@@ -69,27 +72,63 @@ internal suspend fun ApplicationCall.reply(answer:CachedResponse) {
 internal suspend fun ApplicationCall.receiveBody() {
     if(receivedKey !in attributes) attributes.put(receivedKey,try { Result.success(bodyText()) } catch(e:ApiProblem) { Result.failure(e) })
 }
+private val largeBodySlots = Semaphore(4)
+private const val SMALL_BODY_BYTES = 65536
+internal sealed interface BodyRead {
+    data class Ok(val text: String) : BodyRead
+    data object TooLarge : BodyRead
+    data object TimedOut : BodyRead
+    data object Busy : BodyRead
+}
 /** A request that names neither a length nor an encoding has no body (RFC 9112, 6.3). Asked for one all the same, the engine waits until the client hangs up. */
 internal fun ApplicationRequest.hasBody() = HttpHeaders.ContentLength in headers || HttpHeaders.TransferEncoding in headers
-internal suspend fun ApplicationCall.readTextLimited(maxBytes: Int): String? {
-    if (!request.hasBody()) return ""
+internal suspend fun ApplicationCall.readBodyLimited(maxBytes: Int, authenticated: () -> Boolean = { false }): BodyRead {
+    if (!request.hasBody()) return BodyRead.Ok("")
     val length = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-    if (length != null && length > maxBytes) return null
-    val channel = receiveChannel()
-    val bytes = ByteArrayOutputStream()
-    val buffer = ByteArray(8192)
-    while (true) {
-        val count = channel.readAvailable(buffer, 0, buffer.size)
-        if (count < 0) break
-        if (bytes.size() + count > maxBytes) return null
-        bytes.write(buffer, 0, count)
+    if (length != null && length > maxBytes) return BodyRead.TooLarge
+    val timeoutMs = if (maxBytes <= SMALL_BODY_BYTES || (length != null && length <= SMALL_BODY_BYTES)) 15_000L else 60_000L
+    var acquired = false
+    var proven: Boolean? = null
+    fun admitLarge(): Boolean {
+        if (acquired) return true
+        if (proven ?: authenticated().also { proven = it }) return true
+        if (!largeBodySlots.tryAcquire()) return false
+        acquired = true
+        return true
     }
-    return bytes.toString(Charsets.UTF_8)
+    if (length != null && length > SMALL_BODY_BYTES && !admitLarge()) return BodyRead.Busy
+    return try {
+        withTimeout(timeoutMs) {
+            val channel = receiveChannel()
+            val bytes = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = channel.readAvailable(buffer, 0, buffer.size)
+                if (count < 0) break
+                if (bytes.size() + count > maxBytes) return@withTimeout BodyRead.TooLarge
+                if (bytes.size() + count > SMALL_BODY_BYTES && !admitLarge()) return@withTimeout BodyRead.Busy
+                bytes.write(buffer, 0, count)
+            }
+            BodyRead.Ok(bytes.toString(Charsets.UTF_8))
+        }
+    } catch (_: TimeoutCancellationException) {
+        BodyRead.TimedOut
+    } finally {
+        if (acquired) largeBodySlots.release()
+    }
+}
+private fun ApplicationCall.requireBody(read: BodyRead, tooLargeDetail: String): String = when (read) {
+    is BodyRead.Ok -> read.text
+    BodyRead.TooLarge -> throw ApiProblem(413, "invalid-request", tooLargeDetail)
+    BodyRead.TimedOut -> throw ApiProblem(408, "request-timeout", "Request body timed out")
+    BodyRead.Busy -> { response.headers.append(HttpHeaders.RetryAfter, "5"); throw ApiProblem(429, "rate-limited", "Too many large requests") }
 }
 internal suspend fun ApplicationCall.readFormLimited(maxBytes: Int): Parameters =
-    (readTextLimited(maxBytes) ?: throw ApiProblem(413, "invalid-request", "Body exceeds limit")).parseUrlEncodedParameters()
+    requireBody(readBodyLimited(maxBytes), "Body exceeds limit").parseUrlEncodedParameters()
 private suspend fun ApplicationCall.bodyText(): String =
-    readTextLimited(1024 * 1024) ?: throw ApiProblem(413, "invalid-request", "Body exceeds 1 MiB")
+    requireBody(readBodyLimited(1024 * 1024) {
+        request.headers[HttpHeaders.Authorization]?.let { attributes.getOrNull(contextKey)?.apiAuth?.authenticate(it) != null } == true
+    }, "Body exceeds 1 MiB")
 suspend fun ApplicationCall.body(): JsonObject {
     attributes.getOrNull(bodyKey)?.let { return it }
     receiveBody()
