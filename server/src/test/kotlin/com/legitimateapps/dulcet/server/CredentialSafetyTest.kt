@@ -80,10 +80,11 @@ class CredentialSafetyTest {
                         "Content-Length: 70000\r\nConnection: close\r\n\r\nu=reader&p=pw").toByteArray(),
                 )
                 socket.getOutputStream().flush()
-                socket.getInputStream().readAllBytes().decodeToString()
+                val reader = socket.getInputStream().bufferedReader()
+                buildList { while (true) { val line = reader.readLine() ?: break; if (line.isEmpty()) break; add(line) } }
             }
-            assertTrue(stalledResponse.startsWith("HTTP/1.1 429 "), stalledResponse)
-            assertTrue(stalledResponse.lines().any { it.equals("Retry-After: 5", ignoreCase = true) }, stalledResponse)
+            assertTrue(stalledResponse.firstOrNull()?.startsWith("HTTP/1.1 429 ") == true, stalledResponse.joinToString("\n"))
+            assertTrue(stalledResponse.any { it.equals("Retry-After: 5", ignoreCase = true) }, stalledResponse.joinToString("\n"))
 
             val prefix = "u=reader&p=pw&v=1.16.1&c=test&f=json&pad="
             val fullBody = prefix + "x".repeat(70_000 - prefix.length)
