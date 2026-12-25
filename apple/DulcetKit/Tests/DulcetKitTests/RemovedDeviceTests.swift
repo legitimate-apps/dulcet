@@ -43,6 +43,24 @@ struct RemovedDeviceTests {
         #expect(connector.requests.count == 3 && store.plainHTTPOffer == nil && store.snapshot.accountConnection == .connecting)
     }
 
+    /// Whoever adds a second server and says no is back at that form, not at "Not Connected" and Reconnect.
+    @Test func noToASecondServerWithoutEncryptionGoesBackToItsForm() throws {
+        let saved = DulcetAccountConnectRequest(serverURL: "https://one.example.invalid", username: "sam", password: "one", allowLocalHTTP: false)
+        let (store, _) = try launched(saved)
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: "sam", serverIdentity: "one")))
+        store.addServer()
+        store.accountServerURL = "nas"; store.accountUsername = "sam"; store.accountPassword = "a password"
+        store.submitAccountConnection()
+        let words = DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "nas"))
+        connector.complete(.failed(.init(kind: words.kind, serverName: words.serverName, title: words.title, message: words.message,
+                                         recovery: words.recovery, plainHTTPAddress: "http://nas:4533")))
+        store.answerPlainHTTPOffer(connect: false)
+        #expect(store.snapshot.accountConnection == .idle && store.accountServerURL == "nas")
+        store.submitAccountConnection()
+        store.cancelAccountConnection()
+        #expect(store.snapshot.accountConnection == .idle && store.accountServerURL == "nas")
+    }
+
     /// What is saved goes to its own server or nowhere; the same password typed again is the person's word for the new one.
     @Test func aSavedPasswordLooksForItsServerAndATypedOneGoesWhereThePersonSays() throws {
         let saved = DulcetAccountConnectRequest(serverURL: "http://192.0.2.7:4533", username: "sam", password: "a password", allowLocalHTTP: true)

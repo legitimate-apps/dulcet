@@ -4225,7 +4225,8 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     }
 
     private func publishSavedAccountOrIdle(form: DulcetAccountConnectRequest) {
-        if let savedServerName {
+        // The form for a second server stays one: the account that is saved beside it isn't what stopped.
+        if let savedServerName, !addingServer {
             publish(
                 state: .accountSavedDisconnected,
                 destination: .settings,

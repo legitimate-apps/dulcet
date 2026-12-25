@@ -379,7 +379,7 @@ struct DulcetAccountConnectionView: View {
         .modifier(DulcetAccountJoining(store: store, isSignedOut: isSignedOut) { moveFocus(to: store.accountUsername.isEmpty ? .username : .password) })
         .alert(DulcetStrings.plainHTTPOfferTitle, isPresented: Binding(
             // Both buttons answer; Escape and the remote's Back are Cancel.
-            get: { store.plainHTTPOffer != nil }, set: { _ in }
+            get: { store.plainHTTPOffer != nil && asksHere }, set: { _ in }
         ), presenting: store.plainHTTPOffer) { _ in
             Button(DulcetStrings.plainHTTPOfferConnect) { store.answerPlainHTTPOffer(connect: true) }
                 .accessibilityIdentifier("dulcet.account.plain-http.connect")
@@ -1605,6 +1605,13 @@ struct DulcetAccountConnectionView: View {
         )
     }
 
+    private func submit() {
+#if os(macOS)
+        store.accountInSettings = isSettingsPane
+#endif
+        store.submitAccountConnection()
+    }
+
     private func performAccountPrimaryAction() {
         let actionTimestamp = ProcessInfo.processInfo.systemUptime
 
@@ -1623,9 +1630,17 @@ struct DulcetAccountConnectionView: View {
             store.cancelAccountConnection()
         } else {
             lastSubmissionTimestamp = actionTimestamp
-            store.submitAccountConnection()
+            submit()
             primaryActionCount &+= 1
         }
+    }
+
+    private var asksHere: Bool {
+#if os(macOS)
+        store.accountInSettings == isSettingsPane
+#else
+        true
+#endif
     }
 
     private var rapidRepeatSuppressionInterval: TimeInterval {
@@ -1642,7 +1657,7 @@ struct DulcetAccountConnectionView: View {
 
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 Button {
-                    store.submitAccountConnection()
+                    submit()
                 } label: {
                     Text(failure.kind == .invalidCredentials || failure.kind == .deviceRemoved ? DulcetStrings.signInAgain : DulcetStrings.tryAgain)
 #if os(macOS)

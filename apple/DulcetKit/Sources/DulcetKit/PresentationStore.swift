@@ -233,6 +233,10 @@ public final class DulcetPresentationStore {
     public func selectSavedServer(_ id: String) {
         (source as? any DulcetSavedServerManaging)?.selectSavedServer(id)
     }
+#if os(macOS)
+    /// The account page can stand in the main window and in Settings at once. Questions and pages come up where somebody last did something.
+    var accountInSettings = false
+#endif
     public var plainHTTPOffer: String? {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.plainHTTPOffer

@@ -19,6 +19,8 @@ public final class DulcetJoinModel {
     /// What a link brought, until the page that wants it is there.
     var linkedCode: String?
     var linkedServer: String?
+    /// A server to sign in to with a password, if the person says that it is theirs.
+    var offered: DulcetJoinedAccount?
 
     public init(serving: any DulcetJoinServing) { self.serving = serving; joining = DulcetJoining(serving: serving) }
 
@@ -26,7 +28,7 @@ public final class DulcetJoinModel {
     public static var thisDevice: String { JoinDevice.this.name }
 
     /// The Account sheet is gone, with whatever page was open in it.
-    func accountClosed() { page = nil; joining.stop(); linkedCode = nil; linkedServer = nil }
+    func accountClosed() { page = nil; joining.stop(); linkedCode = nil; linkedServer = nil; offered = nil }
 
     /// Whether the account page has to open for it.
     func open(_ link: DulcetJoinLink) -> Bool {
