@@ -119,7 +119,7 @@ internal fun carryPlaylistPlace(database: DulcetDatabase, serverId: String, loca
  * `mutation_outbox`, so everything works without a connection. The server takes each request any number of times, and the
  * last word wins; so a request whose answer was lost is simply sent again, and nothing here has to find out what became of it.
  */
-internal class PlaylistFolders(private val database: DulcetDatabase, private val reader: LibraryReader, private val formPost: Boolean) {
+internal class PlaylistFolders(private val database: DulcetDatabase, private val reader: LibraryReader, private val formPost: () -> Boolean) {
     private val cache get() = reader.cache
     private val queries get() = database.protectedReservedDataQueries
     private val sending = Mutex()
@@ -249,7 +249,7 @@ internal class PlaylistFolders(private val database: DulcetDatabase, private val
     private suspend fun change(row: PendingFolderRow.Folder): Long =
         request("updateDulcetPlaylistFolder", listOf("id" to row.target) + listOfNotNull(row.change.name?.let { "name" to it }, row.change.parent?.let { "parent" to it })).issueSeq
 
-    private suspend fun request(method: String, parameters: List<Pair<String, String>>) = reader.sendRepeatedChecked(method, parameters, formPost)
+    private suspend fun request(method: String, parameters: List<Pair<String, String>>) = reader.sendRepeatedChecked(method, parameters, formPost())
 
     // ---- The queue ----------------------------------------------------------------------------------
 

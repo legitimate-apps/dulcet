@@ -49,7 +49,7 @@ internal fun playlistPeople(cacheText: String?): List<PlaylistPerson> =
  * shows at once, on the page and on every list that names them, and is taken back when the server refuses it.
  * Nothing waits for a connection but the word that a playlist was opened.
  */
-internal class PlaylistPeople(private val reader: LibraryReader, private val store: DiscoverStore, private val formPost: Boolean) {
+internal class PlaylistPeople(private val reader: LibraryReader, private val store: DiscoverStore, private val formPost: () -> Boolean) {
     private class Change(val add: Set<String>, val remove: Set<String>)
 
     /** Shown and not answered yet, by playlist. */
@@ -63,7 +63,7 @@ internal class PlaylistPeople(private val reader: LibraryReader, private val sto
     suspend fun read(id: String): PlaylistPeoplePage? {
         if (reader.playlistLibraries() == null) return null
         val issue = store.nextIssue()
-        keep(id, pageOf(reader.sendRepeatedChecked("getDulcetPlaylistPeople", listOf("id" to id), formPost)), issue)
+        keep(id, pageOf(reader.sendRepeatedChecked("getDulcetPlaylistPeople", listOf("id" to id), formPost())), issue)
         return cached(id)
     }
 
@@ -78,7 +78,7 @@ internal class PlaylistPeople(private val reader: LibraryReader, private val sto
             sending.withLock {
                 val issue = store.nextIssue()
                 val sent = reader.sendRepeatedChecked(
-                    "updateDulcetPlaylistPeople", listOf("id" to id) + add.map { "add" to it } + remove.map { "remove" to it }, formPost,
+                    "updateDulcetPlaylistPeople", listOf("id" to id) + add.map { "add" to it } + remove.map { "remove" to it }, formPost(),
                 )
                 val page = pageOf(sent)
                 keep(id, page, issue)
@@ -109,7 +109,7 @@ internal class PlaylistPeople(private val reader: LibraryReader, private val sto
     suspend fun sendOpened() = withContext(OutboxRequests) {
         for (id in reader.cache.playlistsOpened()) {
             val issue = try {
-                reader.sendRepeatedChecked("seenDulcetPlaylist", listOf("id" to id), formPost).issueSeq
+                reader.sendRepeatedChecked("seenDulcetPlaylist", listOf("id" to id), formPost()).issueSeq
             } catch (failure: LibraryRequestFailure) {
                 // One that can't be read any more has nothing left to say. Anything else is sent at the next connection.
                 if ((failure.error as? DomainError.Server.Known)?.code != NOT_FOUND) return@withContext

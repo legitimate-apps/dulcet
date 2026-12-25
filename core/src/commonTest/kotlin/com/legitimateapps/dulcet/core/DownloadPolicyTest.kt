@@ -173,7 +173,7 @@ class DownloadPolicyTest {
     }
 
     @Test
-    fun relaunchSchedulesPreviouslyCompletedAndStaleDownloadsAfterCredentialGenerationChanges() {
+    fun aNewPasswordKeepsTheSongsThatAreHere() {
         for (stale in listOf(false, true)) withFixture { fixture ->
             fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
             val row = fixture.engine.enqueue(request())
@@ -188,17 +188,10 @@ class DownloadPolicyTest {
                 NOW + 1,
             )
 
-            // An unchanged generation keeps the existing file and schedules nothing. Changing
-            // it requeues even a downloaded row; Apple's launch scheduler then starts a read.
-            val unchanged = DownloadPolicyEngine(fixture.database.database, fixture.files)
-            unchanged.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
-            assertEquals(DownloadScheduleResult.NothingQueued, unchanged.schedule(scheduleContext()))
             val changed = DownloadPolicyEngine(fixture.database.database, fixture.files)
             changed.reconcile(emptyList(), mapOf(SERVER_ID to 2L))
-            val scheduled = assertIs<DownloadScheduleResult.Start>(changed.schedule(scheduleContext()))
-            assertEquals(row.downloadId, scheduled.record.downloadId)
-            assertEquals(row.identity, scheduled.record.identity)
-            assertEquals(2L, scheduled.record.credentialGeneration)
+            assertEquals(if (stale) DownloadState.Stale else DownloadState.Complete, changed.record(row.downloadId)?.state)
+            assertEquals(2L, changed.record(row.downloadId)?.credentialGeneration)
             assertEquals(DownloadScheduleResult.NothingQueued, changed.schedule(scheduleContext()))
         }
     }
@@ -347,6 +340,30 @@ class DownloadPolicyTest {
         assertFalse(complete.downloadId in evicted)
         assertNull(fixture.engine.record(partial.downloadId))
         assertEquals(DownloadState.Stale, fixture.engine.record(complete.downloadId)?.state)
+    }
+
+    /** The file holds a sign-in, so none may stay that no row asks for. */
+    @Test
+    fun theNextStartKeepsOnlyResumeFilesThatAreStillOfUse() = withFixture { fixture ->
+        fun start() = DownloadPolicyEngine(fixture.database.database, fixture.files, keepsResumeDataInFiles = true)
+            .also { it.reconcile(emptyList(), mapOf(SERVER_ID to 1L), NOW) }
+        val data = byteArrayOf(1, 2, 3)
+        val first = start()
+        val (useful, withoutFile, tooOld, inDatabase) = listOf("useful", "without-file", "too-old", "in-database").map {
+            first.enqueue(request(DownloadIdentity(SERVER_ID, it, DownloadIdentity.ORIGINAL_PROFILE))).downloadId
+        }
+        assertEquals(listOf(true, false, true), listOf(10L, 10L, 11L).map { first.recordResumeData(useful, data, NOW, it) })
+        first.recordResumeData(withoutFile, data, NOW, 10)
+        fixture.files.deleteResumeData(withoutFile)
+        first.recordResumeData(tooOld, data, NOW - 7.days.inWholeMilliseconds - 1, 10)
+        fixture.database.database.downloadsQueries.updateDownloadResumeData(data, NOW, inDatabase.value)
+        fixture.files.writeResumeData(DownloadId("without-row"), data)
+
+        val next = start()
+
+        assertEquals(setOf(useful), fixture.files.resumeDataIds())
+        assertEquals(listOf(useful), listOf(useful, withoutFile, tooOld, inDatabase).filter { next.record(it)?.platformResumeData != null })
+        assertContentEquals(data, assertIs<DownloadResumeDecision.Resume>(next.resumeDecision(useful, NOW)).data)
     }
 
     @Test

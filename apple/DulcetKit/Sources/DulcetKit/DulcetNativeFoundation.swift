@@ -334,6 +334,11 @@ private struct DulcetPageStatusRoom: View {
 private struct DulcetAccountStatusBar: ViewModifier {
     let serverReadFailed: Bool
     let floats: Bool
+#if os(tvOS)
+    func body(content: Content) -> some View {
+        content.dulcetPageStatus { DulcetReaderAccountBanner(serverReadFailed: serverReadFailed) }
+    }
+#else
     func body(content: Content) -> some View {
         inset(content)
             .overlay(alignment: .bottom) {
@@ -344,7 +349,7 @@ private struct DulcetAccountStatusBar: ViewModifier {
     }
 
     @ViewBuilder private func inset(_ content: Content) -> some View {
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             content.safeAreaBar(edge: .top, spacing: 0) {
                 if !floats { DulcetReaderAccountBanner(style: .clear, serverReadFailed: serverReadFailed) }
             }
@@ -354,6 +359,7 @@ private struct DulcetAccountStatusBar: ViewModifier {
             }
         }
     }
+#endif
 }
 
 /// A horizontal shelf inside a page with side insets: the scroll view spans the page's full
@@ -385,7 +391,7 @@ extension View {
     /// room for it. Apple TV, which has a focus and no pointer, states it above the page.
     func dulcetPageStatus<Status: View>(keepsRoom: Bool = true, @ViewBuilder _ status: () -> Status) -> some View {
 #if os(tvOS)
-        safeAreaInset(edge: .top, spacing: 0, content: status)
+        modifier(DulcetTVPageStatus(status: status()))
 #else
         safeAreaInset(edge: .bottom, spacing: 0) { if keepsRoom { DulcetPageStatusRoom() } }
             .overlay(alignment: .bottom, content: status)
@@ -591,6 +597,8 @@ private struct DulcetContentMarginPadding: ViewModifier {
 struct DulcetShelfHeader: View {
     let title: String
     var identifier: String?
+    /// Everything of it stands below the heading already, and a press closes it again.
+    var isOpen = false
     let onSeeAll: () -> Void
     var body: some View {
 #if os(tvOS)
@@ -600,7 +608,7 @@ struct DulcetShelfHeader: View {
             Button(action: onSeeAll) {
                 HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
                     Text(title).font(.title3.weight(.semibold))
-                    Image(systemName: "chevron.forward").font(.callout.weight(.semibold))
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.forward").font(.callout.weight(.semibold))
                         .dulcetForeground(.secondaryTextOnWindow)
                 }
             }
@@ -662,19 +670,6 @@ private struct DulcetShelfHeaderAccessibility: ViewModifier {
     }
 }
 
-/// What a setting does, in a sentence, on the Mac alone: on iPhone and iPad its name says it.
-struct DulcetSettingNote: View {
-    let text: String
-
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-#if os(macOS)
-        Text(text)
-#endif
-    }
-}
-
 struct DulcetPlaybackSettingsPage: View {
     @Bindable var store: DulcetPresentationStore
     var body: some View {
@@ -695,10 +690,13 @@ struct DulcetPlaybackSettingsPage: View {
         }
 #else
         Form {
-            DulcetStreamingQualitySection(store: store, inForm: true)
-            DulcetDolbyAtmosSection(store: store, inForm: true)
+            DulcetStreamingQualitySection(store: store)
+            DulcetDolbyAtmosSection(store: store)
             DulcetSoundCheckSection()
-            DulcetCrossfadeSection(store: store, inForm: true)
+            DulcetCrossfadeSection(store: store)
+#if os(iOS)
+            if DulcetSiriRow.isAllowedToAsk { Section { DulcetSiriRow() } }
+#endif
         }
 #if os(macOS)
         .formStyle(.grouped)
@@ -711,7 +709,7 @@ struct DulcetPlaybackSettingsPage: View {
 struct DulcetDownloadsStoragePage: View {
     @Bindable var store: DulcetPresentationStore
     var body: some View {
-        Form { DulcetOfflineLibrarySection(store: store, inForm: true) }
+        Form { DulcetOfflineLibrarySection(store: store) }
 #if os(macOS)
             .formStyle(.grouped)
             .fixedSize(horizontal: false, vertical: true)

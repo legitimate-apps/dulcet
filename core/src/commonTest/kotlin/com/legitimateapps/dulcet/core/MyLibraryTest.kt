@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -12,6 +13,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 
 /**
  * A Dulcet Server's `dulcetLibrary` in process (wire contract
@@ -270,12 +272,13 @@ class MyLibraryTest {
         config: MyLibraryConfig = MyLibraryConfig(),
         binding: CacheBinding = SessionEnv.BINDING,
         downloads: DownloadedTrackSource = DownloadedTrackSource.None,
+        monotonic: TimeSource.WithComparableMarks = TimeSource.Monotonic,
     ): LibraryReaderSession = LibraryReaderSession(
         database = env.database.database,
         cache = env.store.bind(binding),
         transport = server,
         scope = env.scope,
-        config = LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+        config = LibraryReaderConfig(lookAheadMaxPerViewport = 0, monotonic = monotonic),
         downloads = downloads,
         formPost = false,
         foreground = false,
@@ -289,6 +292,39 @@ class MyLibraryTest {
     }
 
     private fun MyLibrarySnapshot.albumIds() = albums.map { it.record.rawId }
+
+    // ---- When the lists are built --------------------------------------------------------------------
+
+    @Test
+    fun quickTriggersAreOneRebuildNoneIsLostAndARemovalShowsAtOnce() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        server.serverAdd("album", album3.rawId)
+        server.serverAdd("album", album5.rawId)
+        val library = online(session(env, server, monotonic = testScheduler.timeSource)).myLibrary
+        library.refresh()
+        advanceUntilIdle()
+        val shown = mutableListOf<List<String>>()
+        library.addChangeListener { shown += library.snapshot(MyLibrarySort.Alphabetical).albumIds() }
+        library.snapshot(MyLibrarySort.Alphabetical)
+
+        repeat(5) { library.changedSoon() }
+        assertEquals(0, shown.size, "the lists were built this moment")
+        advanceUntilIdle()
+        assertEquals(1, shown.size, "five triggers are one rebuild, and it comes")
+        assertTrue(album5.rawId in shown.single())
+
+        library.changedSoon()
+        library.remove(album3)
+        library.remove(album5)
+        runCurrent()
+        assertEquals(listOf(emptyList()), shown.drop(1), "a removal waits for nothing, and two together show as one")
+        val removed = shown.size
+        library.refresh()
+        library.changedSoon()
+        advanceUntilIdle()
+        assertTrue(shown.size > removed)
+        assertTrue(shown.drop(removed).none { album5.rawId in it }, "no older list comes back")
+    }
 
     // ---- Detection --------------------------------------------------------------------------------
 
@@ -753,9 +789,11 @@ class MyLibraryTest {
 
         val album = LibraryEntityRef(LibraryEntityKind.Album, albumId(9))
         session.myLibrary.add(album)
+        runCurrent()
         assertEquals(listOf(albumId(9)), mine.last.ids(), "an added album appears in the open search at once")
         advanceUntilIdle()
         session.myLibrary.remove(album)
+        runCurrent()
         assertTrue(mine.last.rows.isEmpty(), "and leaves it when it is taken out")
         advanceUntilIdle()
 

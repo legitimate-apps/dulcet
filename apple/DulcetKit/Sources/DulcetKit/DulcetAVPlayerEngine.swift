@@ -838,6 +838,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             stop(reason: .user, withdrawsSystemEntry: .handOver)
             keepsOpeningSilence = false
             prepare(plan, replacing: false, playing: playing, commandID: commandID, completion: completion)
+            // Refused, nothing is left that would end the silence it was to take over.
+            if current == nil { openingSilence?.end() }
         case let .play(commandID):
             guard let current else {
                 completion(.rejected(commandID: commandID, reason: .invalidState))
@@ -1800,6 +1802,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             promotePreparedIncoming(outgoing: context, incoming: incoming, retainingTail: false)
         }
         if current === context, preloaded == nil {
+            context.playRequested = false
+            if overlap != nil { endOverlap() }
             scheduleAudioSessionDeactivationAfterGrace()
         }
     }
@@ -2079,13 +2083,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                     (finiteSeconds(outgoing.item.duration) ?? outgoing.lastSampledPosition)
             ))
         }
+        crossfadeDuration = 0
+        if !retainingTail {
+            if overlap != nil { endOverlap() }
+            removeCrossfadeTimeObserver()
+            outgoing.loader.drain()
+        }
+        outgoing.invalidate()
         emit(.advancedToPreloaded(
             oldAttemptID: outgoing.plan.attemptID, newAttemptID: incoming.plan.attemptID
         ))
-        if !retainingTail { outgoing.loader.drain() }
-        outgoing.invalidate()
-        crossfadeDuration = 0
-        if !retainingTail { removeCrossfadeTimeObserver() }
         incoming.isPreloaded = false
         // The listener asked for music, not for one item: the preloaded item inherits the
         // outgoing item's play request. Without this the sampler -- which only samples a context
@@ -2569,7 +2576,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     /// The song's own player is not counted as playing before its first bytes, so until Ready the
     /// system would offer Play for a song that is on its way. Ended by Ready and by `pausePlayer`,
-    /// which every Pause, stop, call, lost output and failure goes through.
+    /// which every Pause, stop, call, lost output and failure of a song the engine has goes through.
     private func holdPlayingWhileOpening(_ context: PlayerItemContext) {
         guard openingSilence != nil, !context.readyEmitted else { return }
         queue.asyncAfter(deadline: .now() + Self.openingSilenceDelay) { [weak self, weak context] in
@@ -2792,7 +2799,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             endOverlap()
             // Native transport can lag a newer Pause. Only accepted Play intent may
             // grant automatic resumption; an old playing report cannot recreate it.
-            interruptionWasPlaying = current.playRequested
+            interruptionWasPlaying = current.playRequested && !current.endEmitted
             current.playRequested = false
             current.cancelStartupRecovery()
             current.pausedAfterProgress = current.progressBegan
@@ -2802,7 +2809,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         case let .interruptionEnded(systemAllowsResume):
             // The system may allow a resumption it then refuses to activate for: another app
             // took the audio as the interruption ended. Dulcet then stays paused, as Music does.
-            let shouldResume = systemAllowsResume && interruptionWasPlaying && reactivateAudioSessionIfTakenAway()
+            let shouldResume = systemAllowsResume && interruptionWasPlaying && !current.endEmitted &&
+                reactivateAudioSessionIfTakenAway()
             interruptionWasPlaying = false
             emit(.interruptionEnded(attemptID: current.plan.attemptID, shouldResume: shouldResume))
             if shouldResume {
@@ -2867,7 +2875,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// is heard: before the first progress, while the song waits for data, during a jump. It does
     /// not decide whether iOS shows Play or Pause (see `DulcetOpeningSilence`).
     private func systemRate(for context: PlayerItemContext) -> Double {
-        context.progressBegan && !context.buffering && !context.isSeeking ? Double(desiredRate) : 0
+        context.progressBegan && !context.endEmitted && !context.buffering && !context.isSeeking ? Double(desiredRate) : 0
     }
 
     private func publishNowPlaying(_ context: PlayerItemContext) {
@@ -2876,7 +2884,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             duration: context.duration ?? context.systemDurationHint,
             position: context.seekTarget ?? currentPosition(for: context),
             seekability: context.seekability,
-            isPlaying: context.playRequested
+            isPlaying: context.playRequested && !context.endEmitted
         )
     }
 

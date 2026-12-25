@@ -1,10 +1,12 @@
-#if os(iOS) || os(macOS)
 import SwiftUI
 
 enum DulcetSearchStartMetrics {
 #if os(macOS)
     static let genreMinWidth: CGFloat = 210
     static let genreCover: CGFloat = 96
+#elseif os(tvOS)
+    static let genreMinWidth: CGFloat = 360
+    static let genreCover: CGFloat = 128
 #else
     /// Two beside each other on the narrowest phone.
     static let genreMinWidth: CGFloat = 150
@@ -14,7 +16,12 @@ enum DulcetSearchStartMetrics {
 #endif
     /// One a row at the accessibility text sizes on a phone, so a name keeps whole words.
     static let largeTextGenreMinWidth: CGFloat = 300
+#if os(tvOS)
+    static let genreHeight: CGFloat = 160
+    static let searchedTileWidth: CGFloat = 200
+#else
     static let genreHeight: CGFloat = 96
+#endif
     static let genreLimit = 24
     static let searchedCardWidth: CGFloat = 240
 }
@@ -60,6 +67,20 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
                 }
             }
         }
+#elseif os(tvOS)
+        if searched.isEmpty, genres.isEmpty {
+            if isReading { Color.clear } else { empty() }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
+                    if !searched.isEmpty { searchedCovers(searched) }
+                    if !genres.isEmpty { DulcetSearchGenres(genres: genres) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, DulcetSpacing.lg)
+                .padding(.bottom, DulcetSpacing.lg)
+            }
+        }
 #else
         if !searched.isEmpty, isTyping || genres.isEmpty {
             searchedRows(searched, genres: genres)
@@ -77,6 +98,32 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
 #endif
     }
 
+#if os(tvOS)
+    private func searchedCovers(_ items: [DulcetReaderItem]) -> some View {
+        VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+            HStack(spacing: DulcetSpacing.md) {
+                Text(DulcetStrings.searchedTitle).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Button(DulcetStrings.searchRecentClear, action: onClear)
+                    .buttonStyle(DulcetTVActionButtonStyle())
+                    .accessibilityIdentifier("dulcet.search.recents.clear")
+            }
+            .focusSection()
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: DulcetSpacing.lg) {
+                    ForEach(Array(items.enumerated()), id: \.element.searchedID) { place, item in
+                        DulcetReaderTile(item: item, width: DulcetSearchStartMetrics.searchedTileWidth, subtitle: item.searchedDetail,
+                                         action: { onOpen(item) })
+                            .accessibilityIdentifier("dulcet.search.searched.\(place)")
+                    }
+                }
+                .padding(.top, DulcetSpacing.md)
+                .padding(.bottom, DulcetSpacing.xs)
+            }
+            .modifier(DulcetEdgeToEdgeShelf(inset: DulcetSpacing.lg))
+            .focusSection()
+        }
+    }
+#else
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             Text(DulcetStrings.searchedTitle).font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -124,6 +171,7 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
         .modifier(DulcetSearchFieldEdge())
     }
 #endif
+#endif
 }
 
 extension DulcetReaderItem {
@@ -144,6 +192,7 @@ extension DulcetReaderItem {
     }
 }
 
+#if !os(tvOS)
 /// Something opened from Search before: a tap opens it again, or plays it if it is a song.
 private struct DulcetSearchedRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -249,6 +298,7 @@ private struct DulcetSearchedRow: View {
     private var detailPair: DulcetRegisteredContrastPair { .secondaryTextOnWindow }
 #endif
 }
+#endif
 
 private struct DulcetSearchGenres: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -263,10 +313,19 @@ private struct DulcetSearchGenres: View {
             DulcetShelfHeader(title: DulcetStrings.readerGenres, identifier: "dulcet.search.genres") {
                 store.pushReaderPage(.section(.genres))
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: tileMinWidth), spacing: DulcetSpacing.sm)], spacing: DulcetSpacing.sm) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: tileMinWidth), spacing: tileSpacing)], spacing: tileSpacing) {
                 ForEach(genres) { DulcetSearchGenreTile(genre: $0) }
             }
         }
+    }
+
+    private var tileSpacing: CGFloat {
+#if os(tvOS)
+        // Room for the tile the remote lifts.
+        DulcetSpacing.lg
+#else
+        DulcetSpacing.sm
+#endif
     }
 
     private var tileMinWidth: CGFloat {
@@ -326,10 +385,10 @@ private struct DulcetSearchGenreTile: View {
                     .strokeBorder(Color.dulcetSeparator, lineWidth: 0.5)
             }
             .contentShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
+            .dulcetTVArtworkFocusEffect()
         }
         .dulcetMediaButtonStyle(hover: .lift)
         .accessibilityLabel(genre.name)
         .accessibilityIdentifier("dulcet.search.genre.\(genre.name)")
     }
 }
-#endif

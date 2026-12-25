@@ -552,26 +552,16 @@ final class DulcetMacDesignTourTest: XCTestCase {
             }
             await step("library-sidebar") {
                 store.selectDestination(.library)
-                store.selectLibrarySection(.home)
-                return await self.find("dulcet.reader.home.recentlyAdded") != nil
+                return await self.find("dulcet.library.album") != nil
             }
-            for (screen, row, type) in [
-                ("recently-added-all", "recentlyAdded", DulcetAlbumListType.newest),
-                ("recently-played-all", "recentlyPlayed", DulcetAlbumListType.recent),
-                ("most-played-all", "mostPlayed", DulcetAlbumListType.frequent),
+            for (screen, type) in [
+                ("recently-added-all", DulcetAlbumListType.newest),
+                ("recently-played-all", DulcetAlbumListType.recent),
+                ("most-played-all", DulcetAlbumListType.frequent),
             ] {
                 await step(screen) {
-                    store.selectLibrarySection(.home)
-                    let identifier = "dulcet.reader.home.\(row).all"
-                    if await self.find(identifier, seconds: 2) != nil {
-                        guard await self.press(identifier) else { return false }
-                        print("DULCET DESIGN TOUR navigation=home-see-all screen=\(screen)")
-                    } else {
-                        // A home shelf omits See All while it has no albums. The same full list is
-                        // reachable through Albums > Sort; open the production navigation route.
-                        store.pushReaderPage(.albumList(type))
-                        print("DULCET DESIGN TOUR navigation=album-list-route screen=\(screen)")
-                    }
+                    store.selectDestination(.browse)
+                    store.pushReaderPage(.albumList(type))
                     return await self.waitFor(seconds: 20) {
                         store.readerPath.last == .albumList(type) && self.interactionElements().contains {
                             self.objectValue("accessibilityIdentifier", of: $0) as? String == "dulcet.library.album"

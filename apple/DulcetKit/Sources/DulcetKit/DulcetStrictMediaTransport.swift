@@ -154,7 +154,7 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
     private var asked = Date.distantPast
     /// A kept connection stayed silent, and this request is out again on a new one.
     private var followsSilence = false
-    private var newPorts = 0
+    private var withTakenPorts: [MediaConnection] = []
     private var timeout: DispatchWorkItem?
     private var timeoutGeneration = 0
     private var finished = false
@@ -211,21 +211,48 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         self.connection = connection
         refreshIdleTimeout()
         connection.socket.stateUpdateHandler = { [weak self] state in
-            guard let self, !finished else { return }
+            guard let self, !finished, self.connection === connection else { return }
             switch state {
             case .ready: send(message, on: connection)
             case let .failed(error):
-                if case .tls = error { finish(error: URLError(.secureConnectionFailed)) }
-                else { finish(error: URLError(.networkConnectionLost)) }
+                finish(error: Self.mediaError(for: error))
             // The system gave out a port of this device that was still taken, and tries no other until the network changes.
-            case .waiting(.posix(.EADDRINUSE)) where newPorts < 3:
-                newPorts += 1
-                connection.close()
-                start(onlyNew: true)
+            // Given back at once, the same port is the next one it gives out, so it stays held until this request ends.
+            case .waiting(.posix(.EADDRINUSE)):
+                guard withTakenPorts.count < 4 else { finish(error: URLError(.networkConnectionLost)); return }
+                connection.socket.stateUpdateHandler = nil
+                withTakenPorts.append(connection)
+                self.connection = nil
+                queue.asyncAfter(deadline: .now() + 0.05 * Double(withTakenPorts.count)) { [weak self] in self?.start(onlyNew: true) }
+            case let .waiting(error):
+                switch error {
+                case .tls, .posix(.ECONNREFUSED):
+                    finish(error: Self.mediaError(for: error))
+                default: break
+                }
             default: break
             }
         }
         connection.socket.start(queue: queue)
+    }
+
+    private static let untrustedCertificateStatuses: Set<OSStatus> = [
+        -9807, -9808, -9812, -9813, -9814, -9815, -9843,
+    ]
+
+    /// Only untrusted certificate codes end as secureConnectionFailed; every other TLS error
+    /// (such as a handshake cut off by the line or a restarting proxy) retries as a connection loss.
+    static func mediaError(for error: NWError) -> URLError {
+        switch error {
+        case let .tls(status):
+            return untrustedCertificateStatuses.contains(status)
+                ? URLError(.secureConnectionFailed)
+                : URLError(.networkConnectionLost)
+        case .posix(.ECONNREFUSED):
+            return URLError(.cannotConnectToHost)
+        default:
+            return URLError(.networkConnectionLost)
+        }
     }
 
     private func message(to url: URL, host: String) -> Data? {
@@ -376,6 +403,8 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         // Before the client hears of the end: its next piece is asked for from there.
         if keepsConnection { connection?.keep() } else { connection?.close() }
         connection = nil
+        withTakenPorts.forEach { $0.close() }
+        withTakenPorts = []
         guard notify else { return }
         if let error { client?.urlProtocol(self, didFailWithError: error) }
         else { client?.urlProtocolDidFinishLoading(self) }

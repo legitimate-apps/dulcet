@@ -45,7 +45,7 @@ struct DulcetAccountConnectionView: View {
 #endif
 #if os(macOS)
     /// Set by the Settings window's Account pane: the height its form scrolls within.
-    @Environment(\.dulcetSettingsPaneHeight) private var settingsPaneHeight
+    @Environment(\.dulcetIsSettingsPane) private var isSettingsPane
 #endif
     @State private var lastSubmissionTimestamp: TimeInterval?
     /// Bumped by the primary action. Reconnect pressed during a timer retry replaces the retry
@@ -241,10 +241,30 @@ struct DulcetAccountConnectionView: View {
         }
 #endif
         focusedControl = target
+#if os(macOS)
+        if target == .password { focusPasswordField() }
+#endif
         return target
     }
 
 #if os(macOS)
+    /// In the Settings window the focus value alone leaves the keyboard with the window (OBSERVED on macOS 27.3).
+    private func focusPasswordField() {
+        Task { @MainActor in
+            for _ in 0..<20 {
+                guard focusedControl == .password || focusedControl == nil, let anchor = windowAnchor.view, let window = anchor.window,
+                      !(window.firstResponder is NSTextView) else { return }
+                if let field = Self.secureField(in: Self.enclosingHostingView(of: anchor)), field.isEnabled { window.makeFirstResponder(field) }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
+    private static func secureField(in view: NSView?) -> NSSecureTextField? {
+        guard let view else { return nil }
+        return view as? NSSecureTextField ?? view.subviews.lazy.compactMap { secureField(in: $0) }.first
+    }
+
     /// The SwiftUI hosting view this form is drawn in: the nearest `NSHostingView` above `view`.
     private static func enclosingHostingView(of view: NSView) -> NSView? {
         var current = view.superview
@@ -343,10 +363,8 @@ struct DulcetAccountConnectionView: View {
                 moveFocus(to: .primaryAction)
             case let (_, .failed(failure)):
                 let target = DulcetAccountConnectionFocus.after(failure.kind, fieldsShown: Self.showsFieldsOnFailure)
-#if !os(macOS)
                 // The field takes the cursor once it is no longer disabled, and has come up to its place.
                 if target == .password { DispatchQueue.main.async { moveFocus(to: target) }; return }
-#endif
                 moveFocus(to: target)
             case (_, .connected):
                 moveFocus(to: nil)
@@ -368,7 +386,8 @@ struct DulcetAccountConnectionView: View {
             }
             Button(DulcetStrings.cancel, role: .cancel) {}.dulcetDefaultActionShortcut()
         } message: {
-            Text(DulcetStrings.signOutConfirmationBody)
+            let downloads = store.downloadsOfAccount
+            if downloads > 0 { Text(DulcetStrings.signOutConfirmationBody(downloads: downloads)) }
         }
     }
 
@@ -684,16 +703,12 @@ struct DulcetAccountConnectionView: View {
                     if enrollingConnections { ProgressView().accessibilityIdentifier("dulcet.connections.verifying") }
                 } header: {
                     if !connectionState.enrolled && routes.isEmpty { connectionsHeader(inline: inline) }
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.connectionsPrivacy)
                 }
             } else {
                 Section {
                     if enrollingConnections { ProgressView().accessibilityIdentifier("dulcet.connections.verifying") }
                 } header: {
                     connectionsHeader(inline: inline)
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.connectionsPrivacy)
                 }
             }
         }
@@ -870,9 +885,13 @@ struct DulcetAccountConnectionView: View {
 #elseif os(macOS)
         // A Mac form submits from a default push button at its bottom trailing edge, as the
         // system's account sign-in forms do; the window's toolbar stays the pane picker.
-        VStack(spacing: 0) {
-            nativeAccountForm
-            if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+        if !isSettingsPane, !store.snapshot.accountConnection.isConnected {
+            macSignInPage
+        } else {
+            VStack(spacing: 0) {
+                nativeAccountForm
+                if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+            }
         }
 #else
         nativeAccountForm
@@ -880,6 +899,28 @@ struct DulcetAccountConnectionView: View {
     }
 
 #if os(macOS)
+    /// All the window shows until somebody is signed in.
+    private var macSignInPage: some View {
+        GeometryReader { window in
+            ScrollView {
+                VStack(spacing: DulcetSpacing.md) {
+                    DulcetAppIcon(size: DulcetMetrics.macSignInIconSize)
+                    Text(DulcetStrings.accountConnectTitle)
+                        .font(.title.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("dulcet.account-connect.title")
+                    VStack(spacing: 0) {
+                        nativeAccountForm.scrollContentBackground(.hidden)
+                        macPrimaryActionBar
+                    }
+                }
+                .frame(width: DulcetMetrics.macSignInWidth)
+                .padding(.bottom, DulcetSpacing.xl)
+                .frame(maxWidth: .infinity, minHeight: window.size.height)
+            }
+        }
+    }
+
     private var macPrimaryActionBar: some View {
         HStack(spacing: DulcetSpacing.sm) {
             if isConnecting {
@@ -1045,8 +1086,6 @@ struct DulcetAccountConnectionView: View {
                                 .dulcetForeground(.offlineIconOnTint)
                         }
                         .accessibilityIdentifier("dulcet.account.notConnected")
-                    } footer: {
-                        DulcetSettingNote(DulcetStrings.savedAccountReconnectBody)
                     }
                 }
                 // Whoever was removed reads that first, not under the fields.
@@ -1078,7 +1117,8 @@ struct DulcetAccountConnectionView: View {
 #endif
         .accessibilityIdentifier("dulcet.account.settingsForm")
 #if os(macOS)
-        .dulcetMacAccountFormHeight(settingsPaneHeight)
+        // The Settings pane takes its height from the form, up to where it scrolls; elsewhere the page scrolls.
+        .fixedSize(horizontal: false, vertical: !isSettingsPane)
         .frame(minWidth: 480)
 #endif
     }
@@ -1095,8 +1135,10 @@ struct DulcetAccountConnectionView: View {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 if showsLocalHTTPConsent { Text(DulcetStrings.allowLocalHTTPHint) }
 #if os(macOS)
-                Text(DulcetStrings.accountShortFooter)
-                    .accessibilityIdentifier("dulcet.account-connect.title")
+                if isSettingsPane {
+                    Text(DulcetStrings.accountShortFooter)
+                        .accessibilityIdentifier("dulcet.account-connect.title")
+                }
 #endif
             }
         }
@@ -1371,18 +1413,12 @@ struct DulcetAccountConnectionView: View {
     }
 
     private var accountRemovalProgress: some View {
-        HStack(alignment: .top, spacing: DulcetSpacing.md) {
+        HStack(spacing: DulcetSpacing.md) {
             ProgressView()
                 .controlSize(.small)
-                .accessibilityLabel(DulcetStrings.signingOut)
-            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                Text(DulcetStrings.signingOut)
-                    .font(.headline)
-                Text(DulcetStrings.signingOutBody)
-                    .font(.callout)
-                    .dulcetForeground(.secondaryTextOnControl)
-                    .lineLimit(nil)
-            }
+                .accessibilityHidden(true)
+            Text(DulcetStrings.signingOut)
+                .font(.headline)
         }
         .padding(DulcetSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1803,29 +1839,11 @@ extension DulcetCredentialInputKind {
 #endif
 
 #if os(macOS)
-private struct DulcetSettingsPaneHeightKey: EnvironmentKey {
-    static let defaultValue: CGFloat? = nil
-}
-
 extension EnvironmentValues {
-    var dulcetSettingsPaneHeight: CGFloat? {
-        get { self[DulcetSettingsPaneHeightKey.self] }
-        set { self[DulcetSettingsPaneHeightKey.self] = newValue }
-    }
+    /// The account form stands in the Settings window.
+    @Entry var dulcetIsSettingsPane = false
 }
 
-extension View {
-    /// In the Settings window the form fills the pane's height and scrolls inside it; anywhere
-    /// else on the Mac it keeps its full content height.
-    @ViewBuilder func dulcetMacAccountFormHeight(_ paneHeight: CGFloat?) -> some View {
-        if let paneHeight {
-            self.frame(height: paneHeight)
-        } else {
-            self.fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-#if os(macOS)
 /// The window hosting the Account form, so a focus move can resign AppKit's automatic editor.
 @MainActor
 final class DulcetAccountWindowAnchor {
@@ -1851,5 +1869,4 @@ private struct DulcetAccountWindowReader: NSViewRepresentable {
         anchor.view = nsView
     }
 }
-#endif
 #endif

@@ -3039,7 +3039,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertEqual(client.allowsResume(downloadIdentifier: prepared.downloadIdentifier), advertisesRanges)
 
             let blob = Data("opaque-resume-blob".utf8)
-            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, wallClockMilliseconds: 2_000)
+            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, receivedBytes: 1, wallClockMilliseconds: 2_000)
             let resume = client.resumeData(downloadIdentifier: prepared.downloadIdentifier, wallClockMilliseconds: 3_000)
             if advertisesRanges {
                 XCTAssertFalse(resume.restartFromZero)

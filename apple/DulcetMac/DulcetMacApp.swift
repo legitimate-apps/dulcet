@@ -4,6 +4,7 @@ import SwiftUI
 
 @main
 struct DulcetMacApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: DulcetMacAppDelegate
     @State private var presentation: DulcetPresentationStore
     private let downloadController: DulcetCoreDownloadController?
 #if DEBUG
@@ -21,11 +22,14 @@ struct DulcetMacApp: App {
             NSApplication.shared.appearance = NSAppearance(named: .aqua)
         }
 #endif
+        // One main window, as in Music: without this the View menu offers "Show Tab Bar" and "Show All Tabs".
+        NSWindow.allowsAutomaticWindowTabbing = false
         let composition = DulcetMacProduction.makeComposition()
         composition.store.sidebarMemory = DulcetMacSidebarMemory()
         composition.store.playerVolume.remember(in: .standard)
         _presentation = State(initialValue: composition.store)
         downloadController = composition.downloads
+        delegate.dockMenu = DulcetMacDockMenu(store: composition.store)
 #if DEBUG
         // A read-only observation seam for the app-hosted relaunch proof. The test
         // observes this launch's composition; it supplies no account at launch.
@@ -93,6 +97,13 @@ struct DulcetMacApp: App {
         return CGSize(width: min(preferred.width, visible.width - 32),
                       height: min(preferred.height, visible.height - 32))
     }
+}
+
+@MainActor
+private final class DulcetMacAppDelegate: NSObject, NSApplicationDelegate {
+    var dockMenu: DulcetMacDockMenu?
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { dockMenu?.make() }
 }
 
 /// The single production composition root shared by the application and its app-hosted control.

@@ -49,13 +49,22 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                     }
                 }
             } else {
-                HStack(spacing: DulcetSpacing.sm) {
 #if os(tvOS)
-                    // Read from across a room, beside a row this tall.
-                    DulcetPlayerQueueArtwork(artwork: track.artwork, size: 88)
+                // The plate under the remote holds the whole row, as in every other list, and a long press has the menu.
+                Button(action: onActivate) {
+                    HStack(spacing: DulcetSpacing.sm) {
+                        // Read from across a room, beside a row this tall.
+                        DulcetPlayerQueueArtwork(artwork: track.artwork, size: 88)
+                        words
+                        Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
+                    }
+                    .padding(.vertical, DulcetSpacing.xxs)
+                }
+                .buttonStyle(DulcetTVFocusedRowButtonStyle())
+                .accessibilityIdentifier(activationIdentifier)
 #else
+                HStack(spacing: DulcetSpacing.sm) {
                     DulcetPlayerQueueArtwork(artwork: track.artwork, size: Self.compactArtworkSize)
-#endif
                     activation
                     if !isEditing {
 #if os(iOS)
@@ -67,17 +76,13 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                             DulcetStreamedSongRequest(track: track, identifier: moreIdentifier + ".request") { timeOrMore }
                         }
 #else
-#if os(tvOS)
-                        Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
-                        more
-#else
                         // Its menu holds what a tap and a swipe do; a long press still opens it.
                         if track.streamed == nil { more }
-#endif
                         if let reorderHandle { reorderHandle }
 #endif
                     }
                 }
+#endif
             }
         }
         .padding(.vertical, accessibilityLayout ? DulcetSpacing.xs : Self.compactVerticalPadding)
@@ -137,7 +142,7 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 #else
     static var isCompact: Bool { false }
     static var compactArtworkSize: CGFloat { 48 }
-    static var compactVerticalPadding: CGFloat { DulcetSpacing.xs }
+    static var compactVerticalPadding: CGFloat { 0 }
 #endif
 
     private var compact: Bool { Self.isCompact && !accessibilityLayout }

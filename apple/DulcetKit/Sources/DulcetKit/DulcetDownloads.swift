@@ -4,6 +4,8 @@ public enum DulcetDownloadState: String, Sendable, Hashable {
     case notDownloaded
     case queued
     case waitingForWiFi
+    /// This device is full; it goes on by itself when there is room.
+    case waitingForSpace
     case downloading
     case interrupted
     case missingFile
@@ -141,6 +143,7 @@ public protocol DulcetDownloadControlling: AnyObject {
     /// Called whenever `status(for:)` may have changed for items no status report named: once
     /// the downloads are reconciled, and when they are put away.
     func setServerIdentityChangedHandler(_ handler: @escaping @MainActor () -> Void)
+    func setAuthenticationFailureHandler(_ handler: @escaping @MainActor () -> Void)
     func setStateRefreshHandler(_ handler: @escaping @MainActor () -> Void)
     /// Called when stored-file verification or reconciliation finds downloaded tracks whose files
     /// vanished from disk, passing the count of newly discovered missing tracks.
@@ -159,6 +162,7 @@ public extension DulcetDownloadControlling {
     func refreshWaitingAlbums() {}
 
     func rejectServerIdentity() {}
+    func setAuthenticationFailureHandler(_ handler: @escaping @MainActor () -> Void) {}
     var downloadCountToRemove: Int? { 0 }
     func adoptAuthenticatedAccount(previous: DulcetPlaybackAccount, confirmed: DulcetPlaybackAccount) throws -> Bool { false }
     func replaceUnconfirmedAccount(previous: DulcetPlaybackAccount, confirmed: DulcetPlaybackAccount) throws {}

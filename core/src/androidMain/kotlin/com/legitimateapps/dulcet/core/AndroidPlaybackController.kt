@@ -2365,7 +2365,7 @@ private const val PRELOAD_IDLE_HEADROOM_MS = 2_000L
 private const val PRELOAD_LATE_WINDOW_MS = 20_000L
 
 private val ANDROID_PROFILE = PlaybackDeviceProfile("Dulcet", "Android", 1_411_200, 320_000,
-    listOf(DirectPlayAudioProfile(AudioContainer.entries, listOf("mp3", "aac", "flac", "opus", "vorbis", "pcm"), maxAudioChannels = 2)),
+    listOf(DirectPlayAudioProfile(PLAYABLE_CONTAINERS, listOf("mp3", "aac", "flac", "opus", "vorbis", "pcm"), maxAudioChannels = 2)),
     listOf(TranscodingAudioProfile(AudioContainer.Mp3, "mp3", maxAudioChannels = 2)))
 
 /** External boundaries only. Tests retain the real controller, engine, reducer and SQLDelight stores. */
