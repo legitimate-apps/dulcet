@@ -269,6 +269,7 @@ private struct DulcetMacPlayerBarSong: View {
                 }
             }
         }
+        .dulcetMacNowPlayingMenu(player)
         .onHover { isHovering = $0 }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: showsTimes)
     }

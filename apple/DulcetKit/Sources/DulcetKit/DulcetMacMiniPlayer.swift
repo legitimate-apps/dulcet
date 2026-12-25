@@ -87,6 +87,7 @@ public struct DulcetMacMiniPlayer: View {
                 }
             }
             .frame(minHeight: DulcetMetrics.macMiniPlayerCoverSize)
+            .dulcetMacNowPlayingMenu(player) { showMainWindow() }
             Group {
                 if let player {
                     DulcetMacPlayerBarProgress(store: store, player: player, showsTimes: true, identifier: Self.identifier,

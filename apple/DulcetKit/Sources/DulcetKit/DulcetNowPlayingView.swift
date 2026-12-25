@@ -1603,20 +1603,7 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 
     var body: some View {
         Menu {
-            DulcetTrackMenuItems(
-                track: track.replacingDownloadState(store.downloadState(for: track)),
-                onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,
-                onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
-            )
-            Section {
-                if let playsMix {
-                    Menu(DulcetStrings.dolbyAtmos, systemImage: "hifispeaker.2") {
-                        DulcetDolbyAtmosChoice(playsMix: playsMix)
-                    }
-                    .accessibilityIdentifier("dulcet.now-playing.dolby-atmos")
-                }
-                DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
-            }
+            DulcetNowPlayingMenuItems(track: track, sleepTimer: sleepTimer, playsMix: playsMix, onNavigate: onNavigate)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3.weight(.medium))
@@ -1637,6 +1624,47 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 #endif
     }
 }
+
+/// What can be done with the song that plays: in More, and on the Mac by a right click on the song.
+struct DulcetNowPlayingMenuItems: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let track: DulcetTrack
+    let sleepTimer: DulcetSleepTimerState?
+    var playsMix: Bool?
+    let onNavigate: () -> Void
+
+    var body: some View {
+        DulcetTrackMenuItems(
+            track: track.replacingDownloadState(store.downloadState(for: track)),
+            onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,
+            onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
+        )
+        Section {
+            if let playsMix {
+                Menu(DulcetStrings.dolbyAtmos, systemImage: "hifispeaker.2") {
+                    DulcetDolbyAtmosChoice(playsMix: playsMix)
+                }
+                .accessibilityIdentifier("dulcet.now-playing.dolby-atmos")
+            }
+            DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
+        }
+    }
+}
+
+#if os(macOS)
+extension View {
+    /// The playing song's menu on a right click, as in Music's player. A streaming service's song has none.
+    func dulcetMacNowPlayingMenu(_ player: DulcetNowPlaying?, onNavigate: @escaping () -> Void = {}) -> some View {
+        contentShape(Rectangle())
+            .contextMenu {
+                if let player, player.current.streamed == nil {
+                    DulcetNowPlayingMenuItems(track: player.current, sleepTimer: player.sleepTimer, onNavigate: onNavigate)
+                }
+            }
+            .dulcetSongShareHost()
+    }
+}
+#endif
 
 /// The sleep timer's menu, in the footer and inside More.
 private struct DulcetNowPlayingSleepTimerMenu: View {
