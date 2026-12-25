@@ -649,7 +649,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 completion(outcome)
             }
         }
-        let ranged = automaticMP3 && lock.withLock { rangeIdentity != nil }
+        let ranged = lock.withLock { rangeIdentity != nil }
         let request = automaticMP3 ? Self.boundedMP3Request(request) : request
         guard streamsWholeResponses, !ranged, let prefixValidator = validator as? any DulcetPlaybackResponsePrefixValidating else {
             return load(request) { outcome in
@@ -1112,6 +1112,21 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                                 wait: took.wait, total: took.total))
                         }
                         guard self.automaticMP3 else {
+                            if self.streamsWholeResponses {
+                                let currentIdentity = http.statusCode == 206 && contentInformation.supportsByteRanges &&
+                                    contentInformation.contentLength == Self.resourceTotalLength(in: http)
+                                    ? Self.strongTag(http).map { RangeIdentity(tag: $0, length: contentInformation.contentLength) }
+                                    : nil
+                                let consistent = self.lock.withLock { () -> Bool in
+                                    if let previous = self.rangeIdentity { return currentIdentity == previous }
+                                    if let currentIdentity { self.rangeIdentity = currentIdentity }
+                                    return true
+                                }
+                                guard consistent else {
+                                    completion(.failed(error: .protocolViolation, refreshReason: .validationFailed))
+                                    return
+                                }
+                            }
                             settle(.loaded(data: body, contentInformation: contentInformation), admitted)
                             return
                         }
