@@ -50,6 +50,26 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private val challenges = LinkedHashMap<String, Long>()
     private val verifiedBearers = ConcurrentHashMap<String, Pair<String, Long>>()
     private val seenGrants = ConcurrentHashMap<String, Long>()
+    /** Caps concurrent unauthenticated password hash checks so a flood cannot saturate CPU. */
+    private val passwordChecks = kotlinx.coroutines.sync.Semaphore(2)
+    private suspend fun checkPassword(call: ApplicationCall, username: String, password: String): AuthOutcome {
+        var acquired = false
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                passwordChecks.acquire()
+                acquired = true
+            }
+            if (!acquired) {
+                call.response.headers.append(HttpHeaders.RetryAfter, "1")
+                throw ApiProblem(429, "rate-limited")
+            }
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ctx.users.authenticateDulcet(username, password)
+            }
+        } finally {
+            if (acquired) passwordChecks.release()
+        }
+    }
     init {
         db.write { install(this) }
         maintenance()
@@ -311,7 +331,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(proof!=null && !DEVICE_SCOPES.containsAll(requested)) throw ApiProblem(403,"permission-denied")
             checkAccountAttempt(call,username)
             val fresh=proof!=null && synchronized(challenges) { challenges.remove(proof.first) }?.let { it>clock() } ?: false
-            val proven=(if(proof==null) ctx.users.authenticateDulcet(username,password) else if(fresh) ctx.users.authenticateProof(username,proof.first,proof.second) else null) as? AuthOutcome.Ok ?: run {
+            val proven=(if(proof==null) checkPassword(call,username,password) else if(fresh) ctx.users.authenticateProof(username,proof.first,proof.second) else null) as? AuthOutcome.Ok ?: run {
                 recordAccountFailure(call,username)
                 throw ApiProblem(401,"unauthenticated")
             }
@@ -617,7 +637,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(f["approve"]!="yes") { db.write { execute("DELETE FROM api_authorization WHERE id=?",rid) };call.respondRedirect("${pending.redirect}${if(pending.redirect!!.contains('?')) "&" else "?"}error=access_denied&$suffix");return@oauth }
             val username=f["username"] ?: ""
             checkAccountAttempt(call,username)
-            val proven=ctx.users.authenticateDulcet(username,f["password"] ?: "") as? AuthOutcome.Ok ?: run {
+            val proven=checkPassword(call,username,f["password"] ?: "") as? AuthOutcome.Ok ?: run {
                 recordAccountFailure(call,username)
                 throw OAuthFailure("access_denied")
             }
@@ -706,7 +726,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(f["approve"]!="yes") { db.write { execute("UPDATE api_authorization SET attempts=5 WHERE id=?",a.id) };throw OAuthFailure("access_denied") }
             val username=f["username"] ?: ""
             checkAccountAttempt(call,username)
-            val proven=ctx.users.authenticateDulcet(username,f["password"] ?: "") as? AuthOutcome.Ok
+            val proven=checkPassword(call,username,f["password"] ?: "") as? AuthOutcome.Ok
             if(proven==null) {
                 db.write { execute("UPDATE api_authorization SET attempts=attempts+1 WHERE id=?",a.id) }
                 recordAccountFailure(call,username)
