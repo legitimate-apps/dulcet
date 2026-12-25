@@ -83,8 +83,8 @@ class CatalogPolicySecurityTest {
             // Previously saved before folder access was narrowed: must stay removable.
             execute("INSERT INTO annotation(user_id,item_type,item_id,starred,rating) VALUES(?,'song',?,1000,4)",reader.id,hiddenTrack)
             execute("INSERT INTO library_item(user_id,item_type,item_id,added) VALUES(?,'song',?,1000)",reader.id,hiddenTrack)
-            execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES('pl-mix',?,'Mix',1,1000,1000)",admin.id)
-            execute("INSERT INTO playlist_track(playlist_id,position,track_id) VALUES('pl-mix',0,?)",hiddenTrack)
+            execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES('mix-of-two',?,'Mix',1,1000,1000)",admin.id)
+            execute("INSERT INTO playlist_track(playlist_id,position,track_id) VALUES('mix-of-two',0,?)",hiddenTrack)
         }
         val readerToken=ctx.apiAuth.bootstrapPersonal(reader,setOf("catalog:read","user:read","user:write","user:delete","plays:write"))
         val adminToken=ctx.apiAuth.bootstrapPersonal(admin,setOf("catalog:read","user:read"))
@@ -108,7 +108,7 @@ class CatalogPolicySecurityTest {
         assertEquals(0L,ctx.db.read { long("SELECT COUNT(*) FROM library_item WHERE user_id=? AND item_id=?",reader.id,hiddenTrack) })
 
         // Playlist artwork generated from a hidden folder's cover stays unreadable to the restricted account.
-        val adminPlaylist=Json.parseToJsonElement(client.get("/dulcet/v1/playlists/pl-mix") { bearerAuth(adminToken) }.bodyAsText()).jsonObject
+        val adminPlaylist=Json.parseToJsonElement(client.get("/dulcet/v1/playlists/mix-of-two") { bearerAuth(adminToken) }.bodyAsText()).jsonObject
         val artId=adminPlaylist["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
         assertEquals(200,client.get("/dulcet/v1/artwork/$artId") { bearerAuth(adminToken) }.status.value)
         assertEquals(404,client.get("/dulcet/v1/artwork/$artId") { bearerAuth(readerToken) }.status.value)
