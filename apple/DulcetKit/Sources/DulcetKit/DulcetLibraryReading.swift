@@ -323,7 +323,14 @@ public final class DulcetLibrarySession {
 
     private var serverIdentityRejected = false
     public private(set) var reader: (any DulcetLibraryReading)?
-    public private(set) var account: DulcetLibraryReaderAccount?
+    public private(set) var account: DulcetLibraryReaderAccount? {
+        didSet {
+            // Named here before the last account's reader has stopped, so nothing later can tell the two apart.
+            if account?.providerInstanceID != oldValue?.providerInstanceID || account?.username != oldValue?.username {
+                playedAlbums = DulcetPlayedAlbums()
+            }
+        }
+    }
     public private(set) var mode: DulcetLibraryReaderMode = .none
     /// Changes whenever a different reader takes over, so screens drop another account's rows.
     public private(set) var readerGeneration = 0
@@ -598,9 +605,6 @@ public final class DulcetLibrarySession {
         }
         serverIdentityRejected = false
         reader = made
-        if self.account?.providerInstanceID != account.providerInstanceID || self.account?.username != account.username {
-            playedAlbums = DulcetPlayedAlbums()
-        }
         self.account = account
         libraryDepth = DulcetLibraryDepthState()
         mode = requested

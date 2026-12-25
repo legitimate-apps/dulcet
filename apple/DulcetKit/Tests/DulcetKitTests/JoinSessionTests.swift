@@ -174,6 +174,7 @@ struct JoinSessionTests {
         #expect(ticket.addresses == ["172.16.0.40"])
         #expect(JoinTicket(ticket.text) == ticket)
         #expect(ticket.text.hasPrefix("dulcet-join:q1."))
+        #expect(JoinTicket(ticket.text.replacingOccurrences(of: "dulcet-join:", with: "https://getdulcet.com/join/#")) == ticket, "As newer versions show it")
         #expect(JoinTicket(ticket.text + "A") == nil && JoinTicket("https://example.com/join/#q1.AAAA") == nil)
         #expect(!"\(ticket) \(secret) \(JoinServer(urls: ["https://music.example.com"], id: "home", user: "sam", password: false))".contains("example"), "Nothing of it in a log")
         for (address, home) in ["10.1.2.3": true, "172.32.0.1": false, "100.64.0.1": false, "8.8.8.8": false, "127.0.0.1": false] {

@@ -819,9 +819,10 @@ extension DulcetPresentationStore {
     }
 
     /// An album's tracks, read from the reader (or already loaded on the page), each requested for
-    /// download unless it is already on this device or on its way. The same request a track row's
-    /// Download makes, once per track, so the controller's own rules (connection, storage,
-    /// duplicates) still decide.
+    /// download. Those already here or on their way too: they may have come by themselves, and from
+    /// now on they are the listener's own and stay when Automatic Downloads is turned off. The same
+    /// request a track row's Download makes, once per track, so the controller's own rules
+    /// (connection, storage, duplicates) still decide.
     func resolveAndDownload(_ item: DulcetReaderItem, knownTracks: [DulcetTrack]? = nil, downloadNow: Bool = false) {
         guard downloadsEnabled else { return }
         let enqueue: @MainActor ([DulcetTrack]) -> Void = { [weak self] tracks in
@@ -837,7 +838,7 @@ extension DulcetPresentationStore {
             }
             let candidates = downloadNow
                 ? playable.filter { self.downloadState(for: $0) == .waitingForWiFi }
-                : Self.tracksToDownload(playable, state: { self.downloadState(for: $0) })
+                : playable
             for track in candidates {
                 self.requestDownload(track, downloadNow: downloadNow)
             }
@@ -869,8 +870,8 @@ extension DulcetPresentationStore {
         }
     }
 
-    /// The tracks of a list that a Download asks for: those neither on the device nor already
-    /// queued or downloading. A failed, interrupted or missing download is asked for again.
+    /// The tracks of a list that are why Download is offered: those neither on the device nor
+    /// already queued or downloading. A failed, interrupted or missing download can be asked for again.
     nonisolated static func tracksToDownload(
         _ tracks: [DulcetTrack],
         state: (DulcetTrack) -> DulcetDownloadState
