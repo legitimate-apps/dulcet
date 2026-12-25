@@ -119,24 +119,26 @@ class Scanner(
     }
 
     /**
-     * A first import is shown in parts, each [PART_GROWTH] times as large as the one before: reading a large library takes
-     * hours, and until something is written nobody can play anything.
+     * A first import is shown in parts: reading a large library takes hours, and until something is written nobody can
+     * play anything. Each part is twice the one before, up to what is [rehearsed]; a stop loses no more than one part.
      */
     private fun scanInParts(force: Boolean): ScanResult {
         progress.set(0)
         var part = firstPart
+        val tried = HashSet<String>()
         var before = ScanResult(added = 0, updated = 0, removed = 0, unchanged = 0, failed = 0)
         while (true) {
-            val result = scanOnce(force, part)
+            val result = scanOnce(force, part, tried)
             val whole = result.copy(added = before.added + result.added, updated = before.updated + result.updated, removed = before.removed + result.removed,
                 unchanged = (result.unchanged - before.added).coerceAtLeast(0), failed = before.failed + result.failed)
             if (!partial || result.refused != null) return whole
             before = whole
-            part *= PART_GROWTH
+            part = minOf(part * 2, rehearsedChanges)
         }
     }
 
-    private fun scanOnce(force: Boolean, part: Int): ScanResult {
+    /** [tried] holds the files an earlier part of the same import has read, or could not read. */
+    private fun scanOnce(force: Boolean, part: Int, tried: MutableSet<String>): ScanResult {
         partial = false
         val started = clock()
         val root = musicFolder.toRealPath()
@@ -195,15 +197,17 @@ class Scanner(
                     ?.takeUnless { it.startsWith("metadata-only:") }?.let { it != currentIdentity } == true)
         }
         val (waiting, due) = differing.partition { file -> unreadable[file.relative]?.let { it.identity == file.stamp(identity(file.relative)) && started < it.due } == true }
-        // Only while nothing of an older library is at stake: a song that moved is recognized by seeing where it was and where it is at once.
-        val importing = existing.isEmpty() || db.read { string("SELECT value FROM meta WHERE key=?", FIRST_IMPORT) != null }
-        val changed = if (importing && removed.isEmpty() && due.size > part) {
-            // Up to the end of a folder, so that an album is not shown by halves.
-            val end = (part until minOf(part * 2, due.size)).firstOrNull { due[it].parent != due[it - 1].parent } ?: part
-            due.take(end)
+        val importing = existing.isEmpty() || db.read { firstImportGoesOn() }
+        val changed = if (importing) {
+            // A song that moved is recognized when its old and its new place are seen at once.
+            val gone = removed.mapTo(HashSet()) { existing.getValue(it).size }
+            val (moved, others) = due.filter { it.relative !in tried }.partition { it.size in gone }
+            partial = moved.size + others.size > part
+            if (partial) moved + others.take(endOfPart(others, (part - moved.size).coerceAtLeast(0))) else moved + others
         } else due
-        partial = changed.size < due.size
-        val waitingPaths = (waiting + due.drop(changed.size)).map { it.relative }.toSet()
+        if (importing) changed.mapTo(tried) { it.relative }
+        val taken = changed.mapTo(HashSet()) { it.relative }
+        val waitingPaths = (waiting + due.filter { it.relative !in taken }).map { it.relative }.toSet()
         val unchanged = files.size - differing.size
         val changedPaths = changed.map { it.relative }.toSet()
         fun Db.Session.saveIdentities(successful: Set<String>) {
@@ -230,10 +234,12 @@ class Scanner(
             sourceStamps(EMBEDDED_ART_SOURCES) != embeddedArtSources(::identity) ||
                 sourceStamps(ARTIST_ART_SOURCES) != artistArtSources(root, ::identity)
         }
-        val mixes = AtmosScan.read(db, atmosFolder, probe)
+        // All of that folder is read at once, so the last part of a first import does it.
+        val mixes = if (partial) null else AtmosScan.read(db, atmosFolder, probe)
         // Adopting pictures goes the long way once: an album may have gained or lost its cover since the last scan.
         if (!force && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
             if (files.any { it.relative !in waitingPaths && previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet()) }
+            if (importing) db.write { execute("DELETE FROM meta WHERE key=?", FIRST_IMPORT) }
             if (mixes != null && mixes.hasChanges) rehearsed(changes = 0) { mixes.attach(this, clock()) }
             afterLyricsScan()
             log.info("scan unchanged in {} ms: tracks={} tags_read=0 unreadable={} identities_adopted={}", clock()-started, unchanged, waiting.size, files.count { it.relative !in previousIdentities })
@@ -531,6 +537,12 @@ class Scanner(
         log.info("scan work: tracks={} tags_read={} unreadable={} identities_adopted={}", files.size, changed.size, waiting.size, files.count { it.relative !in previousIdentities })
         log.info("scan finished in {} ms: {}", clock() - started, result)
         return result
+    }
+
+    /** How many of [files] a part of at most [part] takes: up to where the folder above changes, or at least the folder, so that no album is shown by halves. */
+    private fun endOfPart(files: List<FileEntry>, part: Int): Int {
+        fun last(folder: (FileEntry) -> String) = (minOf(part, files.size - 1) downTo part / 2 + 1).firstOrNull { folder(files[it]) != folder(files[it - 1]) }
+        return last { it.parent.folder() } ?: last { it.parent } ?: minOf(part, files.size)
     }
 
     /**
@@ -986,9 +998,7 @@ class Scanner(
         private const val ARTIST_ART_SOURCES = "artist_art_sources_v2"
         /** Beyond this many files a scan is an import, and is not worked out before it is written. */
         private const val REHEARSED_CHANGES = 2_000
-        private const val FIRST_IMPORT = "first_import"
         private const val FIRST_PART = 100
-        private const val PART_GROWTH = 2
         private const val WALKS = 3
         private val UNREADABLE_WAITS = listOf(1L, 24L, 7 * 24L).map { it * 60 * 60 * 1000 }
         private val PROBE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
@@ -996,6 +1006,11 @@ class Scanner(
         val LYRICS_SIDECARS = listOf("lrc", "txt")
     }
 }
+
+private const val FIRST_IMPORT = "first_import"
+
+/** While this is so, a song that isn't here may only not have been read yet. */
+internal fun Db.Session.firstImportGoesOn(): Boolean = string("SELECT value FROM meta WHERE key=?", FIRST_IMPORT) != null
 
 private const val SONG_COLUMNS = "id,path,title,artist,album,album_id,mbz_album_id,track_no,disc_no,duration,created"
 private val SPACES = Regex("\\s+")

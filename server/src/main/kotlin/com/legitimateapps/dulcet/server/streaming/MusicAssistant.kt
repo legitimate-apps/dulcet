@@ -80,6 +80,12 @@ internal class MusicAssistant(private val url: String, @Volatile var token: Stri
         }
     }
 
+    /** What [name] says in the answer from [address]: empty where it says nothing, null where nobody there has such a page. */
+    suspend fun header(address: String, name: String): String? = try {
+        http.sendAsync(HttpRequest.newBuilder(URI(address)).timeout(Duration.ofSeconds(3)).build(), HttpResponse.BodyHandlers.discarding()).await()
+            .takeIf { it.statusCode() == 200 }?.headers()?.firstValue(name)?.orElse("")
+    } catch (_: java.io.IOException) { null }
+
     private suspend fun send(token: String, command: String, timeout: Duration, arguments: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonElement {
         val body = buildJsonObject { put("message_id", "1"); put("command", command); put("args", buildJsonObject(arguments)) }
         val request = HttpRequest.newBuilder(URI("$url/api")).timeout(timeout)

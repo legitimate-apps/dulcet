@@ -76,6 +76,26 @@ class ScannerTest {
     }
 
     @Test
+    fun aSongThatMovesDuringAFirstImportKeepsItsIdAndTheParts() {
+        seed()
+        val shown = mutableListOf<Long>()
+        var first: String? = null
+        val moved = music.resolve("Ensemble/Moved/01 - One.flac")
+        val scanner = com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe), firstPart = 1, afterCatalogCommit = {
+            shown += ctx.db.read { long("SELECT COUNT(*) FROM track") }
+            if (first == null) {
+                first = ctx.db.read { string("SELECT id FROM track WHERE title = 'One'") }
+                Files.createDirectories(moved.parent)
+                Files.move(music.resolve("Ensemble/Shared Record/Disc 1/01 - One.flac"), moved)
+            }
+        })
+        scanner.scan()
+        assertEquals(first, ctx.db.read { string("SELECT id FROM track WHERE path = 'Ensemble/Moved/01 - One.flac'") })
+        assertEquals(3, shown.size, "the rest still comes in parts: $shown")
+        assertEquals(5L, shown.last())
+    }
+
+    @Test
     fun rescansAreIncrementalAndKeepIds() {
         seed()
         ctx.scanner.scan()
