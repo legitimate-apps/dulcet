@@ -1632,7 +1632,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             itemBecameReady(context, duration: duration, seekability: seekability(context))
         case .failed:
             if Self.isReset(context.item.error) { resetMediaServices(); return }
-            itemFailed(context)
+            if droppedAtItsTurn(context) { openAgain(context) } else { itemFailed(context) }
         case .unknown:
             break
         @unknown default:
@@ -1819,17 +1819,32 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                   // An item that ended keeps its last position, a dropped one stands at zero.
                   !(item.currentTime().seconds > 0) else { return }
             Self.log.notice("queue dropped the song that took over")
-            context.invalidate()
-            context.cloneItem()
-            self.observe(context)
-            self.player.insert(context.item, after: nil)
-            if context.playRequested {
-                self.requestStartupPlayback(context)
-                self.playWhenRestored()
-            }
-            self.updateStartupRecovery(context)
+            self.openAgain(context)
             self.confirmTakeover(context, triesLeft: triesLeft - 1)
         }
+    }
+
+    private func openAgain(_ context: PlayerItemContext) {
+        context.invalidate()
+        context.cloneItem()
+        observe(context)
+        player.insert(context.item, after: nil)
+        if context.playRequested {
+            requestStartupPlayback(context)
+            playWhenRestored()
+        }
+        updateStartupRecovery(context)
+    }
+
+    /// OBSERVED on tvOS 27.0 (2026-12-25, a FLAC of 2 Mbit/s): when a song ends in the very moment the next one has become
+    /// ready, AVPlayer fails to take that one over (-12860). Nothing is wrong with it, and opened once more it plays.
+    private func droppedAtItsTurn(_ context: PlayerItemContext) -> Bool {
+        guard current === context, preloaded == nil, !context.openedAgain, !context.progressBegan, !context.endEmitted,
+              !context.failureEmitted, !context.waitingForRefresh,
+              ((context.item.error as NSError?)?.userInfo[NSUnderlyingErrorKey] as? NSError)?.code == -12860 else { return false }
+        Self.log.notice("the player failed to take over the next song; opened once more")
+        context.openedAgain = true
+        return true
     }
 
     private static func isReset(_ error: Error?) -> Bool {
@@ -3340,6 +3355,7 @@ private final class PlayerItemContext: @unchecked Sendable {
     }
     var rebuilding = false
     var recoveredReset = false
+    var openedAgain = false
     var previousSeekability: DulcetPlaybackSeekability?
     var seekGeneration: UInt64 = 0
     var lastSampledPosition: TimeInterval = 0
