@@ -43,12 +43,16 @@ internal fun ServiceSignIn(url: String, cookies: List<ServiceCookie>, modifier: 
     var inside by remember(url) { mutableStateOf(false) }
     // Signed in: what the service shows next, its home page or an advertisement, is nothing anybody came for.
     var signedIn by remember(url) { mutableStateOf(false) }
+    var atHome by remember(url) { mutableStateOf(false) }
     BackHandler(enabled = inside && !signedIn) { page?.goBack() }
     LaunchedEffect(url, page) {
         val view = page ?: return@LaunchedEffect
         fun whole(found: Map<String, String>) = cookies.all { !it.required || it.field in found }
+        var covered = 0L
         while (true) {
             delay(COOKIE_READ_MILLIS)
+            // The home page comes seconds before the cookies are there. Whoever got there another way, by the logo for one, has it back after a while.
+            atHome = view.isAtHome && covered++ < HOME_COVERED_MILLIS / COOKIE_READ_MILLIS
             if (!whole(view.values(cookies))) continue
             signedIn = true
             // The ones it can do without come with the next answer, if at all.
@@ -60,8 +64,8 @@ internal fun ServiceSignIn(url: String, cookies: List<ServiceCookie>, modifier: 
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         AndroidView(factory = { context -> ServiceSignInView(context, url) { inside = it }.also { page = it } },
-            modifier = Modifier.fillMaxSize().alpha(if (signedIn) 0f else 1f), onRelease = { it.forget() })
-        if (signedIn) CircularProgressIndicator()
+            modifier = Modifier.fillMaxSize().alpha(if (signedIn || atHome) 0f else 1f), onRelease = { it.forget() })
+        if (signedIn || atHome) CircularProgressIndicator()
     }
 }
 
@@ -116,6 +120,14 @@ internal class ServiceSignInView(context: Context, private val start: String,
         if (window.canGoBack()) window.goBack() else if (windows.size > 1) close(window)
     }
 
+    /** It has left its sign-in page for the service's home page. */
+    val isAtHome: Boolean get() = windows.singleOrNull()?.url?.let { isHome(Uri.parse(it)) } == true && !isHome(Uri.parse(start))
+
+    private fun isHome(page: Uri): Boolean {
+        val site = Uri.parse(start).host?.split('.')?.takeLast(2)?.joinToString(".") ?: return false
+        return (page.host == site || page.host?.endsWith(".$site") == true) && page.path.orEmpty().trim('/') in HOMES
+    }
+
     /** By field, what the site's cookies hold now. */
     fun values(cookies: List<ServiceCookie>): Map<String, String> {
         val host = Uri.parse(start).host ?: return emptyMap()
@@ -136,5 +148,7 @@ internal class ServiceSignInView(context: Context, private val start: String,
     }
 }
 
+private val HOMES = setOf("", "discover", "home", "feed", "stream")
+private const val HOME_COVERED_MILLIS = 8_000L
 private const val COOKIE_READ_MILLIS = 500L
 private const val COOKIE_REST_MILLIS = 1_500L

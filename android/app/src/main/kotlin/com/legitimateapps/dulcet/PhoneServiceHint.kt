@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -94,6 +95,9 @@ internal class ServiceHint(private val services: StreamingServicesSession, priva
     /** The second song has been on for its moment, or a third came: what is found now can be shown at once. */
     private var time = false
     private var answered = false
+    /** How long it has been on the screen, and since when it is there now. */
+    private var seen = 0L
+    private var seenSince: Long? = null
     private var looking: Job? = null
     private var waiting: Job? = null
     private var renewing: Job? = null
@@ -104,6 +108,8 @@ internal class ServiceHint(private val services: StreamingServicesSession, priva
         if (playing == null || now == null || now == entry) return
         entry = now
         heard += 1
+        // Whoever leaves it alone has their cover back with the next song.
+        if (shown && seen + (seenSince?.let { SystemClock.elapsedRealtime() - it } ?: 0) >= 10_000) shown = false
         look()
         waiting?.cancel()
         if (shown || heard < 2) return
@@ -134,12 +140,18 @@ internal class ServiceHint(private val services: StreamingServicesSession, priva
 
     private fun show() {
         if (!brings || !inFront || !wanted() || !due()) return
-        shown = true
+        shown = true; seen = 0; seenSince = SystemClock.elapsedRealtime()
         notes?.edit()?.putLong(key + "shown", System.currentTimeMillis())?.apply()
+    }
+
+    fun wentAway() {
+        seenSince?.let { seen += SystemClock.elapsedRealtime() - it }
+        seenSince = null
     }
 
     /** Songs passed while the app was away: whoever comes back to the station sees it then. */
     fun cameToFront() {
+        if (shown && seenSince == null) seenSince = SystemClock.elapsedRealtime()
         if (station == null || shown || heard < 2) return
         look()
         waiting?.cancel()
@@ -190,7 +202,7 @@ internal fun ServiceHintWatch(hint: ServiceHint, services: StreamingServicesSess
     hint.renew = { playback?.renewStation() }
     val playing = state.station?.key?.takeIf { state.hasSession }
     LaunchedEffect(hint, playing, state.queueEntryId) { hint.follow(playing, state.queueEntryId) }
-    LaunchedEffect(hint, foreground) { hint.inFront = foreground; if (foreground) hint.cameToFront() }
+    LaunchedEffect(hint, foreground) { hint.inFront = foreground; if (foreground) hint.cameToFront() else hint.wentAway() }
     val working = services.state.collectAsState().value.connections.filter { it.working }.map { it.id }.toSet()
     val before = remember(hint) { arrayOf(working) }
     LaunchedEffect(hint, working) {
