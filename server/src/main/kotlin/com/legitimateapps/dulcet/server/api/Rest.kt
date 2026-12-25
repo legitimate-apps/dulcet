@@ -25,7 +25,7 @@ import com.legitimateapps.dulcet.server.v1.ApiAuth
 import com.legitimateapps.dulcet.server.v1.BodyRead
 import com.legitimateapps.dulcet.server.v1.DeviceKey
 import com.legitimateapps.dulcet.server.v1.hasBody
-import com.legitimateapps.dulcet.server.v1.readBodyLimited
+import com.legitimateapps.dulcet.server.v1.withBodyLimited
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 
@@ -123,7 +123,7 @@ internal class RateLimitedException(val retryAfterSeconds: Long) : RuntimeExcept
  * only `getOpenSubsonicExtensions` is open, as the OpenSubsonic spec requires.
  */
 class RestApi(private val users: Users, private val handlers: Map<String, Handler>, private val open: Set<String>, private val db: Db? = null, private val clientAddresses: com.legitimateapps.dulcet.server.auth.ClientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses(),
-    private val auth: ApiAuth? = null, private val clock: () -> Long = System::nanoTime, private val accountGuesses: AccountGuesses = AccountGuesses(clock = clock)) {
+    private val auth: ApiAuth? = null, private val clock: () -> Long = System::nanoTime, private val accountGuesses: AccountGuesses = AccountGuesses(clock = clock), private val bodyTimeoutMillis: Long? = null) {
     private val log = LoggerFactory.getLogger(RestApi::class.java)
     private val failures = LinkedHashMap<String, Pair<Int, Long>>()
     private fun secondsLeft(started: Long, now: Long): Long =
@@ -186,13 +186,17 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         // Parsed here rather than by Ktor, whose parsers keep only the first 1000 parameters: a
         // playlist replace sends one songId per entry.
         fun merge(encoded: String): Boolean {
-            for (pair in encoded.split('&')) {
-                if (pair.isEmpty()) continue
-                val eq = pair.indexOf('=')
-                fun decode(text: String) = runCatching { java.net.URLDecoder.decode(text, Charsets.UTF_8) }.getOrDefault(text)
-                val key = decode(if (eq < 0) pair else pair.substring(0, eq))
-                if (key !in merged && merged.size >= MAX_REST_FIELDS) return false
-                merged.getOrPut(key) { ArrayList() }.add(if (eq < 0) "" else decode(pair.substring(eq + 1)))
+            fun decode(text: String) = runCatching { java.net.URLDecoder.decode(text, Charsets.UTF_8) }.getOrDefault(text)
+            var start = 0
+            while (start <= encoded.length) {
+                val amp = encoded.indexOf('&', start).let { if (it < 0) encoded.length else it }
+                if (amp > start) {
+                    val eq = encoded.indexOf('=', start).takeIf { it in start until amp } ?: -1
+                    val key = decode(if (eq < 0) encoded.substring(start, amp) else encoded.substring(start, eq))
+                    if (key !in merged && merged.size >= MAX_REST_FIELDS) return false
+                    merged.getOrPut(key) { ArrayList() }.add(if (eq < 0) "" else decode(encoded.substring(eq + 1, amp)))
+                }
+                start = amp + 1
             }
             return true
         }
@@ -201,22 +205,26 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         var body: String? = null
         if (call.request.httpMethod == HttpMethod.Post && call.request.hasBody()) {
             val type = call.request.contentType()
-            val limit = if (directory || lyricSearch) 65536 else MAX_REST_BODY
-            suspend fun readRestBody(): String? = when (val read = call.readBodyLimited(limit) { auth?.deviceKey(key) is DeviceKey.Good }) {
-                is BodyRead.Ok -> read.text
-                BodyRead.TooLarge -> { call.respond(HttpStatusCode.PayloadTooLarge); null }
-                BodyRead.TimedOut -> { call.respond(HttpStatusCode.RequestTimeout); null }
-                BodyRead.Busy -> { call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, "5"); call.respondText("Too many large requests", ContentType.Text.Plain, HttpStatusCode.TooManyRequests); null }
-            }
-            if (type.match(ContentType.Application.FormUrlEncoded)) {
-                val text = readRestBody() ?: return
-                if (!merge(text)) { call.respond(HttpStatusCode.BadRequest); return }
-            } else if (lyricSearch) {
+            val form = type.match(ContentType.Application.FormUrlEncoded)
+            if (!form && lyricSearch) {
                 call.respond(HttpStatusCode.UnsupportedMediaType)
                 return
-            } else {
-                body = readRestBody() ?: return
             }
+            val limit = if (directory || lyricSearch) 65536 else MAX_REST_BODY
+            // Hold any large-body slot until form decoding completes so expanded fields stay bounded too.
+            val ok = call.withBodyLimited(limit, timeoutMillis = bodyTimeoutMillis, authenticated = { auth?.deviceKey(key) is DeviceKey.Good }) { read ->
+                when (read) {
+                    is BodyRead.Ok -> if (form) {
+                        if (!merge(read.text)) { call.respond(HttpStatusCode.BadRequest); false } else true
+                    } else {
+                        body = read.text; true
+                    }
+                    BodyRead.TooLarge -> { call.respond(HttpStatusCode.PayloadTooLarge); false }
+                    BodyRead.TimedOut -> { call.respond(HttpStatusCode.RequestTimeout); false }
+                    BodyRead.Busy -> { call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, "5"); call.respondText("Too many large requests", ContentType.Text.Plain, HttpStatusCode.TooManyRequests); false }
+                }
+            }
+            if (!ok) return
         }
         val format = when (merged["f"]?.firstOrNull()) {
             "json" -> Format.JSON

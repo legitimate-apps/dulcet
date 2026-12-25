@@ -82,11 +82,16 @@ internal sealed interface BodyRead {
 }
 /** A request that names neither a length nor an encoding has no body (RFC 9112, 6.3). Asked for one all the same, the engine waits until the client hangs up. */
 internal fun ApplicationRequest.hasBody() = HttpHeaders.ContentLength in headers || HttpHeaders.TransferEncoding in headers
-internal suspend fun ApplicationCall.readBodyLimited(maxBytes: Int, authenticated: () -> Boolean = { false }): BodyRead {
-    if (!request.hasBody()) return BodyRead.Ok("")
+internal suspend fun <T> ApplicationCall.withBodyLimited(
+    maxBytes: Int,
+    timeoutMillis: Long? = null,
+    authenticated: () -> Boolean = { false },
+    use: suspend (BodyRead) -> T,
+): T {
+    if (!request.hasBody()) return use(BodyRead.Ok(""))
     val length = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-    if (length != null && length > maxBytes) return BodyRead.TooLarge
-    val timeoutMs = if (maxBytes <= SMALL_BODY_BYTES || (length != null && length <= SMALL_BODY_BYTES)) 15_000L else 60_000L
+    if (length != null && length > maxBytes) return use(BodyRead.TooLarge)
+    val timeoutMs = timeoutMillis ?: if (maxBytes <= SMALL_BODY_BYTES || (length != null && length <= SMALL_BODY_BYTES)) 15_000L else 60_000L
     var acquired = false
     var proven: Boolean? = null
     fun admitLarge(): Boolean {
@@ -96,27 +101,35 @@ internal suspend fun ApplicationCall.readBodyLimited(maxBytes: Int, authenticate
         acquired = true
         return true
     }
-    if (length != null && length > SMALL_BODY_BYTES && !admitLarge()) return BodyRead.Busy
     return try {
-        withTimeout(timeoutMs) {
-            val channel = receiveChannel()
-            val bytes = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                val count = channel.readAvailable(buffer, 0, buffer.size)
-                if (count < 0) break
-                if (bytes.size() + count > maxBytes) return@withTimeout BodyRead.TooLarge
-                if (bytes.size() + count > SMALL_BODY_BYTES && !admitLarge()) return@withTimeout BodyRead.Busy
-                bytes.write(buffer, 0, count)
+        val read = if (length != null && length > SMALL_BODY_BYTES && !admitLarge()) {
+            BodyRead.Busy
+        } else {
+            try {
+                withTimeout(timeoutMs) {
+                    val channel = receiveChannel()
+                    val bytes = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = channel.readAvailable(buffer, 0, buffer.size)
+                        if (count < 0) break
+                        if (bytes.size() + count > maxBytes) return@withTimeout BodyRead.TooLarge
+                        if (bytes.size() + count > SMALL_BODY_BYTES && !admitLarge()) return@withTimeout BodyRead.Busy
+                        bytes.write(buffer, 0, count)
+                    }
+                    BodyRead.Ok(bytes.toString(Charsets.UTF_8))
+                }
+            } catch (_: TimeoutCancellationException) {
+                BodyRead.TimedOut
             }
-            BodyRead.Ok(bytes.toString(Charsets.UTF_8))
         }
-    } catch (_: TimeoutCancellationException) {
-        BodyRead.TimedOut
+        use(read)
     } finally {
         if (acquired) largeBodySlots.release()
     }
 }
+internal suspend fun ApplicationCall.readBodyLimited(maxBytes: Int, authenticated: () -> Boolean = { false }): BodyRead =
+    withBodyLimited(maxBytes, authenticated = authenticated) { it }
 private fun ApplicationCall.requireBody(read: BodyRead, tooLargeDetail: String): String = when (read) {
     is BodyRead.Ok -> read.text
     BodyRead.TooLarge -> throw ApiProblem(413, "invalid-request", tooLargeDetail)
