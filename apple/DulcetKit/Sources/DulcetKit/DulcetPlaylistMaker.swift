@@ -169,6 +169,9 @@ public final class DulcetPlaylistMaker {
     private var listed: [String] = []
     /// The server has said, since the app connected, who makes playlists.
     @ObservationIgnored private var hasAnswered = false
+    /// When the whole list was asked for last, and when each request had an answer of its own: a list asked for before that is older.
+    @ObservationIgnored private var listAsked = ContinuousClock.now
+    @ObservationIgnored private var answered: [String: ContinuousClock.Instant] = [:]
     /// The request on the sheet.
     public var opened: DulcetPlaylistRecipe?
     /// Asked for and not answered yet.
@@ -186,7 +189,7 @@ public final class DulcetPlaylistMaker {
         self.making = making
         self.post = post
         making.readPlaylistMaker(cached: true) { [weak self] page in
-            if let self, let page, self.listed.isEmpty { self.take(page) }
+            if let self, let page, self.listed.isEmpty { self.take(page, asked: .now) }
         }
     }
 
@@ -203,10 +206,12 @@ public final class DulcetPlaylistMaker {
     public func recipe(ofArtist rawID: String) -> DulcetPlaylistRecipe? { recipes[Self.artistRecipe(rawID)] }
 
     public func refresh() {
+        let asked = ContinuousClock.now
+        listAsked = asked
         making.readPlaylistMaker(cached: false) { [weak self] page in
             guard let self, let page else { return }
             self.hasAnswered = true
-            self.take(page)
+            self.take(page, asked: asked)
         }
     }
 
@@ -238,6 +243,8 @@ public final class DulcetPlaylistMaker {
     public func follow(_ id: String) async {
         while !closed, recipes[id]?.isActive == true {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            // Whether anybody is there to make it is said with the whole list only.
+            if recipes[id]?.state == .waiting, listAsked.duration(to: .now) > .seconds(60) { refresh() }
             guard looks[id, default: Look()].isDue else { continue }
             looks[id, default: Look()].began = .now
             looks[id]?.isOpen = true
@@ -296,6 +303,12 @@ public final class DulcetPlaylistMaker {
 
     private static func artistRecipe(_ rawID: String) -> String { "artist:" + rawID }
 
+    /// Whoever is to make `recipe`, while nobody of them is there: it waits until they are back.
+    func absentMaker(of recipe: DulcetPlaylistRecipe) -> String? {
+        let asked = makers.filter { recipe.makerID == nil || $0.id == recipe.makerID }
+        return asked.contains(where: \.isHere) ? nil : asked.first?.name
+    }
+
     static func notMade(_ recipe: DulcetPlaylistRecipe) -> String {
         recipe.isOutline ? DulcetStrings.playlistMakeFailed : DulcetStrings.playlistUpdateFailed
     }
@@ -312,7 +325,8 @@ public final class DulcetPlaylistMaker {
 
     /// The server's limit is the one answer that asking again soon doesn't change.
     private static func words(for failure: DulcetPlaylistMakerFailure, else words: String) -> String {
-        failure.kind == .serverBusy ? DulcetStrings.playlistTooMany : words
+        failure.kind == .serverBusy ? DulcetStrings.playlistTooMany
+            : failure.kind.isTransportFailure ? DulcetStrings.readerPageServerUnreachable : words
     }
 
     /// `orSay`: something the person asked for, and what to tell them when it came to nothing.
@@ -337,37 +351,55 @@ public final class DulcetPlaylistMaker {
         if opened?.id != id { post(problem) }
     }
 
-    private func take(_ page: DulcetPlaylistMakerPage) {
+    private func take(_ page: DulcetPlaylistMakerPage, asked: ContinuousClock.Instant) {
         guard !closed else { return }
         makers = page.makers
-        for id in listed where !page.recipes.contains(where: { $0.id == id }) { recipes[id] = nil }
-        for var recipe in page.recipes {
+        func isOlder(_ id: String) -> Bool { answered[id].map { $0 > asked } ?? false }
+        let others = listed.filter { id in !page.recipes.contains { $0.id == id } }
+        for id in others where !isOlder(id) { gone(id) }
+        listed = others.filter(isOlder) + page.recipes.map(\.id)
+        for var recipe in page.recipes where recipes[recipe.id] == nil || !isOlder(recipe.id) {
+            let before = recipes[recipe.id]
             // The list leaves the notes out.
-            if let known = recipes[recipe.id], known.playlistID == recipe.playlistID {
-                recipe.notes = known.notes
-                recipe.missing = known.missing
+            if let before, before.playlistID == recipe.playlistID {
+                recipe.notes = before.notes
+                recipe.missing = before.missing
             }
             recipes[recipe.id] = recipe
+            ended(recipe, after: before)
         }
-        listed = page.recipes.map(\.id)
     }
 
     private func take(_ recipe: DulcetPlaylistRecipe?, for id: String) {
+        answered[id] = .now
+        // So the server can be reached again.
+        if problems[id] == DulcetStrings.readerPageServerUnreachable { problems[id] = nil }
+        guard let recipe else { return gone(id) }
         let before = recipes[id]
         recipes[id] = recipe
-        guard let recipe else { return }
         if opened?.id == id { opened = recipe }
         if !id.hasPrefix("artist:"), !listed.contains(id) { listed.insert(id, at: 0) }
-        guard before?.isActive == true, !recipe.isActive else { return }
+        ended(recipe, after: before)
+    }
+
+    /// Not there any more: its playlist was deleted, maybe on another device, so nobody makes it. An idea somebody is reading stays open.
+    private func gone(_ id: String) {
+        if opened?.id == id, recipes[id]?.isActive == true { opened = nil }
+        recipes[id] = nil
+    }
+
+    /// Says what became of one that was being made when it was last heard of.
+    private func ended(_ recipe: DulcetPlaylistRecipe, after before: DulcetPlaylistRecipe?) {
+        guard let before, before.isActive, !recipe.isActive else { return }
         if recipe.failed {
-            say(words(for: recipe), of: id)
+            say(words(for: recipe), of: recipe.id)
         } else if recipe.state == .made {
             // An update that was cancelled leaves the list, and when it was made, as they were, so there is nothing more to ask here.
-            if recipe.madeAt == before?.madeAt {
-                if opened?.id == id { opened = nil }
+            if recipe.madeAt == before.madeAt {
+                if opened?.id == recipe.id { opened = nil }
             } else {
                 finished = recipe
-                if before?.madeAt != nil, !recipe.canUndo { post(DulcetStrings.playlistUnchanged) }
+                if before.madeAt != nil, !recipe.canUndo { post(DulcetStrings.playlistUnchanged) }
             }
         }
     }
@@ -381,5 +413,6 @@ extension DulcetStrings {
     static let playlistUndoFailed = dynamicText("playlist.undo.failed", fallback: "It couldn\u{2019}t be undone.")
     static let playlistCancelFailed = dynamicText("playlist.cancel.failed", fallback: "It couldn\u{2019}t be canceled.")
     static func playlistMakerFull(_ name: String) -> String { dynamicFormatted("playlist.maker.full", fallback: "%@ is at its limit right now.", name) }
+    static func playlistMakerAway(_ name: String) -> String { dynamicFormatted("playlist.maker.away", fallback: "%@ is away right now", name) }
     static let playlistTooMany = dynamicText("playlist.make.tooMany", fallback: "Too many playlists for now.")
 }
