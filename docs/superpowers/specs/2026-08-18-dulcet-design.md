@@ -4819,7 +4819,8 @@ under an unchanged epoch.
    screen and are replaced in place when the read lands. **No spinner replaces content.**
 4. **Nothing off screen is revalidated speculatively**, with two bounded exceptions: detail
    look-ahead (§16.13), and the albums that contain downloaded tracks, which are re-read at
-   concurrency 1 after an epoch change so that §14.5's server-side-change detection keeps its promise.
+   concurrency 1 after an epoch change on an unmetered network (and never on the 5-minute cadence
+   when the server reports no `lastScan`) so that §14.5's server-side-change detection keeps its promise.
 5. **Revalidation failure never evicts and never blanks.** The cached content stays, re-labelled with
    the failure kind and its age (§16.14).
 
@@ -5109,7 +5110,7 @@ the next viewport-height beyond it, most-central first, subject to all of:
   §16.10 — not the summary's epoch);
 - the 24 count includes reads still running from an earlier, overlapping settle, so a sequence of
   small scrolls never has more than 24 outstanding;
-- online only, and not on a network the platform reports as constrained or expensive (Low Data Mode,
+- online only, in the foreground, and not on a network the platform reports as constrained or expensive (Low Data Mode,
   a metered connection);
 - cancelled as soon as its album leaves the look-ahead region.
 
@@ -5240,12 +5241,16 @@ Its rows cannot drive look-ahead or anchors. The checked page replaces the previ
    **the server is there from this answer on**: the shell and the player are told now, not after the
    steps below, and rows read as streamable;
 3. revalidate the visible screen (§16.11 rule 3) — which, for a window whose stored epoch differs,
-   is the rebase of §16.12 — and re-read, once, each list that a flush run while the reader was
-   offline changed on the server and could not re-read then, unless this step revalidated a screen
+   is the rebase of §16.12, and where the 60-second rule applies to unpaged lists and open details
+   as well as paged windows — and re-read, once, each list that a flush run while the reader was
+   offline changed on the server and could not re-read then, unless this step re-read a screen
    showing it — a screen opened while the step runs does not count, however fresh its own last read
    (a playlist created or deleted by step 1; §28 revision 104 item 33, "After the integration CI",
-   and §28, 2026-09-29 "A lost create's offer is actionable when made");
-4. if the epoch changed, re-read the albums that contain downloads, at concurrency 1 (§16.11 rule 4);
+   and §28, 2026-09-29 "A lost create's offer is actionable when made"). After a network change while
+   the phone's own screens are not in front, step 1 still flushes pending changes at once, step 3
+   re-reads only what the car shows, and the phone's own pages (Home's shelves, sidebar playlists,
+   Discover, wishes) are marked stale and revalidated when the app returns to the foreground;
+4. if the epoch changed, re-read the albums that contain downloads, at concurrency 1, once on an unmetered network (§16.11 rule 4);
 5. nothing else. There is no catch-up walk, no bulk refetch, and nothing re-read because it is old.
 
 **As implemented — one reachability model (R2a review, §28 revision 104 item 29).** A reconnect is the
@@ -5390,7 +5395,9 @@ a download: on a slow line they are why it waits (Android's player doesn't repor
 lost ping changes nothing, and a request still out after an answer is asked for again after 6, 12 and
 24 s. While the server is away, songs that aren't downloaded read as unavailable, every screen says
 `failed(unreachable)` over what it has, one with nothing to show is `unavailable` although its read is
-still out, covers are looked for on the device only, and a `ping` goes out every 4 s. The first answer
+still out, covers are looked for on the device only, and a `ping` goes out every 4 s for two minutes
+and then backs off up to 30 s (a returning network asks at once). Foreground recovery retries likewise
+stay at up to 3 s for the first two minutes and then grow to 30 s. The first answer
 ends all of it; where the way back leads through a reconnect, or the address in use has just failed and
 is being rested, it takes as long as those do.
 
@@ -8993,6 +9000,22 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25: Library mobile data and battery while locked and in the car (§16.11, §16.13, §16.14, §29.9, §29.10).**
+A network change while the phone's own screens are not in front still flushes waiting changes at once, but re-reads only
+what the car shows; phone pages are marked stale and revalidated when the app returns to the foreground, where the
+60-second rule applies to unpaged lists and open details as well. Returning to the foreground runs one reconnect rather
+than two. Discover shelves and wishes are read only for pages on screen and end when leaving the page; Discover keeps its
+30-minute freshness across reconnects and prefetches off-screen covers only on unmetered networks. CarPlay tabs are read
+when opened and hidden tabs are skipped on reconnect. Listen Now shelves a server does not offer answer empty locally
+without a ping. Dead-spot probes and foreground recovery stay prompt for the first two minutes (up to 4 s and 3 s) and
+then back off to 30 s while CarPlay keeps 12 s, with a returning network asking at once; silent-connection pings back off
+to 5 s and reset to 1 s when the network generation moves, and Discover wish polling runs only in the foreground.
+Downloaded-album rechecks, missing My Library artist pictures and full-catalog Songs walks wait for an unmetered network;
+servers without `lastScan` skip periodic downloaded-album rechecks; and removing one song from My Library adopts the
+server's clock from the `size=1` probe without a full walk when the totals and `songSet` fit. `WholeAlbumList` and
+`DetailLookAhead` stop when the app goes to the background, and a replaced cover-art session is closed once its in-flight
+requests finish.
 
 **2026-12-25 — An open page follows a server that is still adding music (§16.11).** OBSERVED on Android with a new server of
 2,660 songs: somebody who signed in while it had none kept an empty Library after the first 101 were there, because the scan
@@ -18811,6 +18834,8 @@ for equality only, offset paging is not a snapshot, and `lastScan` is never read
 1. Probe with `size=1`. If `changed` equals the clock of the last complete read, nothing changed. From
    version 3 on the clock held is `changed` with the answer's `songCount` and `songSet`, because a scan
    changes an added album's songs without moving `changed`. If only those two differ, step 3 follows.
+   After taking out a single song locally, if the probe's totals and `songSet` already match what the
+   device holds after that removal, the new clock is adopted without reading everything again.
 2. Otherwise, if a complete read is held, read additions with `since` = held clock − 60 s. Accept
    it only if, for every kind, the held members plus the listed ones number exactly the server's
    total: the server's set contains what was added since and is contained in held ∪ added, so equal

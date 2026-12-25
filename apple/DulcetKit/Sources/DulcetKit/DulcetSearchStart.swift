@@ -236,7 +236,11 @@ private struct DulcetSearchedRow: View {
             onActivate: onOpen,
             onDownload: store.downloadAction(for: track),
             activationIdentifier: "dulcet.search.searched.\(place)"
-        ) { DulcetFavouriteIndicator(id: item.id, published: item.isFavourite) }
+        ) {
+            if let target = item.favouriteTarget {
+                DulcetFavouriteIndicator(target: target, published: item.isFavourite)
+            }
+        }
         .showingDuration(false)
         .searchPresentation(
             deviceOnly: false,

@@ -1131,7 +1131,7 @@ func aServerValueRepublishedBeforeTheOutcomeIsKeptAndIsWhatAnAdjustStepsFrom() t
     subscription.publish(window([item("track", "t1", rating: 3)], sequence: 1))
     #expect(session.setRating(target, rating: 4))
     subscription.publish(window([item("track", "t1", rating: 4)], sequence: 2)) // the overlay
-    #expect(session.knownRatings[id] == 3, "the overlay is not the server's value")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 3, "the overlay is not the server's value")
     subscription.publish(window([item("track", "t1", rating: 5)], sequence: 3)) // republished first
     reader.outcomeHandler?(DulcetFavouriteOutcome(
         kind: "superseded", targetKind: "track", rawID: "t1", field: "rating", errorKind: nil, serverValue: 5))
@@ -1176,13 +1176,13 @@ func aSavedEarlierRatingNeitherDropsNorUnholdsTheLaterOneStillOnItsWay() throws 
         kind: "saved", targetKind: "track", rawID: "t1", field: "rating", errorKind: nil, value: 4))
     #expect(session.rating(id, published: nil) == 5, "the later tap still shows")
     #expect(session.ratingState(target) == .held(.forbidden), "and is still held, and said to be")
-    #expect(session.knownRatings[id] == 4, "the earlier value is what the server holds now")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 4, "the earlier value is what the server holds now")
 
     reader.outcomeHandler?(DulcetFavouriteOutcome(
         kind: "saved", targetKind: "track", rawID: "t1", field: "rating", errorKind: nil, value: 5))
     #expect(session.rating(id, published: nil) == 5)
     #expect(session.ratingState(target) == .settled, "its own outcome settles it")
-    #expect(session.knownRatings[id] == 5)
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 5)
 }
 
 /// Tap 4, tap 5, then the overlay publication of the 4 arrives late: it is this session's own
@@ -1204,16 +1204,16 @@ func aLateOverlayOfAnEarlierTapIsNeverTakenAsTheServersRating() throws {
     #expect(session.setRating(target, rating: 4))
     #expect(session.setRating(target, rating: 5))
     subscription.publish(window([item("track", "t1", rating: 4)], sequence: 2)) // the first tap's overlay, late
-    #expect(session.knownRatings[id] == 2, "an earlier tap's overlay is not the server's value")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 2, "an earlier tap's overlay is not the server's value")
     subscription.publish(window([item("track", "t1", rating: 5)], sequence: 3)) // the latest overlay
-    #expect(session.knownRatings[id] == 2)
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 2)
     reader.outcomeHandler?(DulcetFavouriteOutcome(
         kind: "notSaved", targetKind: "track", rawID: "t1", field: "rating", errorKind: "forbidden"))
     #expect(session.rating(id, published: nil) == 2, "refused, the stars show the server's 2, never a tap")
 
     // Settled, a publication is the server's again, whatever it shows.
     subscription.publish(window([item("track", "t1", rating: 4)], sequence: 4))
-    #expect(session.knownRatings[id] == 4, "once nothing is pending, the tapped values are forgotten")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 4, "once nothing is pending, the tapped values are forgotten")
 }
 
 @Test @MainActor
@@ -1228,8 +1228,8 @@ func theScreensTellTheSessionEachTracksRatingForNowPlaying() throws {
     subscription.publish(window([item("track", "t1", rating: 3), item("track", "t2")]))
     let t1 = DulcetProviderItemID(providerInstanceID: "provider-reader", rawID: "t1")
     let t2 = DulcetProviderItemID(providerInstanceID: "provider-reader", rawID: "t2")
-    #expect(session.knownRatings[t1] == 3)
-    #expect(session.knownRatings[t2] == nil, "a rating the server never gave is not a zero")
+    #expect(session.knownRatings[DulcetFavouriteKey(kind: .track, id: t1)] == 3)
+    #expect(session.knownRatings[DulcetFavouriteKey(kind: .track, id: t2)] == nil, "a rating the server never gave is not a zero")
     #expect(session.rating(t1, published: nil) == 3)
 }
 
@@ -2707,7 +2707,7 @@ func heartThroughASave(on screen: HeartScreen) async throws -> [String] {
         albumScreen = try #require(reader.windows.last)
         albumScreen?.publish(window([item("track", "t-playing", favourite: false)]))
         // The control: the screen's publications reach the session, or this case tests nothing.
-        #expect(session.knownFavourites[id] == false, "the open screen's publication was not heard")
+        #expect(session.knownFavourites[DulcetFavouriteKey(kind: .track, id: id)] == false, "the open screen's publication was not heard")
     }
     var seen: [String] = []
     func look(_ step: String) {

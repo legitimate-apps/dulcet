@@ -29,7 +29,8 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         observeLibrary()
         let radio = DulcetCarPlayRadio(owner: self)
         lists[ObjectIdentifier(radio.template)] = radio
-        let playlists = list("Playlists", query: .playlists), recent = list("Recently Played", query: .albums(.recent))
+        let playlists = list("Playlists", query: .playlists, isTab: true)
+        let recent = list("Recently Played", query: .albums(.recent), isTab: true)
         tab(library, "Library", symbol: "music.note.list")
         tab(playlists, "Playlists", symbol: "music.note.square.stack")
         tab(radio.template, "Radio", symbol: "dot.radiowaves.left.and.right")
@@ -37,7 +38,6 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         let tabs = [library, playlists, radio.template, recent]
         let root = CPTabBarTemplate(templates: tabs)
         root.delegate = self
-        tabs.forEach { lists[ObjectIdentifier($0)]?.disappeared() } // until its tab is chosen
         interfaceController.setRootTemplate(root, animated: false) { [weak self] succeeded, _ in
             if !succeeded { self?.controller = nil }
         }
@@ -135,8 +135,9 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     }
 
     private func list(_ title: String, query: DulcetLibraryQuery,
-                      local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>? = nil, inFolder folder: String? = nil, cover: DulcetArtwork? = nil) -> CPListTemplate {
-        let list = DulcetCarPlayList(title: title, query: query, local: local, folder: folder, cover: cover, owner: self)
+                      local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>? = nil, inFolder folder: String? = nil,
+                      cover: DulcetArtwork? = nil, isTab: Bool = false) -> CPListTemplate {
+        let list = DulcetCarPlayList(title: title, query: query, local: local, folder: folder, cover: cover, isTab: isTab, owner: self)
         lists[ObjectIdentifier(list.template)] = list
         return list.template
     }
@@ -414,6 +415,23 @@ private final class DulcetCarPlayPatience {
     func end() { task?.cancel(); task = nil }
 }
 
+/// A page can appear again before its one-shot observation has fired.
+@MainActor
+private final class DulcetCarPlayObservation {
+    private var pending = false
+
+    func track<Value>(_ read: () -> Value, onChange: @escaping @MainActor () -> Void) -> Value {
+        guard !pending else { return read() }
+        pending = true
+        return withObservationTracking(read) { [weak self] in
+            Task { @MainActor in
+                self?.pending = false
+                onChange()
+            }
+        }
+    }
+}
+
 /// The Radio page in the car: the phone's stations under the same headings, and a tap plays one.
 @MainActor
 private final class DulcetCarPlayRadio: DulcetCarPlayPage {
@@ -426,36 +444,43 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
     private var shown: [DulcetRadioSection]?
     private let patience = DulcetCarPlayPatience()
     private var closed = false
-    private var visible = true
+    private var visible = false
     /// The reader, the connection and the reconnection the list was last read with.
     private var read: (reader: Int, online: Bool, answers: Int)?
 
     init(owner: DulcetCarPlaySceneDelegate) {
         self.owner = owner
         template.wait()
-        observe()
     }
 
     private var session: DulcetLibrarySession? { DulcetSystemActions.shared.store?.librarySession }
 
-    func appeared() { visible = true; model.read(in: session); loadPictures() }
-    func disappeared() { visible = false; covers.cancel() }
+    func appeared() {
+        guard !visible else { return }
+        visible = true
+        read = nil
+        observe()
+        loadPictures()
+    }
+    func disappeared() { visible = false; covers.cancel(); patience.end() }
     func close() { closed = true; covers.cancel(); patience.end(); model.close(in: session) }
     func mark(playing: DulcetNowPlaying?) { for (key, item) in rows where item.isPlaying != (key == playing?.stationID) { item.isPlaying = key == playing?.stationID } }
 
     private func loadPictures() { if visible { covers.load(pictures, scale: owner?.controller?.carTraitCollection.displayScale) } }
 
+    private let observation = DulcetCarPlayObservation()
+
     private func observe() {
-        guard !closed else { return }
+        guard !closed, visible else { return }
         guard let store = DulcetSystemActions.shared.store else {
             Task { [weak self] in try? await Task.sleep(for: .milliseconds(100)); self?.observe() }
             return
         }
-        let now = withObservationTracking {
+        let now = observation.track {
             render(store)
             return store.librarySession.flatMap { $0.account == nil ? nil : (reader: $0.readerGeneration, online: $0.isOnline, answers: $0.answeredReconnects) }
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observe() }
+            self?.observe()
         }
         guard let now else { return store.prepareForExternalPlayback() }
         guard read.map({ $0 != now }) ?? true else { return }
@@ -532,8 +557,9 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private let covers = DulcetCarPlayCovers()
     private var pictures: [(CPListItem, DulcetArtwork, Bool)] = []
     private var closed = false
+    private let isTab: Bool
     /// A page is on screen from the moment it is pushed; a tab only once it is chosen.
-    private var visible = true
+    private var visible: Bool
     /// The row the page starts with, and where a page still being read will start.
     private var firstID: DulcetProviderItemID?
     private var wantedFirst: Int?
@@ -550,25 +576,34 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private struct Shown: Equatable { var items: [DulcetReaderItem], header: DulcetReaderItem?, first: Int, more: Bool }
 
     init(title: String, query: DulcetLibraryQuery, local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>?, folder: String?,
-         cover: DulcetArtwork?, owner: DulcetCarPlaySceneDelegate) {
+         cover: DulcetArtwork?, isTab: Bool, owner: DulcetCarPlaySceneDelegate) {
         self.title = title
         self.cover = cover
         self.local = local
         self.folder = folder
+        self.isTab = isTab
+        self.visible = !isTab
         self.owner = owner
-        model = DulcetLibraryWindowModel(query: query)
+        model = DulcetLibraryWindowModel(query: query, forCar: true)
         template = CPListTemplate(title: title, sections: [])
         template.wait()
-        observe()
+        if visible { observe() }
     }
 
     func close() { closed = true; covers.cancel(); patience.end(); model.close() }
     func appeared() {
-        if !visible { readAgain() }
+        guard !visible else { return }
         visible = true
+        if !isTab { readAgain() }
+        observe()
         loadPictures()
     }
-    func disappeared() { visible = false; covers.cancel() }
+    func disappeared() {
+        visible = false
+        covers.cancel()
+        patience.end()
+        if isTab { model.close() }
+    }
     func mark(playing: DulcetNowPlaying?) { for (id, item) in tracks where item.isPlaying != (id == playing?.current.id) { item.isPlaying = id == playing?.current.id } }
 
     private func loadPictures() { if visible { covers.load(pictures, scale: owner?.controller?.carTraitCollection.displayScale) } }
@@ -582,17 +617,19 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         model.open(in: session)
     }
 
+    private let observation = DulcetCarPlayObservation()
+
     private func observe() {
-        guard !closed else { return }
+        guard !closed, visible else { return }
         guard let store = DulcetSystemActions.shared.store else {
             Task { [weak self] in try? await Task.sleep(for: .milliseconds(100)); self?.observe() }
             return
         }
-        let session = withObservationTracking {
+        let session = observation.track {
             render(store)
             return store.librarySession
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observe() }
+            self?.observe()
         }
         if let session, session.account != nil { if localItems(session) == nil { model.open(in: session) } }
         else { store.prepareForExternalPlayback() }

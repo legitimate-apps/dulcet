@@ -36,6 +36,7 @@ internal abstract class ReaderHandle(
     protected val reader: LibraryReader,
     final override val query: LibraryQuery,
     private val listener: (LibraryPublication) -> Unit,
+    internal val forCar: Boolean = false,
 ) : LibraryWindowHandle {
     protected val cache: BoundSeenCache get() = reader.cache
     private var sequence = 0
@@ -62,7 +63,12 @@ internal abstract class ReaderHandle(
     protected var failure: DomainError? = null
 
     /** Set when the reader itself threw while serving this screen; cleared by the next success. */
-    protected var internalFailure = false
+    private var internalFailure = false
+
+    protected fun readSucceeded() {
+        internalFailure = false
+        deferredForCar = false
+    }
 
     /**
      * Set when a read of this screen was not sent because the reader went offline while it waited
@@ -85,6 +91,7 @@ internal abstract class ReaderHandle(
      * person scrolls, or pages), it says `revalidating` from then on, and the flag is cleared.
      */
     private var quietUntilReconnectEnds = false
+    internal var deferredForCar = false
 
     /** The last publication's items, which [setViewport] indexes into. */
     protected var published: List<LibraryItem> = emptyList()
@@ -107,6 +114,8 @@ internal abstract class ReaderHandle(
                     revalidationPending = false
                 }
             }
+        } else if (query !is LibraryQuery.ListenNow || published.isNotEmpty()) {
+            reader.checkServerOnCachedOpen()
         }
     }
 
@@ -226,9 +235,9 @@ internal abstract class ReaderHandle(
 
     /**
      * Whether a reconnect's revalidation of this screen issues a read. Defaults to
-     * [needsRevalidation]; a screen that re-reads on every reconnect whatever its age says so.
+     * [needsRevalidation].
      */
-    protected open fun readsOnReconnect(): Boolean = needsRevalidation()
+    internal open fun readsOnReconnect(): Boolean = needsRevalidation()
 
     /**
      * The reader has just come back online and is about to revalidate every screen in turn
@@ -379,7 +388,7 @@ internal abstract class ReaderHandle(
             // A screen does not say `live` while a read it owes is still to be made (§16.14,
             // round-6 decision 3), whatever route left it owed (round-9 review, S9-1).
             liveUnderCurrentEpoch && owesMore() -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Owed)
-            liveUnderCurrentEpoch -> LibraryFreshness.Live
+            liveUnderCurrentEpoch && !deferredForCar -> LibraryFreshness.Live
             else -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Stale)
         }
     }
@@ -633,8 +642,9 @@ internal class ListWindow(
     reader: LibraryReader,
     query: LibraryQuery,
     private val listed: ListRequestSpec,
+    forCar: Boolean = false,
     listener: (LibraryPublication) -> Unit,
-) : ReaderHandle(reader, query, listener) {
+) : ReaderHandle(reader, query, listener, forCar) {
     private val pageSize = reader.config.pageSize
 
     /** The list shown: [listed], or every song in the order chosen, where the server makes it ([chosenSpec]). */
@@ -977,7 +987,8 @@ internal class ListWindow(
     private var holdsPlaceInNewList = false
 
     /** A song carries no date; its album does. The albums are read when that order is chosen (§16.9). */
-    private fun needsSongAlbums(epoch: CatalogEpoch): Boolean = songsChoice?.first?.isReleaseDateSort() == true &&
+    private fun needsSongAlbums(epoch: CatalogEpoch): Boolean =
+        songsChoice?.first?.isReleaseDateSort() == true &&
         epoch.key !in reader.songAlbumsReadUnder && holdsAllSongs(cache.listState(spec.listKey))
 
     private suspend fun readSongAlbums(epoch: CatalogEpoch) {
@@ -1031,9 +1042,6 @@ internal class ListWindow(
      */
     private fun ordersByPlays(): Boolean = spec.songSort?.byPlays == true
 
-    /** A whole (unpaged) list is re-read by every revalidation; a paged one keeps the 60-second rule. */
-    override fun readsOnReconnect(): Boolean = !spec.paged || needsRevalidation()
-
     override fun mentionsAny(rawIds: Set<String>): Boolean =
         published.any { it.rawId in rawIds } || playlistsListed.any { it in rawIds }
 
@@ -1072,17 +1080,17 @@ internal class ListWindow(
         state.windowEpoch != epoch.key ||
             (state.coverage == CacheCoverage.UnverifiedScanning && !epoch.scanning) ||
             state.coverage == CacheCoverage.UnverifiedChanging ||
-            viewport.first < state.firstLoadedOffset ||
-            (viewport.first >= state.endLoadedOffset && state.endLoadedOffset > state.firstLoadedOffset)
+            (spec.paged && (viewport.first < state.firstLoadedOffset ||
+                (viewport.first >= state.endLoadedOffset && state.endLoadedOffset > state.firstLoadedOffset)))
 
     /**
-     * Whether this revalidation will read, decided BEFORE anything says `revalidating`: a whole list
-     * always; a paged one when it is torn, not read recently under the current epoch, or refreshed.
+     * Whether this revalidation will read, decided BEFORE anything says `revalidating`: when the
+     * list is torn, not read recently under the current epoch, or refreshed (for unpaged lists too).
      * The same rule as [readsOnReconnect], and the one [performRevalidate] applies once it has the
      * epoch.
      */
     private fun readComing(cause: RevalidateCause): Boolean {
-        if (!spec.paged) return true
+        if (query == LibraryQuery.ShuffleSongs) return true
         val epoch = reader.sessionEpoch ?: return true
         val state = cache.listState(spec.listKey) ?: return true
         return cause == RevalidateCause.Refresh || hasUnansweredRead || mustRebase(state, epoch) || !readRecently(state, epoch) ||
@@ -1636,7 +1644,7 @@ internal class ListWindow(
      */
     private fun madeBy(write: () -> Unit): ExtendResult {
         write()
-        internalFailure = false
+        readSucceeded()
         return ExtendResult.Made
     }
 
@@ -1946,7 +1954,7 @@ internal class ListWindow(
 
     private fun markLive(spec: ListRequestSpec = this.spec) {
         failure = null
-        internalFailure = false
+        readSucceeded()
         if (spec === this.spec) readAnew = false
         reader.liveListReads[spec.listKey] = cache.now()
     }
@@ -2458,7 +2466,8 @@ internal class AlbumDetailWindow(
     reader: LibraryReader,
     asked: LibraryQuery.Album,
     listener: (LibraryPublication) -> Unit,
-) : ReaderHandle(reader, asked, listener) {
+    forCar: Boolean = false,
+) : ReaderHandle(reader, asked, listener, forCar) {
     /** The album asked for, or the one that has taken its place on the server since. */
     private var album = asked
     private var gone = false
@@ -2505,18 +2514,18 @@ internal class AlbumDetailWindow(
         when (result) {
             DetailReadResult.Read -> {
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = false
             }
             is DetailReadResult.Replaced -> {
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = false
                 album = album.copy(rawId = result.rawId)
             }
             DetailReadResult.Gone -> {
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = true
             }
             is DetailReadResult.Failed -> failure = result.error
@@ -2684,7 +2693,8 @@ internal class CollectionDetailWindow(
     reader: LibraryReader,
     query: LibraryQuery,
     listener: (LibraryPublication) -> Unit,
-) : ReaderHandle(reader, query, listener) {
+    forCar: Boolean = false,
+) : ReaderHandle(reader, query, listener, forCar) {
     private val queriedId = when (query) {
         is LibraryQuery.Artist -> query.rawId
         is LibraryQuery.Playlist -> query.rawId
@@ -2714,15 +2724,13 @@ internal class CollectionDetailWindow(
         if (isLocalPlaylist) return false
         // The server brings it up to date for whoever opens it.
         if (isSmart) return true
+        if (hasUnansweredRead) return true
         val readAt = reader.liveListReads[listKey] ?: return true
         val state = cache.listState(listKey) ?: return true
         // No epoch is never "unchanged": without a current stamp the 60-second rule spares nothing.
         val current = reader.sessionEpoch?.key ?: return true
         return state.windowEpoch != current || cache.now() - readAt >= reader.config.revalidateWithinMillis
     }
-
-    /** An artist or playlist is re-read by every revalidation, whatever its age. */
-    override fun readsOnReconnect(): Boolean = true
 
     override fun mentionsAny(rawIds: Set<String>): Boolean =
         rawId in rawIds || queriedId in rawIds || published.any { it.rawId in rawIds }
@@ -2734,6 +2742,13 @@ internal class CollectionDetailWindow(
             return
         }
         val cause = takeOwed(requested)
+        if (cause != RevalidateCause.Refresh && !needsRevalidation()) {
+            if (revalidationPending) {
+                revalidationPending = false
+                emitSnapshot()
+            }
+            return
+        }
         if (cache.listState(listKey) != null && cause != RevalidateCause.Open) {
             inFlight += 1
             emitSnapshot()
@@ -2759,7 +2774,7 @@ internal class CollectionDetailWindow(
                     reader.readPlaylistDetail(rawId, epoch) { seq = it }
                 }
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = false
                 reader.liveListReads[listKey] = cache.now()
             } catch (cancelled: CancellationException) {

@@ -287,11 +287,16 @@ final class DulcetShelfPageModel {
         openDiscover()
     }
 
+    var isVisitingDiscover: Bool { visits > 0 && layout.slots.contains(where: \.isPlaceless) }
+
     func disappear() {
         visits = max(0, visits - 1)
         guard visits == 0 else { return }
         for window in windows.values { window.close() }
         discover?.close()
+        if session?.homePage?.isVisitingDiscover != true, session?.newPage?.isVisitingDiscover != true {
+            session?.discover?.closeHome()
+        }
     }
 
     /// A page scrolled down keeps what is above the screen as it is; one at its top takes everything.

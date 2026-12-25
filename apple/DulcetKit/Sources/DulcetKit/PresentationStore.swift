@@ -1408,7 +1408,7 @@ public final class DulcetPresentationStore {
         guard let session = librarySession,
               let track = snapshot.nowPlaying?.current,
               let favourite = nowPlayingFavourite(for: track) else { return nil }
-        return (favourite.target, session.isFavourite(track.id, published: favourite.published))
+        return (favourite.target, session.isFavourite(favourite.target, published: favourite.published))
     }
 
     /// The heart Now Playing draws for `track`, on every Apple platform: offered only while the
@@ -1422,7 +1422,7 @@ public final class DulcetPresentationStore {
               track.id.providerInstanceID == session.account?.providerInstanceID else { return nil }
         return (
             DulcetFavouriteTarget(kind: .track, id: track.id),
-            session.knownFavourites[track.id] ?? track.isFavorite
+            session.knownFavourites[DulcetFavouriteKey(kind: .track, id: track.id)] ?? track.isFavorite
         )
     }
 
