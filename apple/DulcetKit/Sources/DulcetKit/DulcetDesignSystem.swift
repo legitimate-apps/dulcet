@@ -1004,6 +1004,12 @@ struct DulcetArtworkView: View {
             if showsBorder {
                 RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)
                     .stroke(.white.opacity(0.16), lineWidth: 1)
+            } else if roundsCorners, role == .cover {
+#if !os(tvOS)
+                // A white cover on a white page, or a black one on black, has an edge.
+                RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)
+                    .strokeBorder(Color.dulcetSeparator, lineWidth: 1 / displayScale)
+#endif
             }
         }
         .saturation(muted ? 0.28 : 1)
