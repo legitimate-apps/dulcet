@@ -298,9 +298,9 @@ struct DulcetReaderUnavailableView: View {
                 .dulcetForeground(.primaryTextOnWindow)
             if let connection {
                 if connection.offersRetry { DulcetReaderRetryButton() }
-            } else if reason != .gone, !reason.isConnectionFailure, !accountMessageShown,
-               store.readerConnectionIndicator() == nil {
+            } else if offersRetry {
                 DulcetReaderRetryButton()
+                    .dulcetTakesFocusOnArrival()
             }
         }
         .padding(DulcetSpacing.lg)
@@ -311,6 +311,15 @@ struct DulcetReaderUnavailableView: View {
 #if os(iOS)
         .onAppear { store.connectionNotice.emptyPages += 1 }
         .onDisappear { store.connectionNotice.emptyPages -= 1 }
+#endif
+    }
+
+    private var offersRetry: Bool {
+        guard reason != .gone, !accountMessageShown else { return false }
+#if os(tvOS)
+        return store.librarySession?.isDeviceOffline != true
+#else
+        return !reason.isConnectionFailure && store.readerConnectionIndicator() == nil
 #endif
     }
 }
