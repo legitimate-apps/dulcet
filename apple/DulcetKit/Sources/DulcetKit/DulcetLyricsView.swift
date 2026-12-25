@@ -92,6 +92,15 @@ struct DulcetLyricsPanel: View {
 #endif
     }
 
+    /// The room the translation's button takes at the foot, where the lines have faded out already.
+    private var foot: CGFloat {
+#if os(tvOS)
+        0
+#else
+        translation.offer == .none ? 0 : DulcetMetrics.minimumTouchTarget + DulcetSpacing.xs
+#endif
+    }
+
     private var document: DulcetLyricsDocument? {
         switch presentationState ?? model.state {
         case let .synced(document), let .plain(document): document
@@ -125,7 +134,8 @@ struct DulcetLyricsPanel: View {
                     reduceMotion: reduceMotion,
                     lineColor: lineColor,
                     translated: translated,
-                    showsTranslation: showsTranslation
+                    showsTranslation: showsTranslation,
+                    foot: foot
                 )
             }
         case let .plain(document):
@@ -149,6 +159,7 @@ struct DulcetLyricsPanel: View {
                 .padding(.vertical, DulcetSpacing.md)
             }
             .scrollIndicators(.never)
+            .padding(.bottom, foot)
         case .none:
             ContentUnavailableView {
                 Label(DulcetStrings.lyricsNone, systemImage: "quote.bubble")
@@ -400,6 +411,7 @@ private struct DulcetSyncedLyrics: View {
     let lineColor: DulcetRegisteredContrastPair
     let translated: (DulcetLyricsLine) -> String?
     let showsTranslation: Bool
+    let foot: CGFloat
     @State private var follow = DulcetLyricsFollow()
     // Keep the requested type size unless the laid-out sung line cannot fit even at the top.
     @State private var needsTypeLimit = false
@@ -457,7 +469,7 @@ private struct DulcetSyncedLyrics: View {
                                     }
                                 }
                                 .modifier(DulcetLyricsEdgeFade(
-                                    isCurrent: cursor.contains(index), viewport: geometry.frame(in: .global)
+                                    isCurrent: cursor.contains(index), viewport: geometry.frame(in: .global), foot: foot
                                 ))
                                 .id(index)
                         }
@@ -608,6 +620,8 @@ private struct DulcetSyncedLyrics: View {
 private struct DulcetLyricsEdgeFade: ViewModifier {
     let isCurrent: Bool
     let viewport: CGRect
+    /// What stands over the viewport's foot.
+    let foot: CGFloat
 
     func body(content: Content) -> some View {
         if isCurrent {
@@ -619,7 +633,7 @@ private struct DulcetLyricsEdgeFade: ViewModifier {
                     // Reach zero before the scroll clip, then dissolve across 40 points of
                     // viewport space. Global frames avoid the scroll content's translated origin.
                     let top = viewport.minY + 8
-                    let bottom = viewport.maxY - 8
+                    let bottom = viewport.maxY - 8 - foot
                     let positions = [frame.minY, frame.maxY, top, top + 40, bottom - 40, bottom]
                         .filter { $0 >= frame.minY && $0 <= frame.maxY }.sorted()
                     LinearGradient(stops: positions.map { y in
