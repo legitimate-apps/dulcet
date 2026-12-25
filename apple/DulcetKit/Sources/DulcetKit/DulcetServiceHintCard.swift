@@ -108,7 +108,7 @@ struct DulcetServiceHintCard: View {
     }
 
     private func row(covers: Int) -> some View {
-        HStack(spacing: DulcetSpacing.sm) {
+        HStack(spacing: DulcetSpacing.xs) {
             fan(covers, size: DulcetMetrics.serviceHintSmallCoverSize, overlap: DulcetMetrics.serviceHintSmallCoverOverlap)
             words(wraps: false)
             connectButton
