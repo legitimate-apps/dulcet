@@ -108,7 +108,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
             val offer: @Composable (String) -> Unit = { service ->
                 val kind = state.kinds[service]
                 SettingRow(title = streamingServiceName(service),
-                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.metadataLine(),
+                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\n"),
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
                     trailing = { ConnectButton(service, stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
             }
