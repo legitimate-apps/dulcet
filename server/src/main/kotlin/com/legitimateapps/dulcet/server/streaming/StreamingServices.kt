@@ -12,7 +12,8 @@ import io.ktor.http.parseUrlEncodedParameters
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.contentType
 import io.ktor.server.request.httpMethod
-import com.legitimateapps.dulcet.server.v1.readTextLimited
+import com.legitimateapps.dulcet.server.v1.BodyRead
+import com.legitimateapps.dulcet.server.v1.readBodyLimited
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
@@ -550,7 +551,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     /** What a page of ours sent; null when it can't be read, which is nobody's business to log. */
     private suspend fun body(call: ApplicationCall): Map<String, String>? {
-        val text = call.readTextLimited(MAX_BODY) ?: return null
+        val text = (call.readBodyLimited(MAX_BODY) as? BodyRead.Ok)?.text ?: return null
         return runCatching {
             if (call.request.contentType().match(ContentType.Application.Json)) (json.parseToJsonElement(text) as JsonObject).mapNotNull { (name, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { name to it } }.toMap()
             else text.parseUrlEncodedParameters().entries().mapNotNull { (name, all) -> all.firstOrNull()?.let { name to it } }.toMap()

@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.server.api
 
 import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.SERVER_VERSION
+import com.legitimateapps.dulcet.server.auth.AccountGuesses
 import com.legitimateapps.dulcet.server.auth.AuthOutcome
 import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.auth.Users
@@ -21,9 +22,10 @@ import io.ktor.server.routing.route
 import io.ktor.http.HttpMethod
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.ApiAuth
+import com.legitimateapps.dulcet.server.v1.BodyRead
 import com.legitimateapps.dulcet.server.v1.DeviceKey
 import com.legitimateapps.dulcet.server.v1.hasBody
-import com.legitimateapps.dulcet.server.v1.readTextLimited
+import com.legitimateapps.dulcet.server.v1.withBodyLimited
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 
@@ -112,41 +114,45 @@ object Envelope {
     }
 }
 
+/** Thrown when a caller or account has exceeded its password-guess limit. */
+internal class RateLimitedException(val retryAfterSeconds: Long) : RuntimeException("Too many attempts")
+
 /**
  * The `/rest` dispatcher. Every endpoint answers at `/rest/<name>` and `/rest/<name>.view`, by
  * GET or by POST with a form body (the `formPost` extension). Authentication is checked here once;
  * only `getOpenSubsonicExtensions` is open, as the OpenSubsonic spec requires.
  */
 class RestApi(private val users: Users, private val handlers: Map<String, Handler>, private val open: Set<String>, private val db: Db? = null, private val clientAddresses: com.legitimateapps.dulcet.server.auth.ClientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses(),
-    private val auth: ApiAuth? = null) {
+    private val auth: ApiAuth? = null, private val clock: () -> Long = System::nanoTime, private val accountGuesses: AccountGuesses = AccountGuesses(clock = clock), private val bodyTimeoutMillis: Long? = null) {
     private val log = LoggerFactory.getLogger(RestApi::class.java)
     private val failures = LinkedHashMap<String, Pair<Int, Long>>()
-    private fun blocked(peer: String): Boolean = synchronized(failures) {
-        val entry = failures[peer] ?: return@synchronized false
-        if (System.nanoTime() - entry.second >= 60_000_000_000L) { failures.remove(peer); false } else entry.first >= 10
+    private fun secondsLeft(started: Long, now: Long): Long =
+        ((60_000_000_000L - (now - started) + 999_999_999L) / 1_000_000_000L).coerceIn(1L, 60L)
+    private fun blocked(peer: String): Long? = synchronized(failures) {
+        val entry = failures[peer] ?: return@synchronized null
+        val now = clock()
+        if (now - entry.second >= 60_000_000_000L) { failures.remove(peer); null }
+        else if (entry.first >= 10) secondsLeft(entry.second, now) else null
     }
     private fun recordFailure(peer: String) = synchronized(failures) {
-        if (failures.size >= 4096 && peer !in failures) failures.remove(failures.keys.first())
-        val prior = failures[peer]?.takeIf { System.nanoTime() - it.second < 60_000_000_000L }
-        failures[peer] = ((prior?.first ?: 0) + 1) to (prior?.second ?: System.nanoTime())
+        val now = clock()
+        if (failures.size >= 4096 && peer !in failures) {
+            failures.entries.removeIf { now - it.value.second >= 60_000_000_000L }
+            if (failures.size >= 4096) failures.entries.minWithOrNull(compareBy<Map.Entry<String, Pair<Int, Long>>> { it.value.first }.thenBy { it.value.second })?.let { failures.remove(it.key) }
+        }
+        val prior = failures[peer]?.takeIf { now - it.second < 60_000_000_000L }
+        failures[peer] = ((prior?.first ?: 0) + 1) to (prior?.second ?: now)
     }
 
-    /** Wrong passwords for one account from everywhere, and the networks that got into it since the server started. */
-    private val guesses = LinkedHashMap<String, Pair<Int, Long>>()
+    /** Networks that got into an account since the server started, so a flood elsewhere does not cut them off. */
     private val letIn = object : LinkedHashMap<String, Unit>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<String, Unit>) = size > 4096
     }
 
     /** Somebody with many addresses is stopped here, and whoever was in before goes on listening meanwhile. */
-    private fun besieged(peer: String, account: String): Boolean = synchronized(guesses) {
-        val entry = guesses[account] ?: return@synchronized false
-        if (System.nanoTime() - entry.second >= 60_000_000_000L) { guesses.remove(account); false }
-        else entry.first >= ACCOUNT_GUESSES && "$peer $account" !in letIn
-    }
-    private fun recordGuess(account: String) = synchronized(guesses) {
-        if (guesses.size >= 4096 && account !in guesses) guesses.remove(guesses.keys.first())
-        val prior = guesses[account]?.takeIf { System.nanoTime() - it.second < 60_000_000_000L }
-        guesses[account] = ((prior?.first ?: 0) + 1) to (prior?.second ?: System.nanoTime())
+    private fun besieged(peer: String, name: String, account: String): Long? {
+        if (synchronized(letIn) { "$peer $account" in letIn }) return null
+        return accountGuesses.retryAfterSeconds(name)
     }
 
     fun install(route: Route) {
@@ -179,34 +185,53 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         val merged = LinkedHashMap<String, MutableList<String>>()
         // Parsed here rather than by Ktor, whose parsers keep only the first 1000 parameters: a
         // playlist replace sends one songId per entry.
-        fun merge(encoded: String) = encoded.split('&').forEach { pair ->
-            if (pair.isEmpty()) return@forEach
-            val eq = pair.indexOf('=')
+        fun merge(encoded: String): Boolean {
             fun decode(text: String) = runCatching { java.net.URLDecoder.decode(text, Charsets.UTF_8) }.getOrDefault(text)
-            val key = decode(if (eq < 0) pair else pair.substring(0, eq))
-            merged.getOrPut(key) { ArrayList() }.add(if (eq < 0) "" else decode(pair.substring(eq + 1)))
+            var start = 0
+            while (start <= encoded.length) {
+                val amp = encoded.indexOf('&', start).let { if (it < 0) encoded.length else it }
+                if (amp > start) {
+                    val eq = encoded.indexOf('=', start).takeIf { it in start until amp } ?: -1
+                    val key = decode(if (eq < 0) encoded.substring(start, amp) else encoded.substring(start, eq))
+                    if (key !in merged && merged.size >= MAX_REST_FIELDS) return false
+                    merged.getOrPut(key) { ArrayList() }.add(if (eq < 0) "" else decode(encoded.substring(eq + 1, amp)))
+                }
+                start = amp + 1
+            }
+            return true
         }
-        merge(call.request.queryString())
+        if (!merge(call.request.queryString())) { call.respond(HttpStatusCode.BadRequest); return }
+        val peer = clientAddresses.bucketKey(call)
+        val key = call.request.headers[io.ktor.http.HttpHeaders.Authorization]
         var body: String? = null
         if (call.request.httpMethod == HttpMethod.Post && call.request.hasBody()) {
             val type = call.request.contentType()
-            val limit = if (directory || lyricSearch) 65536 else MAX_REST_BODY
-            if (type.match(ContentType.Application.FormUrlEncoded)) {
-                val text = call.readTextLimited(limit) ?: run { call.respond(HttpStatusCode.PayloadTooLarge); return }
-                merge(text)
-            } else if (lyricSearch) {
+            val form = type.match(ContentType.Application.FormUrlEncoded)
+            if (!form && lyricSearch) {
                 call.respond(HttpStatusCode.UnsupportedMediaType)
                 return
-            } else {
-                body = call.readTextLimited(limit) ?: run { call.respond(HttpStatusCode.PayloadTooLarge); return }
             }
+            val limit = if (directory || lyricSearch) 65536 else MAX_REST_BODY
+            // Hold any large-body slot until form decoding completes so expanded fields stay bounded too.
+            val ok = call.withBodyLimited(limit, peer = peer, timeoutMillis = bodyTimeoutMillis, authenticated = { auth?.deviceKey(key) is DeviceKey.Good }) { read ->
+                when (read) {
+                    is BodyRead.Ok -> if (form) {
+                        if (!merge(read.text)) { call.respond(HttpStatusCode.BadRequest); false } else true
+                    } else {
+                        body = read.text; true
+                    }
+                    BodyRead.TooLarge -> { call.respond(HttpStatusCode.PayloadTooLarge); false }
+                    BodyRead.TimedOut -> { call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, "5"); call.respondText("Request body timed out", ContentType.Text.Plain, HttpStatusCode.TooManyRequests); false }
+                    BodyRead.Busy -> { call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, "5"); call.respondText("Too many large requests", ContentType.Text.Plain, HttpStatusCode.TooManyRequests); false }
+                }
+            }
+            if (!ok) return
         }
         val format = when (merged["f"]?.firstOrNull()) {
             "json" -> Format.JSON
             "jsonp" -> Format.JSONP
             else -> Format.XML
         }
-        val key = call.request.headers[io.ktor.http.HttpHeaders.Authorization]
         if (directory && (format != Format.JSON || !ApiAuth.holdsDeviceKey(key) &&
             (merged["p"] != null || merged["t"]?.size != 1 || merged["s"]?.size != 1 || merged["u"]?.size != 1))) {
             call.respond(Envelope.render(Envelope.error(10, "Directory requires JSON and salted token form authentication"), Format.JSON, null)); return
@@ -217,7 +242,6 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             return
         }
         val reply: Node = try {
-            val peer = clientAddresses.bucketKey(call)
             suspend fun answer(): Reply {
                 val device = if (method in open) null else device(merged, key)
                 val user = device?.user ?: if (method in open) anonymous else authenticate(merged, peer)
@@ -228,15 +252,22 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
                 // One transaction, with the password in it: the answer is one state of the server, and a
                 // write follows from what the caller may do when it is made. A read that writes after all
                 // is run again as a write. Nothing in it may change threads, hence runBlocking.
-                else -> RequestFiles.answer {
-                    fun transaction() = RequestFiles.attempt { runBlocking { answer() } }
-                    if (method in WRITING) db.write { transaction() } else db.read { transaction() }
+                else -> {
+                    if (method in WRITING) db.read { device(merged, key) ?: authenticate(merged, peer) }
+                    RequestFiles.answer {
+                        fun transaction() = RequestFiles.attempt { runBlocking { answer() } }
+                        if (method in WRITING) db.write { transaction() } else db.read { transaction() }
+                    }
                 }
             }
             when (result) {
                 is Reply.Envelope -> result.node
                 Reply.Handled -> return
             }
+        } catch (error: RateLimitedException) {
+            call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, error.retryAfterSeconds.toString())
+            call.respondText("Too many attempts", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
+            return
         } catch (error: com.legitimateapps.dulcet.server.media.TranscodeBusyException) {
             call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, "1")
             call.respondText("Transcode capacity reached", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
@@ -294,24 +325,23 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         val token = one("t")
         val salt = one("s")
         val password = one("p")
-        if (blocked(peer)) throw SubsonicError.wrongCredentials
-        val account = name.lowercase()
-        // Not as a wrong password: an app would ask its person to sign in again.
-        if (besieged(peer, account)) throw SubsonicError(0, "Too many attempts, try again in a minute")
+        blocked(peer)?.let { throw RateLimitedException(it) }
+        val account = AccountGuesses.key(name)
+        besieged(peer, name, account)?.let { throw RateLimitedException(it) }
         val outcome = when {
             token != null && salt != null -> users.authenticateToken(name, token, salt)
             password != null -> users.authenticatePassword(name, password)
             else -> throw SubsonicError(10, "Required parameter is missing: p or t and s")
         }
         return when (outcome) {
-            is AuthOutcome.Ok -> outcome.user.also { synchronized(guesses) { letIn["$peer $account"] = Unit } }
-            AuthOutcome.WrongCredentials -> { recordFailure(peer); recordGuess(account); throw SubsonicError.wrongCredentials }
+            is AuthOutcome.Ok -> outcome.user.also { synchronized(letIn) { letIn["$peer $account"] = Unit } }
+            AuthOutcome.WrongCredentials -> { recordFailure(peer); accountGuesses.recordFailure(name); throw SubsonicError.wrongCredentials }
         }
     }
 
     companion object {
         private const val MAX_REST_BODY = 2 * 1024 * 1024
-        private const val ACCOUNT_GUESSES = 300
+        private const val MAX_REST_FIELDS = 100
         val anonymous = User(id = "", name = "", isAdmin = false)
 
         /** Answered with files, ffmpeg, somebody else's server or work on another thread, which no transaction may wait for. */

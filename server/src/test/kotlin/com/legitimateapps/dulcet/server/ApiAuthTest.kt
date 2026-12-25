@@ -463,4 +463,45 @@ class ApiAuthTest {
         ctx.db.close()
     }
 
+    @Test fun `device code exchanges once for both fast-hashed and legacy bcrypt codes`() = testApplication {
+        val ctx = Fixtures.context(Files.createTempDirectory("device-code-hash"))
+        val user = ctx.users.create("alice", "password-long", false)
+        var now = System.currentTimeMillis()
+        val auth = ApiAuth(ctx) { now }
+        application { routing { auth.installOAuth(this) } }
+        val cid = "https://invalid.example/device-client.json"
+        suspend fun exchange(deviceCode: String) = client.post("/oauth/token") {
+            setBody(FormDataContent(Parameters.build {
+                append("client_id", cid); append("grant_type", "urn:ietf:params:oauth:grant-type:device_code"); append("device_code", deviceCode)
+            }))
+        }
+
+        val start = client.post("/oauth/device_authorization") {
+            setBody(FormDataContent(Parameters.build { append("client_id", cid); append("scope", "user:read") }))
+        }
+        val fastCode = Json.parseToJsonElement(start.bodyAsText()).jsonObject["device_code"]!!.jsonPrimitive.content
+        val fastId = fastCode.substringBefore('.')
+        assertTrue(ctx.db.read { string("SELECT secret_hash FROM api_authorization WHERE id=?", fastId) }!!.startsWith("sha256$"))
+        ctx.db.write { execute("UPDATE api_authorization SET user_id=? WHERE id=?", user.id, fastId) }
+        now += 10_001
+        val firstFast = exchange(fastCode)
+        assertEquals(HttpStatusCode.OK, firstFast.status)
+        assertNotNull(Json.parseToJsonElement(firstFast.bodyAsText()).jsonObject["access_token"])
+        assertEquals(HttpStatusCode.BadRequest, exchange(fastCode).status)
+
+        val legacyId = java.util.UUID.randomUUID().toString()
+        val legacyCode = "$legacyId.legacy-secret-payload"
+        ctx.db.write {
+            execute(
+                "INSERT INTO api_authorization(id,secret_hash,client_id,client_name,verified,scopes,expires,user_code,user_id) VALUES(?,?,?,?,0,'user:read',?,'OLD1-CODE',?)",
+                legacyId, SlowHash.hash(legacyCode), cid, cid, now + 900_000, user.id,
+            )
+        }
+        val firstLegacy = exchange(legacyCode)
+        assertEquals(HttpStatusCode.OK, firstLegacy.status)
+        assertNotNull(Json.parseToJsonElement(firstLegacy.bodyAsText()).jsonObject["access_token"])
+        assertEquals(HttpStatusCode.BadRequest, exchange(legacyCode).status)
+        ctx.db.close()
+    }
+
 }

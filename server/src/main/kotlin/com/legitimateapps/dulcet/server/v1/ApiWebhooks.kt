@@ -292,7 +292,7 @@ class ApiWebhooks(
     fun maintenance() = synchronized(deliveryLock) {
         val dead=db.read { query("SELECT id FROM api_webhook") { it.string("id") }.filter { id -> hook(this,id)?.let { !ctx.apiAuth.isActive(it.grant) } ?: true } }
         dead.forEach { id -> inFlight[id]?.url?.let(transport::cancel) }
-        db.write { dead.forEach { execute("DELETE FROM api_webhook WHERE id=?",it) } }
+        if (dead.isNotEmpty()) db.write { dead.forEach { execute("DELETE FROM api_webhook WHERE id=?",it) } }
         inFlight.forEach { (id,flight) -> if(!permitted(id,flight.event)) transport.cancel(flight.url) }
         val due=db.read { query("SELECT d.* FROM api_webhook_delivery d JOIN api_webhook h ON h.id=d.hook_id WHERE h.active=1 AND d.next_attempt<=? ORDER BY d.next_attempt LIMIT 20",clock(),map=::delivery) }
         due.forEach(::attempt)

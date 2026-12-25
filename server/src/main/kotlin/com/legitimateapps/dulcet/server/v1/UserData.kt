@@ -451,8 +451,7 @@ class ApiUserData(private val ctx: ServerContext) {
             "list_recent_plays" -> {
                 requireScopes(p,"user:read")
                 val since=args["since"]?.jsonPrimitive?.content?.let(::parseTime)
-                val rows=db.read { query("SELECT payload FROM api_play WHERE user_id=? AND payload IS NOT NULL AND (? IS NULL OR started_at>=?) ORDER BY started_at DESC,id DESC",p.user.id,since,since) { Json.parseToJsonElement(it.string("payload")).jsonObject } }
-                    .filter { row -> ctx.access.canReadCatalog(p.user.id,"track",row["trackId"]!!.jsonPrimitive.content) }
+                val rows=db.read { query("SELECT ap.payload FROM api_play ap JOIN track t ON t.id=ap.track_id WHERE ap.user_id=? AND ap.payload IS NOT NULL AND (? IS NULL OR ap.started_at>=?) AND ${ctx.access.catalogPredicate(p.user.id,"track","t")} ORDER BY ap.started_at DESC,ap.id DESC",p.user.id,since,since) { Json.parseToJsonElement(it.string("payload")).jsonObject } }
                 val result=page(p,"plays",rows,params=params)
                 j("items" to result["items"]!!.jsonArray.mapNotNull { value -> val row=value.jsonObject; trackOrNull(row["trackId"]!!.jsonPrimitive.content)?.let { JsonObject(row+j("playId" to row["id"],"track" to it)) } },"nextCursor" to result["nextCursor"])
             }
@@ -460,13 +459,16 @@ class ApiUserData(private val ctx: ServerContext) {
                 requireScopes(p,"user:read")
                 val period=params["period"] ?: "month"
                 val from=when(period) { "week" -> System.currentTimeMillis()-7*86400000L; "month" -> System.currentTimeMillis()-30*86400000L; "year" -> System.currentTimeMillis()-365*86400000L; else -> null }
-                val rows=db.read { query("SELECT track_id,payload FROM api_play WHERE user_id=? AND payload IS NOT NULL AND (? IS NULL OR started_at>=?)",p.user.id,from,from) { it.string("track_id") to Json.parseToJsonElement(it.string("payload")).jsonObject } }
-                val visible=rows.filter { (id,_) -> ctx.access.canReadCatalog(p.user.id,"track",id) }
-                val top=args["top"]?.jsonPrimitive?.int ?: 10
-                val counts=visible.groupingBy { it.first }.eachCount().entries.sortedWith(compareByDescending<Map.Entry<String,Int>> { it.value }.thenBy { it.key })
-                val topTracks=counts.take(top).mapNotNull { (id,count) -> trackOrNull(id)?.let { j("track" to it,"plays" to count) } }
-                val artists=visible.flatMap { (id,_) -> db.read { query("SELECT DISTINCT artist_id,name FROM track_artist WHERE track_id=? AND role='artist'",id) { it.string("artist_id") to it.string("name") } } }.groupingBy { it }.eachCount().entries.sortedWith(compareByDescending<Map.Entry<Pair<String,String>,Int>> { it.value }.thenBy { it.key.first }).take(top).map { j("id" to it.key.first,"name" to it.key.second,"plays" to it.value) }
-                j("period" to period,"from" to from?.let(::stamp),"plays" to rows.size,"listenedMs" to rows.sumOf { it.second["listenedMs"]?.jsonPrimitive?.longOrNull ?: 0 },"topTracks" to topTracks,"topArtists" to artists)
+                val top=(args["top"]?.jsonPrimitive?.int ?: 10).coerceAtLeast(0)
+                val (totals,trackCounts,artists)=db.read {
+                    val predicate=ctx.access.catalogPredicate(p.user.id,"track","t")
+                    val totals=single("SELECT COUNT(*) AS plays,COALESCE(SUM(CAST(json_extract(payload,'$.listenedMs') AS INTEGER)),0) AS ms FROM api_play WHERE user_id=? AND payload IS NOT NULL AND (? IS NULL OR started_at>=?)",p.user.id,from,from) { it.long("plays") to it.long("ms") } ?: (0L to 0L)
+                    val trackCounts=query("SELECT ap.track_id,COUNT(*) AS plays FROM api_play ap JOIN track t ON t.id=ap.track_id WHERE ap.user_id=? AND ap.payload IS NOT NULL AND (? IS NULL OR ap.started_at>=?) AND $predicate GROUP BY ap.track_id ORDER BY plays DESC,ap.track_id LIMIT ?",p.user.id,from,from,top) { it.string("track_id") to it.int("plays") }
+                    val artists=query("SELECT ta.artist_id,ta.name,COUNT(*) AS plays FROM api_play ap JOIN track t ON t.id=ap.track_id JOIN (SELECT DISTINCT track_id,artist_id,name FROM track_artist WHERE role='artist') ta ON ta.track_id=ap.track_id WHERE ap.user_id=? AND ap.payload IS NOT NULL AND (? IS NULL OR ap.started_at>=?) AND $predicate GROUP BY ta.artist_id,ta.name ORDER BY plays DESC,ta.artist_id LIMIT ?",p.user.id,from,from,top) { j("id" to it.string("artist_id"),"name" to it.string("name"),"plays" to it.int("plays")) }
+                    Triple(totals,trackCounts,artists)
+                }
+                val topTracks=trackCounts.mapNotNull { (id,count) -> trackOrNull(id)?.let { j("track" to it,"plays" to count) } }
+                j("period" to period,"from" to from?.let(::stamp),"plays" to totals.first,"listenedMs" to totals.second,"topTracks" to topTracks,"topArtists" to artists)
             }
             "get_now_playing" -> {
                 requireScopes(p,"user:read")

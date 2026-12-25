@@ -61,11 +61,11 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     }
 
     /** Where a picture is, known without reading it. [key] changes when the picture may have. */
-    internal class Original(val key: String, private val read: () -> Image?, private val instead: () -> Image) {
-        /** The picture, or the placeholder and false when it cannot be read. */
-        fun load(): Pair<Image, Boolean> = runCatching(read).getOrNull()?.let { it to true } ?: (instead() to false)
+    internal class Original(val key: String, private val read: () -> Pair<Image, Boolean>?, private val instead: () -> Image) {
+        /** The picture and whether it came from the primary source, or the placeholder and false when it cannot be read. */
+        fun load(): Pair<Image, Boolean> = runCatching(read).getOrNull() ?: (instead() to false)
         /** The picture, or null when the file has none. Throws when that could not be found out. */
-        fun loadOrThrow(): Image? = read()
+        fun loadOrThrow(): Image? = read()?.takeIf { it.second }?.first
     }
 
     /**
@@ -76,7 +76,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         val found = find(id, user) ?: return null
         val source = found.source
         val key = source?.let(::key) ?: return if (found.ofPlaylist) null else Original("placeholder", { null }, { placeholder(null) })
-        return Original(key, { onPictureRead?.invoke(); load(source) }, { (source as? Source.Several)?.covers?.firstNotNullOfOrNull { picture(it, null) } ?: placeholder(null) })
+        return Original(key, { onPictureRead?.invoke(); loadWithSource(source)?.let { it.image to !it.substitute } }, { (source as? Source.Several)?.covers?.firstNotNullOfOrNull { picture(it, null)?.first } ?: placeholder(null) })
     }
 
     /** Names the picture as it is now; null when its file is gone. */
@@ -99,7 +99,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             onPictureRead?.invoke()
             com.legitimateapps.dulcet.server.musicFile(musicFolder, file)?.let { found ->
                 val bytes = if (!embedded) readBounded(found) else readIfPresent(cachedPicture(stamp)) ?: extractAhead(found)
-                bytes?.takeUnless(::tooLargePixels)?.let { Image(it, sniff(it)) }
+                bytes?.takeUnless(::tooLargePixels)?.let { Image(it, sniff(it)) to true }
             }
         }, { placeholder(null) })
     }
@@ -121,16 +121,23 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     /** null means the id names nothing at all (error 70); a known item without art gets a placeholder. */
     fun image(id: String, size: Int?, user: com.legitimateapps.dulcet.server.auth.User? = null): Image? {
         val (source, cacheSeconds) = find(id, user) ?: return null
-        source?.let { picture(it, size) }?.let { return it.cachedFor(cacheSeconds) }
+        source?.let { picture(it, size) }?.let { (image, substitute) ->
+            return image.cachedFor(if (substitute) FALLBACK_CACHE_SECONDS else cacheSeconds)
+        }
         if (source !is Source.Several) return placeholder(size).cachedFor(cacheSeconds)
         // Until all covers of a playlist have been read it shows the first that can be, and clients ask again soon.
-        return (source.covers.firstNotNullOfOrNull { picture(it, size) } ?: placeholder(size)).cachedFor(STAND_IN_CACHE_SECONDS)
+        return (source.covers.firstNotNullOfOrNull { picture(it, size)?.first } ?: placeholder(size)).cachedFor(STAND_IN_CACHE_SECONDS)
     }
 
-    private fun picture(source: Source, size: Int?): Image? {
-        val (chosen, original) = runCatching { loadWithSource(source) }.getOrNull() ?: return null
+    private fun picture(source: Source, size: Int?): Pair<Image, Boolean>? {
+        val loaded = runCatching { loadWithSource(source) }.getOrNull() ?: return null
         val bucket = size?.let(::bucketSize) ?: 0
-        return if (bucket <= 0) original else resized(chosen, original, bucket)
+        val image = when {
+            bucket <= 0 -> loaded.image
+            loaded.substitute -> shrunk(loaded.image, bucket)
+            else -> resized(loaded.source, loaded.image, bucket)
+        }
+        return image to loaded.substitute
     }
 
     private data class Found(val source: Source?, val cacheSeconds: Long?, val ofPlaylist: Boolean)
@@ -260,9 +267,12 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
 
     private fun trackPath(trackId: String): Path? = db.read { string("SELECT path FROM track WHERE id = ?", trackId) }?.let(musicFolder::resolve)
 
-    private fun loadWithSource(source: Source): Pair<Source, Image>? = when (source) {
-        is Source.Fallback -> loadWithSource(source.first) ?: source.more().firstNotNullOfOrNull(::loadWithSource)
-        else -> load(source)?.let { source to it }
+    private data class Loaded(val source: Source, val image: Image, val substitute: Boolean)
+
+    private fun loadWithSource(source: Source, tried: MutableSet<Source> = HashSet()): Loaded? = when (source) {
+        is Source.Fallback -> loadWithSource(source.first, tried)
+            ?: source.more().firstNotNullOfOrNull { loadWithSource(it, tried) }?.copy(substitute = true)
+        else -> if (!tried.add(source)) null else load(source)?.let { Loaded(source, it, substitute = false) }
     }
 
     private fun load(source: Source): Image? = when (source) {
@@ -272,7 +282,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         is Source.Embedded -> com.legitimateapps.dulcet.server.musicFile(musicFolder, source.path)?.let(::embeddedImage)?.takeUnless { tooLargePixels(it.bytes) }
         is Source.Remote -> source.image.takeUnless { it.bytes.size > MAX_IMAGE_BYTES || tooLargePixels(it.bytes) }
         is Source.Several -> together(source)
-        is Source.Fallback -> load(source.first) ?: source.more().firstNotNullOfOrNull(::load)
+        is Source.Fallback -> loadWithSource(source)?.image
     }
 
     /**
@@ -285,15 +295,16 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         readIfPresent(drawn)?.let { shown(drawn); return Image(it, "image/jpeg") }
         val images = covers.map { (key, cover) ->
             val primary = unwrap(cover)
-            val loaded = (if (primary is Source.Embedded) alreadyRead(key.removePrefix("embedded|"))?.let { primary to it } else loadWithSource(cover)) ?: return null
+            val loaded = (if (primary is Source.Embedded) alreadyRead(key.removePrefix("embedded|"))?.let { Loaded(primary, it, substitute = false) }
+                else loadWithSource(cover)?.takeUnless { it.substitute }) ?: return null
             loaded
         }
         // One at a time: a list of playlists asks for all of them at once. And from the copies the apps ask for, since
         // reading four whole covers can take a second.
         val bytes = synchronized(drawing) {
             readIfPresent(drawn)?.also { shown(drawn) } ?: run {
-                val pictures = (images zip places(images.size, TOGETHER_EDGE)).mapNotNull { (image, place) ->
-                    decodeImage(resized(image.first, image.second, maxOf(place.width, place.height)).bytes)
+                val pictures = (images zip places(images.size, TOGETHER_EDGE)).mapNotNull { (loaded, place) ->
+                    decodeImage(resized(loaded.source, loaded.image, maxOf(place.width, place.height)).bytes)
                 }
                 if (pictures.isEmpty()) return null
                 encodeJpeg(square(pictures, TOGETHER_EDGE)).also { write(drawn, it) }
@@ -482,8 +493,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         private val log = LoggerFactory.getLogger(Artwork::class.java)
         const val MAX_IMAGE_BYTES = 20 * 1024 * 1024
         const val MAX_IMAGE_PIXELS = 50_000_000L
-        /** Cached longest-edge sizes; includes every size requested by the apps, collage tiles and default placeholder. */
-        val SIZES = intArrayOf(96, 256, 512, 600, 1024, 2048, 3000)
+        /** Cached longest-edge sizes; includes every size requested by the apps, Discover artist tiles, collage tiles and default placeholder. */
+        val SIZES = intArrayOf(96, 256, 500, 512, 600, 1024, 2048, 3000)
         fun bucketSize(size: Int): Int = if (size <= 0) 0 else SIZES.firstOrNull { it >= size } ?: 0
         const val REMOTE_CACHE_SECONDS = 86_400L
 
@@ -520,6 +531,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         internal fun decodeImage(bytes: ByteArray): BufferedImage? =
             withReader(bytes) { reader, pixels -> if (pixels > MAX_IMAGE_PIXELS) null else reader.read(0) }
         const val STAND_IN_CACHE_SECONDS = 300L
+        const val FALLBACK_CACHE_SECONDS = 60L
         private const val DAY_MILLIS = 86_400_000L
         private const val EMBEDDED_KEEP_MILLIS = 7 * DAY_MILLIS
         private const val PLAYLIST_KEEP_MILLIS = 30 * DAY_MILLIS

@@ -135,7 +135,6 @@ class ArtworkMetadataRegressionTest {
                 ByteArrayOutputStream().also { assertTrue(ImageIO.write(img, "png", it)) }.toByteArray()
             }
             Files.write(cover, red)
-            val coverMtime = Files.getLastModifiedTime(cover)
             c.ctx.scanner.scan()
             val user = c.ctx.users.create("listener", "password-long", false)
             val token = c.ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read"))
@@ -161,7 +160,6 @@ class ArtworkMetadataRegressionTest {
             // Add embedded art to the track while leaving cover.png untouched.
             val embeddedPic = c.root.resolve("embedded.png").also { Files.write(it, picture(0x0000ff)) }
             Fixtures.track(c.files[0], 0.2, c.tags(1), embeddedPic)
-            Files.setLastModifiedTime(cover, coverMtime)
             c.ctx.scanner.scan(force = true)
             assertNotNull(c.ctx.db.read { string("SELECT art_track_id FROM album WHERE id=?", albumId) })
 
@@ -170,6 +168,41 @@ class ArtworkMetadataRegressionTest {
             c.ctx.artwork.image("al-$albumId", 256, user)
             assertEquals(folderCached, resizedFiles())
             assertEquals(folderEtag, v1Etag())
+        }
+    }
+
+    @Test fun substituteCoverIsNotRememberedUnderPrimaryKeyWhenPrimaryCannotBeRead() {
+        Catalog().use { c ->
+            c.populate()
+            val cover = c.files[0].resolveSibling("cover.png")
+            Files.write(cover, picture(0xff0000))
+            val embeddedPic = c.root.resolve("embedded.png").also { Files.write(it, picture(0x0000ff)) }
+            Fixtures.track(c.files[0], 0.2, c.tags(1), embeddedPic)
+            c.ctx.scanner.scan()
+            val user = c.ctx.users.create("listener", "password-long", false)
+            val token = c.ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read"))
+            val principal = c.ctx.apiAuth.authenticate("Bearer $token")!!
+            val albumId = c.ids(1).single { it.first == "album" }.second
+
+            // Primary file exists (keeping its key) but cannot be read just now.
+            Files.write(cover, ByteArray(0))
+            val substitute = c.ctx.artwork.image("al-$albumId", 256, user)!!
+            blue(substitute.bytes)
+            assertEquals(com.legitimateapps.dulcet.server.media.Artwork.FALLBACK_CACHE_SECONDS, substitute.cacheSeconds)
+
+            val loaded = c.ctx.artwork.original("al-$albumId", user)!!.load()
+            blue(loaded.first.bytes)
+            assertFalse(loaded.second)
+            assertNotNull(c.ctx.apiMedia.artworkRef(albumId, principal))
+            c.ctx.db.write { }
+            assertEquals(0L, c.ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_source") })
+
+            // Once the primary cover is readable again, it is served with its normal cache lifetime.
+            Files.write(cover, picture(0xff0000))
+            val restored = c.ctx.artwork.image("al-$albumId", 256, user)!!
+            val rgb = ImageIO.read(ByteArrayInputStream(restored.bytes)).getRGB(0, 0)
+            assertTrue(((rgb shr 16) and 0xff) > 200 && (rgb and 0xff) < 30)
+            assertNull(restored.cacheSeconds)
         }
     }
 }

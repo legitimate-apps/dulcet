@@ -19,15 +19,21 @@ internal data class ClientIdentity(val id: String, val name: String, val verifie
 /** Resolve, validate and pin the actual connection; TLS still authenticates the original hostname. */
 internal class ClientIdentities(private val preloaded: (String) -> JsonObject? = { null }) {
     private val cache = ConcurrentHashMap<String, Pair<Long, ClientIdentity>>()
+    private val fetchSlots = java.util.concurrent.Semaphore(2)
     private val deadline = Timer("dulcet-client-metadata-deadline", true)
     fun get(id: String): ClientIdentity {
         val uri = runCatching { URI(id) }.getOrNull()
         if (uri == null || uri.scheme != "https" || uri.host == null || uri.userInfo != null || uri.fragment != null || id.length > 2048) throw OAuthFailure("invalid_client")
         preloaded(id)?.let { return fromDocument(id,it) }
         cache[id]?.takeIf { it.first > System.currentTimeMillis() }?.let { return it.second }
-        val identity = runCatching {
-            fromDocument(id,Json.parseToJsonElement(fetch(uri)).jsonObject)
-        }.getOrElse { ClientIdentity(id, id, false) }
+        if (!fetchSlots.tryAcquire()) throw ApiProblem(429, "rate-limited")
+        val identity = try {
+            runCatching {
+                fromDocument(id,Json.parseToJsonElement(fetch(uri)).jsonObject)
+            }.getOrElse { ClientIdentity(id, id, false) }
+        } finally {
+            fetchSlots.release()
+        }
         if (cache.size >= 2048) cache.entries.removeIf { it.value.first <= System.currentTimeMillis() }
         if (cache.size < 2048) cache[id] = System.currentTimeMillis() + (if (identity.verified) 86_400_000L else 60_000L) to identity
         return identity
