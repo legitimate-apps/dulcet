@@ -2005,8 +2005,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                   queued.entries.first?.providerInstanceId == account.providerInstanceId else { return false }
             catalog.merge(addition.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             return applyEdit(queueClient.goOn(insertion: ApplePlaybackQueueInsertionDto(
-                items: addition.tracks.map { Self.queueItem($0) }, sourceKind: addition.sourceKind.rawValue, sourceRawId: nil,
-                sourceDisplayName: addition.sourceDisplayName, mode: "playLater"
+                items: addition.tracks.map { Self.queueItem($0) }, sourceKind: addition.sourceKind.rawValue,
+                sourceRawId: addition.sourceID?.rawID, sourceDisplayName: addition.sourceDisplayName, mode: "playLater"
             ), keptHeard: Int32(clamping: keptHeard)))
         case let .move(entryID, toIndex):
             guard let coreIndex = coreIndex(forPresentedIndex: toIndex),

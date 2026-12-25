@@ -620,9 +620,11 @@ public class ApplePlaybackQueueClient private constructor(
 
     /** Goes on with the list this queue was started from; of the songs already heard the last [keptHeard] stay. */
     public fun goOn(insertion: ApplePlaybackQueueInsertionDto, keptHeard: Int): ApplePlaybackQueueTransitionDto = runClosed {
+        val providerInstanceId = insertion.items.firstOrNull()?.providerInstanceId
+        val sourceId = providerInstanceId?.let { server -> insertion.sourceRawId?.let { ProviderItemId(server, it) } }
         controllerOrThrow().goOn(
             insertion.items.map(ApplePlaybackQueueItemDto::toQueueItem),
-            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(), null, insertion.sourceDisplayName),
+            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(), sourceId, insertion.sourceDisplayName),
             keptHeard,
         )
     }
