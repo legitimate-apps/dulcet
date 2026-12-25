@@ -223,6 +223,10 @@ public final class DulcetPresentationStore {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.pendingDownloadRemovalCount
     }
+    public var pendingReplacementChanges: DulcetSignOutOffer? {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.pendingReplacementChanges
+    }
     var downloadsOfAccount: Int { (source as? any DulcetSavedServerManaging)?.downloadsOfAccount ?? 0 }
     /// Read with the snapshot, which the retry publishes as `.connecting`.
     public var quietReconnectServerName: String? {
@@ -245,6 +249,7 @@ public final class DulcetPresentationStore {
         (source as? any DulcetSavedServerManaging)?.selectSavedServer(id)
     }
     public func confirmServerReplacement() { (source as? any DulcetSavedServerManaging)?.confirmServerReplacement() }
+    public func sendChangesThenConfirmReplacement() { (source as? any DulcetSavedServerManaging)?.sendChangesThenConfirmReplacement() }
     public func cancelServerReplacement() { (source as? any DulcetSavedServerManaging)?.cancelServerReplacement() }
 
     /// What the source published last.
@@ -987,7 +992,12 @@ public final class DulcetPresentationStore {
 
     public func removeAccount() {
         guard let session = librarySession, session.reader != nil else {
-            removeAccountNow()
+            let pending = (source as? any DulcetSavedServerManaging)?.pendingAccountChangeCount()
+            if pending == 0 {
+                removeAccountNow()
+            } else {
+                offerSignOut(pending: pending, phase: .asking(online: false))
+            }
             return
         }
         // Changes that have not reached the server are offered first: signing out discards them.

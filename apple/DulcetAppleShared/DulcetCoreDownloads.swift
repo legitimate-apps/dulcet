@@ -38,7 +38,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let downloadIdentifier: String
         let wifiOnly: Bool
     }
+    private struct PendingFramingDownload {
+        let task: URLSessionDownloadTask
+        let authorizedGeneration: Int?
+        let authority: DeliveryAuthority?
+    }
     private var framingVerificationSessions: [UUID: FramingVerification] = [:]
+    private var pendingFramingDownloads: [PendingFramingDownload] = []
     private var protectedPlayback: [UUID: String] = [:]
     @MainActor
     private final class FramingDownloadDelegate: NSObject, URLSessionTaskDelegate {
@@ -123,6 +129,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var startsSinceHold = 0
     private let defaults: UserDefaults
     private static let automaticDownloadsOnCellularKey = "dulcet.offline.automaticDownloadsOnCellular"
+    private static let framingCutOffCountsKey = "dulcet.offline.framingCutOffCounts"
     private(set) var automaticDownloadsOnCellular: Bool
     private(set) var networkExpensiveOrConstrained: Bool
     private var account: DulcetPlaybackAccount?
@@ -201,9 +208,22 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var backgroundEventsWaitTask: Task<Void, Never>?
     private var pendingFramingValidations = 0
     private static let backgroundFramingWaitLimit: Duration = .seconds(25)
+    private var framingCutOffCounts: [String: Int] = [:]
+    #if os(iOS)
+    nonisolated(unsafe) private var appLifecycleObservers: [any NSObjectProtocol] = []
+    #endif
 
     private var hasActiveFramingVerifications: Bool {
         pendingFramingValidations > 0 || !framingVerificationSessions.isEmpty
+            || (!pendingFramingDownloads.isEmpty && (validatingRemoteAccess || !reconciled))
+    }
+
+    private var isAppActive: Bool {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .active
+        #else
+        true
+        #endif
     }
     private var reconciliationGeneration = 0 {
         didSet {
@@ -306,6 +326,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         self.unknownLengthReservationBytes = unknownLengthReservationBytes
         self.defaults = defaults
         self.automaticDownloadsOnCellular = defaults.bool(forKey: Self.automaticDownloadsOnCellularKey)
+        self.framingCutOffCounts = defaults.dictionary(forKey: Self.framingCutOffCountsKey) as? [String: Int] ?? [:]
         #if DEBUG
         self.networkExpensiveOrConstrained = ProcessInfo.processInfo.arguments.contains("-dulcet-debug-force-cellular-network")
         #else
@@ -313,7 +334,33 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         #endif
         super.init()
         excludeDownloadRootFromBackup()
+        #if os(iOS)
+        appLifecycleObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clearFramingCutOffWaits() }
+            }
+        )
+        appLifecycleObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.pauseFramingVerificationsForBackground() }
+            }
+        )
+        #endif
     }
+
+    #if os(iOS)
+    deinit {
+        for observer in appLifecycleObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+    #endif
 
     var allowAutomaticDownloadsOnCurrentNetwork: Bool {
         automaticDownloadsOnCellular || !networkExpensiveOrConstrained
@@ -358,16 +405,23 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         #endif
         let wasReachable = networkReachable
         let wasRestricted = networkExpensiveOrConstrained
+        let wasAllowed = allowAutomaticDownloadsOnCurrentNetwork
         networkReachable = reachable
         // Unsatisfied paths have no usable cost classification. Retain the last satisfied cost.
         if reachable { networkExpensiveOrConstrained = effective }
+        let isAllowed = allowAutomaticDownloadsOnCurrentNetwork
+        if wasAllowed && !isAllowed { cancelDownloadedAssetsSync() }
         let pathChanged = topologyChanged || reachable != wasReachable || (reachable && wasRestricted != effective)
         if pathChanged { cancelMixes(); restartRemoteValidation() }
         if reachable, pathChanged || !remoteEligible {
-            if !canStageWiFiOnlyTasks, !allowAutomaticDownloadsOnCurrentNetwork {
+            if !canStageWiFiOnlyTasks, !isAllowed {
                 updateTaskNetworkPolicy()
             }
             wakeDownloads()
+            if !wasAllowed && isAllowed {
+                automaticDownloadDetailsChanged?()
+                scheduleDownloadedAssetsSync()
+            }
         }
         if pathChanged { notifyDownloadStateChanged() }
     }
@@ -1215,11 +1269,19 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     func setAutomaticDownloadsOnCellular(_ enabled: Bool) {
         guard automaticDownloadsOnCellular != enabled else { return }
+        let wasAllowed = allowAutomaticDownloadsOnCurrentNetwork
         cancelMixes()
         automaticDownloadsOnCellular = enabled
         defaults.set(enabled, forKey: Self.automaticDownloadsOnCellularKey)
+        if wasAllowed && !allowAutomaticDownloadsOnCurrentNetwork {
+            cancelDownloadedAssetsSync()
+        }
         updateTaskNetworkPolicy()
         wakeDownloads()
+        if !wasAllowed && allowAutomaticDownloadsOnCurrentNetwork {
+            automaticDownloadDetailsChanged?()
+            scheduleDownloadedAssetsSync()
+        }
         notifyDownloadStateChanged()
     }
 
@@ -1323,7 +1385,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// read here, since the reader asks on the main thread at every library page. Asking starts a
     /// plan when none is running; a plan that finds a change calls `automaticDownloadDetailsChanged`.
     func missingAutomaticDownloadDetails() -> AppleOfflineLibraryHydrationDto? {
-        guard reconciled, automaticDownloadContactPermitted else { return nil }
+        guard reconciled, automaticDownloadContactPermitted, allowAutomaticDownloadsOnCurrentNetwork else { return nil }
         if myLibraryPlan == nil { requestMyLibraryReconcile() }
         return automaticDownloadDetails
     }
@@ -1701,11 +1763,24 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         Task { @MainActor [weak self] in await self?.reconcileArtworkCache?(serverID, .reconcile(reservationBytes: 0, budgetBytesOverride: nil)) }
     }
 
-    /// The cover of a song that just arrived, ahead of the covers and lyrics other downloads still wait for:
-    /// whoever goes offline in the middle of a long queue has the covers of the songs that are there.
-    private func fetchCover(of rawID: String) {
-        guard reconciled, remoteEligible, !identityRejected, let account, let fetch = fetchDownloadedCover,
+    /// The cover (and on Download Now over cellular, lyrics too) of a song that just arrived.
+    private func fetchCover(of rawID: String, allowOnCellular: Bool = false) {
+        guard reconciled, remoteEligible, !identityRejected,
+              allowAutomaticDownloadsOnCurrentNetwork || allowOnCellular,
+              let account,
               let asset = client?.downloadedAsset(rawId: rawID) else { return }
+        if allowOnCellular, !allowAutomaticDownloadsOnCurrentNetwork, let sync = syncDownloadedAssets {
+            let target = DulcetDownloadedAssetTarget(
+                rawID: asset.rawId,
+                artist: asset.artist,
+                title: asset.title,
+                artworkKey: asset.artworkKey,
+                trackArtworkKey: asset.trackArtworkKey
+            )
+            Task { @MainActor in await sync(account, [target]) }
+            return
+        }
+        guard let fetch = fetchDownloadedCover else { return }
         let keys = [asset.artworkKey, asset.trackArtworkKey].compactMap(\.self).filter { !$0.isEmpty }
         Task { @MainActor in
             for key in keys { await fetch(account, key) }
@@ -1713,7 +1788,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func scheduleDownloadedAssetsSync() {
-        guard reconciled, remoteEligible, !identityRejected, account != nil, syncDownloadedAssets != nil else { return }
+        guard reconciled, remoteEligible, !identityRejected, allowAutomaticDownloadsOnCurrentNetwork,
+              account != nil, syncDownloadedAssets != nil else { return }
         if assetsSyncTask != nil {
             assetsSyncPending = true
             return
@@ -1728,7 +1804,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 }
             }
             guard let self, generation == reconciliationGeneration,
-                  reconciled, remoteEligible, !identityRejected,
+                  reconciled, remoteEligible, !identityRejected, allowAutomaticDownloadsOnCurrentNetwork,
                   let account = self.account,
                   let client = self.client,
                   let sync = self.syncDownloadedAssets else { return }
@@ -1787,6 +1863,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         client?.close()
         client = nil
         account = nil
+        clearStoredFramingCutOffCounts()
         notifyDownloadStateChanged()
     }
 
@@ -1832,6 +1909,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         client.close()
         self.client = nil
         account = nil
+        clearStoredFramingCutOffCounts()
         notifyDownloadStateChanged()
         return true
     }
@@ -1843,7 +1921,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 continuation.resume()
                 return
             }
-            precondition(backgroundEventsContinuation == nil)
+            if let previous = backgroundEventsContinuation {
+                backgroundEventsContinuation = nil
+                previous.resume()
+            }
             backgroundEventsContinuation = continuation
             _ = session
         }
@@ -1861,9 +1942,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // recorded credentials generation and server identity still fit.
         let currentIdentity = client.acceptedServerIdentity
         let rejected = tasks.filter { task in
-            guard let url = task.originalRequest?.url,
-                  client.allowsRestoredRequest(url: url.absoluteString) else { return true }
-            if let stamp = task.downloadTaskStamp {
+            guard let address = task.restoredDownloadAddress,
+                  client.allowsRestoredRequest(url: address) else { return true }
+            let stamp = task.downloadTaskStamp
+            if client.connectionsEnrolled {
+                // Reject unstamped tasks from older app versions on enrolled accounts right away
+                // so they do not download whole only to be refused at delivery.
+                guard let stamp, stamp.credentialGeneration == credentialGeneration,
+                      let recorded = stamp.serverIdentity, !recorded.isEmpty,
+                      recorded == currentIdentity else { return true }
+            } else if let stamp {
                 if let gen = stamp.credentialGeneration, gen != credentialGeneration { return true }
                 if let recorded = stamp.serverIdentity, recorded != currentIdentity { return true }
             }
@@ -1881,7 +1969,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         let identifiers = admittedTasks.compactMap(\.downloadIdentifier)
         let outcome = client.reconcile(
-            outstandingTaskIdentifiers: identifiers + ends.compactMap(\.task.downloadIdentifier),
+            outstandingTaskIdentifiers: identifiers
+                + ends.compactMap(\.task.downloadIdentifier)
+                + pendingFramingDownloads.compactMap(\.task.downloadIdentifier),
             credentialGeneration: credentialGeneration
         )
         guard outcome.errorKind == nil else {
@@ -1937,7 +2027,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let queued = pendingTracks
         pendingTracks = []
         queued.forEach { requestDownload($0.track, downloadNow: $0.downloadNow) }
+        if isAppActive { clearFramingCutOffWaits(schedule: false) }
         beginRemoteValidation()
+        if !networkReachable && !pendingFramingDownloads.isEmpty {
+            requeuePendingFramingDownloads()
+        }
     }
 
     private func flushPendingMissingNotice() {
@@ -1955,6 +2049,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             guard let self else { return }
             validatingRemoteAccess = false
             guard valid, !identityRejected else {
+                self.requeuePendingFramingDownloads()
                 self.flushPendingMissingNotice()
                 return
             }
@@ -1962,6 +2057,15 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             // Register every already-secured receipt before opening any asynchronous window
             // in which membership changes or explicit requests could prepare a replacement.
             processSecuredDownloads()
+            let deferredFraming = pendingFramingDownloads
+            pendingFramingDownloads = []
+            for pending in deferredFraming {
+                verifyFramingAndDownload(
+                    task: pending.task,
+                    authorizedGeneration: pending.authorizedGeneration,
+                    authority: pending.authority
+                )
+            }
             let generation = reconciliationGeneration
             session.getAllTasks { [weak self] tasks in
                 Task { @MainActor [weak self] in
@@ -1972,13 +2076,21 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                         for task in tasks where !removedTaskIdentifiers.contains(task.taskIdentifier)
                             && (task.downloadIdentifier.map { self.client?.ownsDownloadTask(downloadIdentifier: $0) == true } ?? false) {
                             let current: Bool
+                            var restoredOffCurrentRoute = false
                             if let base = routeBasesByTaskIdentifier[task.taskIdentifier] {
                                 current = client?.isPreparedRequestCurrent(routeBaseUrl: base,
                                     routeGeneration: routeGenerationsByTaskIdentifier[task.taskIdentifier] ?? -1) == true
-                            } else if let url = task.originalRequest?.url {
-                                current = client?.allowsRestoredRequest(url: url.absoluteString) == true
+                            } else if let address = task.restoredDownloadAddress {
+                                current = client?.allowsRestoredRequest(url: address) == true
+                                if current, task.countOfBytesReceived == 0 {
+                                    restoredOffCurrentRoute = client?.isRestoredRequestOnCurrentRoute(url: address) == false
+                                }
                             } else { current = false }
                             guard current, let identifier = task.downloadIdentifier else { task.cancel(); continue }
+                            if restoredOffCurrentRoute {
+                                requeueForNetworkPolicy(task, identifier: identifier)
+                                continue
+                            }
                             let wifiOnly = !automaticDownloadsOnCellular && !overrides.contains(identifier)
                             if !taskMatchesNetworkPolicy(task, wifiOnly: wifiOnly) {
                                 requeueForNetworkPolicy(task, identifier: identifier)
@@ -2060,6 +2172,18 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         let targetItemID = fallbackItemID ?? outcome.failedRawId.flatMap { rawID in
             account.map { DulcetProviderItemID(providerInstanceID: $0.providerInstanceID, rawID: rawID) }
+        }
+        if outcome.terminalState == "downloaded", let targetItemID {
+            missingFileRawIDs.remove(targetItemID.rawID)
+            pendingMissingNoticeRawIDs.remove(targetItemID.rawID)
+            stoppedNoticeRawIDs.remove(targetItemID.rawID)
+            publish(.downloaded, for: targetItemID)
+            fillMixes()
+            refreshArtworkBudget()
+            fetchCover(of: targetItemID.rawID, allowOnCellular: !allowAutomaticDownloadsOnCurrentNetwork)
+            scheduleDownloadedAssetsSync()
+            scheduleNextDownload()
+            return
         }
         if let targetItemID {
             publish(
@@ -2306,7 +2430,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         task.taskDescription = DownloadTaskStamp(
             downloadIdentifier: prepared.downloadIdentifier,
             credentialGeneration: credentialGeneration,
-            serverIdentity: client.acceptedServerIdentity
+            serverIdentity: client.acceptedServerIdentity,
+            routeBaseURL: prepared.routeBaseUrl
         ).encoded
         knownTasks[task.taskIdentifier] = task
         allowsResumeByTaskIdentifier[task.taskIdentifier] = allowsResume
@@ -2369,6 +2494,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func cancelFramingVerifications() {
         let sessions = Array(framingVerificationSessions.values)
         framingVerificationSessions = [:]
+        pendingFramingDownloads = []
         sessions.forEach { $0.session.invalidateAndCancel() }
         finishBackgroundEventsIfReady()
     }
@@ -2378,6 +2504,21 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             downloadIdentifiers.contains(transfer.downloadIdentifier) ? token : nil
         }
         for token in tokens { framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel() }
+        pendingFramingDownloads.removeAll { pending in
+            pending.task.downloadIdentifier.map(downloadIdentifiers.contains) == true
+        }
+        finishBackgroundEventsIfReady()
+    }
+
+    private func requeuePendingFramingDownloads() {
+        let pending = pendingFramingDownloads
+        pendingFramingDownloads = []
+        for entry in pending {
+            if let identifier = entry.task.downloadIdentifier,
+               client?.ownsDownloadTask(downloadIdentifier: identifier) == true {
+                pauseDownloadForWiFi(identifier: identifier)
+            }
+        }
         finishBackgroundEventsIfReady()
     }
 
@@ -2398,23 +2539,91 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         completeBackgroundEvents()
     }
 
-    private func finishBackgroundEventsAfterFramingTimeout() {
+    private func deferDownloadAfterFramingCutOff(identifier: String) {
+        guard let client else { return }
+        let count = (framingCutOffCounts[identifier] ?? 0) + 1
+        framingCutOffCounts[identifier] = count
+        defaults.set(framingCutOffCounts, forKey: Self.framingCutOffCountsKey)
+        // Grow from 1 minute up to 1 hour without spending one of the five failure retries.
+        let waitMilliseconds = min(Int64(60_000) << min(count - 1, 6), Int64(3_600_000))
+        let now = Date().downloadWallClockMilliseconds
+        let outcome = client.deferDownloadWithoutRetry(
+            downloadIdentifier: identifier,
+            waitMilliseconds: waitMilliseconds,
+            wallClockMilliseconds: now
+        )
+        if outcome.state == "queued",
+           let rawID = client.fileTarget(downloadIdentifier: identifier).rawId,
+           let account {
+            let itemID = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
+            publish(status(for: itemID), for: itemID)
+        }
+        notifyDownloadStateChanged()
+        scheduleRetry(at: now + waitMilliseconds)
+    }
+
+    private func clearFramingCutOffCount(for identifier: String) {
+        guard framingCutOffCounts.removeValue(forKey: identifier) != nil else { return }
+        if framingCutOffCounts.isEmpty { defaults.removeObject(forKey: Self.framingCutOffCountsKey) }
+        else { defaults.set(framingCutOffCounts, forKey: Self.framingCutOffCountsKey) }
+    }
+
+    private func clearStoredFramingCutOffCounts() {
+        guard !framingCutOffCounts.isEmpty else { return }
+        framingCutOffCounts = [:]
+        defaults.removeObject(forKey: Self.framingCutOffCountsKey)
+    }
+
+    private func clearFramingCutOffWaits(schedule: Bool = true) {
+        guard reconciled, let client, !framingCutOffCounts.isEmpty else { return }
+        let identifiers = Array(framingCutOffCounts.keys)
+        clearStoredFramingCutOffCounts()
+        let now = Date().downloadWallClockMilliseconds
+        for identifier in identifiers where client.ownsDownloadTask(downloadIdentifier: identifier) {
+            _ = client.deferDownloadWithoutRetry(
+                downloadIdentifier: identifier,
+                waitMilliseconds: 0,
+                wallClockMilliseconds: now
+            )
+        }
+        cancelRetry()
+        if schedule { scheduleNextDownload() }
+    }
+
+    private func pauseFramingVerificationsForBackground() {
+        guard !framingVerificationSessions.isEmpty else { return }
         let sessions = Array(framingVerificationSessions.values)
         framingVerificationSessions = [:]
         for transfer in sessions {
             transfer.session.invalidateAndCancel()
-            pauseDownloadForWiFi(identifier: transfer.downloadIdentifier)
+            deferDownloadAfterFramingCutOff(identifier: transfer.downloadIdentifier)
         }
+        finishBackgroundEventsIfReady()
+    }
+
+    private func finishBackgroundEventsAfterFramingTimeout() {
+        guard !isAppActive else {
+            backgroundEventsWaitTask = nil
+            return
+        }
+        let sessions = Array(framingVerificationSessions.values)
+        framingVerificationSessions = [:]
+        for transfer in sessions {
+            transfer.session.invalidateAndCancel()
+            deferDownloadAfterFramingCutOff(identifier: transfer.downloadIdentifier)
+        }
+        requeuePendingFramingDownloads()
         completeBackgroundEvents()
+        scheduleNextDownload()
     }
 
     private func isFramingCutOffInBackground(_ error: Error) -> Bool {
         guard let urlError = error as? URLError else { return false }
         switch urlError.code {
-        case .cancelled, .backgroundSessionWasDisconnected:
+        case .backgroundSessionWasDisconnected:
             return true
-        case .networkConnectionLost, .timedOut, .notConnectedToInternet:
-            return backgroundEventsDidFinish
+        case .cancelled, .networkConnectionLost, .timedOut, .notConnectedToInternet:
+            return backgroundEventsDidFinish && !isAppActive
         default:
             return false
         }
@@ -2423,7 +2632,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func framingVerificationFailed(task: URLSessionDownloadTask, error: Error) {
         completedTaskIdentifiers.remove(task.taskIdentifier)
         if isFramingCutOffInBackground(error), let identifier = task.downloadIdentifier {
-            pauseDownloadForWiFi(identifier: identifier)
+            deferDownloadAfterFramingCutOff(identifier: identifier)
+            scheduleNextDownload()
             return
         }
         handleTaskCompletion(task: task, error: error)
@@ -2431,10 +2641,27 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func verifyFramingAndDownload(task: URLSessionDownloadTask, authorizedGeneration: Int?, authority: DeliveryAuthority?) {
         let generation = reconciliationGeneration
-        guard remoteEligible, !identityRejected, let identifier = task.downloadIdentifier,
+        if !reconciled || (!remoteEligible && !identityRejected) {
+            // Keep the completed mark so didCompleteWithError does not count this relaunch
+            // delivery as an interrupted failure while waiting for remote validation.
+            if !reconciled || networkReachable {
+                pendingFramingDownloads.append(
+                    PendingFramingDownload(task: task, authorizedGeneration: authorizedGeneration, authority: authority)
+                )
+            } else if let identifier = task.downloadIdentifier,
+                      client?.ownsDownloadTask(downloadIdentifier: identifier) == true {
+                pauseDownloadForWiFi(identifier: identifier)
+            }
+            return
+        }
+        guard !identityRejected, let identifier = task.downloadIdentifier,
               client?.ownsDownloadTask(downloadIdentifier: identifier) == true,
               authorizedGeneration == nil || authorizedGeneration == generation else {
-            framingVerificationFailed(task: task, error: URLError(.networkConnectionLost))
+            if !identityRejected, let identifier = task.downloadIdentifier,
+               client?.ownsDownloadTask(downloadIdentifier: identifier) == true {
+                pauseDownloadForWiFi(identifier: identifier)
+                scheduleNextDownload()
+            }
             return
         }
         if authorizedGeneration == generation {
@@ -2460,7 +2687,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func startFramingVerification(task: URLSessionDownloadTask, authorizedGeneration: Int?, authority: DeliveryAuthority?) {
         guard var request = task.originalRequest, let downloadIdentifier = task.downloadIdentifier,
-              let url = request.url, client?.allowsRestoredRequest(url: url.absoluteString) == true else {
+              let address = task.restoredDownloadAddress,
+              client?.allowsRestoredRequest(url: address) == true else {
             framingVerificationFailed(task: task, error: URLError(.networkConnectionLost))
             return
         }
@@ -2502,6 +2730,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard generation == reconciliationGeneration, remoteEligible, !identityRejected,
               let identifier = task.downloadIdentifier, client?.ownsDownloadTask(downloadIdentifier: identifier) == true else {
             framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
+            if generation == reconciliationGeneration, !identityRejected,
+               client?.ownsDownloadTask(downloadIdentifier: downloadIdentifier) == true {
+                pauseDownloadForWiFi(identifier: downloadIdentifier)
+                scheduleNextDownload()
+            }
             finishBackgroundEventsIfReady()
             return
         }
@@ -2509,11 +2742,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             guard client?.isPreparedRequestCurrent(routeBaseUrl: base,
                 routeGeneration: routeGenerationsByTaskIdentifier[task.taskIdentifier] ?? -1) == true else {
                 framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
+                pauseDownloadForWiFi(identifier: downloadIdentifier)
+                scheduleNextDownload()
                 finishBackgroundEventsIfReady()
                 return
             }
-        } else if client?.allowsRestoredRequest(url: url.absoluteString) != true {
+        } else if client?.allowsRestoredRequest(url: address) != true
+                    || client?.isRestoredRequestOnCurrentRoute(url: address) != true {
             framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
+            pauseDownloadForWiFi(identifier: downloadIdentifier)
+            scheduleNextDownload()
             finishBackgroundEventsIfReady()
             return
         }
@@ -2538,19 +2776,25 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 return removeSecuredDownload(secured)
             }
             if let token = secured.deliveryToken, latestDeliveryTokens[identifier] == token {
-                guard let base = secured.routeBaseURL, let routeGeneration = secured.routeGeneration,
-                      client.isPreparedRequestCurrent(routeBaseUrl: base, routeGeneration: routeGeneration) else {
-                    return removeSecuredDownload(secured)
+                let routeCurrent = secured.routeBaseURL.flatMap { base in
+                    secured.routeGeneration.map {
+                        client.isPreparedRequestCurrent(routeBaseUrl: base, routeGeneration: $0)
+                    }
+                } == true
+                // A file that arrived whole across a route switch (such as Wi-Fi to mobile)
+                // still belongs to this account if its saved address and identity fit.
+                guard routeCurrent || restoredDeliveryFitsAccount(secured, client: client) else {
+                    return requeueRefusedSecuredDownload(secured, identifier: identifier)
                 }
             } else {
                 // Restored across a process restart: keep if its saved address, credentials
-                // generation and server identity still fit; otherwise delete without costing a retry.
+                // generation and server identity still fit; otherwise requeue without costing a retry.
                 guard restoredDeliveryFitsAccount(secured, client: client) else {
-                    return removeSecuredDownload(secured)
+                    return requeueRefusedSecuredDownload(secured, identifier: identifier)
                 }
             }
         } else if restoredDeliveryMismatchesAccount(secured, client: client) {
-            return removeSecuredDownload(secured)
+            return requeueRefusedSecuredDownload(secured, identifier: identifier)
         }
         if secured.contentLength.flatMap(Int64.init) == nil, secured.framingVerified != true {
             let outcome = client.recordFailure(downloadIdentifier: identifier,
@@ -2599,8 +2843,22 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         return false
     }
 
+    private func requeueRefusedSecuredDownload(_ secured: DulcetSecuredDownload, identifier: String) -> Bool {
+        let removed = removeSecuredDownload(secured)
+        pauseDownloadForWiFi(identifier: identifier)
+        scheduleNextDownload()
+        return removed
+    }
+
+    private func restoredDeliveryAddress(_ secured: DulcetSecuredDownload) -> String? {
+        if let routeBase = secured.routeBaseURL, !routeBase.isEmpty {
+            return URL(string: routeBase)?.downloadAddressWithoutQuery
+        }
+        return secured.requestURL.flatMap { URL(string: $0)?.downloadAddressWithoutQuery }
+    }
+
     private func restoredDeliveryFitsAccount(_ secured: DulcetSecuredDownload, client: AppleDownloadClient) -> Bool {
-        guard let requestURL = secured.requestURL, client.matchesAccountAddress(url: requestURL),
+        guard let address = restoredDeliveryAddress(secured), client.matchesAccountAddress(url: address),
               let recordedGeneration = secured.credentialGeneration, recordedGeneration == credentialGeneration,
               let recordedIdentity = secured.serverIdentity, !recordedIdentity.isEmpty,
               client.acceptedServerIdentity == recordedIdentity else { return false }
@@ -2608,7 +2866,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func restoredDeliveryMismatchesAccount(_ secured: DulcetSecuredDownload, client: AppleDownloadClient) -> Bool {
-        if let requestURL = secured.requestURL, !client.matchesAccountAddress(url: requestURL) { return true }
+        if let address = restoredDeliveryAddress(secured), !client.matchesAccountAddress(url: address) { return true }
         if let recordedGeneration = secured.credentialGeneration, recordedGeneration != credentialGeneration { return true }
         if let recordedIdentity = secured.serverIdentity, !recordedIdentity.isEmpty,
            client.acceptedServerIdentity != recordedIdentity { return true }
@@ -2711,6 +2969,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
             return true
         }
+        let wasMeteredOverride = client.hasMeteredOverride(downloadIdentifier: downloadIdentifier)
         let outcome = client.finishDownload(
             downloadIdentifier: downloadIdentifier,
             statusCode: Int32(statusCode),
@@ -2729,10 +2988,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         if outcome.retryExhausted {
             notifyDownloadStopped(rawID: rawID)
         } else if publishedState == .downloaded || publishedState == .stale {
+            clearFramingCutOffCount(for: downloadIdentifier)
             stoppedNoticeRawIDs.remove(rawID)
             fillMixes()
             refreshArtworkBudget()
-            fetchCover(of: rawID)
+            fetchCover(of: rawID, allowOnCellular: wasMeteredOverride)
             scheduleDownloadedAssetsSync()
         }
         scheduleNextDownload()
@@ -2887,6 +3147,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     ) -> DulcetSecuredDownload? {
         let identifier = UUID().uuidString
         let stamp = task.downloadTaskStamp
+        let routeBase = (authority?.routeBaseURL ?? stamp?.routeBaseURL)
+            .flatMap { URL(string: $0)?.downloadAddressWithoutQuery }
         let secured = DulcetSecuredDownload(
             identifier: identifier,
             downloadIdentifier: stamp?.downloadIdentifier,
@@ -2899,10 +3161,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber
             )?.int64Value ?? -1,
             framingVerified: framingVerified,
-            routeBaseURL: authority?.routeBaseURL,
+            routeBaseURL: routeBase,
             routeGeneration: authority?.routeGeneration,
             deliveryToken: authority?.token,
-            requestURL: task.originalRequest?.url?.absoluteString,
+            requestURL: routeBase == nil ? task.originalRequest?.url?.downloadAddressWithoutQuery : nil,
             credentialGeneration: stamp?.credentialGeneration,
             serverIdentity: stamp?.serverIdentity
         )
@@ -2935,10 +3197,19 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         ) else { return }
         for metadataURL in files where metadataURL.pathExtension == "json" {
             guard let data = try? Data(contentsOf: metadataURL),
-                  let secured = try? JSONDecoder().decode(DulcetSecuredDownload.self, from: data),
+                  var secured = try? JSONDecoder().decode(DulcetSecuredDownload.self, from: data),
                   UUID(uuidString: secured.identifier) != nil,
                   secured.metadataURL(in: downloadInboxURL).lastPathComponent == metadataURL.lastPathComponent else {
                 continue
+            }
+            if let rawURL = secured.requestURL {
+                let cleaned = URL(string: rawURL)?.downloadAddressWithoutQuery
+                if cleaned != rawURL {
+                    secured.requestURL = cleaned
+                    if let encoded = try? JSONEncoder().encode(secured) {
+                        try? encoded.write(to: metadataURL, options: .atomic)
+                    }
+                }
             }
             guard FileManager.default.fileExists(
                 atPath: secured.payloadURL(in: downloadInboxURL).path
@@ -3069,6 +3340,8 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
                 return
             }
             backgroundEventsWaitTask?.cancel()
+            backgroundEventsWaitTask = nil
+            guard !isAppActive else { return }
             backgroundEventsWaitTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: Self.backgroundFramingWaitLimit)
                 guard !Task.isCancelled, let self else { return }
@@ -3144,33 +3417,61 @@ private struct DownloadTaskStamp {
     let downloadIdentifier: String
     let credentialGeneration: Int64?
     let serverIdentity: String?
+    let routeBaseURL: String?
 
     var encoded: String {
         guard let credentialGeneration, let serverIdentity, !serverIdentity.isEmpty,
               !downloadIdentifier.contains("\n"), !serverIdentity.contains("\n") else {
             return downloadIdentifier
         }
+        if let routeBaseURL, !routeBaseURL.isEmpty, !routeBaseURL.contains("\n") {
+            return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)\n\(routeBaseURL)"
+        }
         return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)"
     }
 
     static func decode(_ value: String) -> DownloadTaskStamp? {
         guard !value.isEmpty else { return nil }
-        let parts = value.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+        let parts = value.split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false)
         guard let first = parts.first, !first.isEmpty else { return nil }
-        if parts.count == 3, let generation = Int64(parts[1]), !parts[2].isEmpty {
+        if parts.count >= 3, let generation = Int64(parts[1]), !parts[2].isEmpty {
+            let route = parts.count == 4 && !parts[3].isEmpty ? String(parts[3]) : nil
             return DownloadTaskStamp(
                 downloadIdentifier: String(first),
                 credentialGeneration: generation,
-                serverIdentity: String(parts[2])
+                serverIdentity: String(parts[2]),
+                routeBaseURL: route
             )
         }
-        return DownloadTaskStamp(downloadIdentifier: String(first), credentialGeneration: nil, serverIdentity: nil)
+        return DownloadTaskStamp(
+            downloadIdentifier: String(first),
+            credentialGeneration: nil,
+            serverIdentity: nil,
+            routeBaseURL: nil
+        )
+    }
+}
+
+private extension URL {
+    /// Keeps scheme, host, port and path only so sign-in parameters never leave memory.
+    var downloadAddressWithoutQuery: String? {
+        guard var components = URLComponents(url: self, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme, !scheme.isEmpty,
+              let host = components.host, !host.isEmpty else { return nil }
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        return components.url?.absoluteString
     }
 }
 
 private extension URLSessionTask {
     var downloadTaskStamp: DownloadTaskStamp? { taskDescription.flatMap(DownloadTaskStamp.decode) }
     var downloadIdentifier: String? { downloadTaskStamp?.downloadIdentifier }
+    var restoredDownloadAddress: String? {
+        downloadTaskStamp?.routeBaseURL ?? originalRequest?.url?.downloadAddressWithoutQuery
+    }
 }
 
 private struct DulcetSecuredDownload: Codable {

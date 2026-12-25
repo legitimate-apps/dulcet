@@ -363,6 +363,10 @@ enum DulcetAppleProduction {
                 let count = Int(AppleMediaBindingClient.shared.downloadCount(databaseName: databaseName, providerInstanceId: id))
                 return count >= 0 ? count : nil
             },
+            countAccountPendingChanges: { id in
+                let count = AppleMediaBindingClient.shared.pendingChangeCount(databaseName: databaseName, providerInstanceId: id)
+                return count >= 0 ? count : nil
+            },
             removeSavedAccountData: { id in
                 #if os(macOS) || os(iOS)
                 if let downloads = downloads as? DulcetCoreDownloadController {

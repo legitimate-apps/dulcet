@@ -4333,21 +4333,71 @@ extension View {
 private struct DulcetAccountAlerts: ViewModifier {
     @Bindable var store: DulcetPresentationStore
     let isActive: Bool
+    @State private var handledReplacementAction = false
 
     func body(content: Content) -> some View {
         content
             .dulcetSignOutOffer(store: store, isActive: isActive)
             .alert(DulcetStrings.serverReplacementTitle, isPresented: Binding(
                 get: { isActive && store.pendingDownloadRemovalCount != nil },
-                set: { if !$0, isActive { store.cancelServerReplacement() } }
+                set: { presented in
+                    guard !presented, isActive else { return }
+                    if handledReplacementAction {
+                        handledReplacementAction = false
+                        return
+                    }
+                    if store.pendingReplacementChanges?.phase != .sending {
+                        store.cancelServerReplacement()
+                    }
+                }
             )) {
-                Button(DulcetStrings.serverReplacementAction, role: .destructive) { store.confirmServerReplacement() }
-                    .accessibilityIdentifier("dulcet.account.confirm-replacement")
-                Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
-                    .accessibilityIdentifier("dulcet.account.cancel-replacement")
+                if let offer = store.pendingReplacementChanges {
+                    switch offer.phase {
+                    case .sending:
+                        Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
+                    case .asking(online: true):
+                        Button(DulcetStrings.readerSignOutSend) {
+                            handledReplacementAction = true
+                            store.sendChangesThenConfirmReplacement()
+                        }
+                        Button(DulcetStrings.serverReplacementAction, role: .destructive) {
+                            handledReplacementAction = true
+                            store.confirmServerReplacement()
+                        }
+                            .accessibilityIdentifier("dulcet.account.confirm-replacement")
+                        Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
+                            .accessibilityIdentifier("dulcet.account.cancel-replacement")
+                    case .asking(online: false), .sendFailed:
+                        Button(DulcetStrings.serverReplacementAction, role: .destructive) {
+                            handledReplacementAction = true
+                            store.confirmServerReplacement()
+                        }
+                            .accessibilityIdentifier("dulcet.account.confirm-replacement")
+                        Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
+                            .accessibilityIdentifier("dulcet.account.cancel-replacement")
+                    }
+                } else {
+                    Button(DulcetStrings.serverReplacementAction, role: .destructive) {
+                        handledReplacementAction = true
+                        store.confirmServerReplacement()
+                    }
+                        .accessibilityIdentifier("dulcet.account.confirm-replacement")
+                    Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
+                        .accessibilityIdentifier("dulcet.account.cancel-replacement")
+                }
             } message: {
-                Text(DulcetStrings.serverReplacementBody(downloadCount: store.pendingDownloadRemovalCount ?? 0))
+                Text(replacementMessage)
             }
+    }
+
+    private var replacementMessage: String {
+        let downloads = store.pendingDownloadRemovalCount ?? 0
+        guard let offer = store.pendingReplacementChanges else {
+            return DulcetStrings.serverReplacementBody(downloadCount: downloads)
+        }
+        let pending = DulcetSignOutOfferDialog.message(offer)
+        if offer.phase == .sending || downloads == 0 { return pending }
+        return DulcetStrings.serverReplacementBody(downloadCount: downloads) + "\n\n" + pending
     }
 }
 
@@ -4376,13 +4426,13 @@ private struct DulcetSignOutOfferDialog: ViewModifier {
                 Button(DulcetStrings.readerSignOutPendingStay, role: .cancel) { store.dismissSignOutOffer() }
             }
         } message: { offer in
-            Text(message(offer))
+            Text(Self.message(offer))
         }
     }
 
     private var title: String { DulcetStrings.readerSignOutTitle }
 
-    private func message(_ offer: DulcetSignOutOffer) -> String {
+    static func message(_ offer: DulcetSignOutOffer) -> String {
         let count = offer.pendingCount.map { Int(clamping: $0) }
         switch offer.phase {
         case .sending:

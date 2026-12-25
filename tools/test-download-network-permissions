@@ -59,13 +59,39 @@ struct ApplePreparedDownloadDto {
 @MainActor final class Client {
     var useResumeData = false
     var discardedResumeData = false
+    var acceptedServerIdentity: String? = "server-identity"
     func discardResumeData(downloadIdentifier: String) { discardedResumeData = true }
     func isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Int64) -> Bool { true }
     func status(rawId: String) -> (errorKind: String?, state: String) { (nil, "downloading") }
     func ownsDownloadTask(downloadIdentifier: String) -> Bool { downloadIdentifier == "same-download-id" }
     func allowsRestoredRequest(url: String) -> Bool { true }
+    func isRestoredRequestOnCurrentRoute(url: String) -> Bool { true }
     func resumeData(downloadIdentifier: String, wallClockMilliseconds: Int64) -> (errorKind: String?, data: NSData?) {
         (nil, useResumeData ? NSData(data: Data([1])) : nil)
+    }
+}
+struct DownloadTaskStamp {
+    let downloadIdentifier: String
+    let credentialGeneration: Int64?
+    let serverIdentity: String?
+    let routeBaseURL: String?
+    var encoded: String {
+        guard let credentialGeneration, let serverIdentity, !serverIdentity.isEmpty else { return downloadIdentifier }
+        if let routeBaseURL, !routeBaseURL.isEmpty {
+            return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)\n\(routeBaseURL)"
+        }
+        return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)"
+    }
+    static func decode(_ value: String) -> DownloadTaskStamp? {
+        let parts = value.split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false)
+        guard let first = parts.first, !first.isEmpty else { return nil }
+        if parts.count >= 3, let gen = Int64(parts[1]), !parts[2].isEmpty {
+            let route = parts.count == 4 && !parts[3].isEmpty ? String(parts[3]) : nil
+            return DownloadTaskStamp(downloadIdentifier: String(first), credentialGeneration: gen,
+                serverIdentity: String(parts[2]), routeBaseURL: route)
+        }
+        return DownloadTaskStamp(downloadIdentifier: String(first), credentialGeneration: nil,
+            serverIdentity: nil, routeBaseURL: nil)
     }
 }
 extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
@@ -73,6 +99,9 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     static var next = 0
     let taskIdentifier: Int
     var taskDescription: String?
+    var downloadTaskStamp: DownloadTaskStamp? { taskDescription.flatMap(DownloadTaskStamp.decode) }
+    var downloadIdentifier: String? { downloadTaskStamp?.downloadIdentifier }
+    var restoredDownloadAddress: String? { downloadTaskStamp?.routeBaseURL ?? originalRequest?.url?.absoluteString }
     let originalRequest: URLRequest?
     let configuration: URLSessionConfiguration
     init(request: URLRequest, configuration: URLSessionConfiguration) {
@@ -142,6 +171,7 @@ enum DulcetMediaTransport {
     let sessionConfiguration: URLSessionConfiguration
     lazy var session = Session(configuration: sessionConfiguration)
     var client: Client? = Client()
+    var credentialGeneration: Int64 = 0
     var remoteEligible = true
     var identityRejected = false
     var reconciliationGeneration = 1
@@ -185,6 +215,7 @@ __REFUSAL__
     func status(for item: DulcetProviderItemID) -> DulcetDownloadState { .downloading }
     func publish(_ state: DulcetDownloadState, for item: DulcetProviderItemID) {}
     func scheduleNextDownload() { scheduledNext = true }
+    func finishBackgroundEventsIfReady() {}
     func probe(_ message: String) {}
     func framingVerificationFailed(task: SessionTask, error: Error) { fatalError("unexpected framing refusal") }
     func handleCompletedDownload(task: SessionTask, location: URL, verifiedResponse: HTTPURLResponse?, authorizedGenerationOverride: Int?, deliveryAuthorityOverride: DeliveryAuthority?) {}

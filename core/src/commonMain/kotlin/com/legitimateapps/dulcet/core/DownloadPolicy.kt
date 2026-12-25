@@ -866,6 +866,77 @@ internal class DownloadPolicyEngine(
         return DownloadPromotionResult.Promoted(requireNotNull(ownedRecord(downloadId)))
     }
 
+    internal data class OriginalStreamCacheCandidate(
+        val sourcePath: Path,
+        val temporaryPath: Path,
+        val expectedContainer: AudioContainer,
+        val expectedLength: Long,
+    )
+
+    internal fun originalStreamCacheCandidates(downloadId: DownloadId): List<OriginalStreamCacheCandidate> {
+        requireReconciled()
+        val row = ownedRecord(downloadId) ?: return emptyList()
+        if (row.identity.transcodeProfile != DownloadIdentity.ORIGINAL_PROFILE ||
+            row.state == DownloadState.Complete || row.state == DownloadState.Stale
+        ) return emptyList()
+        // Never take over a cached copy unless the source's own byte size is known and matches.
+        val recordedSourceSize = (row.serverSnapshot.sizeBytes
+            ?: database.offlineLibraryQueries.selectSourceSnapshot(row.identity.serverId, row.identity.rawId)
+                .executeAsOneOrNull()?.size_bytes)?.takeIf { it > 0L } ?: return emptyList()
+        return recordsForItem(row.identity.serverId, row.identity.rawId).mapNotNull { candidate ->
+            val expectedLength = candidate.exactByteLength?.takeIf { it == recordedSourceSize } ?: return@mapNotNull null
+            if (candidate.downloadId == row.downloadId ||
+                candidate.state != DownloadState.Complete ||
+                parseStreamCacheQuality(
+                    candidate.identity.transcodeProfile,
+                    legacyTwoPartAsOriginal = false,
+                ) != StreamingQuality.Original ||
+                !files.destinationExists(candidate)
+            ) return@mapNotNull null
+            OriginalStreamCacheCandidate(
+                sourcePath = files.destinationPath(candidate),
+                temporaryPath = files.temporaryPath(row),
+                expectedContainer = candidate.expectedContainer,
+                expectedLength = expectedLength,
+            )
+        }
+    }
+
+    internal fun copyCandidateToTemporary(candidate: OriginalStreamCacheCandidate): Boolean =
+        files.copyFileToTemporary(candidate.sourcePath, candidate.temporaryPath)
+
+    internal fun completeOriginalStreamCachePromotion(
+        downloadId: DownloadId,
+        candidate: OriginalStreamCacheCandidate,
+    ): DownloadPromotionResult {
+        requireReconciled()
+        recordTransferQuality(downloadId, DownloadQuality.Original)
+        return promote(
+            downloadId = downloadId,
+            metadata = DownloadResponseMetadata(
+                contentType = "application/octet-stream",
+                contentLength = PlaybackContentLength.Exact(candidate.expectedLength),
+            ),
+            acceptedContainers = listOf(candidate.expectedContainer),
+        )
+    }
+
+    /**
+     * Takes over a complete original file already in the streaming cache for [downloadId], running
+     * the same validation and atomic promotion as a freshly downloaded file. Returns null if no
+     * valid cached original exists so the caller downloads from the server as usual.
+     */
+    fun promoteFromOriginalStreamCache(downloadId: DownloadId): DownloadPromotionResult? {
+        for (candidate in originalStreamCacheCandidates(downloadId)) {
+            if (!copyCandidateToTemporary(candidate)) continue
+            val result = completeOriginalStreamCachePromotion(downloadId, candidate)
+            if (result is DownloadPromotionResult.Promoted || result is DownloadPromotionResult.AlreadyPromoted) {
+                return result
+            }
+        }
+        return null
+    }
+
     fun offlinePlaybackPlan(identity: DownloadIdentity): OfflinePlaybackPlanResult {
         requireReconciled()
         requireMediaBinding(identity.serverId)
@@ -1022,6 +1093,43 @@ internal class DownloadPolicyEngine(
             keepResumeData(downloadId, resumeData, wallClockMilliseconds, receivedBytes)
         }
         store.markQueued(downloadId)
+        return ownedRecord(downloadId)
+    }
+
+    /** Returns [downloadId] to queued with an optional wait boundary without spending a retry attempt. */
+    fun deferQueued(
+        downloadId: DownloadId,
+        waitMilliseconds: Long,
+        wallClockMilliseconds: Long,
+    ): DownloadRecord? {
+        requireReconciled()
+        val row = ownedRecord(downloadId) ?: return null
+        if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return row
+        if (waitMilliseconds == 0L) {
+            if (row.state != DownloadState.Queued) return row
+            database.downloadsQueries.updateDownloadRetry(
+                retry_attempt = row.retryAttempt,
+                retry_not_before_wall_clock = null,
+                updated_at_wall_clock = wallClockMilliseconds,
+                server_id = row.identity.serverId,
+                raw_id = row.identity.rawId,
+                transcode_profile = row.identity.transcodeProfile,
+            )
+            return ownedRecord(downloadId)
+        }
+        forgetResumeData(downloadId)
+        val retryAt = wallClockMilliseconds + waitMilliseconds
+        database.transaction {
+            store.markQueued(downloadId)
+            database.downloadsQueries.updateDownloadRetry(
+                retry_attempt = row.retryAttempt,
+                retry_not_before_wall_clock = retryAt,
+                updated_at_wall_clock = wallClockMilliseconds,
+                server_id = row.identity.serverId,
+                raw_id = row.identity.rawId,
+                transcode_profile = row.identity.transcodeProfile,
+            )
+        }
         return ownedRecord(downloadId)
     }
 
@@ -1378,6 +1486,7 @@ internal class DownloadPolicyEngine(
 internal class DownloadFileStore(
     rootPath: String,
     private val fileSystem: FileSystem,
+    private val cloneFile: (Path, Path) -> Boolean = { _, _ -> false },
 ) {
     private val root = rootPath.toPath(normalize = true)
     private val temporaryRoot = root / ".tmp"
@@ -1407,6 +1516,20 @@ internal class DownloadFileStore(
 
     fun writeTemporary(row: DownloadRecord, bytes: ByteArray) {
         fileSystem.write(temporaryPath(row)) { write(bytes) }
+    }
+
+    fun copyFileToTemporary(source: Path, temporaryDestination: Path): Boolean = try {
+        ensureDirectories()
+        fileSystem.delete(temporaryDestination, mustExist = false)
+        // Prefer an OS copy-on-write clone on the same volume; never move the cached source,
+        // because playback may still be reading it.
+        if (!cloneFile(source, temporaryDestination)) {
+            fileSystem.copy(source, temporaryDestination)
+        }
+        true
+    } catch (_: Throwable) {
+        fileSystem.delete(temporaryDestination, mustExist = false)
+        false
     }
 
     fun openTemporaryHandle(row: DownloadRecord): okio.FileHandle = fileSystem.openReadWrite(temporaryPath(row))
