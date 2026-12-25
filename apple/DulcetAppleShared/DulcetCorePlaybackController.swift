@@ -335,6 +335,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var autoplayKey: String?
     private var autoplayAccessRefused = false
     private var autoplaySuppressedUntil: ContinuousClock.Instant?
+    private var autoplayRetryAfter: ContinuousClock.Instant?
     private var autoplayRetry: Task<Void, Never>?
     private var autoplayFailures = 0
     /// The boundary can complete synchronously or deliver after cancellation.
@@ -1352,8 +1353,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     func setServerAvailable(_ available: Bool) {
         guard hasIdentityAuthority else { return }
         if available && serverAvailable {
-            // The reader can finish connecting after playback already considers the server
-            // available; only retry unread or unnamed queue rows in that case.
+            // A failed AutoPlay read can be the only sign the server was away.
+            resetAutoplayBackoff()
+            serviceAutoplay()
             restoreUnreadSelection()
             fillQueueMetadata(afresh: true)
             return
@@ -3184,6 +3186,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func afterPublishing(_ snapshot: ApplePlaybackQueueSnapshotDto) {
         sendCrossfadeIfChanged(snapshot)
         listenLink?.queueChanged()
+        if snapshot.currentSession == nil, autoplayFailures > 1, let deadline = autoplaySuppressedUntil {
+            autoplayFailures = 1
+            scheduleAutoplayRetry(until: min(deadline, clock.now.advanced(by: .seconds(5))))
+        }
         serviceAutoplay()
         // An advance into the preload, a queue edit or a cleared cache moves the neighbours.
         prefetchNeighbourArtwork(snapshot)
@@ -3213,9 +3219,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func serviceAutoplay() {
         if answerAutoplayFromDevice() { return }
         guard !autoplayAccessRefused, autoplayToken == nil, routePlaybackWanted,
-              networkAvailable, serverAvailable, wireClient != nil, let account,
+              networkAvailable, wireClient != nil, let account,
               autoplaySuppressedUntil.map({ clock.now >= $0 }) != false,
               let request = queueClient.takeAutoplayRequest() else { return }
+        guard serverAvailable else {
+            // Leave the tail outstanding across a natural end. Background reconnects run out
+            // after a few attempts, even when the network path never changes.
+            queueClient.releaseAutoplayRequest(key: request.key)
+            scheduleAutoplayRetry(until: clock.now.advanced(by: .seconds(15)))
+            onPlaybackTransportRecovery?()
+            return
+        }
         let key = request.key
         let token = UUID()
         autoplayToken = token
@@ -3295,11 +3309,28 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                       uniquingKeysWith: { _, fresh in fresh })
     }
 
+    private func scheduleAutoplayRetry(until earliest: ContinuousClock.Instant) {
+        let deadline = max(earliest, autoplayRetryAfter ?? earliest)
+        autoplaySuppressedUntil = deadline
+        autoplayRetry?.cancel()
+        autoplayRetry = Task { @MainActor [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.autoplayRetry = nil
+            self.serviceAutoplay()
+        }
+    }
+
     private func resetAutoplayBackoff() {
+        autoplayFailures = 0
+        if let deadline = autoplayRetryAfter, deadline > clock.now {
+            scheduleAutoplayRetry(until: deadline)
+            return
+        }
+        autoplayRetryAfter = nil
         autoplayRetry?.cancel()
         autoplayRetry = nil
         autoplaySuppressedUntil = nil
-        autoplayFailures = 0
     }
 
     private func cancelAutoplay(clearRetry: Bool) {
@@ -3311,6 +3342,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let key { queueClient.releaseAutoplayRequest(key: key) }
         operation?.cancel()
         if clearRetry {
+            autoplayRetryAfter = nil
             resetAutoplayBackoff()
         }
     }
@@ -3340,22 +3372,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                addAutoplayFromDevice(serverDidNotAnswer: true) { return }
             // A transient failure leaves the request unanswered. Wait on the monotonic clock;
             // regular playback publications and credential refresh cannot bypass this deadline.
-            autoplayFailures += 1
+            autoplayFailures = queueClient.snapshot().snapshot?.currentSession == nil ? 1 : autoplayFailures + 1
             let backoff = min(Int64(60_000), Int64(5_000) << min(autoplayFailures - 1, 4))
-            let wait = max(backoff, outcome.retryAfterMilliseconds ?? 0)
-            let deadline = clock.now.advanced(by: .milliseconds(wait))
-            autoplaySuppressedUntil = deadline
-            autoplayRetry?.cancel()
-            autoplayRetry = Task { @MainActor [weak self] in
-                do { try await ContinuousClock().sleep(until: deadline) } catch { return }
-                guard let self else { return }
-                self.autoplayRetry = nil
-                self.serviceAutoplay()
-            }
+            let now = clock.now
+            autoplayRetryAfter = outcome.retryAfterMilliseconds.map { now.advanced(by: .milliseconds($0)) }
+            scheduleAutoplayRetry(until: now.advanced(by: .milliseconds(backoff)))
             return
         }
-        autoplayFailures = 0
-        autoplaySuppressedUntil = nil
+        resetAutoplayBackoff()
         let tracks = outcome.tracks ?? []
         autoplayLog.append(outcome.tracks == nil ? "failed" : "answered:\(tracks.count)")
         catalog.merge(

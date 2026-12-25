@@ -5219,6 +5219,24 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
+    func testAutoplayRetriesWhenAnAlreadyAvailableServerAnswersAgain() async throws {
+        let fixture = makeFixture(tracks: ["only"])
+        var completions: [(DulcetCorePlaybackController.AutoplayAnswer) -> Void] = []
+        fixture.controller.startAutoplayCandidates = { _, _, _, _, callback in
+            completions.append(callback)
+            return HeldAutoplayOperation()
+        }
+        enableAutoplay(fixture)
+        try await beginAutoplayPlayback(fixture)
+        try XCTUnwrap(completions.first)(.init(tracks: nil, errorKind: "unreachable", retryAfterMilliseconds: nil))
+        XCTAssertEqual(completions.count, 1)
+        fixture.controller.setServerAvailable(true)
+        XCTAssertEqual(completions.count, 2)
+        try XCTUnwrap(completions.last)(.init(tracks: nil, errorKind: "serverBusy", retryAfterMilliseconds: 30_000))
+        fixture.controller.setServerAvailable(true)
+        XCTAssertEqual(completions.count, 2, "a server deadline still holds")
+    }
+
     func testAutoplayBusyWaitsThenRetriesTheSameTail() async throws {
         try await proveAutoplayRetry(kind: "serverBusy")
     }
