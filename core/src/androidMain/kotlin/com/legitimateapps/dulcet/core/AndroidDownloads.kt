@@ -413,14 +413,14 @@ public class AndroidDownloadController internal constructor(
                 val priorState = engine.record(identity)?.state
                 store.database.transaction {
                     engine.prepareManualRetryIfNeeded(identity, wall())
-                    val enqueued = engine.enqueue(DownloadRequest(
+                    val enqueued = engine.enqueueRetained(DownloadRequest(
                         identity = identity,
                         expectedContainer = item.sourceContainer,
                         declaredContentLength = null,
                         serverSnapshot = DownloadServerSnapshot(item.durationMilliseconds?.takeIf { it >= 0 }, null),
                         credentialGeneration = CREDENTIAL_GENERATION,
                         wallClockMilliseconds = wall(),
-                    ))
+                    ), explicit = true, preserveResume = true)
                     // A pin never points at nothing: an identity-only track row comes with it.
                     cache().pin(CacheItemKind.Track, item.rawId, CachePinReason.Download)
                     if (downloadNow) {

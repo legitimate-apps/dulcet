@@ -142,6 +142,36 @@ class AndroidDownloadReliabilityTest {
         }
     }
 
+    @Test fun makingAnAutomaticDownloadExplicitKeepsItsWifiPrefixOnMobileData() = runBlocking<Unit> {
+        WireServer { request ->
+            if (request.headers["range"] == "bytes=$STOP_AT-") {
+                WireReply(206, WAV_AUDIO.copyOfRange(STOP_AT, WAV_AUDIO.size),
+                    headers = mapOf("Content-Range" to "bytes $STOP_AT-${WAV_AUDIO.size - 1}/${WAV_AUDIO.size}"))
+            } else WireReply(200, WAV_AUDIO)
+        }.use { server ->
+            val tasks = RecordingTasks()
+            val controller = controller(server, tasks, initialNetworkMetered = true)
+            val item = AndroidDownloadItem("partial", AudioContainer.Wav, 1_000)
+            controller.download(listOf(item))
+            val store = openStore()
+            val id = try {
+                val db = store.database
+                val row = db.downloadsQueries.selectDownloadsForServer(SERVER_ID).executeAsOne()
+                db.offlineLibraryQueries.upsertRetention(SERVER_ID, item.rawId, DownloadIdentity.ORIGINAL_PROFILE, 0, 1, 0, NOW)
+                db.downloadsQueries.updateDownloadResumeData("android-range:1:${WAV_AUDIO.size}".encodeToByteArray(), NOW, row.download_id)
+                row.download_id
+            } finally { store.close() }
+            val partial = File(controller.temporaryPathForTest(id))
+            partial.parentFile?.mkdirs()
+            partial.writeBytes(WAV_AUDIO.copyOf(STOP_AT))
+            controller.downloadNow(listOf(item))
+            assertEquals(id to true, tasks.started.single())
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(id))
+            assertEquals("bytes=$STOP_AT-", server.requests.single().headers["range"])
+            assertContentEquals(WAV_AUDIO, File(assertNotNull(controller.localPlan(item.rawId)).absolutePath).readBytes())
+        }
+    }
+
     @Test fun missingOrDamagedFilesAreUnmarkedAndBroughtAgainWhileHealthyFileStays() = runBlocking<Unit> {
         WireServer { WireReply(200, WAV_AUDIO) }.use { server ->
             val tasks = RecordingTasks()

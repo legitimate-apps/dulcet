@@ -156,9 +156,9 @@ public class AccountDownloadRequests private constructor(private val context: Co
     }
 
     override fun downloadNow(tracks: List<AndroidLibraryItem.Track>) {
-        val items = tracks.mapNotNull { it.downloadItem() }
-        if (items.isEmpty()) return
-        scope.launch { AndroidDownloads.controller(context)?.downloadNow(items) }
+        val ids = tracks.map { it.rawId }
+        if (ids.isEmpty()) return
+        scope.launch { AndroidDownloads.controller(context)?.allowDownloadNow(ids) }
     }
 
     override fun remove(rawIds: Collection<String>) {
