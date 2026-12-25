@@ -17,6 +17,16 @@ class ClientAddresses(trustedProxies: List<String> = emptyList()) {
         return resolve(call.request.local.remoteAddress, call.request.headers)
     }
 
+    /** Rate-limit identity: IPv4 (and IPv4-mapped IPv6) as itself, IPv6 by its /64 network. */
+    fun bucketKey(call: ApplicationCall): String = bucketKey(resolve(call))
+
+    fun bucketKey(address: String): String {
+        val parsed = literal(address.substringBefore('%')) ?: return address
+        if (parsed.bytes.size == 4) return parsed.text
+        val prefix = parsed.bytes.copyOf().also { for (i in 8 until 16) it[i] = 0 }
+        return InetAddress.getByAddress(prefix).hostAddress + "/64"
+    }
+
     fun resolve(peer: String, headers: Headers): String {
         if (networks.isEmpty()) return peer
         val socket = literal(peer) ?: return peer

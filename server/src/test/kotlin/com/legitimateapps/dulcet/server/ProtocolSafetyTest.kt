@@ -80,4 +80,15 @@ printf audio
             assertTrue(bytes.isEmpty())
         } finally { process.destroyForcibly() }
     }
+
+    @Test fun streamingCoversRefusePrivateAddressesWithoutConnecting() {
+        val ctx = Fixtures.context(createTempDirectory("streaming-cover-ssrf"))
+        try {
+            java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { listener ->
+                listener.soTimeout = 100
+                assertNull(kotlinx.coroutines.runBlocking { ctx.serviceSongs.fetchCover("https://127.0.0.1:${listener.localPort}/secret") })
+                assertFailsWith<java.net.SocketTimeoutException> { listener.accept() }
+            }
+        } finally { ctx.close() }
+    }
 }

@@ -112,7 +112,7 @@ class LrcLibProvider(
 ) : LyricsProvider {
     override val name = "lrclib"
     private val log = LoggerFactory.getLogger(LrcLibProvider::class.java)
-    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NORMAL).build()
+    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build()
     private val blockedUntil = AtomicLong(0)
     private val gate = java.util.concurrent.locks.ReentrantLock()
     private var lastRequest = 0L
@@ -131,27 +131,53 @@ class LrcLibProvider(
                 if (!album.isNullOrBlank()) append("&album_name=").append(q(album))
                 if (durationSeconds != null && durationSeconds > 0) append("&duration=").append(durationSeconds)
             }
-            val request = HttpRequest.newBuilder(URI.create(baseUrl.trimEnd('/') + "/api/get?" + query))
-                .header("User-Agent", userAgent)
-                .header("Accept", "application/json")
-                .timeout(Duration.ofSeconds(10))
-                .GET().build()
-            val response = try {
-                client.send(request, HttpResponse.BodyHandlers.ofString())
-            } catch (error: Exception) {
-                log.warn("LRCLIB request failed: {}", error.javaClass.simpleName)
-                return RemoteLyrics.Unavailable(null)
-            }
-            return when (response.statusCode()) {
-                200 -> parseFound(response.body())
-                404 -> RemoteLyrics.None
-                429 -> {
-                    val retry = response.headers().firstValue("Retry-After").orElse(null)?.trim()?.toLongOrNull()?.times(1000) ?: 60_000L
-                    blockedUntil.set(clock() + retry)
-                    RemoteLyrics.Unavailable(retry)
+            val start = URI.create(baseUrl.trimEnd('/') + "/api/get?" + query)
+            fun effectivePort(uri: URI) = if (uri.port >= 0) uri.port else if (uri.scheme.equals("https", true)) 443 else 80
+            var uri = start
+            repeat(4) { hop ->
+                val request = HttpRequest.newBuilder(uri)
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "application/json")
+                    .timeout(Duration.ofSeconds(10))
+                    .GET().build()
+                val response = try {
+                    client.send(request, HttpResponse.BodyHandlers.ofInputStream())
+                } catch (error: Exception) {
+                    log.warn("LRCLIB request failed: {}", error.javaClass.simpleName)
+                    return RemoteLyrics.Unavailable(null)
                 }
-                else -> RemoteLyrics.Unavailable(null)
+                val status = response.statusCode()
+                if (status in listOf(301, 302, 303, 307, 308)) {
+                    runCatching { response.body().close() }
+                    if (hop == 3) return RemoteLyrics.Unavailable(null)
+                    val location = response.headers().firstValue("Location").orElse(null) ?: return RemoteLyrics.Unavailable(null)
+                    val next = runCatching { uri.resolve(location) }.getOrNull() ?: return RemoteLyrics.Unavailable(null)
+                    if (!next.scheme.equals("https", true) || !next.host.equals(start.host, true) ||
+                        effectivePort(next) != effectivePort(start) || next.rawUserInfo != null || next.rawFragment != null) {
+                        return RemoteLyrics.Unavailable(null)
+                    }
+                    uri = next
+                    return@repeat
+                }
+                val bytes = try {
+                    response.body().use { it.readNBytes(MAX_LYRIC_BYTES + 1) }
+                } catch (error: Exception) {
+                    log.warn("LRCLIB read failed: {}", error.javaClass.simpleName)
+                    return RemoteLyrics.Unavailable(null)
+                }
+                if (bytes.size > MAX_LYRIC_BYTES) return RemoteLyrics.Unavailable(null)
+                return when (status) {
+                    200 -> parseFound(bytes.decodeToString())
+                    404 -> RemoteLyrics.None
+                    429 -> {
+                        val retry = response.headers().firstValue("Retry-After").orElse(null)?.trim()?.toLongOrNull()?.times(1000) ?: 60_000L
+                        blockedUntil.set(clock() + retry)
+                        RemoteLyrics.Unavailable(retry)
+                    }
+                    else -> RemoteLyrics.Unavailable(null)
+                }
             }
+            return RemoteLyrics.Unavailable(null)
         } finally { gate.unlock() }
     }
 
@@ -203,9 +229,8 @@ class LyricsService(
         sidecar?.let { relative ->
             val file = com.legitimateapps.dulcet.server.musicFile(musicFolder, musicFolder.resolve(relative)) ?: return@let onReadFailure()
             val text = runCatching {
-                if (!indexing) return@runCatching Files.readString(file)
                 val bytes = Files.newInputStream(file).use { it.readNBytes(MAX_LYRIC_BYTES + 1) }
-                if (bytes.size > MAX_LYRIC_BYTES) null else bytes.decodeToString(throwOnInvalidSequence = true)
+                if (bytes.size > MAX_LYRIC_BYTES) null else bytes.decodeToString(throwOnInvalidSequence = indexing)
             }.onFailure { onReadFailure() }.getOrNull()
             if (text != null) {
                 val parsed = if (relative.lowercase().endsWith(".txt")) Lrc.parse(text, "xxx", "sidecar")?.let { it.copy(synced = false, lines = it.lines.map { line -> line.copy(startMillis = null) }) }
@@ -213,7 +238,7 @@ class LyricsService(
                 parsed?.let(result::add)
             }
         }
-        embedded?.takeIf { !indexing || it.length <= MAX_LYRIC_BYTES }?.let { json ->
+        embedded?.takeIf { it.toByteArray().size <= MAX_LYRIC_BYTES }?.let { json ->
             runCatching { Json.parseToJsonElement(json).jsonObject }.getOrNull()?.forEach { (language, value) ->
                 val text = (value as? JsonPrimitive)?.contentOrNull ?: return@forEach
                 Lrc.parse(text, language.lowercase(), "embedded")?.let(result::add)

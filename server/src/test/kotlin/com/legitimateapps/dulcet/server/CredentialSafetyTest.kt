@@ -1,7 +1,12 @@
 package com.legitimateapps.dulcet.server
 
 import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
@@ -35,5 +40,15 @@ class CredentialSafetyTest {
         application { dulcetModule(ctx) }
         repeat(12) { client.rest("ping", "reader", "wrong") }
         assertTrue(client.rest("ping", "reader", "pw")["error"] != null)
+    }
+
+    @Test fun oversizedRestAndSignInBodiesAreRefused() = testApplication {
+        val ctx = Fixtures.context(createTempDirectory("body-limits"))
+        application { dulcetModule(ctx) }
+        val huge = "a".repeat(2 * 1024 * 1024 + 16)
+        assertEquals(HttpStatusCode.NotFound, client.post("/rest/noSuchMethod") { contentType(ContentType.Application.FormUrlEncoded); setBody(huge) }.status)
+        assertEquals(HttpStatusCode.PayloadTooLarge, client.post("/rest/ping") { contentType(ContentType.Application.FormUrlEncoded); setBody("u=$huge") }.status)
+        assertEquals(HttpStatusCode.PayloadTooLarge, client.post("/oauth/token") { contentType(ContentType.Application.FormUrlEncoded); setBody("client_id=" + "a".repeat(65537)) }.status)
+        ctx.db.close()
     }
 }

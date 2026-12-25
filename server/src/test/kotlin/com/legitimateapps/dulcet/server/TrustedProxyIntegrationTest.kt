@@ -15,6 +15,7 @@ import java.nio.file.Files
 import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** Real sockets pin the trust decision to the actual numeric loopback peer. */
 class TrustedProxyIntegrationTest {
@@ -126,9 +127,21 @@ class TrustedProxyIntegrationTest {
         Fixture("127.0.0.1").use { fixture ->
             fixture.lock { listOf("CF-Connecting-IP" to "2001:db8:0:0:0:0:0:1") }
             assertEquals("failed", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::1")))
-            assertEquals("ok", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::2")))
+            assertEquals("failed", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8::2")), "One line has a whole /64 of addresses")
+            assertEquals("ok", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "2001:db8:0:1::2")))
             fixture.lock { listOf("CF-Connecting-IP" to "198.51.100.1") }
             assertEquals("failed", fixture.rest("correct-password", listOf("CF-Connecting-IP" to "::ffff:198.51.100.1")))
+        }
+    }
+
+    @Test fun `guesses from many networks stop at the account and leave whoever was in alone`() {
+        Fixture("127.0.0.1").use { fixture ->
+            fun from(network: Int) = listOf("CF-Connecting-IP" to "2001:db8:0:${network.toString(16)}::1")
+            assertEquals("ok", fixture.rest("correct-password", from(1000)))
+            repeat(30) { network -> fixture.lock { from(network) } }
+            assertEquals("ok", fixture.rest("correct-password", from(1000)))
+            val stranger = fixture.request("/rest/ping?u=Listener&p=correct-password&v=1.16.1&c=proxy-test&f=json", from(1001))
+            assertTrue("\"code\":0" in stranger.body(), "Not a wrong password, which would end a sign-in: ${stranger.body()}")
         }
     }
 
@@ -153,6 +166,29 @@ class TrustedProxyIntegrationTest {
             assertEquals(429, limited.statusCode())
             assertEquals("60", limited.headers().firstValue("Retry-After").orElse(null))
             assertEquals(401, me("198.51.100.2").statusCode(), "A distinct client must reach authentication")
+        }
+    }
+
+    @Test fun `one client cannot lock another out of device approval or signing in`() {
+        Fixture("127.0.0.1").use { fixture ->
+            repeat(30) { assertEquals(400, fixture.request("/device", listOf("X-Real-IP" to "198.51.100.1"), "user_code=AAAA-BBBB").statusCode()) }
+            assertEquals(400, fixture.request("/device", listOf("X-Real-IP" to "198.51.100.2"), "user_code=AAAA-BBBB").statusCode())
+
+            val port = fixture.request("/.well-known/dulcet", emptyList()).uri().port
+            val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+            fun session(ip: String, password: String, user: String = "listener"): Int {
+                val body = """{"username":"$user","password":"$password","clientId":"app","name":"Phone","scopes":["catalog:read"]}"""
+                val req = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/dulcet/v1/session"))
+                    .timeout(Duration.ofSeconds(5)).header("X-Real-IP", ip).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body)).build()
+                return client.send(req, HttpResponse.BodyHandlers.ofString()).statusCode()
+            }
+            repeat(29) { assertEquals(401, session("2001:db8::${it + 1}", "wrong-$it")) }
+            assertEquals(429, session("2001:db8::30", "wrong-30"))
+            assertEquals(429, session("2001:db8::99", "correct-password"))
+            assertEquals(200, session("198.51.100.99", "correct-password"))
+            repeat(29) { assertEquals(401, session("2001:db8:0:1::${it + 1}", "wrong-$it", user = "nobody")) }
+            assertEquals(429, session("2001:db8:0:1::30", "wrong-30", user = "nobody"))
         }
     }
 }

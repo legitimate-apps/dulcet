@@ -147,6 +147,8 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
     }
     internal fun canReadNowPlaying(p:Principal,data:JsonObject):Boolean {
         val owner=(data["userId"] as? JsonPrimitive)?.contentOrNull ?: return false
+        val track=(data["trackId"] as? JsonPrimitive)?.contentOrNull
+        if(track!=null && !ctx.access.canReadCatalog(p.user.id,"track",track)) return false
         if(owner==p.user.id)return true
         return ctx.db.read {
             long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1",p.user.id)>0 || sharesNowPlaying(owner)

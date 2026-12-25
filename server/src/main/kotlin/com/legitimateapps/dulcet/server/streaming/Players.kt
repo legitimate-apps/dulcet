@@ -5,7 +5,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
-import io.ktor.server.request.receiveText
+import com.legitimateapps.dulcet.server.v1.readTextLimited
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
@@ -217,9 +217,8 @@ internal class Players(private val assistant: MusicAssistant, private val settin
     private suspend fun control(call: RoutingCall, player: Player) {
         val action = call.request.header("SOAPACTION")?.trim('"').orEmpty()
         val name = action.substringAfter('#')
-        val length = call.request.header("Content-Length")?.toLongOrNull()
-        if (length == null || length > 200_000) return call.respondText("", status = HttpStatusCode.PayloadTooLarge)
-        val given = element.findAll(withTimeout(10_000) { call.receiveText() }).associate { it.groupValues[1] to unescape(it.groupValues[2]) }
+        val body = withTimeout(10_000) { call.readTextLimited(200_000) } ?: return call.respondText("", status = HttpStatusCode.PayloadTooLarge)
+        val given = element.findAll(body).associate { it.groupValues[1] to unescape(it.groupValues[2]) }
         val answer: List<Pair<String, Any>> = when (name) {
             "SetAVTransportURI" -> {
                 val address = given["CurrentURI"].orEmpty()
