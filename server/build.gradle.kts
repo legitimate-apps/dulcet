@@ -32,6 +32,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.sqlite.jdbc)
     implementation(libs.slf4j.simple)
+    implementation(libs.zxing.core)
     implementation("at.favre.lib:bcrypt:0.10.2")
 
     testImplementation(kotlin("test"))

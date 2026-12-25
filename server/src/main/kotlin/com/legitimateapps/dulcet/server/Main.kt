@@ -346,7 +346,10 @@ fun Application.dulcetModule(ctx: ServerContext) {
     }
     routing {
         // Where somebody looks first who has just started it: the address that worked here is the one the app wants.
-        get("/") { call.respondText("Dulcet Server $SERVER_VERSION\n\nIt is running. In the Dulcet app, enter the address of this page as the server address.\n", ContentType.Text.Plain) }
+        get("/") {
+            if ("text/html" in call.request.headers[io.ktor.http.HttpHeaders.Accept].orEmpty()) StartPage.respond(call)
+            else call.respondText("Dulcet Server\n\nIt is running. In the Dulcet app, enter the address of this page as the server address.\n", ContentType.Text.Plain)
+        }
         val prefixes = if (ctx.config.routes.isEmpty()) listOf("") else (ctx.config.routes.map { it.prefix } + ctx.config.legacyOwnershipAnchors.map { java.net.URI(it).rawPath.orEmpty().trimEnd('/') }).distinct()
         prefixes.forEach { prefix ->
             // Separate subtrees prevent Ktor from merging root/nested path nodes and
