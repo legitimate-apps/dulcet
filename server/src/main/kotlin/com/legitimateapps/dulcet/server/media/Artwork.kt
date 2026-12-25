@@ -269,10 +269,10 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
 
     private data class Loaded(val source: Source, val image: Image, val substitute: Boolean)
 
-    private fun loadWithSource(source: Source): Loaded? = when (source) {
-        is Source.Fallback -> loadWithSource(source.first)
-            ?: source.more().firstNotNullOfOrNull(::loadWithSource)?.copy(substitute = true)
-        else -> load(source)?.let { Loaded(source, it, substitute = false) }
+    private fun loadWithSource(source: Source, tried: MutableSet<Source> = HashSet()): Loaded? = when (source) {
+        is Source.Fallback -> loadWithSource(source.first, tried)
+            ?: source.more().firstNotNullOfOrNull { loadWithSource(it, tried) }?.copy(substitute = true)
+        else -> if (!tried.add(source)) null else load(source)?.let { Loaded(source, it, substitute = false) }
     }
 
     private fun load(source: Source): Image? = when (source) {
