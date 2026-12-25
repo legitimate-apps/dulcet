@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.join
 
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.coroutineScope
+import com.legitimateapps.dulcet.core.AndroidDeviceProblem
 import com.legitimateapps.dulcet.core.AndroidDeviceProblemException
 import com.legitimateapps.dulcet.join.JoinExchange.Role
 import com.legitimateapps.dulcet.join.JoinExchange.Secret
@@ -66,7 +67,7 @@ class JoinHelping internal constructor(
         class Failed(val why: Why, val device: JoinDevice? = null) : Step
     }
 
-    enum class Why { NO_CODE, TOO_MANY_TRIES, NOT_VALID, NOT_REACHED, UNREADABLE, SERVER_SAID_NO, SERVER_SILENT, BROKE_OFF }
+    enum class Why { NO_CODE, TOO_MANY_TRIES, NOT_VALID, NOT_REACHED, UNREADABLE, SERVER_SAID_NO, SERVER_SILENT, SIGN_IN_AGAIN, BROKE_OFF }
 
     private val here = MutableStateFlow<List<NewDevice>>(emptyList())
     private val steps = MutableStateFlow<Step>(Step.Looking)
@@ -86,6 +87,9 @@ class JoinHelping internal constructor(
     /** From opening the page until it's gone, or until who was agreed to is in. */
     private var account: JoinAccount? = null
     private var instanceId: String? = null
+
+    /** The server doesn't take this device itself any more, so it can't let anybody in. */
+    private var notIn = false
     private var search: Job? = null
     private var work: Job? = null
     private var answer: CompletableDeferred<Boolean>? = null
@@ -112,6 +116,7 @@ class JoinHelping internal constructor(
                 // The page was left meanwhile.
                 if (!isActive) return@launch withContext(NonCancellable) { opened.close() }
                 account = opened
+                notIn = false
                 instanceId = null
                 keys.value = null
             }
@@ -142,14 +147,26 @@ class JoinHelping internal constructor(
     }
 
     private suspend fun askServer() {
-        while (keys.value == null) {
+        while (keys.value == null && !notIn) {
             val account = account ?: return
             try {
                 val id = account.offeredBy()
+                if (id != null) account.check()
                 instanceId = id
                 keys.value = id != null
-            } catch (_: AndroidDeviceProblemException) {
-                delay(3 * second)
+            } catch (e: AndroidDeviceProblemException) {
+                if (e.problem != AndroidDeviceProblem.SignInAgain) {
+                    delay(3 * second)
+                    continue
+                }
+                // Not asked again before somebody wants it: with a password that has changed that would lock this address out.
+                notIn = true
+                if (current == null && search != null) {
+                    screen.discard()
+                    shown?.close()
+                    shown = null
+                    steps.value = Step.Failed(Why.SIGN_IN_AGAIN)
+                }
             }
         }
     }
@@ -238,7 +255,7 @@ class JoinHelping internal constructor(
         }
     }
 
-    /** From this page's camera or the phone's own. */
+    /** From this page's camera. */
     fun scan(text: String) {
         if (current != null || steps.value != Step.Looking) return
         val ticket = JoinTicket.parse(text)
@@ -266,7 +283,7 @@ class JoinHelping internal constructor(
     }
 
     /**
-     * Twice each: a new device's Wi-Fi may be asleep. A link can come from anybody, so only to ports a waiting device can have. Another
+     * Twice each: a new device's Wi-Fi may be asleep. A QR can be anybody's, so only to ports a waiting device can have. Another
      * network at home is fine: there the QR is the one way that works.
      */
     private suspend fun reach(ticket: JoinTicket): JoinConnection? {
@@ -290,13 +307,13 @@ class JoinHelping internal constructor(
     private suspend fun proven(session: JoinSession, device: JoinDevice, gone: CompletableDeferred<Unit>) {
         // On a television nobody is asked any more: from here on, leaving the page keeps nobody out.
         if (me.kind == JoinKind.TV) handingOver = true
-        if (!serverAnswers(gone)) return end(session, Step.Failed(if (gone.isCompleted) Why.BROKE_OFF else Why.SERVER_SILENT))
+        if (!serverAnswers(gone)) return end(session, Step.Failed(if (notIn) Why.SIGN_IN_AGAIN else if (gone.isCompleted) Why.BROKE_OFF else Why.SERVER_SILENT))
         val account = account ?: return end(session, Step.Failed(Why.BROKE_OFF))
         var name = device.name
         var declined = false
         // Going back can't stop it once there was a yes: the server may have approved already, and then that has to be told.
         withContext(NonCancellable) {
-            val outcome = session.letIn(account, instanceId) { asked ->
+            val outcome = session.letIn(account, instanceId, { notIn = true }) { asked ->
                 name = asked
                 // On a television the name on the screen is all that anybody saw, so whoever comes in has to be that one.
                 val yes = if (me.kind == JoinKind.TV) asked == device.name else agreed(asked, device.kind, gone)
@@ -354,6 +371,10 @@ class JoinHelping internal constructor(
         current?.close()
         current = null
         steps.value = Step.Looking
+        if (!notIn) return
+        notIn = false
+        keys.value = null
+        scope.launch { askServer() }
     }
 
     private fun go(session: JoinSession?, what: suspend () -> Unit): Job {
@@ -369,7 +390,7 @@ class JoinHelping internal constructor(
                 val why = when (e.failure) {
                     JoinSession.Failure.TOO_MANY_TRIES -> Why.TOO_MANY_TRIES
                     // The code was right; it was the server that said no.
-                    JoinSession.Failure.REFUSED -> if (handingOver) Why.SERVER_SAID_NO else Why.NOT_VALID
+                    JoinSession.Failure.REFUSED -> if (notIn) Why.SIGN_IN_AGAIN else if (handingOver) Why.SERVER_SAID_NO else Why.NOT_VALID
                     else -> Why.BROKE_OFF
                 }
                 end(session ?: current, Step.Failed(why))

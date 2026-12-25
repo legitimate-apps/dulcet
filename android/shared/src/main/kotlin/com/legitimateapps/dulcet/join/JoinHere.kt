@@ -5,11 +5,15 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.os.SystemClock
+import com.legitimateapps.dulcet.AccountCredentialStore
 import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import com.legitimateapps.dulcet.CredentialStoreException
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AndroidConnections
+import com.legitimateapps.dulcet.core.JoinedAddress
 import com.legitimateapps.dulcet.core.OwnershipAnchor
+import com.legitimateapps.dulcet.core.SavedServerPolicy
+import com.legitimateapps.dulcet.readingSaved
 import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +88,7 @@ fun JoinHelping.Step.words(context: Context): String? = when (this) {
         JoinHelping.Why.NOT_REACHED -> context.getString(R.string.join_add_not_reached)
         JoinHelping.Why.UNREADABLE -> context.getString(R.string.join_add_unreadable)
         JoinHelping.Why.SERVER_SILENT -> context.getString(R.string.join_add_server_silent, thisDevice(context).kind.here(context))
+        JoinHelping.Why.SIGN_IN_AGAIN -> context.getString(R.string.join_add_sign_in_again, thisDevice(context).kind.here(context))
         JoinHelping.Why.SERVER_SAID_NO -> context.getString(R.string.join_add_server_no)
         JoinHelping.Why.BROKE_OFF -> context.getString(R.string.join_add_broke_off)
     }
@@ -94,12 +99,15 @@ fun JoinHelping.Step.words(context: Context): String? = when (this) {
 val JoinHelping.Step.isGood: Boolean
     get() = this is JoinHelping.Step.Ended && (outcome == JoinSession.Outcome.SIGNED_IN || outcome == JoinSession.Outcome.ASKED_FOR_PASSWORD)
 
+/** Nothing helps here before this device itself is signed in again. */
+val JoinHelping.Step.needsSignIn: Boolean get() = this is JoinHelping.Step.Failed && why == JoinHelping.Why.SIGN_IN_AGAIN
+
 /** This device as a new one, for as long as [wait] runs. A phone types a code, a television shows one. */
 class NewDeviceHere(context: Context) {
     private val app = context.applicationContext
     private val home = AndroidJoinHome(app)
     val me = thisDevice(app)
-    private val signIn: suspend (JoinSession) -> JoinArrival = { it.signIn(me, ::DulcetJoinAsking) }
+    private val signIn: suspend (JoinSession) -> JoinArrival = { it.signIn(me, ::DulcetJoinAsking).besideSaved(AndroidAccountCredentialStore(app)) }
     val phone = JoinNewPhone(me, JOIN_APP, home, SystemClock::elapsedRealtime, signIn)
     val television = JoinNewDevice(me, JOIN_APP, home, SystemClock::elapsedRealtime, home::addresses, signIn)
 
@@ -115,6 +123,28 @@ class NewDeviceHere(context: Context) {
             }
         } finally {
             home.stop()
+        }
+    }
+}
+
+/** Whoever signs in again gets back into what they have here, also when the other device knows their server by another address. */
+internal suspend fun JoinArrival.besideSaved(store: AccountCredentialStore): JoinArrival {
+    val new = (this as? JoinArrival.SignedIn)?.request ?: return this
+    return readingSaved {
+        val here = try {
+            // The one that is open first.
+            (listOfNotNull(store.load()) + store.savedAccounts()).distinctBy { it.id }.map {
+                it to SavedServerPolicy.joinedAddress(it.serverUrl, it.username, store.acceptedServerIdentity(it), new.serverUrl, new.username, new.password)
+            }
+        } catch (_: CredentialStoreException) {
+            emptyList()
+        }
+        fun first(where: JoinedAddress) = here.firstOrNull { it.second == where }?.first
+        val saved = first(JoinedAddress.Saved)
+        when {
+            first(JoinedAddress.Same) != null -> this
+            saved != null -> JoinArrival.SignedIn(new.copy(serverUrl = saved.serverUrl, allowLocalHttp = saved.allowLocalHttp))
+            else -> JoinArrival.SignedIn(new, staysAt = first(JoinedAddress.SavedIsPlain)?.serverUrl)
         }
     }
 }

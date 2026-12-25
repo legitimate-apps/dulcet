@@ -440,7 +440,7 @@ internal fun TvLibraryEntry(
     LibraryLifecycle(session)
 }
 
-private val LocalTvSignInAgain = staticCompositionLocalOf<(() -> Unit)?> { null }
+internal val LocalTvSignInAgain = staticCompositionLocalOf<(() -> Unit)?> { null }
 private val LocalTvPageConnectionShown = staticCompositionLocalOf { false }
 
 /**

@@ -54,6 +54,9 @@ class JoinHelpingTest {
         /** Off, or out of reach. */
         var silent = false
 
+        /** The signed-in device itself was taken out. */
+        var removed = false
+
         fun asking(url: String, instanceId: String) = object : JoinAsking {
             override suspend fun ask(name: String, kind: String): String {
                 if (instanceId != id) throw AndroidDeviceProblemException(AndroidDeviceProblem.DifferentServer)
@@ -74,6 +77,10 @@ class JoinHelpingTest {
             override val addresses = listOf("http://172.16.0.5:4533", "https://music.example.com")
 
             override suspend fun offeredBy() = if (silent) throw AndroidDeviceProblemException(AndroidDeviceProblem.Unreachable) else id
+
+            override suspend fun check() {
+                if (removed) throw AndroidDeviceProblemException(AndroidDeviceProblem.SignInAgain)
+            }
 
             override suspend fun asking(code: String) = renames ?: asked.last()
 
@@ -241,6 +248,27 @@ class JoinHelpingTest {
         tv.code()
         helping.opened()
         assertEquals(Step.Looking, helping.step.value)
+    }
+
+    @Test fun aRemovedDeviceSaysThatItCannotLetAnybodyIn() = trying {
+        server.removed = true
+        val helping = helping(JoinKind.PHONE)
+        val tv = television(helping)
+        assertEquals(Why.SIGN_IN_AGAIN, helping.next<Step.Failed>().why)
+        helping.pick(helping.found.first { it.isNotEmpty() }.single())
+        assertIs<Step.Failed>(helping.step.value, "Nobody types a code for nothing")
+        server.removed = false
+        helping.back()
+        assertEquals(true, helping.givesKeys.filterNotNull().first())
+        // Or while somebody is let in.
+        server.meanwhile = { throw AndroidDeviceProblemException(AndroidDeviceProblem.SignInAgain) }
+        helping.pick(helping.found.first { it.isNotEmpty() }.single())
+        helping.next<Step.Typing>()
+        helping.enter(tv.code())
+        helping.next<Step.Asking>()
+        helping.say(true)
+        assertEquals(Why.SIGN_IN_AGAIN, helping.next<Step.Failed>().why)
+        assertEquals(JoinArrival.Refused, tv.end())
     }
 
     /** A sign-in can still fail after the other device was told that it worked. */

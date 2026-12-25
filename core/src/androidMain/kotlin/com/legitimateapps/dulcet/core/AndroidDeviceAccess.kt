@@ -34,6 +34,9 @@ public class AndroidDeviceAccess public constructor(account: AccountConnectionRe
     /** The id of a server that gives each device its own key; null elsewhere. */
     public suspend fun offeredBy(): String? = answered { access.offeredBy() }
 
+    /** Whether the server still takes this device itself; [AndroidDeviceProblem.SignInAgain] when not. */
+    public suspend fun check(): Unit = answered { access.check() }
+
     /** The name of the device behind the server's code. */
     public suspend fun asking(code: String): String = answered { access.asking(code).name }
 

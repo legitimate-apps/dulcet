@@ -31,6 +31,9 @@ interface JoinAccount {
     /** The id of a server that gives each device its own key; null elsewhere. */
     suspend fun offeredBy(): String?
 
+    /** Whether the server still takes this device itself. Throws [AndroidDeviceProblem.SignInAgain] when it was removed, or its password changed. */
+    suspend fun check()
+
     /** The name of the device behind the server's code. */
     suspend fun asking(code: String): String
 
@@ -42,7 +45,8 @@ interface JoinAccount {
 
 /** How a new device ended up. */
 sealed interface JoinArrival {
-    class SignedIn(val request: AccountConnectionRequest) : JoinArrival
+    /** [staysAt]: what this person has here belongs to that plain address of the same server, and can't come along. */
+    class SignedIn(val request: AccountConnectionRequest, val staysAt: String? = null) : JoinArrival
 
     /** Address and name came over; the password is asked for, after "Is this your server?". */
     class Password(val request: AccountConnectionRequest) : JoinArrival
@@ -137,9 +141,10 @@ private suspend fun reach(offer: JoinServer, me: JoinDevice, server: (String, St
 
 /**
  * The helper, once proven: asks its person about the new device by name, and only after their yes hands over the address and approves
- * its request. Null: they said no. [instanceId] is null where the server gives out no keys.
+ * its request. Null: they said no. [instanceId] is null where the server gives out no keys. [notIn] hears that the server doesn't take
+ * the helper itself any more.
  */
-internal suspend fun JoinSession.letIn(account: JoinAccount, instanceId: String?, ask: suspend (String) -> Boolean): JoinSession.Outcome? {
+internal suspend fun JoinSession.letIn(account: JoinAccount, instanceId: String?, notIn: () -> Unit = {}, ask: suspend (String) -> Boolean): JoinSession.Outcome? {
     val name = joinerName()
     if (!ask(name)) {
         try {
@@ -156,6 +161,7 @@ internal suspend fun JoinSession.letIn(account: JoinAccount, instanceId: String?
             account.answer(code, letIn = same)
             same
         } catch (e: AndroidDeviceProblemException) {
+            if (e.problem == AndroidDeviceProblem.SignInAgain) notIn()
             // Without a clear no from the server it may have been a yes.
             if (e.problem == AndroidDeviceProblem.Unreachable || e.problem == AndroidDeviceProblem.Busy) null else false
         }
@@ -179,6 +185,8 @@ class DulcetJoinAccount(account: AccountConnectionRequest, override val addresse
     private val access = AndroidDeviceAccess(account, me.name)
 
     override suspend fun offeredBy() = access.offeredBy()
+
+    override suspend fun check() = access.check()
 
     override suspend fun asking(code: String) = access.asking(code)
 

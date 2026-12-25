@@ -147,6 +147,12 @@
       "source": "savedUrl, connectedUrl"
     },
     {
+      "file": "core/src/commonMain/kotlin/com/legitimateapps/dulcet/core/ServerIdentity.kt",
+      "kind": "equality",
+      "type": "savedServerEndpointMatches",
+      "source": "savedUrl, joinedUrl"
+    },
+    {
       "file": "core/src/commonMain/kotlin/com/legitimateapps/dulcet/core/StarConformanceContract.kt",
       "kind": "ownership",
       "type": "CacheBinding",
