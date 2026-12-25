@@ -976,6 +976,14 @@
 "smart.order.mostPopular" = "Most Popular";
 
 /* Letting another device in */
+"demo.try" = "Try with Demo Music";
+"demo.note" = "14 free albums. No server needed.";
+"demo.name" = "Demo Music";
+"demo.end" = "Connect Your Server";
+"demo.full" = "The demo is full right now. Try again later.";
+"demo.unreachable" = "Can’t reach the demo. Check your internet connection.";
+"demo.random" = "Explore";
+"demo.newest" = "New";
 "join.title" = "Sign In with Another Device";
 "join.note" = "If Dulcet is already signed in on another device, you only need a six-digit code.";
 "join.open" = "On the device that’s signed in, open Account in Dulcet and choose Add a Device.";

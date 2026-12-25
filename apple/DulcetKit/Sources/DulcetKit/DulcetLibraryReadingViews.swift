@@ -298,6 +298,7 @@ struct DulcetReaderUnavailableView: View {
                 .dulcetForeground(.primaryTextOnWindow)
             if let connection {
                 if connection.offersRetry { DulcetReaderRetryButton() }
+                if store.isDemoGuest { DulcetDemoEndButton(store: store) }
             } else if reason != .gone, !reason.isConnectionFailure, !accountMessageShown,
                store.readerConnectionIndicator() == nil {
                 DulcetReaderRetryButton()

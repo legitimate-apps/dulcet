@@ -891,6 +891,7 @@ struct DulcetAccountConnectionView: View {
             VStack(spacing: 0) {
                 nativeAccountForm
                 if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+                if isSignedOut { DulcetDemoButton(store: store, note: DulcetStrings.demoNote).padding(.bottom, DulcetSpacing.md) }
             }
         }
 #else
@@ -912,6 +913,7 @@ struct DulcetAccountConnectionView: View {
                     VStack(spacing: 0) {
                         nativeAccountForm.scrollContentBackground(.hidden)
                         macPrimaryActionBar
+                        if isSignedOut { DulcetDemoButton(store: store, note: DulcetStrings.demoNote).padding(.top, DulcetSpacing.md) }
                     }
                 }
                 .frame(width: DulcetMetrics.macSignInWidth)
@@ -1018,9 +1020,15 @@ struct DulcetAccountConnectionView: View {
                 Section { accountRemovalFailure }
             } else if case let .connected(account) = store.snapshot.accountConnection {
                 Section {
-                    Label(account.serverName, systemImage: "server.rack")
+                    Label(store.isDemoGuest ? DulcetStrings.demoName : account.serverName, systemImage: store.isDemoGuest ? "music.note" : "server.rack")
                         .font(.headline)
                         .accessibilityIdentifier("dulcet.account-connect.title")
+                    if store.isDemoGuest {
+                        DulcetDemoEndButton(store: store)
+#if os(iOS)
+                            .dulcetForeground(.accentTextOnWindow)
+#endif
+                    } else {
                     if let user = account.canonicalUsername, !user.isEmpty {
                         // Selectable like the address under it: the system draws a selectable
                         // value a shade darker than a plain one, and these two sit together.
@@ -1028,6 +1036,7 @@ struct DulcetAccountConnectionView: View {
                     }
                     // The address the account connects to, without credentials or query.
                     connectedServerAddress(account.normalizedServerURL)
+                    }
                     Label {
                         Text(DulcetStrings.online)
                     } icon: {
@@ -1040,8 +1049,10 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityIdentifier("dulcet.account.connected")
                 }
                 .accessibilityHint(store.librarySession?.serverReportsNoEpoch == true ? DulcetStrings.readerNoEpoch : String())
-                connectionsFormSection
-                DulcetDeviceRows(store: store)
+                if !store.isDemoGuest {
+                    connectionsFormSection
+                    DulcetDeviceRows(store: store)
+                }
 #if !os(macOS)
                 // A Mac reaches these as its Settings window's own panes, never as links here.
                 Section {
@@ -1075,7 +1086,7 @@ struct DulcetAccountConnectionView: View {
 #endif
                 }
 #endif
-                savedServerSection
+                if !store.isDemoGuest { savedServerSection }
             } else {
                 if savedServerName != nil && !isConnecting {
                     Section {
@@ -1102,12 +1113,15 @@ struct DulcetAccountConnectionView: View {
                     failureSection(failure)
                 }
                 if isConnecting { ProgressView(DulcetStrings.connecting).id(Self.progressRowID) }
+#if os(iOS)
+                if isSignedOut { Section { DulcetDemoButton(store: store, fillsRow: true).dulcetForeground(.accentTextOnWindow) } footer: { Text(DulcetStrings.demoNote) } }
+#endif
             }
 #if os(iOS)
             // Outside the branches above: as one row in both, going on or offline leaves its page open.
             if store.snapshot.accountRemoval == .idle { supportRow }
 #endif
-            if store.snapshot.accountRemoval == .idle, store.snapshot.accountConnection.isConnected || isRefused {
+            if store.snapshot.accountRemoval == .idle, !store.isDemoGuest, store.snapshot.accountConnection.isConnected || isRefused {
                 Section {
                     signOutButton
                 }

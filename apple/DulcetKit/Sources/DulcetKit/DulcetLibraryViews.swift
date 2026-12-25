@@ -4,20 +4,25 @@ import SwiftUI
 /// Library with nothing to list: no server yet (first run), or a connected server with no music.
 /// The first-run action opens the account (Settings on the Mac).
 struct DulcetEmptyLibraryView: View {
+    @Environment(DulcetPresentationStore.self) private var store
     var connected = false
+    /// Home, the first page a new person sees, also offers the demo.
+    var offersDemo = false
     var onConnect: () -> Void = {}
 
     var body: some View {
         DulcetStateMessage(
             symbol: "music.note",
             title: connected ? DulcetStrings.connectedEmptyTitle : DulcetStrings.noServerTitle,
-            message: connected ? nil : DulcetStrings.noServerBody,
-            action: connected ? nil : DulcetStateAction(
+            message: connected ? nil : DulcetStrings.noServerBody
+        ) {
+            DulcetStateMessageAction(action: connected ? nil : DulcetStateAction(
                 DulcetStrings.connectServer,
                 accessibilityIdentifier: "dulcet.account.connectServer",
                 handler: onConnect
-            )
-        )
+            ))
+            if offersDemo, !connected { DulcetDemoButton(store: store).buttonStyle(.bordered).controlSize(.large) }
+        }
     }
 }
 
