@@ -123,8 +123,17 @@ private fun ApplicationCall.requireBody(read: BodyRead, tooLargeDetail: String):
     BodyRead.TimedOut -> throw ApiProblem(408, "request-timeout", "Request body timed out")
     BodyRead.Busy -> { response.headers.append(HttpHeaders.RetryAfter, "5"); throw ApiProblem(429, "rate-limited", "Too many large requests") }
 }
-internal suspend fun ApplicationCall.readFormLimited(maxBytes: Int): Parameters =
-    requireBody(readBodyLimited(maxBytes), "Body exceeds limit").parseUrlEncodedParameters()
+internal suspend fun ApplicationCall.readFormLimited(maxBytes: Int): Parameters {
+    val text = requireBody(readBodyLimited(maxBytes), "Body exceeds limit")
+    return Parameters.build {
+        for (pair in text.split('&')) {
+            if (pair.isEmpty()) continue
+            val eq = pair.indexOf('=')
+            fun decode(raw: String) = runCatching { java.net.URLDecoder.decode(raw, Charsets.UTF_8) }.getOrDefault(raw)
+            append(decode(if (eq < 0) pair else pair.substring(0, eq)), if (eq < 0) "" else decode(pair.substring(eq + 1)))
+        }
+    }
+}
 private suspend fun ApplicationCall.bodyText(): String =
     requireBody(readBodyLimited(1024 * 1024) {
         request.headers[HttpHeaders.Authorization]?.let { attributes.getOrNull(contextKey)?.apiAuth?.authenticate(it) != null } == true
