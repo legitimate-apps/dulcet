@@ -89,6 +89,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -1111,34 +1112,36 @@ private fun QueueEntryRow(
 /** A row's grip: a long press and drag moves the entry within Up Next. */
 @Composable
 private fun QueueDragHandle(id: String, position: Int, drag: UpNextDragState, actions: UpNextActions) {
+    val latestDrag by rememberUpdatedState(drag)
+    val latestActions by rememberUpdatedState(actions)
     ReorderHandle(
         stringResource(R.string.queue_drag_handle),
         Modifier.testTag("player.upnext.$position.drag")
             .pointerInput(id) {
                 detectDragGesturesAfterLongPress(
-                    onDragStart = { drag.begin(id) },
-                    onDragEnd = { drag.end() },
-                    onDragCancel = { drag.end() },
+                    onDragStart = { latestDrag.begin(id) },
+                    onDragEnd = { latestDrag.end() },
+                    onDragCancel = { latestDrag.end() },
                 ) { change, dragAmount ->
                     change.consume()
-                    val row = drag.rowHeightPx
-                    if (row <= 0f || drag.position < 0) return@detectDragGesturesAfterLongPress
-                    drag.offset += dragAmount.y
-                    while (drag.offset > row / 2 && drag.position < drag.lastIndex) {
+                    val row = latestDrag.rowHeightPx
+                    if (row <= 0f || latestDrag.position < 0) return@detectDragGesturesAfterLongPress
+                    latestDrag.offset += dragAmount.y
+                    while (latestDrag.offset > row / 2 && latestDrag.position < latestDrag.lastIndex) {
                         // A refusal here means the queue changed mid-drag; the row settles back.
-                        if (!actions.moveEntry(id, drag.position + 1)) { drag.offset = 0f; break }
-                        drag.offset -= row
-                        drag.position += 1
+                        if (!latestActions.moveEntry(id, latestDrag.position + 1)) { latestDrag.offset = 0f; break }
+                        latestDrag.offset -= row
+                        latestDrag.position += 1
                     }
-                    while (drag.offset < -row / 2 && drag.position > drag.firstUpcoming) {
-                        if (!actions.moveEntry(id, drag.position - 1)) { drag.offset = 0f; break }
-                        drag.offset += row
-                        drag.position -= 1
+                    while (latestDrag.offset < -row / 2 && latestDrag.position > latestDrag.firstUpcoming) {
+                        if (!latestActions.moveEntry(id, latestDrag.position - 1)) { latestDrag.offset = 0f; break }
+                        latestDrag.offset += row
+                        latestDrag.position -= 1
                     }
                     // The row follows the finger, but never past the range it may land in.
-                    drag.offset = drag.offset.coerceIn(
-                        -(drag.position - drag.firstUpcoming) * row - row / 2,
-                        (drag.lastIndex - drag.position) * row + row / 2)
+                    latestDrag.offset = latestDrag.offset.coerceIn(
+                        -(latestDrag.position - latestDrag.firstUpcoming) * row - row / 2,
+                        (latestDrag.lastIndex - latestDrag.position) * row + row / 2)
                 }
             },
     )

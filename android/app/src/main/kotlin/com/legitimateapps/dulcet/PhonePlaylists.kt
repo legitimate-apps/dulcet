@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -764,6 +765,8 @@ private fun EditableEntry(
     val moveUp = stringResource(R.string.playlist_move_up)
     val moveDown = stringResource(R.string.playlist_move_down)
     val remove = stringResource(R.string.playlist_remove_entry)
+    val latestOnMove by rememberUpdatedState(onMove)
+    val latestDrag by rememberUpdatedState(drag)
     ListItem(
         headlineContent = {
             WrappedTitleText(track.title ?: stringResource(R.string.playlist_unknown_entry),
@@ -780,16 +783,17 @@ private fun EditableEntry(
                 }
                 ReorderHandle(stringResource(R.string.playlist_drag_entry),
                     Modifier.testTag("playlist.entry.$position.drag").pointerInput(position) {
+                        var commit: ((Int) -> Unit)? = null
                         detectDragGesturesAfterLongPress(
-                            onDragStart = { drag.begin(position) },
-                            onDragEnd = { drag.drop(onMove) },
-                            onDragCancel = { drag.clear() },
+                            onDragStart = { commit = latestOnMove; latestDrag.begin(position) },
+                            onDragEnd = { commit?.let(latestDrag::drop); commit = null },
+                            onDragCancel = { commit = null; latestDrag.clear() },
                         ) { change, dragAmount ->
                             change.consume()
-                            val row = drag.rowHeightPx
-                            if (row <= 0f || drag.active < 0) return@detectDragGesturesAfterLongPress
-                            drag.offset = (drag.offset + dragAmount.y)
-                                .coerceIn(-(drag.active * row) - row / 2, ((drag.count - 1 - drag.active) * row) + row / 2)
+                            val row = latestDrag.rowHeightPx
+                            if (row <= 0f || latestDrag.active < 0) return@detectDragGesturesAfterLongPress
+                            latestDrag.offset = (latestDrag.offset + dragAmount.y)
+                                .coerceIn(-(latestDrag.active * row) - row / 2, ((latestDrag.count - 1 - latestDrag.active) * row) + row / 2)
                         }
                     },
                 )
