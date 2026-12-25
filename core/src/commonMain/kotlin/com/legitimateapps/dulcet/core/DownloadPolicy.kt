@@ -864,7 +864,7 @@ internal class DownloadPolicyEngine(
         val exhausted = nextAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
         val retryDelay = when {
             exhausted -> Long.MAX_VALUE
-            error == DomainError.Auth.InvalidCredentials ||
+            error == DomainError.Auth.InvalidCredentials || error == DomainError.Auth.DeviceRemoved ||
                 error == DomainError.Auth.Forbidden -> Long.MAX_VALUE
             error is DomainError.Server.Busy -> max(
                 retryBackoffMilliseconds(nextAttempt),

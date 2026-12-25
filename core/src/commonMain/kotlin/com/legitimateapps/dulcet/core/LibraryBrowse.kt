@@ -200,7 +200,7 @@ private fun busyStatus(statusCode: Int, retryAfter: String?): DomainError? =
  * What a status says of a response whose body is no envelope (spec §18.6): a 429 is busy, a 401
  * refused credentials, any other 4xx or 5xx that status, and anything else malformed.
  */
-private fun statusWithoutEnvelope(statusCode: Int, retryAfter: String?): DomainError =
+internal fun statusWithoutEnvelope(statusCode: Int, retryAfter: String?): DomainError =
     busyStatus(statusCode, retryAfter) ?: when (statusCode) {
         401 -> DomainError.Auth.InvalidCredentials
         in 400..599 -> DomainError.Server.HttpStatus(statusCode)

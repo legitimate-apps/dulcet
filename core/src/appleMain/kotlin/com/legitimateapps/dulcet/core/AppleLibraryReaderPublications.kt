@@ -410,7 +410,7 @@ internal fun DomainError.readerErrorKind(): String = when (this) {
     DomainError.Transport.Unreachable -> "unreachable"
     is DomainError.Security.TlsUntrusted -> "tlsUntrusted"
     is DomainError.Security -> "security"
-    DomainError.Auth.InvalidCredentials -> "invalidCredentials"
+    DomainError.Auth.InvalidCredentials, DomainError.Auth.DeviceRemoved -> "invalidCredentials"
     DomainError.Auth.Forbidden -> "forbidden"
     is DomainError.Auth -> "authentication"
     DomainError.Protocol.ServerIdentityChanged -> "serverIdentityChanged"

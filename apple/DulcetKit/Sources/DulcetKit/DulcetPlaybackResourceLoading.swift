@@ -1498,7 +1498,7 @@ extension DulcetURLSessionPlaybackResource: URLSessionDataDelegate {
         switch decision {
         case .followPreservingRequest:
             setRedirectCount(redirects + 1, taskIdentifier: task.taskIdentifier)
-            completionHandler(request)
+            completionHandler(request.keepingAuthorization(of: task.originalRequest))
         case let .followStrippingQueryItems(names):
             guard let sanitized = request.removingQueryItems(named: names) else {
                 task.cancel()
@@ -1506,7 +1506,7 @@ extension DulcetURLSessionPlaybackResource: URLSessionDataDelegate {
                 return
             }
             setRedirectCount(redirects + 1, taskIdentifier: task.taskIdentifier)
-            completionHandler(sanitized)
+            completionHandler(sanitized.keepingAuthorization(of: task.originalRequest))
         case .reject:
             // nil alone asks URLSession for the redirect body. A refused media URL is
             // terminal; the source strict protocol has already handed off and retired.
@@ -1527,6 +1527,25 @@ extension DulcetURLSessionPlaybackResource: URLSessionDataDelegate {
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
     }
+}
+
+public extension URLRequest {
+    /// For the request a redirect leads to. URLSession takes `Authorization` off all of them. On the same server a device's own key
+    /// belongs there, or it refuses; at any other it must never arrive, whoever built the request and whatever redirects came before.
+    func keepingAuthorization(of original: URLRequest?) -> URLRequest {
+        var copy = self
+        copy.setValue(nil, forHTTPHeaderField: "Authorization")
+        guard let key = original?.value(forHTTPHeaderField: "Authorization"), let from = original?.url, let to = url,
+              let host = from.host?.lowercased(), host == to.host?.lowercased(),
+              from.portUnlessUsual == to.portUnlessUsual,
+              from.scheme?.lowercased() == to.scheme?.lowercased() || to.scheme?.lowercased() == "https" else { return copy }
+        copy.setValue(key, forHTTPHeaderField: "Authorization")
+        return copy
+    }
+}
+
+private extension URL {
+    var portUnlessUsual: Int? { port == (scheme?.lowercased() == "https" ? 443 : 80) ? nil : port }
 }
 
 private extension URLRequest {

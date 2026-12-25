@@ -90,6 +90,8 @@ internal data class AuthenticatedEndpointPreparedRequest(
     val routeBaseUrl: String = "",
     val routeGeneration: Long? = null,
     val routeAttemptGeneration: Long? = null,
+    /** The `Authorization` header of a device's own key. It goes to this address, never on to another host. */
+    val authorization: String? = null,
 ) {
     override fun toString(): String = "AuthenticatedEndpointPreparedRequest(<redacted>)"
 }
@@ -110,6 +112,7 @@ internal class AuthenticatedEndpointClient(
     private val useEnrolledRoute: Boolean = true,
 ) {
     private val saltSource = saltSource ?: AccountConnectionContract.secureSaltSource()
+    private val deviceKey = DeviceKey.of(credentials.password)
     private val localHttpPolicy = LocalHttpConnectionPolicy(hostResolver)
     private val client = endpointClient(strictMediaFraming = false)
     private val mediaClient = lazy { endpointClient(strictMediaFraming = true) }
@@ -188,7 +191,7 @@ internal class AuthenticatedEndpointClient(
             common.forEach { (name, value) -> this.parameters.append(name, value) }
         }.buildString()
         requireCurrent(scope)
-        return AuthenticatedEndpointPreparedRequest(url, target.hostHeader, options.range, routeBase, scope.lease?.generation, scope.lease?.attemptGeneration)
+        return AuthenticatedEndpointPreparedRequest(url, target.hostHeader, options.range, routeBase, scope.lease?.generation, scope.lease?.attemptGeneration, deviceKey?.authorization)
     }
 
     private suspend fun execute(
@@ -219,6 +222,7 @@ internal class AuthenticatedEndpointClient(
                 val statement = if (formPost) client.preparePost(target.url) {
                     attributes.put(ROUTE_SCOPE_ATTRIBUTE, scope)
                     target.hostHeader?.let { header(HttpHeaders.Host, it) }
+                    deviceKey?.let { header(HttpHeaders.Authorization, it.authorization) }
                     setBody(FormDataContent(Parameters.build {
                         common.forEach { (name, value) -> append(name, value) }
                         repeated.forEach { (name, value) -> append(name, value) }
@@ -394,16 +398,17 @@ internal class AuthenticatedEndpointClient(
     }
 
     private fun authenticatedParameters(parameters: Map<String, String>): Map<String, String> {
+        val common = linkedMapOf(
+            "v" to AccountConnectionContract.protocolVersion,
+            "c" to CLIENT_NAME,
+            "f" to "json",
+        ).apply { putAll(parameters) }
+        if (deviceKey != null) return common
         val salt = saltSource.nextSalt()
         require(SALT_PATTERN.matches(salt)) {
             "SaltSource must return exactly 16 bytes as lowercase hex"
         }
-        return linkedMapOf(
-            "v" to AccountConnectionContract.protocolVersion,
-            "c" to CLIENT_NAME,
-            "f" to "json",
-        ).apply {
-            putAll(parameters)
+        return common.apply {
             put("u", credentials.username)
             put("t", AccountConnectionContract.saltedToken(credentials.password, salt))
             put("s", salt)
@@ -417,6 +422,7 @@ internal class AuthenticatedEndpointClient(
         repeated: List<Pair<String, String>> = emptyList(),
     ) {
         hostHeader?.let { header(HttpHeaders.Host, it) }
+        deviceKey?.let { header(HttpHeaders.Authorization, it.authorization) }
         parameters.forEach { (key, value) -> parameter(key, value) }
         repeated.forEach { (key, value) -> parameter(key, value) }
         options.range?.let { header(HttpHeaders.Range, it) }

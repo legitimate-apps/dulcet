@@ -303,7 +303,7 @@ internal fun DomainError.appleLibraryKind(): String = when (this) {
     DomainError.Transport.Unreachable -> "unreachable"
     is DomainError.Security.TlsUntrusted -> "tlsUntrusted"
     is DomainError.Security -> "security"
-    DomainError.Auth.InvalidCredentials -> "authentication"
+    DomainError.Auth.InvalidCredentials, DomainError.Auth.DeviceRemoved -> "authentication"
     DomainError.Auth.Forbidden -> "forbidden"
     DomainError.Auth.TokenAuthUnsupported, DomainError.Auth.UnsupportedAuthenticationChallenge -> "capability"
     is DomainError.Auth.CrossOriginRedirectRejected -> "security"

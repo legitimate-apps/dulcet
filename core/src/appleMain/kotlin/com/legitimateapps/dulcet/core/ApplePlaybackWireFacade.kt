@@ -50,6 +50,7 @@ public class ApplePlaybackPreparedRequestDto internal constructor(
     public val routeBaseUrl: String = "",
     public val routeGeneration: Long = -1,
     public val routeAttemptGeneration: Long = -1,
+    public val authorization: String? = null,
 ) {
     override fun toString(): String = "ApplePlaybackPreparedRequestDto(<redacted>)"
 }
@@ -190,6 +191,7 @@ public class ApplePlaybackWireClient(
                     prepared.routeBaseUrl,
                     prepared.routeGeneration ?: -1,
                     prepared.routeAttemptGeneration ?: -1,
+                    prepared.authorization,
                 ),
                 errorKind = null,
             )

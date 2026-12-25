@@ -306,6 +306,9 @@ private final class DulcetCorePlaybackRequestContext: DulcetPlaybackRequestAutho
             prepared.hostHeader.map {
                 request.setValue($0, forHTTPHeaderField: "Host")
             }
+            prepared.authorization.map {
+                request.setValue($0, forHTTPHeaderField: "Authorization")
+            }
             prepared.rangeHeader.map {
                 request.setValue($0, forHTTPHeaderField: "Range")
             }

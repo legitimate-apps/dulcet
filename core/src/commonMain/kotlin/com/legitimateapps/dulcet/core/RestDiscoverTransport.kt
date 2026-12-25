@@ -95,7 +95,7 @@ private fun pageParameters(cursor: String?, limit: Int): Map<String, String> {
 internal class DiscoverWireFailure(val failure: DiscoverFailure) : Exception(failure.code)
 internal fun invalidDiscover(): Nothing = throw DiscoverWireFailure(DiscoverFailure("invalid-response", null, true))
 internal fun discoverCode(code: Int): DiscoverFailure = when (code) {
-    40 -> DiscoverFailure("unauthorized", null, false)
+    40, 44 -> DiscoverFailure("unauthorized", null, false)
     50 -> DiscoverFailure("forbidden", null, false)
     70 -> DiscoverFailure("unsupported", null, false)
     else -> DiscoverFailure("invalid-response", null, true)

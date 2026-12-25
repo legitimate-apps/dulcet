@@ -185,4 +185,16 @@ class ServerAdministrationTest {
         server.overrides = mapOf(path to (200 to """{"ok":true,"problem":null,"rootFolders":["/music"],"qualityProfiles":[{"id":1,"name":"Lossless"}],"metadataProfiles":[]}"""))
         assertEquals(ServerLidarrTest(null, listOf("/music"), listOf(ServerLidarrProfile(1, "Lossless")), emptyList()), client.testLidarr(change))
     }
+
+    @Test fun aDevicesOwnKeyIsNeverSentAsAPassword() = runTest {
+        for (stored in listOf("dulcet_dk_0a1b2c3d-0000-4000-8000-000000000000." + "k".repeat(43) + "@home", "dulcet_dk_damaged")) {
+            val server = Server(password = stored)
+            val page = ServerAdministration(server, "robin", stored, "Phone", null) {}
+            assertEquals(ServerAdminFailureKind.PasswordNeeded, assertFailsWith<ServerAdminFailure> { page.load() }.kind)
+            assertEquals(emptyList(), server.asked)
+            server.password = "typed"
+            page.signIn("typed")
+            assertTrue(page.load().people.isNotEmpty())
+        }
+    }
 }

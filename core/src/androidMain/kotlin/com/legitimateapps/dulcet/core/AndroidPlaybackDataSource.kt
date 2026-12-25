@@ -319,6 +319,8 @@ internal class AndroidHttpPlaybackResource(
         }
         var url = prepared.url
         var hostHeader = prepared.hostHeader
+        // This device's own key, where it has one.
+        var keyHeader = prepared.authorization
         // Origins are compared on the address the account names, never on the pinned IP the
         // connection uses: judged by IP, a redirect to another name on the same address would keep
         // credentials, and one back to the account's own name would lose them.
@@ -334,6 +336,7 @@ internal class AndroidHttpPlaybackResource(
                 connection.readTimeout = 15_000
                 connection.useCaches = false
                 hostHeader?.let { connection.setRequestProperty("Host", it) }
+                keyHeader?.let { connection.setRequestProperty("Authorization", it) }
                 range?.let { connection.setRequestProperty("Range", it) }
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 fixtureRequestOrigin?.let { connection.setRequestProperty("X-Dulcet-Playback-Origin", it) }
@@ -359,6 +362,7 @@ internal class AndroidHttpPlaybackResource(
                             parsed.queryParameterNames.filterNot { it.lowercase() in ANDROID_PLAYBACK_CREDENTIAL_QUERY_NAMES }
                                 .forEach { name -> parsed.getQueryParameters(name).forEach { rebuilt.appendQueryParameter(name, it) } }
                             proposed = rebuilt.build().toString()
+                            keyHeader = null
                         }
                     }
                     val target = runBlocking { LocalHttpConnectionPolicy(systemHostResolver())

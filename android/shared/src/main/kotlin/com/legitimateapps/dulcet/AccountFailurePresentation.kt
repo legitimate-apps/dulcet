@@ -90,6 +90,7 @@ public fun DomainError.accountFailurePresentation(): AccountFailurePresentation 
         R.string.error_server_recovery,
     )
     DomainError.Auth.InvalidCredentials,
+    DomainError.Auth.DeviceRemoved,
     DomainError.Auth.TokenAuthUnsupported,
     DomainError.Auth.Forbidden,
     DomainError.Auth.UnsupportedAuthenticationChallenge,

@@ -51,6 +51,7 @@ public enum class AuthenticationLocation {
     None,
     FormBody,
     Query,
+    Header,
 }
 
 /** Closed credential-key identities; request traces never retain credential values. */
@@ -332,6 +333,11 @@ public sealed interface DomainError {
         public data object InvalidCredentials : Auth
         public data object TokenAuthUnsupported : Auth
         public data object Forbidden : Auth
+        /**
+         * Somebody took this device out of the account. Said only where the server's identity was confirmed first and its own answer
+         * says so ([AccountConnector]); every other refusal is [InvalidCredentials], and nothing is deleted for that.
+         */
+        public data object DeviceRemoved : Auth
         /** The server or an intermediary requested an authentication mechanism Phase 1 does not support. */
         public data object UnsupportedAuthenticationChallenge : Auth
         /** Account connect refused to send a request across an origin boundary. */
@@ -384,6 +390,7 @@ private val DomainError.diagnosticKind: String
         DomainError.Auth.InvalidCredentials -> "Auth.InvalidCredentials"
         DomainError.Auth.TokenAuthUnsupported -> "Auth.TokenAuthUnsupported"
         DomainError.Auth.Forbidden -> "Auth.Forbidden"
+        DomainError.Auth.DeviceRemoved -> "Auth.DeviceRemoved"
         DomainError.Auth.UnsupportedAuthenticationChallenge -> "Auth.UnsupportedAuthenticationChallenge"
         is DomainError.Auth.CrossOriginRedirectRejected -> "Auth.CrossOriginRedirectRejected"
         DomainError.Playback.NoPlayableSource -> "Playback.NoPlayableSource"
@@ -426,6 +433,7 @@ public fun DomainError.toDiagnosticJson(): String {
             DomainError.Auth.InvalidCredentials,
             DomainError.Auth.TokenAuthUnsupported,
             DomainError.Auth.Forbidden,
+            DomainError.Auth.DeviceRemoved,
             DomainError.Auth.UnsupportedAuthenticationChallenge,
             is DomainError.Auth.CrossOriginRedirectRejected,
             DomainError.Playback.NoPlayableSource,
@@ -644,6 +652,10 @@ public class AccountConnector private constructor(
         routeScope: SavedRouteScope? = null,
         songs: HeldSongLookup? = null,
     ): AccountConnectionResult {
+        val deviceKey = DeviceKey.of(request.password)
+        // A key goes only to the server it came from, so that one says first who it is.
+        val confirmed = deviceKey?.let { discoverInstanceId(client, baseUrl, request.allowLocalHttp, routeScope, firstContact = true) }
+        if (confirmed != deviceKey?.instanceId) return AccountConnectionResult.Failed(DomainError.Protocol.ServerIdentityChanged)
         val extensionResponse = if (identityOnly) WireResponse(404, "", "") else request(
             client = client,
             baseUrl = baseUrl,
@@ -683,7 +695,8 @@ public class AccountConnector private constructor(
                 LibraryEndpointResponse(ping.statusCode, ping.body, ping.logicalRequestUrl,
                     retryAfter = ping.retryAfter).okPayload()
             } catch (failure: LibraryRequestFailure) {
-                return AccountConnectionResult.Failed(failure.error)
+                return AccountConnectionResult.Failed(
+                    if (deviceKey != null && failure.reason == DEVICE_REMOVED) DomainError.Auth.DeviceRemoved else failure.error)
             }
         }
         val pingEnvelope = parseEnvelope(ping.body)
@@ -696,7 +709,7 @@ public class AccountConnector private constructor(
             )
         if (pingEnvelope.status != "ok") {
             return AccountConnectionResult.Failed(
-                mapEnvelopeError(pingEnvelope, ping.logicalRequestUrl),
+                mapEnvelopeError(pingEnvelope, ping.logicalRequestUrl, deviceKey),
             )
         }
         val serverProtocolVersion = pingEnvelope.string("version")
@@ -725,7 +738,7 @@ public class AccountConnector private constructor(
         val serverType = pingEnvelope.string("type").orEmpty()
         // Dulcet advertises its public discovery document through its implementation identifier;
         // other implementations may advertise the explicit extension. Plain REST stays unchanged.
-        val instanceId = if (serverType.trim().lowercase() in DULCET_SERVER_TYPES ||
+        val instanceId = confirmed ?: if (serverType.trim().lowercase() in DULCET_SERVER_TYPES ||
             1 in extensions["dulcetDiscovery"].orEmpty() || ServerIdentityPolicy.requiresDiscovery(expectedIdentity, serverType)
         ) discoverInstanceId(client, baseUrl, request.allowLocalHttp, routeScope) else ""
         songs?.rawIds?.forEach { rawId ->
@@ -763,7 +776,7 @@ public class AccountConnector private constructor(
             ?: return AccountConnectionResult.Failed(DomainError.Protocol.MalformedEnvelope)
         if (userEnvelope.status != "ok") {
             return AccountConnectionResult.Failed(
-                mapEnvelopeError(userEnvelope, userResponse.logicalRequestUrl),
+                mapEnvelopeError(userEnvelope, userResponse.logicalRequestUrl, deviceKey),
             )
         }
         val user = userEnvelope.payload["user"] as? JsonObject
@@ -805,12 +818,15 @@ public class AccountConnector private constructor(
     /** Same-origin, unauthenticated, no redirects: discovery cannot forward credentials or trust
      * another host's lineage. TLS/local-network policy is the account connection's own policy. */
     private suspend fun discoverInstanceId(client: HttpClient, baseUrl: String, allowLocalHttp: Boolean,
-        routeScope: SavedRouteScope? = null): String {
+        routeScope: SavedRouteScope? = null, firstContact: Boolean = false): String {
         val origin = "${baseUrl.trimEnd('/')}/.well-known/dulcet"
         val target = localHttpPolicy.targetFor(origin, allowLocalHttp)
         val body = client.prepareGet(target.url) {
             target.hostHeader?.let { header(HttpHeaders.Host, it) }
         }.execute { response ->
+            // Asked before anything else, a busy server or a gateway's page is "not now", as it is for a ping.
+            if (firstContact && response.status.value.let { it == 429 || it in 500..599 })
+                throw RedirectPolicyFailure(statusWithoutEnvelope(response.status.value, response.headers[HttpHeaders.RetryAfter]))
             if (response.status.value != 200) throw RedirectPolicyFailure(DomainError.Protocol.MalformedEnvelope)
             if ((response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) > 65_536) {
                 throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
@@ -847,6 +863,10 @@ public class AccountConnector private constructor(
         traceRecorder: RequestTraceRecorder,
         routeScope: SavedRouteScope? = null,
     ): WireResponse {
+        DeviceKey.of(credentials.password)?.let { key ->
+            return request(client, baseUrl, endpoint, endpointParameters, null, formPost, credentials.allowLocalHttp, traceRecorder,
+                routeScope, key.authorization)
+        }
         val source = saltSource ?: AccountConnectionContract.secureSaltSource()
         val salt = source.nextSalt()
         require(SALT_PATTERN.matches(salt)) { "SaltSource must return exactly 16 bytes as lowercase hex" }
@@ -878,6 +898,7 @@ public class AccountConnector private constructor(
         allowLocalHttp: Boolean,
         traceRecorder: RequestTraceRecorder,
         routeScope: SavedRouteScope? = null,
+        authorization: String? = null,
     ): WireResponse {
         val endpointUrl = "$baseUrl/rest/$endpoint.view"
         val commonParameters = linkedMapOf(
@@ -889,7 +910,7 @@ public class AccountConnector private constructor(
         val authentication = credentials?.let {
             linkedMapOf("u" to it.username, "t" to it.token, "s" to it.salt)
         }.orEmpty()
-        val useForm = credentials != null && formPost
+        val useForm = (credentials != null || authorization != null) && formPost
         var currentUrl = endpointUrl
         var queryParameters = Parameters.build {
             if (!useForm) {
@@ -913,6 +934,7 @@ public class AccountConnector private constructor(
                     formParameters = formParameters,
                     useForm = useForm,
                     allowLocalHttp = allowLocalHttp,
+                    authorization = authorization,
                 )
             }
             routeScope?.checkCurrent()
@@ -994,6 +1016,7 @@ public class AccountConnector private constructor(
         formParameters: Parameters,
         useForm: Boolean,
         allowLocalHttp: Boolean,
+        authorization: String?,
     ): HttpResponse {
         val target = logSink.accountPhase("local-http-policy") {
             localHttpPolicy.targetFor(url, allowLocalHttp)
@@ -1005,6 +1028,7 @@ public class AccountConnector private constructor(
                 encodeInQuery = false,
             ) {
                 target.hostHeader?.let { header(HttpHeaders.Host, it) }
+                authorization?.let { header(HttpHeaders.Authorization, it) }
                 queryParameters.entries().forEach { (key, values) ->
                     values.forEach { value -> parameter(key, value) }
                 }
@@ -1012,6 +1036,7 @@ public class AccountConnector private constructor(
         } else {
             client.get(target.url) {
                 target.hostHeader?.let { header(HttpHeaders.Host, it) }
+                authorization?.let { header(HttpHeaders.Authorization, it) }
                 queryParameters.entries().forEach { (key, values) ->
                     values.forEach { value -> parameter(key, value) }
                 }
@@ -1019,10 +1044,11 @@ public class AccountConnector private constructor(
         }
     }
 
-    private fun mapEnvelopeError(envelope: SubsonicEnvelope, requestUrl: String): DomainError {
+    private fun mapEnvelopeError(envelope: SubsonicEnvelope, requestUrl: String, deviceKey: DeviceKey?): DomainError {
         val error = envelope.payload["error"] as? JsonObject
         val code = error?.int("code") ?: -1
         val message = error?.string("message").orEmpty()
+        if (deviceKey != null && code == 44 && error?.string("reason") == DEVICE_REMOVED) return DomainError.Auth.DeviceRemoved
         return when (code) {
             30 -> DomainError.Protocol.Incompatible(
                 clientVersion = AccountConnectionContract.protocolVersionLevel,
@@ -1047,6 +1073,7 @@ public class AccountConnector private constructor(
 
     private companion object {
         const val CLIENT_NAME = "Dulcet"
+        const val DEVICE_REMOVED = "device-removed"
         const val ACCOUNT_REQUEST_TIMEOUT_MILLIS = 30_000L
         val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         val SALT_PATTERN = Regex("[0-9a-f]{32}")
@@ -1141,6 +1168,7 @@ internal class RequestTraceRecorder(
         val authenticationLocation = when {
             queryAuthenticationParameters.isNotEmpty() -> AuthenticationLocation.Query
             formAuthenticationParameters.isNotEmpty() -> AuthenticationLocation.FormBody
+            HttpHeaders.Authorization in request.headers -> AuthenticationLocation.Header
             else -> AuthenticationLocation.None
         }
         val salt = query["s"] ?: form["s"]
@@ -1382,7 +1410,8 @@ public object AccountConnectionContract {
         // These attacker-controlled values are accepted at the mapping boundary only. They are
         // intentionally not retained by any DomainError subtype.
         return when (code) {
-            40 -> DomainError.Auth.InvalidCredentials
+            // 44: a device's key that is no good, for whatever reason (see DomainError.Auth.DeviceRemoved).
+            40, 44 -> DomainError.Auth.InvalidCredentials
             41 -> DomainError.Auth.TokenAuthUnsupported
             50 -> DomainError.Auth.Forbidden
             in KNOWN_SUBSONIC_ERROR_CODES -> DomainError.Server.Known(code)

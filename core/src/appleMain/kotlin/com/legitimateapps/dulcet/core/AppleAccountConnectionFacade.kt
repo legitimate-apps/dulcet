@@ -50,6 +50,7 @@ public enum class AppleAccountErrorKind {
     AuthInvalidCredentials,
     AuthTokenAuthUnsupported,
     AuthForbidden,
+    AuthDeviceRemoved,
     AuthUnsupportedAuthenticationChallenge,
     AuthCrossOriginRedirectRejected,
     CapabilityUnsupported,
@@ -204,7 +205,7 @@ internal fun DomainError.toAppleErrorPresentation(): AppleAccountErrorPresentati
     is DomainError.Server.Known -> applePresentation("knownServerError")
     is DomainError.Server.Unknown -> applePresentation("unknownServerError")
     is DomainError.Server.HttpStatus -> applePresentation("unknownServerError")
-    DomainError.Auth.InvalidCredentials -> applePresentation("invalidCredentials")
+    DomainError.Auth.InvalidCredentials, DomainError.Auth.DeviceRemoved -> applePresentation("invalidCredentials")
     DomainError.Auth.TokenAuthUnsupported -> applePresentation("tokenAuthenticationUnsupported")
     DomainError.Auth.Forbidden -> applePresentation("forbidden")
     DomainError.Auth.UnsupportedAuthenticationChallenge ->
@@ -249,6 +250,7 @@ internal fun DomainError.toAppleErrorKind(): AppleAccountErrorKind = when (this)
     DomainError.Auth.InvalidCredentials -> AppleAccountErrorKind.AuthInvalidCredentials
     DomainError.Auth.TokenAuthUnsupported -> AppleAccountErrorKind.AuthTokenAuthUnsupported
     DomainError.Auth.Forbidden -> AppleAccountErrorKind.AuthForbidden
+    DomainError.Auth.DeviceRemoved -> AppleAccountErrorKind.AuthDeviceRemoved
     DomainError.Auth.UnsupportedAuthenticationChallenge ->
         AppleAccountErrorKind.AuthUnsupportedAuthenticationChallenge
     is DomainError.Auth.CrossOriginRedirectRejected ->

@@ -250,7 +250,7 @@ public fun Resources.outcomeLines(outcomes: Map<LibraryOutcomeKey, AndroidLibrar
  */
 internal fun Resources.heldPhrase(error: DomainError): String = getString(
     when {
-        error == DomainError.Auth.InvalidCredentials -> R.string.library_error_credentials
+        error == DomainError.Auth.InvalidCredentials || error == DomainError.Auth.DeviceRemoved -> R.string.library_error_credentials
         error is DomainError.Auth -> R.string.library_error_access_refused
         error is DomainError.Server.HttpStatus && (error.status == 403 || error.status == 407) ->
             R.string.library_error_access_refused
@@ -263,7 +263,7 @@ public fun Resources.errorPhrase(error: DomainError): String = getString(
         DomainError.Transport.Unreachable, DomainError.Transport.Cancelled -> R.string.library_error_unreachable
         DomainError.Transport.Timeout -> R.string.library_error_timeout
         DomainError.Protocol.ServerIdentityChanged -> R.string.account_identity_changed_message
-        DomainError.Auth.InvalidCredentials -> R.string.library_error_credentials
+        DomainError.Auth.InvalidCredentials, DomainError.Auth.DeviceRemoved -> R.string.library_error_credentials
         DomainError.Auth.Forbidden -> R.string.library_error_forbidden
         is DomainError.Server.Busy -> R.string.library_error_busy
         is DomainError.Security.TlsUntrusted -> R.string.library_error_tls
