@@ -3465,8 +3465,9 @@ completeness guarantee; content alone, including a nonempty catalog, never autho
 proposed a stored seed; a seed alone cannot reproduce a permutation once entries are inserted and
 removed, which happens constantly. With a persisted order, turning shuffle off restores the original
 order exactly, the "up next" list is real, the order survives a restart, and insertion is well defined:
-a track added while shuffled goes **immediately after the current entry** when added via "play next",
-otherwise at the end of the shuffled order. Removal closes the gap; already-played entries keep their
+a track added while shuffled goes **immediately after the current entry** when added via "play next"
+(and right after the current song in the unshuffled order too, keeping Up Next order across several
+additions), otherwise at the end of both orders. Removal closes the gap; already-played entries keep their
 positions.
 
 ### 14.3 Repeat and completion interact
@@ -18948,9 +18949,12 @@ A station is a queue (`QueueStation`, stored on `queue_state`): its source (`ser
 next 25 through the AutoPlay request path when fewer than ten follow the current song; one page is asked for at a time,
 keyed on the station's place: the answer is taken for that place even if the listener has since stepped back above the
 ten-song mark, so it is never asked for twice and never lost. A station that runs out before its request could go out
-(offline) starts the page's first song when it arrives, unless it was cleared or replaced. A page's songs already in the queue are
-dropped (a rescan can shift the server's order); a page of only those means the order came round and is taken whole. The
-next `offset` counts every place in the song list the server sent, readable here or not; a song sent twice is queued once.
+(offline) starts the page's first song when it arrives, unless it was cleared or replaced. On stations made from plain requests, a page's songs already in the queue are
+dropped (a rescan can shift the order, and small artist pools return heard songs); on `dulcetRadio` (`server`) stations,
+only leading songs already in the queue are dropped so a page crossing into the next lap keeps the station's order
+without playing any song twice in a row. A page of only songs already in the queue means the order came round and is
+taken whole. The next `offset` counts every place in the song list the server sent, readable here or not; on plain
+stations a song sent twice is queued once.
 The reply's `session` replaces the one sent.
 An empty page at the start ends the station, later one starts a fresh session at offset 0, and three pages in a row with
 nothing playable end it (the third does); AutoPlay then carries on if it is on. Clear Up Next ends the station, restores
