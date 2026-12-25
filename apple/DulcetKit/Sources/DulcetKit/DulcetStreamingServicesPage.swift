@@ -194,7 +194,9 @@ private struct DulcetStreamingStepSheet: View {
                 case .form where services.step?.isSignIn == true: signIn
                 case .form: form
                 case .open: page
-                default: ProgressView(services.step?.progress ?? "").frame(maxWidth: .infinity, maxHeight: .infinity)
+                default:
+                    ProgressView { if let progress = services.step?.progress { Text(progress).font(.body).multilineTextAlignment(.center).padding(.top, DulcetSpacing.md) } }
+                        .padding(.horizontal, DulcetSpacing.xl).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .dulcetNavigationTitle(DulcetStreamedSong.name(of: services.step?.service ?? ""))
@@ -303,7 +305,7 @@ private struct DulcetStreamingStepSheet: View {
 #endif
             }
             if let error = field.error { Text(error).font(.footnote).dulcetForeground(.dangerIconOnWindow) }
-            if let link = field.link { Link(DulcetStrings.streamingHelp, destination: link).font(.footnote) }
+            if let link = field.link { Button(field.linkTitle ?? DulcetStrings.streamingHelp) { show(link) }.buttonStyle(.borderless).font(field.linkTitle == nil ? .footnote : .body) }
         }
         .accessibilityIdentifier("dulcet.streaming.field.\(field.id)")
     }

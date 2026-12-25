@@ -337,6 +337,10 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val began = System.currentTimeMillis()
         /** Forms without a question answered so far. */
         var skipped = 0
+        /** Spotify's terms are open: they are accepted together with the key that is asked for in their place. */
+        @Volatile var atTerms = false
+        /** The way of playing was chosen once for it, and it came back. */
+        @Volatile var chosen = false
         @Volatile var developerToken: String? = null
         val ending = Mutex()
         /** How it ended, `done` or `failed`; kept for whoever asks once more. */
@@ -424,6 +428,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             return step(userId, id, origin)
         }
         // SoundCloud's web player says it to everybody; nobody should have to look for it.
+        if (flow.atTerms) {
+            flow.atTerms = false
+            val next = submit(flow, JsonObject(mapOf("soloist_consent" to JsonPrimitive(true))))
+            if (next.text("step_id") != SPOTIFY_KEY) return present(flow, next, origin)
+        }
         val whole = if (flow.service != SOUNDCLOUD || values.text(CLIENT_ID) != null) values else JsonObject(values + (CLIENT_ID to JsonPrimitive(soundCloudClient())))
         return present(flow, submit(flow, whole), origin)
     }
@@ -450,7 +459,16 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         ?: throw MusicAssistantFailure(0, "config/flows/submit: no step")
 
     /** A step as the apps show it: a form to fill in, a page to open, something to wait for, or the end. */
-    private suspend fun present(flow: Flow, step: JsonObject, origin: String): JsonObject {
+    private suspend fun present(flow: Flow, said: JsonObject, origin: String): JsonObject {
+        var step = said
+        if (flow.service == SPOTIFY && step.text("type") == "form") when (step.text("step_id")) {
+            // Spotify's own player, or where this machine has none the other one: nothing a listener could choose between.
+            "playback_backend" -> if (!flow.chosen) { flow.chosen = true; return present(flow, submit(flow, JsonObject(mapOf("playback_backend" to JsonPrimitive("soloist")))), origin) }
+                else if (flow.skipped++ < 3) return present(flow, submit(flow, JsonObject(mapOf("playback_backend" to JsonPrimitive("librespot")))), origin)
+            "playback_auth" -> if ((step["errors"] as? JsonObject).isNullOrEmpty()) return present(flow, submit(flow, JsonObject(mapOf("playback_auth_method" to JsonPrimitive("spotify_app")))), origin)
+                else step = JsonObject(step + ("entries" to JsonArray(emptyList())))
+            SPOTIFY_TERMS -> { flow.atTerms = true; step = JsonObject(step + mapOf("step_id" to JsonPrimitive(SPOTIFY_KEY), "entries" to JsonArray(listOf(j("key" to SPOTIFY_KEY, "type" to "secure_string", "required" to true))))) }
+        }
         // Signed in to on the service's own page, whose cookies fill in the form.
         val isSignIn = BROWSER[flow.service]?.let { browser -> step["entries"].objects().any { it.text("key") in browser.cookies } } == true
         fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j("id" to flow.id, "service" to flow.service, "type" to type, "title" to ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn), "text" to ServiceWords.text(flow.service, step.text("step_id"), step.text("description"), isSignIn), *more).filterValues { it != JsonNull })
@@ -468,7 +486,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     val type = field.text("type")
                     JsonObject(j(
                         "key" to field.text("key"), "type" to if (field["options"].objects().isNotEmpty()) "choice" else when (type) { "secure_string" -> "secret"; "boolean" -> "switch"; in NOTES -> "note"; else -> "text" },
-                        "cookie" to browser?.cookies?.get(field.text("key")), "label" to field.text("label"), "help" to ServiceWords.help(field.text("description")), "link" to field.text("help_link"), "required" to (field.text("required") == "true"), "advanced" to (field.text("advanced") == "true"),
+                        "cookie" to browser?.cookies?.get(field.text("key")), "label" to if (field.text("key") == SPOTIFY_KEY) "API key" else field.text("label"), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Get the Key".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to (field.text("required") == "true"), "advanced" to (field.text("advanced") == "true"),
                         "value" to (field.text("value") ?: field.text("default_value")).takeIf { type != "secure_string" }, "error" to ServiceWords.error(flow.service, field.text("key")?.let(errors::text)),
                         "options" to field["options"].objects().map { j("value" to it.text("value"), "title" to (it.text("title") ?: it.text("value"))) },
                     ).filterValues { it != JsonNull })
@@ -482,7 +500,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     answer("open", "url" to "$origin$PATH/sign-in/${flow.relay}", "developerToken" to flow.developerToken, "until" to until)
                 } else answer("open", "url" to returning(url, "$origin$PATH/callback/${flow.relay}"), "code" to step.text("copy_text"), "until" to until)
             }
-            "progress" -> answer("wait", "progress" to step.text("progress_text"), "image" to step.text("image"), "until" to until)
+            "progress" -> answer("wait", "progress" to ServiceWords.progress(step.text("step_id"), step.text("progress_text")), "image" to step.text("image"), "until" to until)
             "finish" -> over(flow, "done")!!
             else -> answer("failed", "error" to ServiceWords.error(flow.service, step.text("reason"))).also { flow.over = it }
         }
@@ -562,6 +580,10 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         /** A service whose sign-in Music Assistant takes as cookies: where to sign in, and the cookie for each field. */
         private class Browser(val page: String, val cookies: Map<String, String>)
         private const val SOUNDCLOUD = "soundcloud"
+        private const val SPOTIFY = "spotify"
+        private const val SPOTIFY_TERMS = "soloist_terms"
+        private const val SPOTIFY_KEY = "soloist_api_key"
+        private const val SPOTIFY_KEYS = "https://developer.spotify.com/dashboard/soloist"
         private const val CLIENT_ID = "client_id"
         private val SOUNDCLOUD_CLIENT = Regex(""""hydratable":"apiClient","data":\{"id":"(\w+)"""")
         private val BROWSER = mapOf(

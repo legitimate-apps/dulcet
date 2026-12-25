@@ -65,6 +65,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import com.legitimateapps.dulcet.ui.streamingServiceName
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
@@ -222,7 +223,7 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
             when {
                 sending || step.type == "wait" -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l)) {
                     CircularProgressIndicator()
-                    step.progress?.let { Text(it) }
+                    step.progress?.let { Text(it, Modifier.padding(horizontal = DulcetSpacing.xl), textAlign = TextAlign.Center) }
                 }
                 signInUrl != null -> Column(Modifier.fillMaxSize()) {
                     // The service's words for it are about cookies, which nobody here has seen.
@@ -288,7 +289,7 @@ private fun StreamingForm(step: StreamingStep, value: (StreamingField) -> String
                             keyboardType = if (field.type == "secret") KeyboardType.Password else KeyboardType.Text))
                 }
                 field.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                field.link?.let { link -> TextButton({ openTab(context, link) }) { Text(stringResource(R.string.streaming_help)) } }
+                field.link?.let { link -> TextButton({ openTab(context, link) }) { Text(field.linkTitle ?: stringResource(R.string.streaming_help)) } }
             }
         }
         step.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

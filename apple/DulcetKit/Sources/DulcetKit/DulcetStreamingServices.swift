@@ -75,14 +75,16 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
         public let label: String?
         public let help: String?
         public let link: URL?
+        /// What the link is called; nil for a plain word of the app's own.
+        public let linkTitle: String?
         public let isRequired: Bool
         public let isAdvanced: Bool
         public let value: String?
         public let error: String?
         public let options: [Option]
 
-        public init(id: String, kind: Kind, cookie: String? = nil, label: String?, help: String?, link: URL?, isRequired: Bool, isAdvanced: Bool, value: String?, error: String?, options: [Option]) {
-            self.id = id; self.kind = kind; self.cookie = cookie; self.label = label; self.help = help; self.link = link; self.isRequired = isRequired
+        public init(id: String, kind: Kind, cookie: String? = nil, label: String?, help: String?, link: URL?, linkTitle: String? = nil, isRequired: Bool, isAdvanced: Bool, value: String?, error: String?, options: [Option]) {
+            self.id = id; self.kind = kind; self.cookie = cookie; self.label = label; self.help = help; self.link = link; self.linkTitle = linkTitle; self.isRequired = isRequired
             self.isAdvanced = isAdvanced; self.value = value; self.error = error; self.options = options
         }
     }

@@ -61,6 +61,8 @@ public data class StreamingField(
     public val label: String? = null,
     public val help: String? = null,
     public val link: String? = null,
+    /** What the link is called; the app has a word for it where nothing is said. */
+    public val linkTitle: String? = null,
     public val required: Boolean = false,
     public val advanced: Boolean = false,
     public val value: JsonPrimitive? = null,
