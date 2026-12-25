@@ -1227,14 +1227,14 @@ decision, and a server without a worker is a complete server.
 | POST `/playlist-jobs/claim`, `/playlist-jobs/{jobId}/alive`, `/finish` | playlist:make |
 | POST `/playlist-jobs/{jobId}/mcp` | the token of that job |
 
-**Requests.** A `PlaylistRecipe` is an *outline* while nobody has made it: a title and a sentence the
-listener can read, change and make. Outlines come from three places. A maker suggests a few, at most
-once a day and only for someone who has listened since the last ones; that is one short call without
-tools, and the songs each idea names are its `seeds`, so that a client can show their covers. Every
-artist with at least ten songs has one of their own, `artist:{artistId}`, which needs no model. And
-the listener writes their own, if they like after the maker asked back (`/questions`). A made playlist
-is an ordinary playlist, also over `/rest`; its request stays with it, private to its owner, and goes
-when it goes.
+**Requests.** A `PlaylistRecipe` is an *outline* while nobody has made it: a title and a sentence
+the listener can read, change and make. Outlines come from three places. A maker suggests a few, at
+most once a day and only for someone who has listened since the last ones, which stay until then.
+That is one short call without tools, and the songs each idea names are its `seeds`, so that a
+client can show their covers. Every artist with at least ten songs has one of their own,
+`artist:{artistId}`, which needs no model. And the listener writes their own, if they like after the
+maker asked back (`/questions`). A made playlist is an ordinary playlist, also over `/rest`; its
+request stays with it, private to its owner, and goes when it goes.
 
 **What goes in.** `/ingredients` returns, in the words the model gets them, the instructions, what the
 listener says about themselves, what they play, the artists on the server and what the request points
