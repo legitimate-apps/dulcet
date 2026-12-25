@@ -167,12 +167,17 @@ private struct DulcetArtistHeroBar: ViewModifier {
     let titleInBar: Bool
     let standsOnPhoto: Bool
 
+    /// The system's own soft edge veils what passes under the name, without a filled bar's hard line.
+    private var hasSoftEdge: Bool {
+        if #available(iOS 26.0, *) { true } else { false }
+    }
+
     func body(content: Content) -> some View {
         let bar = content
             .navigationTitle(titleInBar ? title : String())
             .toolbarTitleDisplayMode(.inline)
             .toolbarBackground(titleInBar ? Color.dulcetWindow : .clear, for: .navigationBar)
-            .toolbarBackground(titleInBar ? .visible : .hidden, for: .navigationBar)
+            .toolbarBackground(titleInBar && !hasSoftEdge ? .visible : .hidden, for: .navigationBar)
             // White status bar and bar glyphs over the picture; the window's own once it is gone.
             .toolbarColorScheme(standsOnPhoto ? .dark : colorScheme, for: .navigationBar)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: titleInBar)

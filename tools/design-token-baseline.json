@@ -167,7 +167,7 @@
       "corner-radius": 3,
       "font-size": 2,
       "frame": 2,
-      "local-metric": 3,
+      "local-metric": 2,
       "padding": 2
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetNowPlayingView.swift": {

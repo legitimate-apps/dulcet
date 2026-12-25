@@ -147,7 +147,8 @@ public struct DulcetUpNextSection: View {
         let floats = lift != nil
         baseRow(entry, offset: offset)
             .onDisappear { rowFrames[entry.id] = nil }
-            .opacity(lifted && floats ? 0 : 1)
+            // Until the lifted one has come to rest over it.
+            .opacity(lift?.entry?.id == entry.id ? 0 : 1)
             .background {
                 if lifted && !floats {
                     RoundedRectangle(cornerRadius: DulcetMetrics.liftedRowCornerRadius, style: .continuous)
@@ -256,12 +257,27 @@ public struct DulcetUpNextSection: View {
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 handleDrag = nil
-                lift?.end()
                 onEdit(intent)
             }
+            // One update later: in the same one, the list would animate its new order as well.
+            DispatchQueue.main.async { if handleDrag == nil { land(drag) } }
         } else {
-            lift?.end()
+            if completion == .dropped { land(drag) } else { lift?.end() }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { handleDrag = nil }
+        }
+    }
+#endif
+
+#if os(iOS)
+    /// The lifted row glides from the finger to its place; the list already has the new order.
+    private func land(_ drag: DulcetQueueHandleDrag) {
+        guard let lift else { return }
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .spring(response: 0.25, dampingFraction: 0.9)) {
+            lift.translation = drag.landing
+            lift.settles = true
+        } completion: {
+            // Lifted again on the way, it belongs to the finger.
+            if handleDrag == nil, lift.entry?.id == drag.sourceID { lift.end() }
         }
     }
 #endif
@@ -391,7 +407,7 @@ public struct DulcetUpNextSection: View {
 
     private func remove(_ id: DulcetQueueEntryID) {
         DulcetHaptic.remove.play()
-        onEdit(.remove(id))
+        withAnimation(.snappy) { onEdit(.remove(id)) }
     }
 }
 
@@ -683,7 +699,7 @@ struct DulcetAutoplaySection: View {
     private func removeAutoplay(offset: Int) {
         let removals = model.removeAutoplayIntents(atOffsets: IndexSet(integer: offset))
         if !removals.isEmpty { DulcetHaptic.remove.play() }
-        removals.forEach(onEdit)
+        withAnimation(.snappy) { removals.forEach(onEdit) }
     }
 }
 
@@ -697,11 +713,14 @@ final class DulcetQueueLift {
     private(set) var origin: CGRect = .zero
     /// How far the finger has moved since.
     var translation: CGFloat = 0
+    /// Let go: on the way to its place it becomes an ordinary row again.
+    var settles = false
 
     func begin(entry: DulcetQueueEntry, origin: CGRect) {
         self.entry = entry
         self.origin = origin
         translation = 0
+        settles = false
     }
 
     func end() {
@@ -965,8 +984,9 @@ public struct DulcetUpNextList: View {
                     .fill(.regularMaterial)
                     .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
                     .padding(.horizontal, -Self.rowInset / 2)
+                    .opacity(lift.settles ? 0 : 1)
             }
-            .scaleEffect(1.03)
+            .scaleEffect(lift.settles ? 1 : 1.03)
             .offset(x: lift.origin.minX - listFrame.minX,
                     y: lift.origin.minY - listFrame.minY + lift.translation)
             .allowsHitTesting(false)
