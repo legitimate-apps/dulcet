@@ -2308,15 +2308,17 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: lighter, duration: 120, seekability: .seekable))
         await fixture.waitFor { fixture.engine.count("seek") == 1 }
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 40.5, "where it stopped, not the last sample")
+        fixture.emit(.seekCompleted(attemptID: lighter, from: 0, to: 40.5))
         XCTAssertEqual(fixture.queue.deliveryReport().submittedPlaysPersisted, 0)
         fixture.emit(.playbackProgressBegan(attemptID: lighter, wallClock: Date(), mediaPosition: 40))
         play(fixture, lighter, 40...70)
         await fixture.waitFor { fixture.queue.deliveryReport().submittedPlaysPersisted == 1 }
         XCTAssertEqual(fixture.queue.deliveryReport().submittedPlaysPersisted, 1, "both halves are one listen")
-        fixture.emit(.buffering(attemptID: lighter, position: 70))
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(fixture.engine.count("prepare"), 2)
         for _ in 0..<3 { fixture.controller.mediaSample(lighter.rawValue, kbps: 240, total: 3_840_000) }
+        fixture.emit(.buffering(attemptID: lighter, position: 70))
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Buffering" }
+        XCTAssertEqual(fixture.engine.count("prepare"), 2)
+        fixture.controller.mediaSample(lighter.rawValue, kbps: 240, total: 3_840_000)
         let lightest = try await fixture.waitForPrepare(rawID: "a", after: 2)
         XCTAssertEqual(fixture.controller.currentRead?.quality, .kbps128)
         XCTAssertEqual(fixture.session(ofPrepare: original), fixture.session(ofPrepare: lightest))

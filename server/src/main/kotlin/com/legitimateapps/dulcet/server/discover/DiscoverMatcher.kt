@@ -12,6 +12,8 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
     private fun same(a:String?,b:String?)= !a.isNullOrBlank() && !b.isNullOrBlank() && normalizeName(a)==normalizeName(b)
     private fun sameVersion(a:String,b:String)=SongTitles.sameVersion(a,b)
     private fun identifier(value:String?)=mbidOrNull(value)
+    /** The same for two names that are [same], and nothing like an id. */
+    private fun nameKey(name:String?,artist:String?)=if(name.isNullOrBlank() || artist.isNullOrBlank())null else normalizeName(name)+"\u0000"+normalizeName(artist)
     private data class Track(val id:String,val albumId:String,val title:String,val artist:String,val album:String,val albumArtist:String,val recording:String?,val release:String?,val group:String?,val disc:Int?,val position:Int?)
     private fun visible(userId:String?,type:String,alias:String)=if(userId==null)"1=1" else access.catalogPredicate(userId,type,alias)
     private data class Copy(val id:String,val albumId:String,val title:String,val artist:String,val album:String,val seconds:Double)
@@ -83,13 +85,44 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
             rejection
             query("SELECT a.id,a.name,a.mbz_artist_id FROM artist a WHERE ${access.catalogPredicate(userId,"artist","a")}") { Triple(it.string("id"),it.string("name"),it.stringOrNull("mbz_artist_id")) }
         } }
-        private val tracks by lazy { db.read {
+        private fun songs(of:String?=null)=db.read {
             rejection
-            query("SELECT t.id,t.album_id,t.title,t.artist,t.album,t.album_artist,t.mbz_recording_id,t.mbz_album_id,t.mbz_release_group_id,t.disc_no,t.track_no FROM track t WHERE ${access.catalogPredicate(userId,"track","t")}") { t ->
+            query("SELECT t.id,t.album_id,t.title,t.artist,t.album,t.album_artist,t.mbz_recording_id,t.mbz_album_id,t.mbz_release_group_id,t.disc_no,t.track_no FROM track t WHERE ${access.catalogPredicate(userId,"track","t")}${if(of==null)"" else " AND t.album_id=?"}",*listOfNotNull(of).toTypedArray()) { t ->
                 Track(t.string("id"),t.string("album_id"),t.string("title"),t.string("artist"),t.string("album"),t.string("album_artist"),t.stringOrNull("mbz_recording_id"),t.stringOrNull("mbz_album_id"),t.stringOrNull("mbz_release_group_id"),t.intOrNull("disc_no"),t.intOrNull("track_no"))
             }
-        } }
-        private val albums by lazy { tracks.groupBy { it.albumId }.values }
+        }
+        private val tracks by lazy { songs() }
+        /** The songs here by recording, and those without one by name and artist. */
+        private val recordings by lazy { tracks.withIndex().groupBy { (_,t) -> if(t.recording.isNullOrBlank())nameKey(t.title,t.artist) else identifier(t.recording) } }
+        private inner class Local(val id:String,val place:Int) {
+            val groups=LinkedHashSet<String>();val releases=LinkedHashSet<String>();val names=LinkedHashSet<Pair<String,String>>()
+            /** What it can be found by: its release group, else its release, else its name and artist. None where its songs disagree. */
+            val key:String? get()=when {
+                groups.isNotEmpty()->groups.map(::identifier).distinct().singleOrNull()
+                releases.isNotEmpty()->identifier(releases.first())
+                else->names.map { (album,artist) -> nameKey(album,artist) }.distinct().singleOrNull()
+            }
+            fun matches(target:String,editions:List<Edition>):String? = when {
+                groups.isNotEmpty()->"mbid".takeIf { key==target }
+                releases.isNotEmpty()->"mbid".takeIf { releases.all { release -> editions.any { it.releaseMbid==identifier(release) } } }
+                else->"name"
+            }
+        }
+        /** The albums here by key. A shelf asks for 40, and going through the whole library for each took most of its time. */
+        private val albums by lazy {
+            val here=LinkedHashMap<String,Local>()
+            db.read {
+                rejection
+                query("SELECT DISTINCT t.album_id,t.mbz_release_group_id,t.mbz_album_id,t.album,t.album_artist FROM track t WHERE ${access.catalogPredicate(userId,"track","t")}") { row ->
+                    here.getOrPut(row.string("album_id")) { Local(row.string("album_id"),here.size) }.run {
+                        row.stringOrNull("mbz_release_group_id")?.takeIf(String::isNotBlank)?.let(groups::add)
+                        row.stringOrNull("mbz_album_id")?.takeIf(String::isNotBlank)?.let(releases::add)
+                        names+=row.string("album") to row.string("album_artist")
+                    }
+                }
+            }
+            here.values.groupBy { it.key }
+        }
         /** A song asked for by its ISRC: any recording of it on the album that was fetched for it. */
         private fun song(item:DiscoverItem):Availability? {
             val album=identifier(item.externalIds[DiscoverKind.Album.registryKey]) ?: return null
@@ -109,7 +142,7 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
             return Availability("held",matches.map { it.first },if(matches.any { it.second=="mbid" })"mbid" else "name")
         }
         if(item.kind==DiscoverKind.Song) {
-            val matches=tracks.mapNotNull { t ->
+            val matches=setOfNotNull(target,nameKey(item.title,item.artist)).flatMap { recordings[it].orEmpty() }.sortedBy { it.index }.mapNotNull { (_,t) ->
                 val by=if(!t.recording.isNullOrBlank()) if(identifier(t.recording)==target && sameVersion(t.title,item.title)) "mbid" else null else if(same(t.title,item.title) && same(t.artist,item.artist)) "name" else null
                 if(by==null || rejection(item,LibraryRef(t.id,"track")))null else LibraryRef(t.id,"track") to by
             }
@@ -119,28 +152,19 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
             return Availability("held",matches.map { it.first },if(matches.any { it.second=="mbid" })"mbid" else "name")
         }
         val editionRows=editions.orEmpty().filter { it.releaseGroupMbid==target && it.tracks.isNotEmpty() }
-        data class Candidate(val tracks:List<Track>,val by:String)
-        val candidates=albums.mapNotNull { local ->
-            val ref=LibraryRef(local.first().albumId,"album")
-            val groups=local.mapNotNull { it.group?.takeIf(String::isNotBlank) }.toSet()
-            val releases=local.mapNotNull { it.release?.takeIf(String::isNotBlank) }.toSet()
-            val by=when {
-                groups.isNotEmpty()->if(groups.all { identifier(it)==target })"mbid" else null
-                releases.isNotEmpty()->if(releases.all { release -> editionRows.any { it.releaseMbid==identifier(release) } })"mbid" else null
-                local.all { same(it.album,item.title) && same(it.albumArtist,item.artist) }->"name"
-                else->null
-            } ?: return@mapNotNull null
-            if(rejection(item,ref))return@mapNotNull null
-            Candidate(local,by)
+        class Candidate(val albumId:String,val by:String) { val tracks by lazy { songs(albumId) } }
+        val keys=listOf(target)+editionRows.map { it.releaseMbid }+listOfNotNull(nameKey(item.title,item.artist))
+        val candidates=keys.distinct().flatMap { albums[it].orEmpty() }.sortedBy { it.place }.mapNotNull { local ->
+            local.matches(target,editionRows)?.takeUnless { rejection(item,LibraryRef(local.id,"album")) }?.let { Candidate(local.id,it) }
         }
         if(candidates.isEmpty())return Availability()
-        if(editionRows.isEmpty())return Availability("partlyHeld",candidates.map { LibraryRef(it.tracks.first().albumId,"album") },if(candidates.any { it.by=="mbid" })"mbid" else "name")
+        if(editionRows.isEmpty())return Availability("partlyHeld",candidates.map { LibraryRef(it.albumId,"album") },if(candidates.any { it.by=="mbid" })"mbid" else "name")
         data class Proof(val candidate:Candidate,val edition:Edition,val matched:Int) { val complete get()=matched==edition.tracks.size }
         val proofs=candidates.flatMap { candidate -> editionRows.map { edition -> Proof(candidate,edition,assign(candidate.tracks,edition.tracks)) } }
-        val best=proofs.sortedWith(compareByDescending<Proof> { it.complete }.thenByDescending { it.matched.toDouble()/it.edition.tracks.size }.thenBy { it.edition.releaseMbid }.thenBy { it.candidate.tracks.first().albumId }).first()
-        val ambiguous=best.candidate.by=="name" && proofs.filter { it.complete && it.candidate.by=="name" }.map { it.candidate.tracks.first().albumId }.distinct().size>1
+        val best=proofs.sortedWith(compareByDescending<Proof> { it.complete }.thenByDescending { it.matched.toDouble()/it.edition.tracks.size }.thenBy { it.edition.releaseMbid }.thenBy { it.candidate.albumId }).first()
+        val ambiguous=best.candidate.by=="name" && proofs.filter { it.complete && it.candidate.by=="name" }.map { it.candidate.albumId }.distinct().size>1
         val complete=best.complete && !ambiguous
-        val refs=if(complete) proofs.filter { it.complete }.map { LibraryRef(it.candidate.tracks.first().albumId,"album") }.distinct() else listOf(LibraryRef(best.candidate.tracks.first().albumId,"album"))
+        val refs=if(complete) proofs.filter { it.complete }.map { LibraryRef(it.candidate.albumId,"album") }.distinct() else listOf(LibraryRef(best.candidate.albumId,"album"))
         return Availability(if(complete)"held" else "partlyHeld",refs,best.candidate.by,best.matched,best.edition.tracks.size,best.edition.releaseMbid,if(ambiguous)"unknown" else "known")
     }
     }

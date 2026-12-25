@@ -1559,11 +1559,6 @@ struct DulcetTrackRow<Trailing: View>: View {
                     .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
             }
             searchPresentation?.lyric
-            if !unavailableOffline, searchPresentation?.deviceOnly == true {
-                Text(DulcetStrings.readerSearchRowDevice)
-                    .font(.caption2.weight(.medium))
-                    .dulcetForeground(drawnSurface.secondaryPair)
-            }
         }
     }
 
@@ -1571,19 +1566,14 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var subtitleText: some View {
 #if os(iOS)
         if searchPresentation != nil, showAlbum {
-            // Search needs both names to distinguish same-titled songs. Move them onto
-            // separate lines when they do not fit beside the shared trailing columns.
+            // One line, so every result is as tall as the next: the artist leads and a long album's name is cut off.
             if dynamicTypeSize.isAccessibilitySize {
                 splitSearchSubtitle
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    Text(searchPresentation?.subtitleKind.map {
-                        DulcetStrings.searchResultSubtitle(kind: $0, detail: trackSubtitle)
-                    } ?? trackSubtitle)
-                        .fixedSize(horizontal: true, vertical: false)
-                    splitSearchSubtitle
-                }
+                Text(searchPresentation?.subtitleKind.map {
+                    DulcetStrings.searchResultSubtitle(kind: $0, detail: trackSubtitle)
+                } ?? trackSubtitle)
             }
         } else {
             Text(trackSubtitle)
