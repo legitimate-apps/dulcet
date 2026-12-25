@@ -230,29 +230,33 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
 
     /** Whether the read has ended. Until then a page says it loads: the songs played here would stand for a moment and then change. */
     private var answered = false
-    override fun needsRevalidation(): Boolean = query is LibraryQuery.ArtistTopSongs && !attempted
+    override fun needsRevalidation(): Boolean = query is LibraryQuery.ArtistTopSongs && (!attempted || hasUnansweredRead)
     override suspend fun performRevalidate(requested: RevalidateCause) {
         val current = query
         if (current !is LibraryQuery.ArtistTopSongs || !reader.online) { emitSnapshot(); return }
         attempted = true
         try {
-            // getTopSongs names the artist, so the name must be known. An artist page opened from an
-            // album, a song or search opens this window alongside the artist's own read, before the
-            // artist's row is in the cache; read it here rather than give up on Top Songs for good.
-            val name = cache.artist(current.rawId)?.record?.name ?: run {
-                val parameters = mapOf("id" to current.rawId)
-                val sent = reader.send("getArtist", parameters).requireOk("getArtist", parameters)
-                val (artist, _) = parseReaderArtist(sent.response.body, current.rawId)
-                cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist)))
-                artist.name
+            live {
+                // getTopSongs names the artist, so the name must be known. An artist page opened from an
+                // album, a song or search opens this window alongside the artist's own read, before the
+                // artist's row is in the cache; read it here rather than give up on Top Songs for good.
+                val name = cache.artist(current.rawId)?.record?.name ?: run {
+                    val parameters = mapOf("id" to current.rawId)
+                    val sent = reader.send("getArtist", parameters).requireOk("getArtist", parameters)
+                    val (artist, _) = parseReaderArtist(sent.response.body, current.rawId)
+                    cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist)))
+                    artist.name
+                }
+                val parameters = mapOf("artist" to name, "count" to "20")
+                val sent = reader.send("getTopSongs", parameters).requireOk("getTopSongs", parameters)
+                val tracks = parseReaderTopSongs(sent.response.body)
+                cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.ListPage, CacheEntities(tracks = tracks))
+                serverTopSongs = tracks.map { it.rawId }.takeIf { it.isNotEmpty() }
+                readAt = cache.now()
+                serverTopSongs?.let { reader.topSongsRead[current.rawId] = it to cache.now() } ?: reader.topSongsRead.remove(current.rawId)
+                failure = null
+                internalFailure = false
             }
-            val parameters = mapOf("artist" to name, "count" to "20")
-            val sent = reader.send("getTopSongs", parameters).requireOk("getTopSongs", parameters)
-            val tracks = parseReaderTopSongs(sent.response.body)
-            cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.ListPage, CacheEntities(tracks = tracks))
-            serverTopSongs = tracks.map { it.rawId }.takeIf { it.isNotEmpty() }
-            readAt = cache.now()
-            serverTopSongs?.let { reader.topSongsRead[current.rawId] = it to cache.now() } ?: reader.topSongsRead.remove(current.rawId)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (thrown: Throwable) { readFailed(thrown) }
         answered = true

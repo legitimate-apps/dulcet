@@ -353,8 +353,12 @@ public sealed interface AndroidLibraryChangeOutcome {
     public val target: AndroidLibraryEntity
     public val field: AndroidLibraryChangeField
 
-    public data class Saved(override val target: AndroidLibraryEntity, override val field: AndroidLibraryChangeField, val value: Int) :
-        AndroidLibraryChangeOutcome
+    public data class Saved(
+        override val target: AndroidLibraryEntity,
+        override val field: AndroidLibraryChangeField,
+        val value: Int,
+        val sent: Boolean = true,
+    ) : AndroidLibraryChangeOutcome
 
     /** The server refused it, or it failed repeatedly: the server's value shows again. */
     public data class NotSaved(override val target: AndroidLibraryEntity, override val field: AndroidLibraryChangeField, val error: DomainError) :
@@ -611,7 +615,7 @@ internal fun MutationField.toAndroid(): AndroidLibraryChangeField = when (this) 
 }
 
 internal fun MutationOutcome.toAndroid(): AndroidLibraryChangeOutcome = when (this) {
-    is MutationOutcome.Saved -> AndroidLibraryChangeOutcome.Saved(target.toAndroid(), field.toAndroid(), value)
+    is MutationOutcome.Saved -> AndroidLibraryChangeOutcome.Saved(target.toAndroid(), field.toAndroid(), value, sent)
     is MutationOutcome.NotSaved -> AndroidLibraryChangeOutcome.NotSaved(target.toAndroid(), field.toAndroid(), error)
     is MutationOutcome.Held -> AndroidLibraryChangeOutcome.Held(target.toAndroid(), field.toAndroid(), error)
     is MutationOutcome.Superseded -> AndroidLibraryChangeOutcome.Superseded(target.toAndroid(), field.toAndroid(), serverValue)

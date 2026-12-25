@@ -781,6 +781,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private let identityPolicy: DulcetAccountIdentityPolicy
     private let countAccountDownloads: (@MainActor (String) -> Int?)?
     private let removeSavedAccountData: (@MainActor (String) async -> Bool)?
+    private let prepareSavedServerRoutes: (@MainActor (String) -> Void)?
     private var addingServer = false
     private var switchingToServerID: String?
     private var pendingConnection: (@MainActor () -> Void)?
@@ -942,7 +943,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         libraryQuestionAnswered: @escaping @MainActor (String) -> Void = { _ in },
         identityPolicy: DulcetAccountIdentityPolicy = .exact,
         countAccountDownloads: (@MainActor (String) -> Int?)? = nil,
-        removeSavedAccountData: (@MainActor (String) async -> Bool)? = nil
+        removeSavedAccountData: (@MainActor (String) async -> Bool)? = nil,
+        prepareSavedServerRoutes: (@MainActor (String) -> Void)? = nil
     ) {
         self.acceptServerIdentity = acceptServerIdentity
         self.readServerIdentity = readServerIdentity
@@ -953,6 +955,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         self.identityPolicy = identityPolicy
         self.countAccountDownloads = countAccountDownloads
         self.removeSavedAccountData = removeSavedAccountData
+        self.prepareSavedServerRoutes = prepareSavedServerRoutes
         self.reconnectDelays = reconnectDelays
         self.connector = connector
         self.librarySession = librarySession
@@ -1059,6 +1062,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             }
         }
         playbackController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused() }
+        downloadController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused(readingLibrary: true) }
         librarySession?.onSignInRefused = { [weak self] in self?.signInRefused(readingLibrary: true) }
         librarySession?.onServerIdentityChanged = { [weak self] in self?.handleServerIdentityChanged() }
         downloadController?.setServerIdentityChangedHandler { [weak self] in self?.handleServerIdentityChanged() }
@@ -1632,12 +1636,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             leaveSavedAccountForm()
             addingServer = false
             switchingToServerID = id
+            prepareSavedServerRoutes?(id)
             publish(state: .accountConnectIdle, form: request, status: .idle)
             return
         }
         if id == providerInstanceID, currentSnapshot.accountConnection.isConnected { return }
         addingServer = false
         switchingToServerID = id
+        prepareSavedServerRoutes?(id)
         submit(request)
     }
 
@@ -1647,6 +1653,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               let saved = try? multi.load(providerInstanceID: id) else { return false }
         do {
             try multi.activate(providerInstanceID: id)
+            prepareSavedServerRoutes?(id)
             playbackController?.disconnect()
             providerInstanceID = id
             switchingToServerID = nil
@@ -1655,7 +1662,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             savedServerName = Self.savedServerName(for: saved.serverURL)
             restorationTrackIDs = []
             forgetDownloadMarks()
-            libraryAlbums = []
+            clearSwitchedAccountTransientState()
             let account = DulcetPlaybackAccount(providerInstanceID: id, normalizedServerURL: saved.serverURL,
                 username: saved.username, password: saved.password, allowLocalHTTP: saved.allowLocalHTTP,
                 credentialGeneration: multi.credentialGeneration)
@@ -1779,13 +1786,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                         try scoped.save(saved, providerInstanceID: instanceID)
                     } else { try self.credentialStore?.save(saved) }
                     failureKind = .localPersistenceFailed
-                    if originalID != instanceID { self.playbackController?.disconnect() }
+                    if originalID != instanceID {
+                        self.playbackController?.disconnect()
+                        self.clearSwitchedAccountTransientState()
+                    } else {
+                        self.libraryAlbums = []
+                    }
                     self.providerInstanceID = instanceID
                     self.addingServer = false
                     self.switchingToServerID = nil
                     self.restorationTrackIDs = []
                     self.forgetDownloadMarks()
-                    self.libraryAlbums = []
                     if self.credentialStore != nil { self.savedServerName = account.serverName }
                     guard self.acceptServerIdentity(instanceID, account.serverIdentity) else { throw SavedAuthenticationFailure.superseded }
                     // Playback can synchronously request system artwork here. Its authenticated
@@ -3198,16 +3209,38 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         cancelLibraryRefresh()
         cancelSearchRequest()
         forgetArtworkOwners()
+        playbackController?.disconnect()
         let removedServerID = providerInstanceID
         let cacheRemover = artworkFetcher as? any DulcetArtworkCacheRemoving
         let removalID = UUID()
         accountRemovalID = removalID
         let downloadController = downloadController
+        let removeSaved = removeSavedAccountData
+        let session = librarySession
         // Independent tasks are intentional: a task group would wait forever for a
         // cleanup adapter that ignores cancellation, even after its timeout won.
         accountRemovalTask = Task { [weak self] in
             await withTaskCancellationHandler {
-                let downloadsRemoved = await downloadController?.removeAccountData() ?? true
+                // Close the reader before deleting anything of the account's, so nothing it is
+                // still writing outlives the sign-out (§14.7 step 6).
+                if let session {
+                    await withCheckedContinuation { continuation in
+                        session.close { continuation.resume() }
+                    }
+                    guard !Task.isCancelled else {
+                        self?.failAccountRemoval(removalID)
+                        return
+                    }
+                    guard self?.accountRemovalID == removalID else { return }
+                }
+                let downloadsRemoved: Bool
+                if let downloadController {
+                    downloadsRemoved = await downloadController.removeAccountData()
+                } else if let removedServerID, let removeSaved {
+                    downloadsRemoved = await removeSaved(removedServerID)
+                } else {
+                    downloadsRemoved = true
+                }
                 // On download timeout, retain artwork with the still-saved account.
                 guard !Task.isCancelled else {
                     self?.failAccountRemoval(removalID)
@@ -3231,14 +3264,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 }
                 guard self?.accountRemovalID == removalID else { return }
                 guard let self else { return }
-                // The reader stops before anything of the account's is deleted, so nothing it is
-                // still writing outlives the sign-out (§14.7 step 6).
-                if let session = self.librarySession {
-                    await withCheckedContinuation { continuation in
-                        session.close { continuation.resume() }
-                    }
-                    guard self.accountRemovalID == removalID else { return }
-                }
                 // Delete the credential only after downloads report success and the artwork
                 // adapter returns. Artwork deletion is best effort: its Void adapter swallows
                 // filesystem errors, so return does not verify that cached files were erased.
@@ -3285,7 +3310,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         // Every recovery path must restore it, including watchdog and explicit cancellation.
         // configure also advances the download generation before a stale continuation resumes.
         if case let .connected(account) = self.currentSnapshot.accountConnection {
-            self.configureDownloads(account: account, request: self.currentSnapshot.accountForm)
+            self.configurePlayback(account: account, request: self.currentSnapshot.accountForm)
         } else {
             reopenOffline()
         }
@@ -3304,10 +3329,28 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// The refused account stays, and with it what is downloaded.
     private func reopenOffline() {
         guard let providerInstanceID, let saved = try? credentialStore?.load() else { return }
-        downloadController?.configure(account: DulcetPlaybackAccount(providerInstanceID: providerInstanceID, normalizedServerURL: saved.serverURL,
+        let account = DulcetPlaybackAccount(providerInstanceID: providerInstanceID, normalizedServerURL: saved.serverURL,
             username: saved.username, password: saved.password, allowLocalHTTP: saved.allowLocalHTTP,
-            credentialGeneration: credentialStore?.credentialGeneration ?? 0))
+            credentialGeneration: credentialStore?.credentialGeneration ?? 0)
+        downloadController?.configure(account: account)
+        playbackController?.configureOffline(account: account)
         librarySession?.open(account: Self.readerAccount(request: saved, normalizedServerURL: saved.serverURL, providerInstanceID: providerInstanceID), mode: .deviceOnly)
+    }
+
+    private func clearSwitchedAccountTransientState() {
+        cancelLibraryBrowse()
+        cancelLibraryRefresh()
+        cancelSearchRequest()
+        libraryMusicFolders = []
+        libraryArtists = []
+        libraryAlbums = []
+        libraryReadCompleted = false
+        searchQuery = ""
+        searchResults = []
+        searchConsumedRows = [:]
+        searchHasMoreKinds = []
+        searchLoadingMoreKind = nil
+        searchFailure = nil
     }
 
     private func finishAccountRemoval() {

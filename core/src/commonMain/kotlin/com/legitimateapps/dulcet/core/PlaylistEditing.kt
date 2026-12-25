@@ -697,9 +697,10 @@ private fun JsonElement?.strings(): List<String>? =
 internal class PlaylistEditor(
     private val database: DulcetDatabase,
     private val readerProvider: () -> LibraryReader,
-    private val formPost: Boolean,
+    private val formPostOverride: Boolean? = null,
 ) : LibraryPlaylistOverlay {
     private val reader: LibraryReader get() = readerProvider()
+    private val formPost: Boolean get() = formPostOverride ?: reader.rememberedFormPost()
     private val cache: BoundSeenCache get() = reader.cache
     private val outbox by lazy { PlaylistOutbox(database, cache) }
     private val lock = Mutex()
@@ -1359,6 +1360,7 @@ internal class PlaylistEditor(
             if (tally.stoppedBy != null) break
             // A create waiting for the person's choice is passed over, never sent on a guess.
             val row = outbox.all().firstOrNull { it.key !in tally.deferred && !(it is PendingPlaylistRow.Create && it.awaitsChoice) } ?: break
+            if (formPostOverride == null) reader.resolveFormPost()
             val thrown = try {
                 deliver(row, tally)
                 null

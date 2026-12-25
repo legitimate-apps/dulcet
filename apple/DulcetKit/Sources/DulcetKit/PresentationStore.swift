@@ -194,6 +194,10 @@ public final class DulcetPresentationStore {
     @ObservationIgnored private let source: any DulcetDataSource
     public var connectionsManager: (any DulcetAccountConnectionsManaging)?
     @ObservationIgnored private var isApplyingSourceSnapshot = false
+#if os(macOS)
+    /// Whether the Settings window is open, so account alerts present there instead of the main window.
+    var settingsWindowOpen = false
+#endif
 
     /// Reading the snapshot keeps account chrome invalidated by source publications.
     public var savedServers: [DulcetSavedServer] {

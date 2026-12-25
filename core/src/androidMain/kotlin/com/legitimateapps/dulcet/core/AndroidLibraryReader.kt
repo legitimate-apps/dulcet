@@ -1229,10 +1229,8 @@ private fun productionComposer(
             // Downloads (§14.5) are read from the `download` table on the reader's own connection:
             // a track whose file is complete publishes as `downloaded` and plays offline, on the
             // phone and on Android TV alike, which has app-private storage and a download executor.
-            // Playlist editing reaches the shells through [AndroidLibraryPlaylists]. The Android
-            // account does not carry the server's extensions, so `formPost` is off, as on Apple:
-            // without it an edit is batched within the parameter budget (§18.6), never refused for
-            // want of it.
+            // Playlist editing reaches the shells through [AndroidLibraryPlaylists], using the
+            // server's advertised `formPost` capability (remembered across launches).
             session = LibraryReaderSession(
                 opened.database, cache, live, scope,
                 LibraryReaderConfig().let { config ->
@@ -1243,7 +1241,7 @@ private fun productionComposer(
                     )
                 },
                 downloads = DownloadedTrackSource.fromDownloads(opened.database),
-                formPost = false,
+                formPost = null,
                 foreground = foreground,
                 identityAuthorization = { AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) },
                 validateServerIdentity = {

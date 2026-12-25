@@ -113,6 +113,8 @@ public protocol DulcetLibraryReading: AnyObject {
     func connect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
     @discardableResult
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
+    @discardableResult
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
     /// Republishes local download playability without contacting the server.
     func downloadsChanged()
     func rejectServerIdentity()
@@ -151,6 +153,9 @@ public extension DulcetLibraryReading {
     func songWaits(_ waits: Bool) {}
     func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        reconnect(completion: completion)
+    }
 }
 
 /// Part of a list, read for a queue.
@@ -660,7 +665,9 @@ public final class DulcetLibrarySession {
         if let library = made as? any DulcetMyLibraryReading {
             myLibrarySubscription = library.subscribeMyLibrary { [weak self] publication in
                 guard let self, self.readerGeneration == generation else { return }
+                let previous = self.myLibrary
                 self.myLibrary = publication
+                self.observeMyLibraryUserState(publication, previous: previous)
             }
         }
         setupCheck = made.setupFailed { [weak self] failed in
@@ -1276,10 +1283,49 @@ public final class DulcetLibrarySession {
             if item.kind == .album { onArtworkOwnerSeen?(.album(item.id), item.artworkKey) }
             if item.kind == .artist { onArtworkOwnerSeen?(.artist(item.id), item.artworkKey) }
             recordPublishedRating(item.rating, for: item.id)
-            guard let favourite = item.isFavourite, knownFavourites[item.id] != favourite else { continue }
+            guard let favourite = item.isFavourite, knownFavourites[item.id] != favourite,
+                  pendingKind(for: item.id) == nil else { continue }
             knownFavourites[item.id] = favourite
         }
         if !tracks.isEmpty { onTracksSeen?(tracks) }
+    }
+
+    private func observeMyLibraryUserState(_ publication: DulcetMyLibrarySnapshot, previous: DulcetMyLibrarySnapshot) {
+        let lists: [[DulcetReaderItem]] = [
+            publication.unfilteredAlbums != previous.unfilteredAlbums ? publication.unfilteredAlbums : [],
+            publication.unfilteredArtists != previous.unfilteredArtists ? publication.unfilteredArtists : [],
+            publication.unfilteredSongs != previous.unfilteredSongs ? publication.unfilteredSongs : [],
+        ]
+        guard lists.contains(where: { !$0.isEmpty }) else { return }
+        let pendingFavouriteIDs = Set(pendingFavourites.keys.map {
+            DulcetProviderItemID(providerInstanceID: $0.providerInstanceID, rawID: $0.rawID)
+        })
+        let pendingRatingByID: [DulcetProviderItemID: Set<Int>] = Dictionary(
+            pendingRatings.keys.map { key in
+                (DulcetProviderItemID(providerInstanceID: key.providerInstanceID, rawID: key.rawID), tappedRatings[key] ?? [])
+            },
+            uniquingKeysWith: { $0.union($1) }
+        )
+        var nextFavourites = knownFavourites
+        var nextRatings = knownRatings
+        var favouritesChanged = false
+        var ratingsChanged = false
+        for items in lists {
+            for item in items {
+                if let rating = item.rating, nextRatings[item.id] != rating,
+                   pendingRatingByID[item.id]?.contains(rating) != true {
+                    nextRatings[item.id] = rating
+                    ratingsChanged = true
+                }
+                if let favourite = item.isFavourite, nextFavourites[item.id] != favourite,
+                   !pendingFavouriteIDs.contains(item.id) {
+                    nextFavourites[item.id] = favourite
+                    favouritesChanged = true
+                }
+            }
+        }
+        if ratingsChanged { knownRatings = nextRatings }
+        if favouritesChanged { knownFavourites = nextFavourites }
     }
 
     func observe(_ rows: [DulcetReaderSearchRow]) {
@@ -1290,7 +1336,8 @@ public final class DulcetLibrarySession {
 #endif
         for row in rows {
             recordPublishedRating(row.rating, for: row.id)
-            guard let favourite = row.isFavourite, knownFavourites[row.id] != favourite else { continue }
+            guard let favourite = row.isFavourite, knownFavourites[row.id] != favourite,
+                  pendingKind(for: row.id) == nil else { continue }
             knownFavourites[row.id] = favourite
         }
     }
@@ -1442,6 +1489,7 @@ public final class DulcetLibrarySession {
             post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
         case let .held(error):
             heldRatings[key] = error
+            if error.isRefusedSignIn { onSignInRefused?() }
             post(error == .serverBusy
                 ? DulcetStrings.readerChangeHeldBusy
                 : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
@@ -1461,7 +1509,9 @@ public final class DulcetLibrarySession {
             switch outcome.kind {
             case .saved: break
             case let .notSaved(error): post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
-            case let .held(error): post(error == .serverBusy ? DulcetStrings.readerChangeHeldBusy : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
+            case let .held(error):
+                if error.isRefusedSignIn { onSignInRefused?() }
+                post(error == .serverBusy ? DulcetStrings.readerChangeHeldBusy : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
             case .superseded: post(DulcetStrings.readerChangeSuperseded)
             case .notRecorded: post(DulcetStrings.readerChangeNotRecorded)
             }
@@ -1486,6 +1536,13 @@ public final class DulcetLibrarySession {
         let id = DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: outcome.targetRawID)
         switch outcome.kind {
         case .saved:
+            if let saved = outcome.value {
+                let savedFavourite = saved != 0
+                knownFavourites[id] = savedFavourite
+                if let pending = pendingFavourites[key], savedFavourite != pending {
+                    break
+                }
+            }
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
         case let .notSaved(error):
@@ -1496,6 +1553,7 @@ public final class DulcetLibrarySession {
             post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
         case let .held(error):
             heldFavourites[key] = error
+            if error.isRefusedSignIn { onSignInRefused?() }
             post(error == .serverBusy
                 ? DulcetStrings.readerChangeHeldBusy
                 : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
@@ -1530,7 +1588,7 @@ public final class DulcetLibrarySession {
             completion(false)
             return
         }
-        observeConnection(start: reader.reconnect) { connection in
+        observeConnection(start: reader.submitPendingChanges) { connection in
             completion(connection.epochKnown)
         }
     }

@@ -114,6 +114,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var statusHandler:
         (@MainActor (DulcetProviderItemID, DulcetDownloadState) -> Void)?
     private var identityChangedHandler: (@MainActor () -> Void)?
+    private var authenticationFailureHandler: (@MainActor () -> Void)?
     var refreshDownloadNetworkPath: (@MainActor () -> Void)?
     private var waitingAlbumIDs: Set<DulcetProviderItemID> = []
     private var waitingAlbumRefresh: Task<Void, Never>?
@@ -476,6 +477,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     func setServerIdentityChangedHandler(_ handler: @escaping @MainActor () -> Void) {
         identityChangedHandler = handler
+    }
+
+    func setAuthenticationFailureHandler(_ handler: @escaping @MainActor () -> Void) {
+        authenticationFailureHandler = handler
     }
 
     func setStateRefreshHandler(_ handler: @escaping @MainActor () -> Void) {
@@ -1995,6 +2000,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             return
         }
         if outcome.errorKind == "serverIdentityChanged" { rejectServerIdentity(); return }
+        if outcome.errorKind == "authentication" { authenticationFailureHandler?() }
         // Preparation can have started before a restored receipt registered its validator.
         // Retain its result until the receipts commit, then reread the durable row in startTask.
         if outcome.prepared != nil, !validatingDeliveries.isEmpty {
@@ -2495,6 +2501,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             removeSecuredMetadata(secured)
             let state = outcome.retryExhausted ? DulcetDownloadState.failed : (DulcetDownloadState(rawValue: outcome.state) ?? .interrupted)
             publish(state, for: itemID)
+            if outcome.errorKind == "authentication" { authenticationFailureHandler?() }
             if outcome.retryExhausted { notifyDownloadStopped(rawID: rawID) }
             scheduleNextDownload()
             return true
@@ -2526,6 +2533,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         #endif
         let publishedState = outcome.retryExhausted ? DulcetDownloadState.failed : (DulcetDownloadState(rawValue: outcome.state) ?? .failed)
         publish(publishedState, for: itemID)
+        if outcome.errorKind == "authentication" { authenticationFailureHandler?() }
         if outcome.retryExhausted {
             notifyDownloadStopped(rawID: rawID)
         } else if publishedState == .downloaded || publishedState == .stale {

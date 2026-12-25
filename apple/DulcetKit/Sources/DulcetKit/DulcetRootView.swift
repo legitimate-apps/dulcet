@@ -94,7 +94,9 @@ public struct DulcetRootView: View {
                 }
             }
         }
-        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase, showsLibraryPresentations: songLink == nil))
+        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase,
+                                             showsLibraryPresentations: songLink == nil,
+                                             showsAccountAlerts: !store.settingsWindowOpen && songLink == nil))
         .dulcetSongLinkSheet($songLink, store: store)
         .onOpenURL(perform: open)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { open($0.webpageURL) }
@@ -124,6 +126,7 @@ public struct DulcetRootView: View {
             NavigationStack {
                 DulcetAccountConnectionView(store: store)
             }
+            .dulcetAccountAlerts(store: store)
             .environment(\.dulcetCloseAccount, { accountPresented = false })
             .environment(store)
             .presentationDetents([.large])
@@ -137,7 +140,7 @@ public struct DulcetRootView: View {
             }
         }
         .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase,
-                                             showsLibraryPresentations: !playerTransition.isPresented && songLink == nil))
+                                             showsLibraryPresentations: !playerTransition.isPresented && songLink == nil && !accountPresented))
         // The player shows it itself while it is up.
         .dulcetSongLinkSheet($songLink, store: store, isActive: !playerTransition.isPresented && !accountPresented)
         .onOpenURL(perform: open)
@@ -182,6 +185,7 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
     @Bindable var store: DulcetPresentationStore
     let scenePhase: ScenePhase
     var showsLibraryPresentations = true
+    var showsAccountAlerts: Bool? = nil
 
     func body(content: Content) -> some View {
         content
@@ -189,19 +193,8 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
             // The Mac draws them above the player bar, where they cover no title.
             .dulcetLibraryNotices(store: store, isActive: showsLibraryPresentations)
 #endif
-            .dulcetSignOutOffer(store: store)
+            .dulcetAccountAlerts(store: store, isActive: showsAccountAlerts ?? showsLibraryPresentations)
             .dulcetPlaylistSheets(store: store, isActive: showsLibraryPresentations)
-            .alert(DulcetStrings.serverReplacementTitle, isPresented: Binding(
-                get: { store.pendingDownloadRemovalCount != nil },
-                set: { if !$0 { store.cancelServerReplacement() } }
-            )) {
-                Button(DulcetStrings.serverReplacementAction, role: .destructive) { store.confirmServerReplacement() }
-                    .accessibilityIdentifier("dulcet.account.confirm-replacement")
-                Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
-                    .accessibilityIdentifier("dulcet.account.cancel-replacement")
-            } message: {
-                Text(DulcetStrings.serverReplacementBody(downloadCount: store.pendingDownloadRemovalCount ?? 0))
-            }
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in store.resetReaderNavigation() }
             // Foreground is "not in the background": an inactive app -- another window in
             // front, a system sheet -- still shows its library and keeps it current (§16.14).
@@ -556,6 +549,7 @@ private struct DulcetTVPlayerCover: View {
         // What the root draws and asks lies under this.
         .dulcetPlaybackFeedback(store: store, drawsNotices: true)
         .dulcetLibraryNotices(store: store)
+        .dulcetAccountAlerts(store: store)
         .dulcetPlaylistSheets(store: store)
         .modifier(DulcetJoinNotice(model: store.joining))
         .environment(arrivalFocus)
@@ -693,6 +687,7 @@ private struct DulcetIOSShell: View {
                 content: {
                     AnyView(DulcetNowPlayingSheet(store: store, presentation: compact ? .sheet : .fullScreen, onClose: closePlayer)
                         .dulcetLibraryNotices(store: store)
+                        .dulcetAccountAlerts(store: store, isActive: songLink == nil)
                         .dulcetPlaylistSheets(store: store, isActive: songLink == nil)
                         .dulcetSongLinkSheet($songLink, store: store, isActive: playerTransition.isPresented, onNavigate: closePlayer)
                         .environment(store)
