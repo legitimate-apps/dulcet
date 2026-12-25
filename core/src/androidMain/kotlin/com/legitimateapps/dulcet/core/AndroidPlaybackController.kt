@@ -674,6 +674,7 @@ public class AndroidPlaybackController internal constructor(
     private fun contactOpened() {
         if (closed) return
         needsReconnect = false
+        preloadTriedBoundary = null
         scope.launch { drain() }
         heldStart?.let { held ->
             heldStart = null
@@ -2106,7 +2107,13 @@ public class AndroidPlaybackController internal constructor(
         if (!complete) {
             val session = queue.snapshot().currentSession ?: return 0L
             if (progressedAttempt != session.currentAttempt.attemptId || exo.playbackState != Player.STATE_READY) return 0L
-            if (real != null && (real.bufferedPosition - real.currentPosition).coerceAtLeast(0L) < PRELOAD_MIN_HEADROOM_MS) return 0L
+            if (real != null) {
+                val headroom = (real.bufferedPosition - real.currentPosition).coerceAtLeast(0L)
+                // DefaultLoadControl's byte cap can fill high-bitrate audio buffers under 15 s; once
+                // ExoPlayer stops loading, the line is free even below PRELOAD_MIN_HEADROOM_MS.
+                val lineIdle = !real.isLoading && headroom >= PRELOAD_IDLE_HEADROOM_MS
+                if (!lineIdle && headroom < PRELOAD_MIN_HEADROOM_MS) return 0L
+            }
         }
         return when {
             isAndroidDataSaverActive(playbackContext) -> DATA_SAVER_BEGINNING_BYTES
@@ -2348,6 +2355,7 @@ private const val RESTART_THRESHOLD_MILLISECONDS = 3_000L
 private const val SESSION_ARTWORK_PIXELS = 512
 private const val METADATA_FILL_LIMIT = 25
 private const val PRELOAD_MIN_HEADROOM_MS = 15_000L
+private const val PRELOAD_IDLE_HEADROOM_MS = 2_000L
 private const val PRELOAD_LATE_WINDOW_MS = 20_000L
 
 private val ANDROID_PROFILE = PlaybackDeviceProfile("Dulcet", "Android", 1_411_200, 320_000,

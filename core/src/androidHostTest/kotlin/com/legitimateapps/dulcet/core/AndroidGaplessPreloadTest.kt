@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.core
 
 import android.content.Context
+import android.media.AudioTrack
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -21,7 +22,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowAudioTrack
+import org.robolectric.util.ReflectionHelpers.ClassParameter
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
@@ -42,7 +48,7 @@ import kotlin.test.*
 import kotlin.time.Duration.Companion.seconds
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [35], shadows = [AndroidGaplessPreloadTest.PacedShadowAudioTrack::class])
 @OptIn(ExperimentalCoroutinesApi::class)
 class AndroidGaplessPreloadTest {
     @Before fun setUp() {
@@ -67,7 +73,7 @@ class AndroidGaplessPreloadTest {
                     f.controller.setAutoplay(false); f.controller.setCrossfade(0)
                     f.controller.playQueue(listOf(track("s1", "alb-1", 200_000), track("s2", "alb-1", 24_000)),
                         0, AndroidQueueSource.Album, "Album", "alb-1")
-                    awaitUntil(10_000L, { "s2Reqs=${server.requests("s2")} buf=${f.exo().bufferedPosition}" }) {
+                    awaitUntil(10_000L, { "s2Reqs=${server.requests("s2")} st=${f.exo().playbackState} pos=${f.exo().currentPosition} buf=${f.exo().bufferedPosition}" }) {
                         server.requests("s2") >= 1 && f.exo().mediaItemCount == 2
                     }
                     assertTrue(f.exo().bufferedPosition < f.exo().duration, "s1 must still be incomplete")
@@ -135,34 +141,30 @@ class AndroidGaplessPreloadTest {
     @Test fun offlineBeforeGaplessTransitionAdvancesAndRecoversWhenServerReturns() {
         val events = CopyOnWriteArrayList<RecordedPlaybackEvent>()
         val s2TailGate = CountDownLatch(1)
-        val pace = ShadowAudioTrack.OnAudioDataWrittenListener { _, _, _ -> Thread.sleep(1) }
-        ShadowAudioTrack.addAudioDataListener(pace)
-        try {
-            TestServer(mapOf("s1" to lowRateWave(36, 96_000, 2), "s2" to lowRateWave(32, 96_000, 2)),
-                pauseAfterBytes = mapOf("s2" to (1024 * 1024 to s2TailGate))).use { server ->
-                Fixture(server.url, onDelivery = { events += it }).use { f ->
-                    val c = f.controller; c.setAutoplay(false); c.setCrossfade(0)
-                    c.playQueue(listOf(track("s1", "alb-1", 36_000), track("s2", "alb-1", 32_000)), 0, AndroidQueueSource.Album, "Album", "alb-1")
-                    awaitUntil(10_000L, stepMs = 500L, sleepMs = 2L, detail = { "items=${f.exo().mediaItemCount} idx=${c.state.value.currentIndex} pos=${f.exo().currentPosition} sent=${server.bytesSent("s2")} np=${events.filterIsInstance<RecordedPlaybackEvent.NowPlaying>().map { it.itemId.rawId }} sub=${events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().map { it.itemId.rawId }}" }) {
-                        f.exo().mediaItemCount == 2 && server.bytesSent("s2") >= 256 * 1024 &&
-                            events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().size == 1
-                    }
-                    assertFalse(f.prefetchComplete())
-                    server.rejectNew = true; c.setNetworkAvailable(false); c.seek(35_600L)
-                    awaitUntil(10_000L, stepMs = 100L, sleepMs = 2L, detail = { "idx=${c.state.value.currentIndex} phase=${c.state.value.phase} play=${c.state.value.playWhenReady} err=${c.state.value.error}" }) {
-                        c.state.value.currentIndex == 1 && c.state.value.playWhenReady
-                    }
-                    assertNull(c.state.value.error)
-                    server.rejectNew = false; s2TailGate.countDown(); c.setNetworkAvailable(true)
-                    awaitUntil(10_000L, stepMs = 500L, sleepMs = 2L, detail = { "idx=${c.state.value.currentIndex} pos=${f.exo().currentPosition} state=${f.exo().playbackState} err=${c.state.value.error} sub=${events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().map { it.itemId.rawId }}" }) {
-                        events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().size == 2 && c.state.value.playWhenReady
-                    }
-                    assertEquals(1, c.state.value.currentIndex)
-                    assertEquals(listOf("s1", "s2"), events.filterIsInstance<RecordedPlaybackEvent.NowPlaying>().map { it.itemId.rawId })
-                    assertEquals(listOf("s1", "s2"), events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().map { it.itemId.rawId })
+        TestServer(mapOf("s1" to lowRateWave(36, 96_000, 2), "s2" to lowRateWave(32, 96_000, 2)),
+            pauseAfterBytes = mapOf("s2" to (1024 * 1024 to s2TailGate))).use { server ->
+            Fixture(server.url, onDelivery = { events += it }).use { f ->
+                val c = f.controller; c.setAutoplay(false); c.setCrossfade(0)
+                c.playQueue(listOf(track("s1", "alb-1", 36_000), track("s2", "alb-1", 32_000)), 0, AndroidQueueSource.Album, "Album", "alb-1")
+                awaitUntil(10_000L, detail = { "items=${f.exo().mediaItemCount} idx=${c.state.value.currentIndex} pos=${f.exo().currentPosition} buf=${f.exo().bufferedPosition} sent=${server.bytesSent("s2")} np=${events.filterIsInstance<RecordedPlaybackEvent.NowPlaying>().map { it.itemId.rawId }} sub=${events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().map { it.itemId.rawId }}" }) {
+                    f.exo().mediaItemCount == 2 && server.bytesSent("s2") >= 256 * 1024 &&
+                        events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().size == 1
                 }
+                assertFalse(f.prefetchComplete())
+                server.rejectNew = true; c.setNetworkAvailable(false); c.seek(35_600L)
+                awaitUntil(10_000L, detail = { "idx=${c.state.value.currentIndex} phase=${c.state.value.phase} play=${c.state.value.playWhenReady} err=${c.state.value.error}" }) {
+                    c.state.value.currentIndex == 1 && c.state.value.playWhenReady
+                }
+                assertNull(c.state.value.error)
+                server.rejectNew = false; s2TailGate.countDown(); c.setNetworkAvailable(true)
+                awaitUntil(10_000L, detail = { "idx=${c.state.value.currentIndex} pos=${f.exo().currentPosition} buf=${f.exo().bufferedPosition} state=${f.exo().playbackState} err=${c.state.value.error} sub=${events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().map { it.itemId.rawId }}" }) {
+                    events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().size == 2 && c.state.value.playWhenReady
+                }
+                assertEquals(1, c.state.value.currentIndex)
+                assertEquals(listOf("s1", "s2"), events.filterIsInstance<RecordedPlaybackEvent.NowPlaying>().map { it.itemId.rawId })
+                assertEquals(listOf("s1", "s2"), events.filterIsInstance<RecordedPlaybackEvent.SubmittedPlay>().map { it.itemId.rawId })
             }
-        } finally { ShadowAudioTrack.removeAudioDataListener(pace) }
+        }
     }
 
     @Test fun crossfadeNextOntoSameAlbumSongKeepsPlaying() {
@@ -199,12 +201,12 @@ class AndroidGaplessPreloadTest {
                     val c = f.controller; c.setAutoplay(false); c.setCrossfade(0)
                     c.playQueue(listOf(track("s1", "alb-1", 200_000), track("s2", "alb-1", 20_000), track("s3", "alb-1", 20_000)),
                         0, AndroidQueueSource.Album, "Album", "alb-1")
-                    awaitUntil(10_000L, { "items=${f.exo().mediaItemCount} buf=${f.exo().bufferedPosition} s2=${server.requests("s2")}" }) {
+                    awaitUntil(10_000L, { "items=${f.exo().mediaItemCount} st=${f.exo().playbackState} pos=${f.exo().currentPosition} buf=${f.exo().bufferedPosition} s2=${server.requests("s2")}" }) {
                         f.exo().mediaItemCount == 2 && server.requests("s2") >= 1
                     }
                     assertTrue(f.exo().bufferedPosition < f.exo().duration, "s1 must be only partly loaded")
                     server.rejectNew = true; s2Tail.countDown(); c.setNetworkAvailable(false); c.seek(180_000L)
-                    awaitUntil(15_000L, stepMs = 200L, sleepMs = 5L, detail = { "idx=${c.state.value.currentIndex} dl=${c.state.value.playingDownload} play=${c.state.value.playWhenReady} phase=${c.state.value.phase} err=${c.state.value.error}" }) {
+                    awaitUntil(15_000L, { "idx=${c.state.value.currentIndex} dl=${c.state.value.playingDownload} play=${c.state.value.playWhenReady} phase=${c.state.value.phase} err=${c.state.value.error}" }) {
                         c.state.value.currentIndex == 2 && c.state.value.playingDownload && c.state.value.playWhenReady
                     }
                     assertEquals(2, c.state.value.currentIndex); assertTrue(c.state.value.playingDownload); assertTrue(c.state.value.playWhenReady)
@@ -321,7 +323,36 @@ class AndroidGaplessPreloadTest {
         }
     }
 
-    private fun awaitUntil(timeoutMs: Long = 5_000L, detail: () -> String = { "" }, stepMs: Long = 50L, sleepMs: Long = 2L, predicate: () -> Boolean) {
+    /**
+     * Simulates hardware AudioTrack non-blocking backpressure (~8x real time): ShadowAudioTrack
+     * otherwise accepts infinite PCM in a single ExoPlayer doSomeWork() drain, starving SampleQueue
+     * into STATE_BUFFERING and jumping past the scrobble accumulator's per-sample delta cap.
+     */
+    @Implements(AudioTrack::class)
+    class PacedShadowAudioTrack : ShadowAudioTrack() {
+        @RealObject private lateinit var realTrack: AudioTrack
+        private var nextDueNs = 0L
+
+        @Implementation
+        fun write(audioData: ByteBuffer, sizeInBytes: Int, writeMode: Int): Int {
+            if (writeMode == AudioTrack.WRITE_NON_BLOCKING && sizeInBytes > 0) {
+                val now = System.nanoTime()
+                if (now < nextDueNs) return 0
+                val byteRate = realTrack.sampleRate.coerceAtLeast(8_000).toLong() *
+                    realTrack.channelCount.coerceAtLeast(1) * 2L
+                val writeNs = sizeInBytes.toLong() * 1_000_000_000L / byteRate / 8L
+                nextDueNs = maxOf(now - 20_000_000L, nextDueNs) + writeNs
+            }
+            return Shadow.directlyOn(
+                realTrack, AudioTrack::class.java, "write",
+                ClassParameter.from(ByteBuffer::class.java, audioData),
+                ClassParameter.from(Int::class.javaPrimitiveType!!, sizeInBytes),
+                ClassParameter.from(Int::class.javaPrimitiveType!!, writeMode),
+            )
+        }
+    }
+
+    private fun awaitUntil(timeoutMs: Long = 5_000L, detail: () -> String = { "" }, stepMs: Long = 50L, sleepMs: Long = 5L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(stepMs))
