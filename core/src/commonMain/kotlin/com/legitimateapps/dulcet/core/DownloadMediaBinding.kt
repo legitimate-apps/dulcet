@@ -41,7 +41,11 @@ public object MediaBindingIdentity {
      * as in account connection and redirect policy; ASCII punycode names use normal DNS case folding.
      * An invalid/unsupported endpoint never compares equal through a null canonical representation.
      */
-    public fun canonicalServerUrl(normalizedBaseUrl: String): String? = try {
+    public fun canonicalServerUrl(normalizedBaseUrl: String): String? = canonical.answer(normalizedBaseUrl, ::canonicalized)
+
+    private val canonical = Remembered<String, String>()
+
+    private fun canonicalized(normalizedBaseUrl: String): String? = try {
         val input = normalizedBaseUrl.trim()
         val schemeEnd = input.indexOf("://")
         if (schemeEnd <= 0 || '?' in input || '#' in input || '\\' in input) {

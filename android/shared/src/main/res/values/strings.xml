@@ -356,6 +356,11 @@
     <string name="listen_shelf_random">Explore your server</string>
     <string name="car_library">Library</string>
     <string name="car_radio">Radio</string>
+    <string name="station_create">Create Station</string>
+    <string name="radio_none">No Stations Yet</string>
+    <string name="radio_paused">Paused</string>
+    <string name="radio_nothing">%1$s has nothing to play right now.</string>
+    <string name="radio_failed">Couldn\'t start %1$s.</string>
     <string name="car_playlists">Playlists</string>
     <string name="car_artists">Artists</string>
     <string name="car_albums">Albums</string>

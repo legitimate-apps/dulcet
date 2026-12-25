@@ -23,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +55,7 @@ import com.legitimateapps.dulcet.core.AndroidLibrarySearchScope
 import com.legitimateapps.dulcet.core.AndroidQueueInsertion
 import com.legitimateapps.dulcet.core.SearchResultType
 import com.legitimateapps.dulcet.library.MyLibrarySession
+import com.legitimateapps.dulcet.library.toQueueTrack
 import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.library.membershipOf
 import com.legitimateapps.dulcet.library.toggleMembership
@@ -116,11 +118,14 @@ internal fun MobileSearchScreen(
     myLibrary: MyLibrarySession? = null,
     /** Where to look for what the server doesn't have, while something can be asked for. */
     elsewhere: PhoneSearchElsewhere? = null,
+    /** Where a found song's menu leads: a playlist to add it to, its album and its artist. */
+    places: SearchedSongPlaces? = null,
 ) {
     val state by presenter.state.collectAsStateWithLifecycle()
     val recents by presenter.recents.collectAsStateWithLifecycle()
     val recentError by presenter.recentSearchError.collectAsStateWithLifecycle()
     var expanded by remember(state.query) { mutableStateOf(setOf<SearchResultType>()) }
+    val createStation = LocalCreateStation.current
     val list = rememberLazyListState()
     // New words and their answer start at the top; a list left to itself would keep its old first row there. Coming back to the page doesn't.
     var startedFor by rememberSaveable { mutableStateOf("") }
@@ -304,8 +309,12 @@ internal fun MobileSearchScreen(
                             },
                             onPlay = onPlay?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { play -> { presenter.commitQuery(); play(result) } },
+                            onStation = result.stationArtist()?.takeIf { available }?.let { artist -> createStation?.let { create ->
+                                { presenter.commitQuery(); create(artist, result.title, result.toQueueTrack(create.provider)) }
+                            } },
                             onQueue = onQueue?.takeIf { result.type == SearchResultType.Track && available }
                                 ?.let { queue -> { insertion -> queue(result, insertion) } },
+                            places = places,
                             myLibrary = myLibrary,
                             request = if (missing != null) partly?.let { item -> { SearchRequest(missing.session, item, "rest.$index") {} } } else null,
                             songsHere = partly?.availability?.songsHere(),
@@ -368,6 +377,15 @@ private fun RecentSearchSlot(
     }
 }
 
+internal class SearchedSongPlaces(val addToPlaylist: (PlaylistAddition) -> Unit, val openAlbum: (String) -> Unit, val openArtist: (String) -> Unit)
+
+/** The artist whose station a result starts: an artist's own, a song's first credited one. */
+private fun SearchResultItem.stationArtist(): String? = when (type) {
+    SearchResultType.Artist -> id.rawId
+    SearchResultType.Track -> credits.firstNotNullOfOrNull { it.id?.rawId }
+    SearchResultType.Album -> null
+}
+
 @Composable
 internal fun MobileSearchResult(
     result: SearchResultItem,
@@ -377,6 +395,8 @@ internal fun MobileSearchResult(
     onActivate: () -> Unit,
     onPlay: (() -> Unit)?,
     onQueue: ((AndroidQueueInsertion) -> Unit)? = null,
+    onStation: (() -> Unit)? = null,
+    places: SearchedSongPlaces? = null,
     myLibrary: MyLibrarySession? = null,
     request: (@Composable () -> Unit)? = null,
     /** "4 of 10 songs", for an album that isn't all here. */
@@ -411,14 +431,14 @@ internal fun MobileSearchResult(
                 })
             else Icon(DulcetIcons.MusicNote, null)
         },
-        trailing = if (onPlay == null && onQueue == null && membership == null && request == null) null else {
+        trailing = if (onPlay == null && onQueue == null && onStation == null && membership == null && request == null) null else {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     request?.invoke()
                     if (target != null && membership != null) MembershipButton(membership, "search.library.$index") {
                         myLibrary?.toggleMembership(target, membership)
                     }
-                    if (onPlay != null || onQueue != null) SearchResultQueueMenu(index, onQueue, onPlay)
+                    if (onPlay != null || onQueue != null || onStation != null) SearchResultQueueMenu(index, onQueue, onPlay, onStation, result, places)
                 }
             }
         },
@@ -439,6 +459,9 @@ private fun SearchResultQueueMenu(
     index: Int,
     onQueue: ((AndroidQueueInsertion) -> Unit)?,
     onPlay: (() -> Unit)?,
+    onStation: (() -> Unit)?,
+    song: SearchResultItem,
+    places: SearchedSongPlaces?,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -452,6 +475,23 @@ private fun SearchResultQueueMenu(
                 onClick = { open = false; play() }, modifier = Modifier.testTag("search.play.$index")) }
             onQueue?.let { queue -> QueueInsertionItems("search.queue.$index", { open = false },
                 { queue(AndroidQueueInsertion.PlayNext) }, { queue(AndroidQueueInsertion.AddToQueue) }) }
+            onStation?.let { CreateStationItem("search.queue.$index", { open = false }, it) }
+            if (places != null && song.type == SearchResultType.Track) {
+                HorizontalDivider()
+                PhoneMenuItem(
+                    text = { Text(stringResource(R.string.playlist_add_to)) },
+                    leadingIcon = { Icon(DulcetIcons.PlaylistAdd, null) },
+                    onClick = { open = false; places.addToPlaylist(PlaylistAddition.Songs(listOf(song.id.rawId), song.title, song.artworkKey)) },
+                    modifier = Modifier.testTag("search.queue.$index.addToPlaylist"))
+                song.albumRawId?.let { album -> PhoneMenuItem(
+                    text = { Text(stringResource(R.string.library_go_to_album)) },
+                    leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
+                    onClick = { open = false; places.openAlbum(album) }, modifier = Modifier.testTag("search.queue.$index.album")) }
+                song.stationArtist()?.let { artist -> PhoneMenuItem(
+                    text = { Text(stringResource(R.string.library_go_to_artist)) },
+                    leadingIcon = { Icon(DulcetIcons.Person, null) },
+                    onClick = { open = false; places.openArtist(artist) }, modifier = Modifier.testTag("search.queue.$index.artist")) }
+            }
         }
     }
 }

@@ -30,6 +30,9 @@ import kotlin.coroutines.coroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
+/** An album, an artist or a playlist that music was played from. */
+public data class AndroidPlayingSource(val kind: AndroidQueueSource, val rawId: String)
+
 public data class AndroidPlaybackState(
     val title: String = "",
     val phase: String = "Stopped",
@@ -86,6 +89,8 @@ public data class AndroidPlaybackState(
     val station: AndroidPlayingStation? = null,
     /** What the current song was chosen from: an album, a playlist, a list. */
     val sourceName: String? = null,
+    /** The page the current song was played from, or null for a song played from none. */
+    val source: AndroidPlayingSource? = null,
 ) {
     val hasSession: Boolean get() = playbackSessionId != null
 }
@@ -178,6 +183,8 @@ public data class AndroidTrack(
     /** The streaming service a station plays this song from (spec §29.11), null for the library's own. */
     val service: String? = null,
     val isrc: String? = null,
+    /** The first credited artist, where the song's own metadata names one by id. */
+    val artistRawId: String? = null,
 ) {
     init {
         require(providerInstanceId.isNotBlank())
@@ -1474,7 +1481,7 @@ public class AndroidPlaybackController internal constructor(
             duration?.inWholeMilliseconds ?: known?.durationMilliseconds,
             field("coverArt")?.takeIf { it.isNotBlank() } ?: known?.artworkKey,
             field("albumId") ?: known?.albumRawId,
-            field("dulcetService"), song.streamedIsrc())
+            field("dulcetService"), song.streamedIsrc(), field("artistId")?.takeIf { it.isNotBlank() } ?: known?.artistRawId)
         if (authorizesRemoteReply(authorization)) remember(track)
         return Song(container, duration, track)
     }
@@ -1493,7 +1500,7 @@ public class AndroidPlaybackController internal constructor(
         metadata[id] = if (known == null) titled else AndroidTrack(track.providerInstanceId, track.rawId,
             titled.title, track.artist ?: known.artist, track.album ?: known.album,
             track.durationMilliseconds ?: known.durationMilliseconds, track.artworkKey ?: known.artworkKey,
-            track.albumRawId ?: known.albumRawId, track.service ?: known.service, track.isrc ?: known.isrc)
+            track.albumRawId ?: known.albumRawId, track.service ?: known.service, track.isrc ?: known.isrc, track.artistRawId ?: known.artistRawId)
     }
 
     private fun withKnownDuration(track: AndroidTrack): AndroidTrack =
@@ -1903,7 +1910,16 @@ public class AndroidPlaybackController internal constructor(
             queueConfirmation = queueConfirmation,
             station = snapshot.station?.let { AndroidPlayingStation(AndroidStationKey(it.source.storageValue, it.id), it.title) },
             // AutoPlay's songs were chosen from nothing: the player names their album.
-            sourceName = snapshot.currentIndex?.let(snapshot.entries::getOrNull)?.takeUnless { it.isAutoplay }?.sourceDisplayName)
+            sourceName = snapshot.currentIndex?.let(snapshot.entries::getOrNull)?.takeUnless { it.isAutoplay }?.sourceDisplayName,
+            source = snapshot.currentIndex?.let(snapshot.entries::getOrNull)?.takeUnless { it.isAutoplay }?.let { entry ->
+                val kind = when (entry.sourceKind) {
+                    QueueSourceKind.Album -> AndroidQueueSource.Album
+                    QueueSourceKind.Artist -> AndroidQueueSource.Artist
+                    QueueSourceKind.Playlist -> AndroidQueueSource.Playlist
+                    else -> null
+                }
+                kind?.let { entry.sourceRawId?.let { id -> AndroidPlayingSource(kind, id) } }
+            })
         engine.setCrossfade(snapshot.crossfadeIntoNext.inWholeMilliseconds)
         if (snapshot.crossfadeIntoNext.inWholeMilliseconds == 0L) {
             // An intentional zero boundary (Off or a sleep stop point) cancels this choice.

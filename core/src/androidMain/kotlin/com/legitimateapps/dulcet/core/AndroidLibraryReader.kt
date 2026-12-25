@@ -538,6 +538,7 @@ public class AndroidLibraryReader internal constructor(
                             durationMilliseconds = record.durationMilliseconds,
                             artworkKey = record.artworkKey,
                             albumRawId = record.albumRawId,
+                            artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
                         )
                     }
                 }

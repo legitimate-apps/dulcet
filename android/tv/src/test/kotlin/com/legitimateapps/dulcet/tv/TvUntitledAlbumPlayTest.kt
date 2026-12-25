@@ -89,6 +89,8 @@ class TvUntitledAlbumPlayTest {
         } }
         await { focused("listenNow.open") }
         key(Key.DirectionRight)
+        assertTrue(focused("radio.open"))
+        key(Key.DirectionRight)
         assertTrue(focused("library.open"))
         // The server's albums are Browse's (restyle spec: server rows in Browse), and Browse opens on
         // its first section; RIGHT reaches the first album card.

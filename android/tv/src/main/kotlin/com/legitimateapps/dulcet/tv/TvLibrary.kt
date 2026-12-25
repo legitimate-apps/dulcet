@@ -136,6 +136,8 @@ import com.legitimateapps.dulcet.downloads.albumDownloadLine
 import com.legitimateapps.dulcet.downloads.downloadItem
 import com.legitimateapps.dulcet.downloads.downloadLine
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
+import com.legitimateapps.dulcet.core.AndroidRadioStation
+import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidPlaylistEditRecord
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
@@ -226,6 +228,7 @@ import com.legitimateapps.dulcet.library.playlistRows
 
 internal const val ROUTE_LISTEN_NOW = "listenNow"
 internal const val ROUTE_SEARCH = "search"
+internal const val ROUTE_RADIO = "radio"
 internal const val ROUTE_LIBRARY = "library"
 internal const val ROUTE_BROWSE = "browse"
 internal const val ROUTE_MY_ARTISTS = "mylibrary.artists"
@@ -331,6 +334,12 @@ internal fun TvLibraryEntry(
 
     val top = routes.last()
     val navigation = remember { TvNavigationFocus() }
+    val connected by session.connection.collectAsState()
+    val plays = rememberPlaybackBinding(playback)
+    // A station is made on the server as it plays: without one there is nothing to start.
+    val createStation = { rawId: String, title: String, first: AndroidLibraryItem.Track? ->
+        startTvStation(context, session.radio, AndroidRadioStation.ofArtist(rawId, title), plays, first?.toTrack(account.providerInstanceId))
+    }.takeIf { connected is LibraryConnectionState.Online }
     // The library screens are lists and grids, not Surfaces: paint the background and set the content
     // colour here, or every uncoloured heading falls back to black on the dark background.
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
@@ -340,6 +349,7 @@ internal fun TvLibraryEntry(
                 onListenNow = { show(routes, states, memory, ROUTE_LISTEN_NOW) },
                 onSearch = { show(routes, states, memory, ROUTE_SEARCH) },
                 onLibrary = { show(routes, states, memory, ROUTE_LIBRARY) },
+                onRadio = { show(routes, states, memory, ROUTE_RADIO) },
                 onNowPlaying = { context.startActivity(PlaybackIntents.showNowPlaying(context)) },
                 onAccount = { if (routes.last() != ROUTE_ACCOUNT) routes += ROUTE_ACCOUNT },
                 onBrowse = { show(routes, states, memory, ROUTE_BROWSE) })
@@ -364,10 +374,12 @@ internal fun TvLibraryEntry(
                         LocalTvNavFocus provides navigation.current,
                         LocalTvNavigation provides navigation,
                         LocalTvSignInAgain provides onSignInAgain,
+                        LocalTvCreateStation provides createStation,
                     ) {
                         val playingRawId = playbackState.queue.getOrNull(playbackState.currentIndex ?: -1)?.track?.rawId
                         when {
                             top == ROUTE_LISTEN_NOW -> TvListenNow(account, session, playback, navigator)
+                            top == ROUTE_RADIO -> TvRadio(account, session, playbackState, playback)
                             top == ROUTE_LIBRARY -> if (split) {
                                 TvMyLibraryHome(account, session, myLibrarySession, playback, navigator)
                             } else {
@@ -433,6 +445,8 @@ internal fun TvLibraryEntry(
 }
 
 private val LocalTvSignInAgain = staticCompositionLocalOf<(() -> Unit)?> { null }
+/** Starts the station of an artist, by the artist's id and the station's name; a song given with it plays first. */
+internal val LocalTvCreateStation = staticCompositionLocalOf<((String, String, AndroidLibraryItem.Track?) -> Unit)?> { null }
 private val LocalTvPageConnectionShown = staticCompositionLocalOf { false }
 
 /**
@@ -454,6 +468,7 @@ private fun show(routes: SnapshotStateList<String>, states: androidx.compose.run
  */
 internal class TvNavigationFocus {
     val listenNow = FocusRequester()
+    val radio = FocusRequester()
     val search = FocusRequester()
     val library = FocusRequester()
     val browse = FocusRequester()
@@ -535,8 +550,8 @@ internal fun RestOnTheBarUntilContent() {
 }
 
 /**
- * The 10-foot top bar, on every screen of the signed-in app: the brand, the four roots as a
- * tv-material TabRow — Listen Now, Library, Browse and Search, the same set and order on every
+ * The 10-foot top bar, on every screen of the signed-in app: the brand, the five roots as a
+ * tv-material TabRow — Listen Now, Radio, Library, Browse and Search, the same set and order on every
  * server — and at the far end Now Playing while something plays and the Account action. Sign out
  * is not here; it lives on the Account screen ([ROUTE_ACCOUNT]). Selection (the row's pill
  * indicator and selected content color) never uses the focused style, and on the Account page no
@@ -554,10 +569,12 @@ internal fun TvTopBar(
     onAccount: () -> Unit,
     onBrowse: () -> Unit = {},
     onListenNow: () -> Unit = {},
+    onRadio: () -> Unit = {},
 ) {
     focus.current = when {
         top.startsWith(ROUTE_ACCOUNT) -> focus.account
         root == ROUTE_LISTEN_NOW -> focus.listenNow
+        root == ROUTE_RADIO -> focus.radio
         root == ROUTE_LIBRARY -> focus.library
         root == ROUTE_BROWSE -> focus.browse
         else -> focus.search
@@ -565,6 +582,7 @@ internal fun TvTopBar(
     focus.currentTag = when {
         top.startsWith(ROUTE_ACCOUNT) -> "tv.account.open"
         root == ROUTE_LISTEN_NOW -> "listenNow.open"
+        root == ROUTE_RADIO -> "radio.open"
         root == ROUTE_LIBRARY -> "library.open"
         root == ROUTE_BROWSE -> "browse.open"
         else -> "search.open"
@@ -573,9 +591,10 @@ internal fun TvTopBar(
     val selectedTab = when {
         top.startsWith(ROUTE_ACCOUNT) -> -1
         root == ROUTE_LISTEN_NOW -> 0
-        root == ROUTE_LIBRARY -> 1
-        root == ROUTE_BROWSE -> 2
-        else -> 3
+        root == ROUTE_RADIO -> 1
+        root == ROUTE_LIBRARY -> 2
+        root == ROUTE_BROWSE -> 3
+        else -> 4
     }
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(start = TV_PAGE_GUTTER, top = TV_SAFE_VERTICAL, end = TV_PAGE_GUTTER, bottom = TvSpacing.s),
@@ -584,7 +603,7 @@ internal fun TvTopBar(
         Icon(DulcetIcons.LibraryMusic, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
         Text(
             stringResource(R.string.app_name),
-            Modifier.padding(start = 12.dp, end = 40.dp),
+            Modifier.padding(start = 12.dp, end = TvSpacing.xl),
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
         )
@@ -616,17 +635,21 @@ internal fun TvTopBar(
                 modifier = Modifier.tvBarTab("listenNow.open", focus.listenNow, focus)) {
                 TvTabLabel("Listen Now", selectedTab == 0)
             }
-            Tab(selected = selectedTab == 1, onFocus = { focusedTab = 1 }, colors = tabColors, onClick = onLibrary,
+            Tab(selected = selectedTab == 1, onFocus = { focusedTab = 1 }, colors = tabColors, onClick = onRadio,
+                modifier = Modifier.tvBarTab("radio.open", focus.radio, focus)) {
+                TvTabLabel(stringResource(SharedR.string.car_radio), selectedTab == 1)
+            }
+            Tab(selected = selectedTab == 2, onFocus = { focusedTab = 2 }, colors = tabColors, onClick = onLibrary,
                 modifier = Modifier.tvBarTab("library.open", focus.library, focus)) {
-                TvTabLabel(stringResource(R.string.tv_nav_library), selectedTab == 1)
+                TvTabLabel(stringResource(R.string.tv_nav_library), selectedTab == 2)
             }
-            Tab(selected = selectedTab == 2, onFocus = { focusedTab = 2 }, colors = tabColors, onClick = onBrowse,
+            Tab(selected = selectedTab == 3, onFocus = { focusedTab = 3 }, colors = tabColors, onClick = onBrowse,
                 modifier = Modifier.tvBarTab("browse.open", focus.browse, focus)) {
-                TvTabLabel(stringResource(SharedR.string.library_browse), selectedTab == 2)
+                TvTabLabel(stringResource(SharedR.string.library_browse), selectedTab == 3)
             }
-            Tab(selected = selectedTab == 3, onFocus = { focusedTab = 3 }, colors = tabColors, onClick = onSearch,
+            Tab(selected = selectedTab == 4, onFocus = { focusedTab = 4 }, colors = tabColors, onClick = onSearch,
                 modifier = Modifier.tvBarTab("search.open", focus.search, focus)) {
-                TvTabLabel(stringResource(R.string.tv_nav_search), selectedTab == 3)
+                TvTabLabel(stringResource(R.string.tv_nav_search), selectedTab == 4)
             }
         }
         Spacer(Modifier.weight(1f))
@@ -660,7 +683,7 @@ internal fun tvSelectedTabColors(secondaryContainer: Color, onSecondaryContainer
 
 @Composable
 private fun TvTabLabel(label: String, selected: Boolean) {
-    Text(label, Modifier.padding(horizontal = 20.dp, vertical = TvSpacing.m),
+    Text(label, Modifier.padding(horizontal = TvSpacing.l, vertical = TvSpacing.m),
         style = MaterialTheme.typography.titleMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
 }
 
@@ -2082,6 +2105,7 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
     var menu by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf<TvPlaylistAddition?>(null) }
     if (choosing != null && session != null) TvAddToPlaylist(session, choosing!!, account) { choosing = null }
+    val createStation = LocalTvCreateStation.current.takeIf { track.playability != AndroidLibraryPlayability.UnavailableOffline }
     val choices = buildList {
         if (onFavourite != null) add(TvQueueChoice(
             resources.getString(if (track.isFavourite()) R.string.tv_favorite_remove else R.string.tv_favorite_add),
@@ -2096,6 +2120,9 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
                 }
             }
         }
+        track.artistRawId?.let { artist -> createStation?.let { create ->
+            add(TvQueueChoice(resources.getString(SharedR.string.station_create), "$tagPrefix.$position.actions.station") { create(artist, track.title.orEmpty(), track) })
+        } }
         if (onDownloadToggle != null) {
             add(TvQueueChoice(
                 resources.getString(if (download != null) SharedR.string.download_track_remove else SharedR.string.download_track),
@@ -2640,9 +2667,13 @@ private fun TvArtistScreen(
         }
         if (menu && artist != null) {
             val depth = session.depth.collectAsState().value
+            val createStation = LocalTvCreateStation.current
             TvQueueMenu(
                 "artist.menu", artist.name,
                 buildList {
+                    createStation?.let { create ->
+                        add(TvQueueChoice(resources.getString(SharedR.string.station_create), "artist.station") { create(rawId, artist.name, null) })
+                    }
                     TvMembershipAction(myLibrary, target)?.let { toggle ->
                         add(TvQueueChoice(resources.getString(
                             if (toggle.added) SharedR.string.library_remove_from_library else SharedR.string.library_add_to_library),
@@ -2755,7 +2786,7 @@ internal fun TvCard(account: SearchAccount, item: AndroidLibraryItem, tag: Strin
 }
 
 @Composable
-private fun tvCardBorder(shape: Shape) = CardDefaults.border(
+internal fun tvCardBorder(shape: Shape) = CardDefaults.border(
     focusedBorder = Border(BorderStroke(TV_CARD_FOCUS_BORDER, MaterialTheme.colorScheme.onSurface), shape = shape),
 )
 

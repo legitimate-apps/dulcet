@@ -18,6 +18,12 @@ public data class AndroidRadioStation(
     val key: AndroidStationKey get() = AndroidStationKey(source, id)
 
     internal fun toCore() = RadioStation(id, title, kind, source, artworkKey, artistRawId)
+
+    public companion object {
+        /** The station of the artist [rawId] (Create Station, §18.5), called after [title]. */
+        public fun ofArtist(rawId: String, title: String): AndroidRadioStation =
+            AndroidRadioStation(rawId, title, "artist", StationSource.Artist.storageValue, artistRawId = rawId)
+    }
 }
 
 public data class AndroidStationKey(val source: String, val id: String)
@@ -71,11 +77,14 @@ public class AndroidRadio(private val reader: AndroidLibraryReader) {
         }
     }
 
-    public fun start(station: AndroidRadioStation, count: Int, completion: (AndroidStationStartOutcome) -> Unit) {
+    /** [first] opens the station, for one made from a song. */
+    public fun start(station: AndroidRadioStation, count: Int, first: AndroidTrack? = null, completion: (AndroidStationStartOutcome) -> Unit) {
         reader.operation(completion, { AndroidStationStartOutcome(null) }) { session ->
             try {
                 val started = session.radio.start(station.toCore(), count)
-                AndroidStationStartOutcome(AndroidStationStart(started.songs.map(LibraryTrack::toAndroidTrack), started.station))
+                val songs = started.songs.map(LibraryTrack::toAndroidTrack)
+                AndroidStationStartOutcome(AndroidStationStart(
+                    if (first == null) songs else listOf(first) + songs.filter { it.rawId != first.rawId }, started.station))
             } catch (failure: LibraryRequestFailure) {
                 AndroidStationStartOutcome(null, failure.error)
             }
@@ -92,4 +101,5 @@ public class AndroidRadio(private val reader: AndroidLibraryReader) {
 internal fun LibraryTrack.toAndroidTrack(): AndroidTrack = AndroidTrack(
     id.providerInstanceId, id.rawId, title, credits.joinToString { it.name }, albumTitle,
     duration.inWholeMilliseconds, artworkKey, albumRawId, service, isrc,
+    artistRawId = credits.firstNotNullOfOrNull { it.id?.rawId },
 )

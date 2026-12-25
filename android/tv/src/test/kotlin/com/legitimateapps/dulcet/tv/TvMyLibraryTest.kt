@@ -94,10 +94,12 @@ class TvMyLibraryTest {
         compose.waitForIdle()
         // These tests exercise Library; enter it from the new Listen Now landing tab by remote.
         await("Listen Now") { exists("listenNow.surface") }
-        val tabs=listOf("listenNow.open","search.open","library.open","browse.open","tv.account.open")
+        val tabs=listOf("listenNow.open","radio.open","search.open","library.open","browse.open","tv.account.open")
         repeat(6) { if(tabs.none(::focused)) key(Key.DirectionUp) }
         repeat(8) { if(!focused("listenNow.open")) key(Key.DirectionLeft) }
         assertFocused("listenNow.open")
+        key(Key.DirectionRight)
+        assertFocused("radio.open")
         key(Key.DirectionRight)
         assertFocused("library.open")
         key(Key.DirectionCenter)
@@ -246,7 +248,7 @@ class TvMyLibraryTest {
      * first section, Artists: its one initial focus, as Library's is its first section.
      */
     private fun browseByRemote() {
-        val bar = listOf("listenNow.open", "library.open", "browse.open", "search.open")
+        val bar = listOf("listenNow.open", "radio.open", "library.open", "browse.open", "search.open")
         var ups = 0
         while (bar.none(::focused) && ups < 4) { key(Key.DirectionUp); ups += 1 }
         assertTrue(bar.any(::focused), "UP from the screen reaches the bar; focused=${focusedTags()}")

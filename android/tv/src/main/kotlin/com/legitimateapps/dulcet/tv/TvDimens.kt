@@ -146,6 +146,12 @@ internal const val TV_ARTIST_GLYPH_FRACTION = 0.28f
 internal val TV_CONTROL_HEIGHT = 40.dp
 internal val TV_CONTROL_ICON = 20.dp
 
+/** The request of a streaming service's song in the player: as high as the controls beside it, and wider than they are. */
+internal val TV_REQUEST_WIDTH = 60.dp
+
+/** The circle on a station's tile that says it plays, is paused or starts. */
+internal val TV_STATION_BADGE = 32.dp
+
 /** The common top edge of the TV connect heading and form. */
 internal val TV_CONNECT_TOP = 40.dp
 
@@ -196,6 +202,9 @@ internal val TV_SCROLL_CUE = 32.dp
  * never drawn over a row's words.
  */
 internal val TV_SCROLL_CUE_BAND = 48.dp
+
+/** Between the tiles of a shelf. */
+internal val TV_SHELF_GAP = 20.dp
 
 /** A shelf tile's width on a page at rest. */
 internal const val TV_SHELF_TILE = 180

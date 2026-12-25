@@ -35,8 +35,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.legitimateapps.dulcet.library.toTrack
+import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
+import com.legitimateapps.dulcet.core.AndroidPlayingSource
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
@@ -265,7 +268,14 @@ internal fun PhoneApp(
     val openDiscoverArtist: (String) -> Unit = { routes += "discoverArtist:$it" }
     val openDiscoverAlbum: (String) -> Unit = { routes += "discoverAlbum:$it" }
     var playlistEditing by remember { mutableStateOf(false) }
+    val connected by library.connection.collectAsState()
+    // A station is made on the server as it plays: without one there is nothing to start.
+    val createStation = StationMaker(provider) { artist, title, first ->
+        startStation(context, library.radio, AndroidRadioStation.ofArtist(artist, title), plays, first)
+    }.takeIf { connected is LibraryConnectionState.Online }
+    val goTo: (String) -> Unit = { page -> playerOpen = false; if (routes.lastOrNull() != page) routes += page }
     PhoneFrame(account, playbackState, playback, playerOpen, { playerOpen = it },
+        places = PlayerPlaces({ goTo("album:$it") }, { goTo("artist:$it") }, createStation),
         back = if (routes.isNotEmpty()) { { routes.removeAt(routes.lastIndex) } } else null, library = library, hideBottomBar = playlistEditing || routes.lastOrNull() == "account", tabs = {
         NavigationBar {
             NavigationBarItem(
@@ -314,7 +324,11 @@ internal fun PhoneApp(
         // The library's own state — which view, how far scrolled — is kept while a page is pushed
         // over it, so Back from a playlist returns to the playlists, not to the home rows.
         val saved = rememberSaveableStateHolder()
-        CompositionLocalProvider(LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it }) {
+        CompositionLocalProvider(LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
+            LocalCreateStation provides createStation,
+            LocalPlayingPage provides playbackState.source?.takeIf { playbackState.playWhenReady }?.let { from ->
+                playback?.let { PlayingPage(from, it::pause) }
+            }) {
         when {
             route in LibraryRouteIds -> saved.SaveableStateProvider(route!!) {
                 LibraryRoutePage(route, account, library, actions, playingRawId, myLibrarySession.takeIf { split })
@@ -382,7 +396,8 @@ internal fun PhoneApp(
                 if (!queueSearchResult(playback, provider, result, insertion, libraryName)) queueEditRefused(context)
             } else null), myLibrary = myLibrarySession.takeIf { split }, elsewhere = remember(discoverSession) {
                     PhoneSearchElsewhere(discoverSession, openDiscoverArtist, openDiscoverAlbum)
-                }.takeIf { discoverPublication?.access?.requestsAvailable == true }) }
+                }.takeIf { discoverPublication?.access?.requestsAvailable == true },
+                    places = SearchedSongPlaces(actions.addToPlaylist, actions.openAlbum, actions.openArtist)) }
         }
         }
     }
@@ -412,6 +427,7 @@ internal fun PhoneFrame(
     back: (() -> Unit)? = null,
     library: LibrarySession? = null,
     hideBottomBar: Boolean = false,
+    places: PlayerPlaces? = null,
     tabs: @Composable () -> Unit,
     page: @Composable () -> Unit,
 ) {
@@ -453,7 +469,7 @@ internal fun PhoneFrame(
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
-            if (playback != null) NowPlayingScreen(account, playbackState, playback, library) { setPlayerOpen(false) }
+            if (playback != null) NowPlayingScreen(account, playbackState, playback, library, places) { setPlayerOpen(false) }
         }
     }
 }
@@ -463,6 +479,19 @@ private fun saveTab(preferences: android.content.SharedPreferences?, tab: PhoneT
 }
 
 internal val LocalPlaylistEditing = androidx.compose.runtime.staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+
+/** Starts the station of an artist, by the artist's id and the station's name; a song given with it plays first. */
+internal class StationMaker(val provider: String, private val start: (String, String, AndroidTrack?) -> Unit) {
+    operator fun invoke(artistRawId: String, title: String, first: AndroidTrack?) = start(artistRawId, title, first)
+}
+
+/** Null without a connection: a station is made on the server as it plays. */
+internal val LocalCreateStation = androidx.compose.runtime.staticCompositionLocalOf<StationMaker?> { null }
+
+/** The page whose music is playing now, and how its Play button, which reads Pause meanwhile, stops it. */
+internal class PlayingPage(val source: AndroidPlayingSource, val pause: () -> Unit)
+
+internal val LocalPlayingPage = androidx.compose.runtime.compositionLocalOf<PlayingPage?> { null }
 
 internal val NoPhoneRoute: (String) -> Unit = {}
 

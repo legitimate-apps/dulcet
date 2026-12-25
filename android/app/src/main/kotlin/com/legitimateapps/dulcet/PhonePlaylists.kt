@@ -79,6 +79,8 @@ import com.legitimateapps.dulcet.core.AndroidLibraryItemsState
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
 import com.legitimateapps.dulcet.core.AndroidPlaylistEditRecord
 import com.legitimateapps.dulcet.core.AndroidPlaylistEditResult
+import com.legitimateapps.dulcet.core.AndroidPlayingSource
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import com.legitimateapps.dulcet.library.LibraryObservation
 import com.legitimateapps.dulcet.library.PlaylistQuestion
 import com.legitimateapps.dulcet.library.PlaylistQuestions
@@ -506,7 +508,8 @@ internal fun PlaylistScreen(
                             PlayShuffleButtons(
                                 onPlay = { actions.playPlaylist(current, 0, false) },
                                 onShuffle = { actions.playPlaylist(current, 0, true) },
-                                enabled = anyPlayable, tagPrefix = "playlist")
+                                enabled = anyPlayable, tagPrefix = "playlist",
+                                page = AndroidPlayingSource(AndroidQueueSource.Playlist, playlist.rawId))
                         }
                     }
                 }

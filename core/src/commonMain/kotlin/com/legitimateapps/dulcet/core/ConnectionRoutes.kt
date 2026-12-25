@@ -312,7 +312,12 @@ internal object ConnectionRouteRegistry {
 }
 
 /** Strict exact-base canonicalization, shared by directory, legacy attestation and registry keys. */
-internal fun canonicalConnectionBase(value: String, allowHttp: Boolean = false): String {
+internal fun canonicalConnectionBase(value: String, allowHttp: Boolean = false): String =
+    checkNotNull(connectionBases.answer(value to allowHttp) { canonicalizedConnectionBase(value, allowHttp) })
+
+private val connectionBases = Remembered<Pair<String, Boolean>, String>()
+
+private fun canonicalizedConnectionBase(value: String, allowHttp: Boolean): String {
     if (value.length > 2048 || value.isBlank() || value.any { it.isWhitespace() || it.isISOControl() } ||
         '\\' in value || '?' in value || '#' in value
     ) throw ConnectionEnrollmentFailure(DomainError.Protocol.MalformedEnvelope)

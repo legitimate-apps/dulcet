@@ -239,7 +239,7 @@ class PhoneGenresAndAlbumSortTest {
         compose.setContent {
             MaterialTheme {
                 val session = androidx.compose.runtime.remember { LibrarySession(context, account, foreground = true) }
-                ArtistsList(session, actions)
+                ArtistsList(account, session, actions)
                 LibraryLifecycle(session)
             }
         }
@@ -301,7 +301,7 @@ class PhoneGenresAndAlbumSortTest {
     @Test fun aFailureArrivingAfterSavedArtistsShowedIsOnTheScreenWithoutScrolling() {
         server.artistCount = 40
         aLateFailureIsOnTheScreen("library.artists", "library.artists.retry", "getArtists", fail = { server.failArtists = true }) {
-            ArtistsList(it, actions)
+            ArtistsList(account, it, actions)
         }
     }
 

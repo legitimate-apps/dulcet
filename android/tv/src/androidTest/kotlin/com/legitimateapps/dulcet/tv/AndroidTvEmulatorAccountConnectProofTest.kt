@@ -160,7 +160,7 @@ class AndroidTvEmulatorAccountConnectProofTest {
         check(focused(tag)) { "The TV remote could not reach $tag; focus=${focusedTags()}" }
     }
     private fun connectionsTab(tag: String) {
-        val tabs = listOf("listenNow.open", "search.open", "library.open", "browse.open", "tv.account.open")
+        val tabs = listOf("listenNow.open", "radio.open", "search.open", "library.open", "browse.open", "tv.account.open")
         repeat(24) { if (tabs.none(::focused)) remote(KeyEvent.KEYCODE_DPAD_UP) }
         check(tabs.any(::focused)) { "UP must return remote focus to the TV section bar" }
         repeat(tabs.size) {
@@ -409,7 +409,7 @@ class AndroidTvEmulatorAccountConnectProofTest {
      */
     private fun openBrowseFromHome() {
         awaitNode("Listen Now after connection", 60_000) { exists("listenNow.surface") }
-        val tabs = listOf("listenNow.open", "search.open", "library.open", "browse.open", "tv.account.open")
+        val tabs = listOf("listenNow.open", "radio.open", "search.open", "library.open", "browse.open", "tv.account.open")
         awaitNode("Home has a place for the remote") {
             tabs.any(::focused) || focusedTags().any { it.startsWith("listenNow.") }
         }
@@ -417,7 +417,9 @@ class AndroidTvEmulatorAccountConnectProofTest {
         repeat(8) { if (!focused("listenNow.open")) remote(KeyEvent.KEYCODE_DPAD_LEFT) }
         check(focused("listenNow.open")) { "The remote must reach Home in the bar; focus=${focusedTags()}" }
         remote(KeyEvent.KEYCODE_DPAD_RIGHT)
-        awaitNode("RIGHT from Listen Now reaches Library") { focused("library.open") }
+        awaitNode("RIGHT from Listen Now reaches Radio") { focused("radio.open") }
+        remote(KeyEvent.KEYCODE_DPAD_RIGHT)
+        awaitNode("RIGHT from Radio reaches Library") { focused("library.open") }
         remote(KeyEvent.KEYCODE_DPAD_RIGHT)
         awaitNode("RIGHT from Library reaches Browse") { focused("browse.open") }
         remote(KeyEvent.KEYCODE_DPAD_CENTER)

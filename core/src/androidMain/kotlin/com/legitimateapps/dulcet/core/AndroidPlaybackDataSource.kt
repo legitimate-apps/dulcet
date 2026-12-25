@@ -198,6 +198,11 @@ internal class AndroidPlaybackDataSourceFactory(
         }
 
         override fun getUri(): Uri? = spec?.uri
+
+        /** Names the file's kind, so the player opens it as that instead of trying every kind on its first bytes. */
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            response?.headers?.contentType?.let { mapOf("Content-Type" to listOf(it)) }.orEmpty()
+
         override fun close() {
             try { response?.close?.invoke() } catch (_: Exception) { /* nothing diagnostic escapes */ }
             response = null

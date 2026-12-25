@@ -21,10 +21,15 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 /** The person's streaming services on this server (spec §29.11), and the one being connected. Main thread only. */
-public class StreamingServicesSession internal constructor(reader: AndroidLibraryReader) : AutoCloseable {
+public class StreamingServicesSession internal constructor(
+    reader: AndroidLibraryReader,
+    /** Asked to read Radio again once a service was connected. */
+    private val radioChanged: () -> Unit = {},
+) : AutoCloseable {
     private val services = AndroidStreamingServices(reader)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watching: Job? = null
+    private var arriving: Job? = null
     private val mutableState = MutableStateFlow(State())
     public val state: StateFlow<State> = mutableState.asStateFlow()
 
@@ -117,7 +122,7 @@ public class StreamingServicesSession internal constructor(reader: AndroidLibrar
     /** Shows a step; true when there is nothing to wait for. */
     private fun show(now: StreamingStep): Boolean {
         when (now.type) {
-            "done" -> { end(); refresh() }
+            "done" -> { end(); refresh(); awaitNewSongs() }
             "failed" -> end(StreamingProblem.Refused(now.error))
             else -> {
                 mutableState.value = mutableState.value.copy(step = now, sending = false)
@@ -127,9 +132,20 @@ public class StreamingServicesSession internal constructor(reader: AndroidLibrar
         return true
     }
 
+    /** A new service's first songs are found within seconds, and Discovery comes with them. */
+    private fun awaitNewSongs() {
+        arriving?.cancel()
+        arriving = scope.launch {
+            for (wait in NEW_SONGS_MILLIS) { delay(wait); radioChanged() }
+        }
+    }
+
     override fun close() { scope.cancel() }
 
-    private companion object { const val STEP_READ_MILLIS = 2_000L }
+    private companion object {
+        const val STEP_READ_MILLIS = 2_000L
+        val NEW_SONGS_MILLIS = listOf(8_000L, 15_000L)
+    }
 }
 
 public sealed interface StreamingProblem {
