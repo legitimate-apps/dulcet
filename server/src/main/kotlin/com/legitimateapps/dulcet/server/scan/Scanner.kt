@@ -134,7 +134,7 @@ class Scanner(
                 unchanged = (result.unchanged - before.added).coerceAtLeast(0), failed = before.failed + result.failed)
             if (!partial || result.refused != null) return whole
             before = whole
-            part = minOf(part * 2, rehearsedChanges)
+            part = maxOf(part, minOf(part * 2, rehearsedChanges))
         }
     }
 
@@ -200,9 +200,9 @@ class Scanner(
         val (waiting, due) = differing.partition { file -> unreadable[file.relative]?.let { it.identity == file.stamp(identity(file.relative)) && started < it.due } == true }
         val importing = existing.isEmpty() || db.read { firstImportGoesOn() }
         // What a scan found is written in one go, and everybody else who writes waits for that.
-        val inParts = importing || due.size > rehearsedChanges
+        val inParts = importing || rehearsedChanges > 0 && due.size > rehearsedChanges
         val changed = if (inParts) {
-            val most = if (importing) part else rehearsedChanges / 2
+            val most = if (importing) part else (rehearsedChanges / 2).coerceAtLeast(1)
             // A song that moved is recognized when its old and its new place are seen at once.
             val gone = removed.mapTo(HashSet()) { existing.getValue(it).size }
             val (moved, others) = due.filter { it.relative !in tried }.partition { it.size in gone }
