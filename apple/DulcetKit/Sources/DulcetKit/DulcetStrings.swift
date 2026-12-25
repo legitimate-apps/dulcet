@@ -424,7 +424,6 @@ enum DulcetStrings {
     static let addHTTPSConnection = text("account.connections.add_https", "Add HTTPS Connection")
     static let verifyConnections = text("account.connections.verify", "Verify Connections")
     static let connectionsOfflineDownloads = text("account.connections.offline", "Offline · Your downloads are available")
-    static let connectionsPrivacy = text("account.connections.privacy", "Connections use HTTPS. A remote connection may terminate encryption at your server administrator's proxy, which can read authentication and content.")
     static let savedServers = text("account.savedServers.title", "Servers")
     static let currentServer = text("account.savedServers.current", "Current server")
     static let addServer = text("account.savedServers.add", "Add Server")
