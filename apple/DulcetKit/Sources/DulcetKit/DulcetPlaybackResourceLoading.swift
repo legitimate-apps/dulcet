@@ -833,7 +833,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     }
 
     /// Wakes any byte-range read waiting out a network loss (and, on a network topology change,
-    /// cancels a stalled in-flight read that has not received bytes yet so it moves to the new path
+    /// cancels an in-flight read that has gone quiet so it moves to the new path
     /// immediately instead of waiting out a stale socket timeout).
     public func wakeTransportRetries(topologyChanged: Bool) {
         if topologyChanged { discardMeasurementWindows() }
@@ -1971,7 +1971,8 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
             DispatchQueue.global(qos: .userInitiated).async(execute: work)
             return
         }
-        if cancelInFlight, busyDeadline == nil, let oldInner = inner, let work = restartWork, !receivedProgress {
+        if cancelInFlight, busyDeadline == nil, let oldInner = inner, let work = restartWork,
+           !receivedProgress || ProcessInfo.processInfo.systemUptime - lastSign >= 1 {
             self.inner = nil
             self.attemptGeneration = nextGeneration()
             let beside = self.beside?.operation
