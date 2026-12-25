@@ -1,18 +1,19 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.DomainError
-import com.legitimateapps.dulcet.library.connectionLine
-import com.legitimateapps.dulcet.library.errorPhrase
-import com.legitimateapps.dulcet.library.savedAccountLine
-import com.legitimateapps.dulcet.shared.R
 import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.SavedAccountConnection
+import com.legitimateapps.dulcet.library.connectionLine
+import com.legitimateapps.dulcet.library.errorPhrase
 import com.legitimateapps.dulcet.search.SearchAccount
-import com.legitimateapps.dulcet.search.conformance.PlatformNetwork
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
+import com.legitimateapps.dulcet.search.conformance.PlatformNetwork
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.settleOnMain
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
+import com.legitimateapps.dulcet.shared.R
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.Executors
@@ -22,14 +23,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Historical test identifiers remain stable for parity evidence; assertions use automatic reconnect. */
@@ -174,8 +173,7 @@ class SavedAccountLaunchTest {
         val library = open(account, restoredAccount = true)
         library.start()
         val search = open(account, restoredAccount = true)
-        settleFor(500)
-        assertTrue(server.connections.get() > 0, "The started library already requested reconnect")
+        settle("the started library requested reconnect") { server.connections.get() > 0 }
 
         search.connectSavedAccount()
         settle("the started library's own reconnect, answered") { library.observation.value.reconnectAnswers >= 1 }
@@ -268,33 +266,14 @@ class SavedAccountLaunchTest {
     private fun open(account: SearchAccount, restoredAccount: Boolean) =
         LibrarySession(context, account, foreground = true, restoredAccount = restoredAccount).also { sessions += it }
 
-    private fun closeReader() {
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
-    }
+    private fun closeReader() = closeLibraryReader()
 
     private fun settle(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!done()) {
-            shadowOf(Looper.getMainLooper()).idle()
-            check(System.nanoTime() < deadline) { "never: $what; ${sessions.map { it.observation.value.connections }}" }
-            Thread.sleep(5)
-        }
+        waitOnMain(what, pollMillis = 5, detail = { "${sessions.map { it.observation.value.connections }}" }, condition = done)
     }
 
     /** Lets the reader's thread and the main looper run, so anything it would send has been sent. */
-    private fun settleFor(millis: Long) {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis)
-        while (System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
-    }
+    private fun settleFor(millis: Long) = settleOnMain(millis, pollMillis = 5)
 
     /** Answers every request with an `ok` envelope, and counts the connections made to it. */
     private class CountingServer : AutoCloseable {

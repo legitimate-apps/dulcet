@@ -1,0 +1,85 @@
+package com.legitimateapps.dulcet.search.conformance
+
+import android.os.Looper
+import androidx.compose.ui.test.junit4.ComposeTestRule
+import com.legitimateapps.dulcet.core.AndroidLibraryReader
+import java.lang.management.ManagementFactory
+import java.time.Duration
+import org.robolectric.Shadows.shadowOf
+
+/** Real host monotonic milliseconds, never paused or jumped by Robolectric's virtual clock. */
+fun realTimeMillis(): Long = ManagementFactory.getRuntimeMXBean().uptime
+
+/**
+ * Waits until [condition] holds while letting the main looper run and real background threads make
+ * progress, failing after [timeoutMillis] of real time with a message naming [what].
+ *
+ * Pass [compose] when waiting on Compose state or semantics; when [compose]'s clock auto-advances,
+ * each poll also steps a frame so delayed effects (grace timers, retries) can run without relying
+ * on virtual time for the deadline. Pass [advanceMainByMillis] when a Media3 or looper timer needs
+ * the paused main looper's clock to move forward alongside real time.
+ */
+fun waitOnMain(
+    what: String,
+    timeoutMillis: Long = 30_000,
+    compose: ComposeTestRule? = null,
+    advanceMainByMillis: Long = 0,
+    pollMillis: Long = 10,
+    detail: () -> String = { "" },
+    condition: () -> Boolean,
+) {
+    val deadline = realTimeMillis() + timeoutMillis
+    var lastError: Throwable? = null
+    while (true) {
+        if (advanceMainByMillis > 0) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(advanceMainByMillis))
+        } else {
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        if (compose != null) compose.waitForIdle()
+        val met = try {
+            lastError = null
+            condition()
+        } catch (error: Throwable) {
+            if (error is VirtualMachineError || error is InterruptedException) throw error
+            lastError = error
+            false
+        }
+        if (met) return
+        if (realTimeMillis() >= deadline) {
+            val extra = runCatching(detail).getOrElse { "detail failed: $it" }
+            val suffix = if (extra.isBlank()) "" else "; $extra"
+            throw AssertionError("Timed out after $timeoutMillis ms waiting for $what$suffix", lastError)
+        }
+        if (compose != null && compose.mainClock.autoAdvance) compose.mainClock.advanceTimeByFrame()
+        Thread.sleep(pollMillis)
+    }
+}
+
+/** Keeps the main looper and Compose running for [durationMillis] of real time for quiet-window checks. */
+fun settleOnMain(
+    durationMillis: Long,
+    compose: ComposeTestRule? = null,
+    advanceMainByMillis: Long = 0,
+    pollMillis: Long = 10,
+) {
+    val deadline = realTimeMillis() + durationMillis
+    while (realTimeMillis() < deadline) {
+        if (advanceMainByMillis > 0) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(advanceMainByMillis))
+        } else {
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        compose?.waitForIdle()
+        Thread.sleep(pollMillis)
+    }
+    shadowOf(Looper.getMainLooper()).idle()
+    compose?.waitForIdle()
+}
+
+/** Closes the process library reader and waits in real time while pumping the main looper. */
+fun closeLibraryReader(timeoutMillis: Long = 60_000) {
+    var closed = false
+    AndroidLibraryReader.closeCurrent { closed = true }
+    waitOnMain("library reader to close", timeoutMillis = timeoutMillis, pollMillis = 5) { closed }
+}

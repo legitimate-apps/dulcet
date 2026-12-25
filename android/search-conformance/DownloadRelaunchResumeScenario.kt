@@ -110,36 +110,34 @@ class DownloadRelaunchResumeScenario {
 
     private fun partials(): List<File> = root.walkTopDown().filter { it.isFile && it.name.endsWith(".partial") }.toList()
 
-    // These tests run on Robolectric's paused Main looper. Workers may need Main to hand off
-    // account ownership before touching files. Pump it while waiting, and bound attempts rather
-    // than using System.nanoTime(), which this instrumented fixture reads from the frozen clock.
     private fun awaitTask(which: (WorkInfo) -> Boolean): WorkInfo {
-        repeat(750) {
-            shadowOf(Looper.getMainLooper()).idle()
-            val matching = downloadTasks().filter(which)
-            if (matching.isNotEmpty()) return matching.singleOrNull() ?: error("More than one download task: $matching")
-            Thread.sleep(20)
+        var matching: List<WorkInfo> = emptyList()
+        waitOnMain("download task", timeoutMillis = 15_000, pollMillis = 20,
+            detail = { "tasks=${downloadTasks().map { it.state }}" }) {
+            matching = downloadTasks().filter(which)
+            matching.isNotEmpty()
         }
-        error("No download task was started: ${downloadTasks().map { it.state }}")
+        return matching.singleOrNull() ?: error("More than one download task: $matching")
     }
 
     private fun awaitFinished(id: UUID): WorkInfo.State {
-        repeat(750) {
-            shadowOf(Looper.getMainLooper()).idle()
+        var finished: WorkInfo.State? = null
+        waitOnMain("download task $id to finish", timeoutMillis = 15_000, pollMillis = 20,
+            detail = { "${WorkManager.getInstance(context).getWorkInfoById(id).get()}" }) {
             val state = WorkManager.getInstance(context).getWorkInfoById(id).get()!!.state
-            if (state.isFinished) return state
-            Thread.sleep(20)
+            if (state.isFinished) { finished = state; true } else false
         }
-        error("The download task never finished: ${WorkManager.getInstance(context).getWorkInfoById(id).get()}")
+        return checkNotNull(finished)
     }
 
     private fun awaitState(controller: AndroidDownloadController, done: (AndroidDownloadState) -> Boolean): AndroidDownloadState {
-        repeat(750) {
-            shadowOf(Looper.getMainLooper()).idle()
-            controller.statuses.value[RAW_ID]?.state?.takeIf(done)?.let { return it }
-            Thread.sleep(20)
+        var settled: AndroidDownloadState? = null
+        waitOnMain("download state to settle", timeoutMillis = 15_000, pollMillis = 20,
+            detail = { "${controller.statuses.value}" }) {
+            val state = controller.statuses.value[RAW_ID]?.state?.takeIf(done)
+            if (state != null) { settled = state; true } else false
         }
-        error("The download never settled: ${controller.statuses.value}")
+        return checkNotNull(settled)
     }
 
     private fun downloadTasks(): List<WorkInfo> =

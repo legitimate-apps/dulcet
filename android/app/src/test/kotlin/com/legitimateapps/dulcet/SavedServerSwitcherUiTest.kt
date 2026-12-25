@@ -11,6 +11,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.search.*
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Rule
@@ -50,11 +51,11 @@ class SavedServerSwitcherUiTest {
         }
         compose.onNodeWithTag("account.open").performClick()
         compose.onNodeWithTag("account.server.${a.id}").performClick()
-        compose.waitUntil(5_000) { store.activeAccountId() == a.id }
+        waitOnMain("active account switched to first server", timeoutMillis = 5_000, compose = compose) { store.activeAccountId() == a.id }
         assertEquals(setOf(a.id, b.id), store.savedAccountIds())
         // The account page stays open where the dialog dismissed: both switches are made in it.
         compose.onNodeWithTag("account.server.${b.id}").performClick()
-        compose.waitUntil(5_000) { store.activeAccountId() == b.id }
+        waitOnMain("active account switched to second server", timeoutMillis = 5_000, compose = compose) { store.activeAccountId() == b.id }
         assertEquals(2, releases)
         compose.onNodeWithTag("account.add-server").performScrollTo().performClick()
         assertTrue(added)
@@ -74,15 +75,16 @@ class SavedServerSwitcherUiTest {
         }
         compose.setContent { AccountConnectScreen(viewModel, dependencies) }
         compose.onNodeWithTag("account.submit").performScrollTo().performClick()
-        compose.waitUntil(5_000) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        waitOnMain("replacement offer or connect completion", timeoutMillis = 5_000, compose = compose) {
             viewModel.replacement.offer.value != null || viewModel.state.value.status != AccountConnectStatus.Connecting
         }
         assertNotNull(viewModel.replacement.offer.value, "The submitted state is ${viewModel.state.value.status}")
         compose.onNodeWithTag("account.replacement").assertIsDisplayed()
         compose.onNodeWithText("The server at this address has changed. Replacing it removes 0 downloads from this device, along with its saved library and queue. Cancel keeps your account unchanged.").assertIsDisplayed()
         compose.onNodeWithTag("account.replacement.cancel").performClick()
-        compose.waitUntil(5_000) { viewModel.state.value.status == AccountConnectStatus.Idle }
+        waitOnMain("connect status idle after cancel", timeoutMillis = 5_000, compose = compose) {
+            viewModel.state.value.status == AccountConnectStatus.Idle
+        }
         assertEquals(original, store.load())
         compose.onNodeWithTag("account.replacement").assertDoesNotExist()
     }

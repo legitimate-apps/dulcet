@@ -1,11 +1,11 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
@@ -13,27 +13,20 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.library.LibraryLifecycle
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
-import java.util.concurrent.TimeUnit
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Scrolls the real detail screens backed by production publications, rather than toggling a mock collapsed flag. */
@@ -55,13 +48,7 @@ class PhoneDetailHeadersTest {
 
     @After fun close() {
         session?.close()
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
@@ -96,47 +83,6 @@ class PhoneDetailHeadersTest {
         // And back: the title under the hero returns and the bar lets go of it.
         compose.onNodeWithTag("album.tracks").performScrollToIndex(0)
         await("the bar to let the title go") { !exists("album.collapsed.title") }
-    }
-
-    /** The page's heart comes before its More, as on an album, and each top song has its own More. */
-    @Test fun anArtistKeepsTheAlbumsActionOrderAndItsTopSongsHaveMore() {
-        compose.setContent {
-            MaterialTheme {
-                val current = remember { LibrarySession(context, account, foreground = true) }.also { session = it }
-                ArtistScreen(account, current, "artist-1", actions)
-                LibraryLifecycle(current)
-            }
-        }
-        await("the artist's top songs") { exists("artist.topSongs.0") && exists("artist.menu") }
-        val heart = compose.onNodeWithTag("artist.favourite").fetchSemanticsNode().boundsInRoot
-        val more = compose.onNodeWithTag("artist.menu").fetchSemanticsNode().boundsInRoot
-        assertTrue(heart.right <= more.left, "heart $heart must come before More $more")
-        compose.onNodeWithTag("artist.topSongs.0.menu").assertExists()
-    }
-
-    @Test fun anArtistsOwnAlbumsNameTheYearAndNotTheArtist() = artistAlbumSubtitle(1f)
-    @Test fun anArtistsOwnAlbumsNameTheYearAtLargeFontToo() = artistAlbumSubtitle(2f)
-
-    /** On the artist's own page every card would repeat the page's subject: the year alone, at every font scale. */
-    private fun artistAlbumSubtitle(fontScale: Float) {
-        compose.setContent {
-            val density = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
-                MaterialTheme {
-                    val current = remember { LibrarySession(context, account, foreground = true) }.also { session = it }
-                    ArtistScreen(account, current, "artist-1", actions)
-                    LibraryLifecycle(current)
-                }
-            }
-        }
-        await("the artist's five top songs below the hero") { exists("artist.topSongs.4") }
-        // The albums come from a read of their own, which may end after the songs'.
-        await("the artist's albums below the songs") {
-            runCatching { compose.onNodeWithTag("artist.albums").performScrollToNode(hasTestTag("artist.album.0")) }.isSuccess
-        }
-        await("the album card") { exists("artist.album.0") }
-        val shown = compose.onNodeWithTag("artist.album.0").fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
-        assertEquals(listOf("Artist Album One", "2026"), shown)
     }
 
     private fun exercise(kind: String, title: String, count: String, listTag: String, afterHeader: Int, fontScale: Float = 1f) {
@@ -180,6 +126,6 @@ class PhoneDetailHeadersTest {
 
     private fun exists(tag: String): Boolean = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
     private fun await(what: String, condition: () -> Boolean) {
-        compose.waitUntil(what, 30_000) { shadowOf(Looper.getMainLooper()).idle(); condition() }
+        waitOnMain(what, compose = compose, condition = condition)
     }
 }

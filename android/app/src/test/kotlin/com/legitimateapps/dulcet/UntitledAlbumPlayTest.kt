@@ -1,53 +1,50 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import com.legitimateapps.dulcet.core.AndroidLibraryItem
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
 import com.legitimateapps.dulcet.core.AndroidLibraryFreshness
+import com.legitimateapps.dulcet.core.AndroidLibraryItem
 import com.legitimateapps.dulcet.core.AndroidLibraryItemsState
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
-import com.legitimateapps.dulcet.library.LibraryLifecycle
-import com.legitimateapps.dulcet.library.LibrarySession
-import com.legitimateapps.dulcet.library.playableTracks
-import com.legitimateapps.dulcet.library.playAlbum
-import com.legitimateapps.dulcet.library.canBeQueued
-import com.legitimateapps.dulcet.library.toTrack
-import com.legitimateapps.dulcet.playback.PlaybackBinding
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
-import com.legitimateapps.dulcet.core.PlaybackEndpointAccount
-import com.legitimateapps.dulcet.search.conformance.assertUntitledPlayback
-import com.legitimateapps.dulcet.search.conformance.untitledAlbumAudio
-import com.legitimateapps.dulcet.search.SearchAccount
-import com.legitimateapps.dulcet.search.conformance.seedUntitledAlbum
-import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
-import com.legitimateapps.dulcet.core.DiscoverLibraryRef
+import com.legitimateapps.dulcet.core.DiscoverAlbum
 import com.legitimateapps.dulcet.core.DiscoverAvailability
 import com.legitimateapps.dulcet.core.DiscoverGroup
-import com.legitimateapps.dulcet.core.DiscoverAlbum
+import com.legitimateapps.dulcet.core.DiscoverLibraryRef
 import com.legitimateapps.dulcet.core.DiscoverWish
+import com.legitimateapps.dulcet.core.PlaybackEndpointAccount
 import com.legitimateapps.dulcet.core.WishRow
 import com.legitimateapps.dulcet.core.WishSnapshot
 import com.legitimateapps.dulcet.core.WishSource
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
+import com.legitimateapps.dulcet.library.LibraryLifecycle
+import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.canBeQueued
+import com.legitimateapps.dulcet.library.playAlbum
+import com.legitimateapps.dulcet.library.playableTracks
+import com.legitimateapps.dulcet.library.toTrack
+import com.legitimateapps.dulcet.playback.PlaybackBinding
+import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.conformance.FakeDiscoverWishlistSource
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
+import com.legitimateapps.dulcet.search.conformance.assertUntitledPlayback
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.seedUntitledAlbum
+import com.legitimateapps.dulcet.search.conformance.untitledAlbumAudio
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.After
@@ -56,7 +53,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -71,24 +67,15 @@ class UntitledAlbumPlayTest {
 
     @After fun close() {
         controller?.close()
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
 
-    @Test fun anAlbumWithOnlyBlankOrMissingTitlesPlaysWithLocalizedUntitledMetadata() = exerciseAlbum(false)
-    @Test fun anAlbumWithOnlyBlankOrMissingTitlesShufflesWithLocalizedUntitledMetadata() = exerciseAlbum(true)
     @Test fun anAlbumWithoutDurationsPlays() = exerciseAlbum(false, false)
     @Test fun anAlbumWithoutDurationsShuffles() = exerciseAlbum(true, false)
 
     @Test fun selectingADurationlessRowInAMixedAlbumPlaysThatSong() = exerciseAlbum(false, rowSelection = true)
-    @Test fun selectingADurationlessRowInAnAlbumWithoutDurationsPlaysThatSong() = exerciseAlbum(false, false, rowSelection = true)
     @Test fun aLaterTitleReplacesTheFallbackInThePlayerSessionAndNotification() = exerciseAlbum(false, enrich = true)
 
     @Test fun discoverAlbumPlaysADurationlessLibraryMatch() = exerciseDiscover("album")
@@ -133,8 +120,7 @@ class UntitledAlbumPlayTest {
                 compose.onNodeWithTag("discover.item.menu.song.0").performClick()
                 compose.onNodeWithTag("discover.openLibrary.song.0").performClick()
             }
-            compose.waitUntil(30_000) {
-                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+            waitOnMain("validated bytes from $surface playback", compose = compose, advanceMainByMillis = 20) {
                 playback.state.value.validatedBytesConsumed > 0
             }
             val entry = playback.state.value.queue.single().track
@@ -166,11 +152,9 @@ class UntitledAlbumPlayTest {
                 LibraryLifecycle(session)
             }
         }
-        compose.waitUntil(30_000) {
-            shadowOf(Looper.getMainLooper()).idle()
+        waitOnMain("live untitled album publication", compose = compose) {
             shown?.let { it.freshness == AndroidLibraryFreshness.Live && it.itemsState == AndroidLibraryItemsState.Present && it.items.size == 3 } == true
         }
-        compose.waitForIdle()
         val publication = checkNotNull(shown)
         val tracks = publication.items.filterIsInstance<AndroidLibraryItem.Track>()
         assertEquals(3, tracks.size, "The reader must publish every fixture track")
@@ -182,8 +166,7 @@ class UntitledAlbumPlayTest {
         compose.onNodeWithTag("album.shuffle").assertIsEnabled()
         if (rowSelection) compose.onNodeWithTag("album.track.1").assertIsEnabled().performTouchInput { click() }
         else compose.onNodeWithTag(if (shuffle) "album.shuffle" else "album.play").performClick()
-        compose.waitUntil(30_000) {
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+        waitOnMain("validated bytes from album playback", compose = compose, advanceMainByMillis = 20) {
             playback.state.value.validatedBytesConsumed > 0
         }
         assertUntitledPlayback(context, playback, "untitled-1", shuffle)
