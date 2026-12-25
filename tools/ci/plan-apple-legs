@@ -2,7 +2,8 @@
 """Decide which apple-ci legs a run needs, and check afterwards that each did what was planned.
 
 spec §21.6. The merge gate is small: a pull request and a push to `main` run `apple-platform` (every
-Apple app built, the Kit tests and the UI smoke) and `apple-release-compile` only when their diff
+Apple app built, the Kit tests and the UI smoke) and `apple-release-compile-macos` /
+`apple-release-compile-ios-tvos` only when their diff
 changes something an Apple build can read, run `apple-core-native-test` (`:core:macosArm64Test`)
 when their diff changes core or build inputs, and never run the full UI conformance jobs. A plain
 dispatch runs every leg; a PROD release requires such a full run green on the exact commit it ships
