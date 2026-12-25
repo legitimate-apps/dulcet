@@ -1191,7 +1191,7 @@ internal class LibraryReader(
             // read during a scan whose end a page's reading saw first, if that re-read was missed.
             visibleHandles().filter { it.awaitsQuietEpoch() }.forEach { it.revalidate(RevalidateCause.EpochChanged) }
         }
-        if (changed) recheckDownloadedAlbums()
+        if (changed && epoch.key != null) recheckDownloadedAlbums()
         completedSequence = CompletedSequence(epoch.key)
     }
 
@@ -1280,6 +1280,13 @@ internal class LibraryReader(
         }
     }
 
+    private val unmeteredHooks = mutableListOf<() -> Unit>()
+
+    internal fun onNetworkUnconstrained(hook: () -> Unit) {
+        checkConfined()
+        unmeteredHooks += hook
+    }
+
     fun setNetworkConstrained(constrained: Boolean) {
         checkConfined()
         networkConstrained = constrained
@@ -1288,6 +1295,19 @@ internal class LibraryReader(
             wholeAlbums.stop()
         } else {
             wholeAlbums.goOn()
+            if (online && downloadedAlbumsRecheckOwed) {
+                scope.launch {
+                    try {
+                        if (!networkConstrained && online && downloadedAlbumsRecheckOwed) recheckDownloadedAlbums()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Throwable) {
+                        uncaughtFailures += failure
+                    }
+                }
+            }
+            visibleHandles().forEach { it.orderChanged() }
+            unmeteredHooks.toList().forEach { it() }
         }
     }
 
@@ -1801,13 +1821,24 @@ internal class LibraryReader(
         sessionEpoch = epoch
     }
 
-    /** §16.11 rule 4 and §16.14 step 4: the albums that contain downloads, at concurrency 1. */
+    private var downloadedAlbumsRecheckOwed = false
+
+    /** §16.11 rule 4 and §16.14 step 4: the albums that contain downloads, at concurrency 1, on unmetered networks. */
     private suspend fun recheckDownloadedAlbums() {
+        if (networkConstrained) {
+            downloadedAlbumsRecheckOwed = true
+            return
+        }
+        downloadedAlbumsRecheckOwed = false
         val albums = downloads.localTrackRawIds(cache.serverId)
             .mapNotNull { cache.track(it)?.record?.albumRawId }
             .distinct()
             .sorted()
         for (album in albums) {
+            if (networkConstrained) {
+                downloadedAlbumsRecheckOwed = true
+                return
+            }
             readAlbumDetail(album)
         }
         if (albums.isNotEmpty()) visibleHandles().forEach { it.republish() }

@@ -4818,7 +4818,8 @@ under an unchanged epoch.
    screen and are replaced in place when the read lands. **No spinner replaces content.**
 4. **Nothing off screen is revalidated speculatively**, with two bounded exceptions: detail
    look-ahead (§16.13), and the albums that contain downloaded tracks, which are re-read at
-   concurrency 1 after an epoch change so that §14.5's server-side-change detection keeps its promise.
+   concurrency 1 after an epoch change on an unmetered network (and never on the 5-minute cadence
+   when the server reports no `lastScan`) so that §14.5's server-side-change detection keeps its promise.
 5. **Revalidation failure never evicts and never blanks.** The cached content stays, re-labelled with
    the failure kind and its age (§16.14).
 
@@ -5248,7 +5249,7 @@ Its rows cannot drive look-ahead or anchors. The checked page replaces the previ
    the phone's own screens are not in front, step 1 still flushes pending changes at once, step 3
    re-reads only what the car shows, and the phone's own pages (Home's shelves, sidebar playlists,
    Discover, wishes) are marked stale and revalidated when the app returns to the foreground;
-4. if the epoch changed, re-read the albums that contain downloads, at concurrency 1 (§16.11 rule 4);
+4. if the epoch changed, re-read the albums that contain downloads, at concurrency 1, once on an unmetered network (§16.11 rule 4);
 5. nothing else. There is no catch-up walk, no bulk refetch, and nothing re-read because it is old.
 
 **As implemented — one reachability model (R2a review, §28 revision 104 item 29).** A reconnect is the
@@ -18816,6 +18817,8 @@ for equality only, offset paging is not a snapshot, and `lastScan` is never read
 1. Probe with `size=1`. If `changed` equals the clock of the last complete read, nothing changed. From
    version 3 on the clock held is `changed` with the answer's `songCount` and `songSet`, because a scan
    changes an added album's songs without moving `changed`. If only those two differ, step 3 follows.
+   After taking out a single song locally, if the probe's totals and `songSet` already match what the
+   device holds after that removal, the new clock is adopted without reading everything again.
 2. Otherwise, if a complete read is held, read additions with `since` = held clock − 60 s. Accept
    it only if, for every kind, the held members plus the listed ones number exactly the server's
    total: the server's set contains what was added since and is contained in held ∪ added, so equal
