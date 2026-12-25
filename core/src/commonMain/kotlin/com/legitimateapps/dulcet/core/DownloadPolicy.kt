@@ -1077,8 +1077,20 @@ internal class DownloadPolicyEngine(
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return row
+        if (waitMilliseconds == 0L) {
+            if (row.state != DownloadState.Queued) return row
+            database.downloadsQueries.updateDownloadRetry(
+                retry_attempt = row.retryAttempt,
+                retry_not_before_wall_clock = null,
+                updated_at_wall_clock = wallClockMilliseconds,
+                server_id = row.identity.serverId,
+                raw_id = row.identity.rawId,
+                transcode_profile = row.identity.transcodeProfile,
+            )
+            return ownedRecord(downloadId)
+        }
         forgetResumeData(downloadId)
-        val retryAt = if (waitMilliseconds > 0) wallClockMilliseconds + waitMilliseconds else null
+        val retryAt = wallClockMilliseconds + waitMilliseconds
         database.transaction {
             store.markQueued(downloadId)
             database.downloadsQueries.updateDownloadRetry(
