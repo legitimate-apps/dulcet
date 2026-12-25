@@ -779,7 +779,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var localNetworkRetryUsed = false
     private var libraryGeneration = 0
     private var searchGeneration = 0
-    private(set) var providerInstanceID: String? {
+    private var providerInstanceID: String? {
         // Album and cover ids belong to one account, so nothing remembered or under way carries over.
         didSet { if providerInstanceID != oldValue { forgetArtworkOwners() } }
     }
@@ -4204,7 +4204,10 @@ public struct DulcetConnectionsState: Sendable {
 
 @MainActor
 public protocol DulcetAccountConnectionsManaging: AnyObject {
+    /// Read from the keychain and the database each time: for something the person does, not for drawing.
     var currentOwnership: DulcetConnectionOwnership? { get }
+    /// The account it belongs to, at no cost.
+    var currentAccountID: String? { get }
     func restore() -> DulcetConnectionsState?
     func observeSelection(_ changed: @escaping @MainActor () -> Void) -> (any DulcetAccountConnectOperation)?
     func enroll(ownership: DulcetConnectionOwnership, httpsURL: String?, completion: @escaping @MainActor (DulcetConnectionsState?) -> Void)

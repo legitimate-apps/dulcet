@@ -1764,6 +1764,7 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
             username: saved.1.username, serverIdentity: saved.2)
     }
     var currentOwnership: DulcetConnectionOwnership? { saved().map(ownership) }
+    var currentAccountID: String? { credentialStore.providerInstanceID }
     private func state(_ value: AppleConnectionsOutcomeDto, ownership: DulcetConnectionOwnership, request: DulcetAccountConnectRequest) -> DulcetConnectionsState {
         let raw = DulcetConnectionsState(ownership: ownership, routes: value.routes.map {
             DulcetConnectionRow(id: $0.id, address: $0.baseUrl, label: $0.label,
