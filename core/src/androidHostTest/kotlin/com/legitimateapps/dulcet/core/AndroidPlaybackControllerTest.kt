@@ -1716,6 +1716,31 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun becomingNoisyOrFocusLossWhileFetchingNextTrackKeepsItPaused() {
+        for (reason in listOf(
+            androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
+            androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
+        )) {
+            val releaseSecond = kotlinx.coroutines.CompletableDeferred<Unit>()
+            Fixture(loadSong = { id ->
+                if (id == "b") releaseSecond.await()
+                song(id)
+            }).use { f ->
+                f.controller.playQueue(album("a", "b"), 0, AndroidQueueSource.Album, "Album", "album-id")
+                assertTrue(f.probe.requested)
+                f.controller.next()
+                // Outgoing track is stopped while fetching "b" (engine has no current attempt).
+                f.probe.systemPause(reason)
+                releaseSecond.complete(Unit)
+                assertEquals(listOf("a", "b"), f.prepared.map { it.itemId.rawId })
+                assertFalse(f.probe.requested, "Fetching song must stay paused after $reason")
+                assertFalse(f.controller.state.value.playWhenReady)
+                f.controller.play()
+                assertTrue(f.probe.requested, "Explicit Play brings playback back")
+            }
+        }
+    }
+
     @Test fun anUnplayableFormatIsTranscodedAndItsStreamIsNotSeekable() {
         Fixture(loadSong = { id -> song(id, suffix = "wma") }).use { f ->
             f.controller.playSong(OWNER, "wma-song", "Legacy format")
