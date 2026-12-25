@@ -1211,7 +1211,7 @@ public class AppleLibraryWindowSubscription internal constructor(
         clock = reader.cache::now
         try {
             when (val target = request.toTarget()) {
-                is AppleLibraryWindowTarget.Screen -> handle = reader.open(target.query, ::publish, forCar = forCar)
+                is AppleLibraryWindowTarget.Screen -> handle = reader.open(target.query, forCar, ::publish)
                 is AppleLibraryWindowTarget.HomeRow -> {
                     val row = reader.openHome(listOf(target.row)) { _, publication -> publish(publication) }
                     home = row

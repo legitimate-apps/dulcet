@@ -679,7 +679,7 @@ class ReaderReconnectStepsTest {
         session.reader.addVisibleSurface { surfaceRevalidations += 1 }
         session.reader.open(LibraryQuery.Playlists, phonePlaylists)
         session.reader.open(LibraryQuery.Playlist("playlist-1"), phoneDetail)
-        session.reader.open(LibraryQuery.AlbumList(AlbumListType.Recent), carRecent, forCar = true)
+        session.reader.open(LibraryQuery.AlbumList(AlbumListType.Recent), forCar = true, carRecent)
         advanceUntilIdle()
         assertEquals(LibraryFreshness.Live, phonePlaylists.last.freshness)
         assertEquals(LibraryFreshness.Live, phoneDetail.last.freshness)

@@ -1458,7 +1458,10 @@ internal class LibraryReader(
      * Opens one screen. The first publication — cached content if there is any — is delivered
      * synchronously, before this returns and therefore before any request is issued (CONF-76).
      */
-    fun open(query: LibraryQuery, listener: (LibraryPublication) -> Unit, forCar: Boolean = false): LibraryWindowHandle {
+    fun open(query: LibraryQuery, listener: (LibraryPublication) -> Unit): LibraryWindowHandle = open(query, forCar = false, listener)
+
+    /** [forCar]: the car shows it, so it is read again behind a locked phone too. */
+    fun open(query: LibraryQuery, forCar: Boolean, listener: (LibraryPublication) -> Unit): LibraryWindowHandle {
         checkConfined()
         val handle: ReaderHandle = when (query) {
             LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedAlbumsRecent, LibraryQuery.DownloadedArtists,
