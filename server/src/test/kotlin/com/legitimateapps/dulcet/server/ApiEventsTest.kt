@@ -202,7 +202,7 @@ class ApiEventsTest {
     @Test fun `now playing hints recheck current sharing and administrator role`() {
         val ctx=context();val owner=ctx.users.create("owner","password",false);val viewer=ctx.users.create("viewer","password",false);val admin=ctx.users.create("admin","password",true)
         val ordinary=Principal(viewer,"",null,setOf("user:read"));val privileged=Principal(admin,"",null,setOf("user:read"))
-        val hint=j("userId" to owner.id,"deviceId" to "speaker","state" to "playing","trackId" to "private-track")
+        val hint=j("userId" to owner.id,"deviceId" to "speaker","state" to "playing")
         ctx.db.write { execute("INSERT INTO api_profile(user_id,settings) VALUES(?,?)",owner.id,j("shareNowPlaying" to true).toString()) }
         assertTrue(ctx.apiEvents.canReadNowPlaying(ordinary,hint))
         ctx.db.write { execute("UPDATE api_profile SET settings=? WHERE user_id=?",j("shareNowPlaying" to false).toString(),owner.id) }
