@@ -912,7 +912,7 @@ struct DulcetAccountConnectionView: View {
                         .accessibilityIdentifier("dulcet.account-connect.title")
                     VStack(spacing: 0) {
                         nativeAccountForm.scrollContentBackground(.hidden)
-                        macPrimaryActionBar
+                        if !store.isDemoGuest { macPrimaryActionBar }
                         if isSignedOut { DulcetDemoButton(store: store, note: DulcetStrings.demoNote).padding(.top, DulcetSpacing.md) }
                     }
                 }
@@ -1091,8 +1091,13 @@ struct DulcetAccountConnectionView: View {
                 Section {
                     Label(DulcetStrings.demoName, systemImage: "music.note").font(.headline).accessibilityIdentifier("dulcet.account-connect.title")
                     Group {
-                        if isConnecting { ProgressView(DulcetStrings.connecting) } else { Button(DulcetStrings.tryAgain) { store.submitAccountConnection() } }
-                        DulcetDemoEndButton(store: store)
+                        if isConnecting {
+                            ProgressView(DulcetStrings.connecting).dulcetForeground(.secondaryTextOnWindow)
+                            Button(DulcetStrings.cancel) { store.cancelAccountConnection(); store.emptyDemoFields() }
+                        } else {
+                            Button(DulcetStrings.tryAgain) { store.submitAccountConnection() }
+                            DulcetDemoEndButton(store: store)
+                        }
                     }
 #if os(iOS)
                     .dulcetForeground(.accentTextOnWindow)

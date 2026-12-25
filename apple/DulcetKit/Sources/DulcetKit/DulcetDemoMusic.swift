@@ -28,12 +28,28 @@ enum DulcetDemoMusic {
 }
 
 extension DulcetPresentationStore {
-    /// Whoever is signed in here, or saved and not reached just now, is a guest of the demo.
+    /// Whoever is signed in here, on the way in, or saved and not reached just now, is a guest of the demo.
     var isDemoGuest: Bool {
-        if case let .connected(account) = snapshot.accountConnection {
-            return DulcetDemoMusic.isGuest(serverURL: account.normalizedServerURL, username: account.canonicalUsername)
+        switch snapshot.accountConnection {
+        case let .connected(account): DulcetDemoMusic.isGuest(serverURL: account.normalizedServerURL, username: account.canonicalUsername)
+        case .connecting: formIsGuest || savedIsGuest
+        case .idle, .saved, .failed: savedIsGuest
         }
-        return savedServers.contains { $0.isActive && DulcetDemoMusic.isGuest(serverURL: $0.serverURL, username: $0.username) }
+    }
+
+    private var savedIsGuest: Bool {
+        savedServers.contains { $0.isActive && DulcetDemoMusic.isGuest(serverURL: $0.serverURL, username: $0.username) }
+    }
+
+    private var formIsGuest: Bool { DulcetDemoMusic.isGuest(serverURL: accountServerURL, username: accountUsername) }
+
+    /// The guest's name and our address were never typed here, so an attempt that came to nothing leaves the fields empty.
+    /// - Returns: whether they stood there.
+    @discardableResult
+    func emptyDemoFields() -> Bool {
+        guard formIsGuest, !savedIsGuest else { return false }
+        fillIn(DulcetAccountConnectRequest(serverURL: "", username: "", password: "", allowLocalHTTP: false))
+        return true
     }
 
     /// Nobody is signed in and nothing is on its way.
@@ -86,12 +102,7 @@ struct DulcetDemoButton: View {
                     .accessibilityIdentifier("dulcet.demo.note")
             }
         }
-        // The guest's name and our address were never typed here, so an attempt that failed leaves the fields as they were.
-        .onChange(of: failed, initial: true) { _, failed in
-            guard failed, !store.isDemoGuest, DulcetDemoMusic.isGuest(serverURL: store.accountServerURL, username: store.accountUsername) else { return }
-            store.fillIn(DulcetAccountConnectRequest(serverURL: "", username: "", password: "", allowLocalHTTP: false))
-            refusal = .unreachable
-        }
+        .onChange(of: failed, initial: true) { _, failed in if failed, store.emptyDemoFields() { refusal = .unreachable } }
     }
 
     private var failed: Bool { if case .failed = store.snapshot.accountConnection { true } else { false } }
