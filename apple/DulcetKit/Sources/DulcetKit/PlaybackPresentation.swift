@@ -68,8 +68,11 @@ public enum DulcetPlayTarget: Sendable, Hashable {
 extension DulcetNowPlaying {
     var playingSong: DulcetPlayTarget? { isPlaying ? .song(current.id) : nil }
 
-    var playingCollection: DulcetPlayTarget? {
-        guard isPlaying, let source, let id = source.id else { return nil }
+    var playingCollection: DulcetPlayTarget? { isPlaying ? sourceCollection : nil }
+
+    /// The collection the current entry came from, playing or paused.
+    var sourceCollection: DulcetPlayTarget? {
+        guard let source, let id = source.id else { return nil }
         return .collection(source.kind, id)
     }
 

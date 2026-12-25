@@ -17,6 +17,23 @@
 			</array>
 		</dict>
 	</array>
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Dulcet</string>
+		</dict>
+	</array>
+	<key>INIntentsSupported</key>
+	<array>
+		<string>INPlayMediaIntent</string>
+	</array>
+	<key>INSupportedMediaCategories</key>
+	<array>
+		<string>INMediaCategoryMusic</string>
+	</array>
+	<key>NSSiriUsageDescription</key>
+	<string>So you can ask Siri to play your music.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Dulcet connects to your music server and to your other devices with Dulcet, which may be on your local network.</string>
 	<key>UIApplicationSceneManifest</key>

@@ -236,8 +236,16 @@ public final class DulcetLyricsModel {
         }
     }
 
-    /// Loads `request` from `reader`; a different track drops what the last one showed.
-    public func load(_ request: DulcetLyricsRequest, from reader: (any DulcetLyricsReading)?) {
+    /// The server answers again: what came from this device is read again. What is missing is asked for anew,
+    /// since a plain read is answered from what the core remembers of the timeout.
+    public func serverAnswersAgain(from reader: (any DulcetLyricsReading)?) {
+        guard publication?.freshness != .live else { return }
+        if publication?.content == .unavailable { retry(from: reader) } else { reload(from: reader) }
+    }
+
+    /// Loads `request` from `reader`; a different track drops what the last one showed. `opened` when a person has just
+    /// asked for the lyrics, and not when the next song brings its own.
+    public func load(_ request: DulcetLyricsRequest, from reader: (any DulcetLyricsReading)?, opened: Bool = false) {
         guard request != self.request || publication == nil else { return }
         self.request = request
         publication = nil
@@ -256,8 +264,14 @@ public final class DulcetLyricsModel {
             // A stored document paints at once; the live read replaces it.
             if self.publication == nil { self.publication = cached }
         }
+        let asked = ContinuousClock.now
         reader.readLyrics(request, mode: .read) { [weak self] live in
             guard let self, self.generation == current else { return }
+            // The core remembers a timeout for a while and answers at once with it. Whoever opens the lyrics again
+            // wants them asked for again.
+            if opened, live.content == .unavailable, asked.duration(to: .now) < .seconds(1) {
+                return self.retry(from: reader)
+            }
             self.publication = live
             self.loading = false
         }

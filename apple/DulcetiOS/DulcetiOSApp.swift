@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import CarPlay
+import Intents
 
 /// Gives Command-F to the app's Search shortcut. UIKit's standard menu claims Command-F for
 /// Find, which Dulcet does not offer, and that claim wins over a shortcut declared in SwiftUI --
@@ -15,6 +16,12 @@ final class DulcetiOSAppDelegate: UIResponder, UIApplicationDelegate {
             configuration.delegateClass = DulcetCarPlaySceneDelegate.self
         }
         return configuration
+    }
+
+    private let siri = DulcetSiriKitHandler()
+
+    func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
+        intent is INPlayMediaIntent ? siri : nil
     }
 
     override func buildMenu(with builder: any UIMenuBuilder) {

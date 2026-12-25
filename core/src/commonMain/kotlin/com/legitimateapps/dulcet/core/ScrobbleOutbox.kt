@@ -10,6 +10,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
@@ -245,6 +247,24 @@ private val FIRST_REFUSAL_WAIT: Duration = 1.minutes
 private fun refusalWait(refusals: Int): Duration =
     if (refusals <= 1) FIRST_REFUSAL_WAIT else OUTBOX_RETRY_CEILING
 
+/**
+ * One drain gate per server id for the whole process so playback's worker and a sign-out worker
+ * cannot read `pending()` and send the same plays concurrently.
+ */
+@OptIn(ExperimentalAtomicApi::class)
+private object ScrobbleDrainGates {
+    private val gates = AtomicReference<Map<String, Mutex>>(emptyMap())
+
+    fun forServer(serverId: ServerId): Mutex {
+        while (true) {
+            val current = gates.load()
+            current[serverId.value]?.let { return it }
+            val created = Mutex()
+            if (gates.compareAndSet(current, current + (serverId.value to created))) return created
+        }
+    }
+}
+
 /** Serial durable delivery entry point for platform foreground, reachability, and timer callbacks. */
 internal class ScrobbleOutboxDeliveryWorker(
     private val serverId: ServerId,
@@ -255,7 +275,7 @@ internal class ScrobbleOutboxDeliveryWorker(
     private val diagnosticSink: ScrobbleOutboxDiagnosticSink,
     private val validateServerIdentity: suspend () -> DomainError? = { null },
 ) {
-    private val mutex = Mutex()
+    private val mutex = ScrobbleDrainGates.forServer(serverId)
     private var nextRetryAt: Duration? = null
 
     /**

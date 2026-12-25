@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -314,5 +315,76 @@ class PlaylistEditingEighthReviewTest {
         val asked = env.outcomes.filterIsInstance<PlaylistEditOutcome.PossibleDuplicate>()
         assertEquals(1, asked.size, "${env.outcomes}")
         assertEquals(setOf(assertNotNull(other).id, assertNotNull(late).id), asked.single().candidates.toSet(), "${env.outcomes}")
+    }
+
+    @Test
+    fun shrinkingAfterAnInDoubtAppendFlushesCleanly() = hooked { env ->
+        env.server.songs += listOf("song-1", "song-2", "song-3")
+        val p = env.server.add("Mix", listOf("song-1", "song-2"))
+        val session = timed(env)
+        val handle = session.reader.open(LibraryQuery.Playlist(p.id)) {}
+        advanceUntilIdle()
+        handle.close()
+        var writes = 0
+        env.hooked.before = { endpoint, _ ->
+            if (endpoint == "updatePlaylist") {
+                writes++
+                when (writes) {
+                    1 -> { p.entries += "song-3"; status(500) }
+                    2 -> status(500)
+                    else -> null
+                }
+            } else null
+        }
+        assertEquals(PlaylistEditRecord.Pending, session.playlists.append(p.id, listOf("song-3")))
+        val first = session.playlists.flush(); runCurrent()
+        assertFalse(first.interruptedLocally, "$first")
+        assertEquals(listOf("song-1", "song-2", "song-3"), p.entries, "fixture: append landed with lost response")
+        assertEquals(
+            PlaylistEditRecord.Pending,
+            session.playlists.remove(p.id, setOf(0, 1), listOf("song-1", "song-2", "song-3")),
+        )
+        // Row now has base.size == 2 > target.size == 1; second write times out after updating base and clearing sentAdded.
+        val second = session.playlists.flush(); runCurrent()
+        assertFalse(second.interruptedLocally, "$second")
+        val third = session.playlists.flush(); runCurrent(); advanceUntilIdle()
+        assertFalse(third.interruptedLocally, "$third")
+        assertEquals(listOf("song-3"), p.entries)
+        assertEquals(0L, session.playlists.pendingCount())
+        assertTrue(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries) in env.outcomes, "${env.outcomes}")
+    }
+
+    @Test
+    fun aThrowingRowDoesNotBlockOtherPlaylistsAndIsToldAfterRetries() = hooked { env ->
+        env.server.songs += listOf("song-1", "song-2", "song-3")
+        val a = env.server.add("First", listOf("song-1"))
+        val b = env.server.add("Second", listOf("song-2"))
+        val session = timed(env)
+        val openA = session.reader.open(LibraryQuery.Playlist(a.id)) {}
+        val openB = session.reader.open(LibraryQuery.Playlist(b.id)) {}
+        advanceUntilIdle()
+        openA.close()
+        openB.close()
+        session.setOnline(false)
+        assertEquals(PlaylistEditRecord.Pending, session.playlists.append(a.id, listOf("song-3")))
+        assertEquals(PlaylistEditRecord.Pending, session.playlists.rename(b.id, "Second Renamed"))
+        env.driver.execute(
+            null,
+            "CREATE TRIGGER fail_playlist_a_update BEFORE UPDATE ON cache_playlist WHEN NEW.raw_id = '${a.id}' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+            0,
+        )
+        session.setOnline(true)
+        runCurrent()
+        // First flush (from reconnect) skipped the throwing row and delivered playlist b's rename.
+        assertEquals("Second Renamed", b.name)
+        assertEquals(1L, session.playlists.pendingCount())
+        assertTrue(env.outcomes.none { it is PlaylistEditOutcome.NotRecorded && it.playlistId == a.id }, "${env.outcomes}")
+        repeat(PlaylistEditor.MAX_FAILURES - 1) {
+            val report = session.playlists.flush()
+            runCurrent()
+            assertTrue(report.interruptedLocally, "$report")
+        }
+        assertEquals(0L, session.playlists.pendingCount())
+        assertTrue(PlaylistEditOutcome.NotRecorded(a.id) in env.outcomes, "${env.outcomes}")
     }
 }

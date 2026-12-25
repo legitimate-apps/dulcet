@@ -390,7 +390,8 @@ horizontal size class**, never by the device:
   persistent now-playing bar opens it; a request to show it from elsewhere (a menu command, a
   restored selection) opens the player over the place the person was, which stays as it was left.
   Starting playback leaves the person where they were (`DulcetPlaybackStartNavigation.platformDefault`);
-  tvOS alone moves to Now Playing, because it has no bar.
+  tvOS alone opens the player, because it has no now-playing bar: it lies over the page the song was started
+  from, and Back takes it away with focus where it was. Chosen on tvOS's section bar, the player is a section.
 - **Each destination keeps its own navigation stack.** Leaving a destination and coming back finds
   the page it was left on; choosing the destination that is already selected -- its tab or its
   sidebar row -- returns it to its root, as every tab bar does. The stack is held by the
@@ -1933,6 +1934,13 @@ default. The preference is:
   (`LegacyPlaybackPreference.originalWhenItFits`), never to an explicit hint an adapter or a test
   sets to ask for a transcode. Path A needs no such read, because the server compares the source
   against the `ClientInfo` limits itself.
+- **A format no player knows comes converted (§28, 2026-12-25).** A song whose `suffix` and content type
+  name a format outside §12.6's table, such as WavPack, Monkey's Audio or Windows Media, is
+  `AudioContainer.Other`. It is never asked for as it lies, and its own file is refused if it comes.
+  Where the server promises exact ranges on what it converts (`dulcetMp3Ranges`), `stream` is asked for
+  `format=flac` without a bitrate, and the answer is read like a stored FLAC, by ranges and with jumps.
+  Elsewhere it is MP3 at 320 kbps. A cap, or the light version Automatic chooses, asks for its MP3 as
+  always. Android's player asks for MP3. A song whose format the server doesn't name stays unplayable.
 - **A hint may be ignored.** A Path-B `format` is a hint. A reference server without a working
   transcoder answers it with the original file (trap 28), which played before the cap existed. A
   hinted plan therefore accepts the hinted container first and the source's container second.
@@ -2222,7 +2230,8 @@ Listing route and interruption events is not a policy. The normative policy:
   and the iOS 27 SDK headers; the order of the two families on a device is ASSUMED, so neither is
   relied on).
 - **A network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
-  raw stream that has already answered a read, failing with a real connectivity loss (not
+  raw stream, or of a ranged transcode backed by a strong `ETag`, that has already answered a read,
+  failing with a real connectivity loss (not
   connected, connection lost, cannot connect to host, cannot find host, timed out, DNS failure),
   is asked again for the same range after 0.5, 1, 2 and 4 s, every 5 s for about two minutes, every
   15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
@@ -2233,8 +2242,11 @@ Listing route and interruption events is not a policy. The normative policy:
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
   meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
   redirect, validation failure, or TLS/certificate error (`NSURLError` server-certificate family
-  and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcoded
-  (progressive) read is never asked again, and a stream that has answered no read fails at once.
+  and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcode without such
+  a tag is never asked again, and a stream that has answered no read fails at once. A connection cut during the
+  handshake is a loss, not a certificate error. A server that answers a range with the whole file because its tag
+  changed is asked once more without the tag: at the same length the song goes on with the new one, at another length
+  it is reopened at its place.
   A loss that outlasts the loader's budget or fails on a progressive stream hands off to route
   recovery: it restarts the entry at the confirmed position (a transcode at that position only
   with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, or was reached by
@@ -2256,7 +2268,8 @@ Listing route and interruption events is not a policy. The normative policy:
   system refuses to activate for withdraws it too. While recovery holds a song the time row keeps
   its last position and reads as buffering.
 - **A read that falls silent (Apple).** What a dead spot cuts off doesn't fail: it hangs until its connection sends
-  again, long after the line is back, or until its own limit of 60 s. So a byte-range read of a raw stream that has
+  again, long after the line is back, or until its own limit of 60 s. So a byte-range read of a raw stream, or of a
+  ranged transcode backed by a strong `ETag`, that has
   brought nothing for 5 s is asked for once more on another connection, beside the first, and that second one is
   replaced every 5 s. The first to bring a byte goes on alone. The others count as no failure of the song or of
   the address, and a read that brings bytes, however slowly, gets none beside it.
@@ -2336,8 +2349,9 @@ nothing). So a song whose server is slow to answer reads as paused although it w
 iOS the app therefore plays a silent file from 0.15 s after a wanted
 start until that song is Ready, and ends it at once at a Pause, a stop, a call, a lost output, a
 failure or when a preloaded song takes over. It never runs while nothing was asked to play. The file is
-part of the app, 150 s long, 44.1 kHz and 59 KB, so it outlasts the 120 s a start may take, and its player is made
-on a queue of its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
+part of the app, 150 s long, 44.1 kHz and 59 KB, and goes round until it is ended: a song can wait for a network as
+long as route recovery tries (§12.9), and an app that plays nothing is put to sleep. Its player is made on a queue of
+its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
 iOS 27.2.1 on 2026-12-23, first bytes held back 7 to 14 s: the Lock Screen and CarPlay's Now Playing
 offered Pause while the song opened, with no elapsed time until then, and Play without the silence.
 
@@ -3089,7 +3103,7 @@ Dulcet reconnects automatically when the server is reachable; shelves do not rep
 Credential storage, sign-out, query-string privacy, the two clocks and the background-download
 exception are unchanged. Downloads previously requested continue independently of a connection;
 Apple reconciles and schedules queued/interrupted rows at saved launch, including complete/stale
-rows whose file is missing or whose credential generation changed. Android's worker continues only
+rows whose file is missing. Android's worker continues only
 requested rows, including the song read needed to file a queued track, and launch reconciliation
 reads local state. Plays and other outboxes drain after the reconnect permits sends (§15.3, §18.6),
 and playback restoration follows §18.10 without waiting to paint the restored queue. A missing, malformed, or unreadable active item enters the credential-persistence error
@@ -3496,6 +3510,9 @@ and reconciliation against a changed server item. The platform owns the **execut
   MP3" of one track are two rows. Each row holds a stable `downloadId` that is **also** the platform
   task's identifier (`URLSessionTask.taskDescription`, `WorkManager` tag), so a relaunched process can
   map a delivered task back to its row.
+- **A song in a format no player knows (§12.5)** is kept as what the server makes of it: its row and its
+  file's name say FLAC, or MP3 where the server promises no ranges. The first request is a range, so that
+  the server converts the song to its end and the FLAC's header names its length.
 - **Relaunch reconciliation** runs before anything else touches the subsystem: enumerate the platform's
   outstanding tasks, match them to rows, mark rows with no task as interrupted, and mark tasks with no
   row for cancellation. Duplicate delivery after relaunch is harmless because promotion is keyed on the
@@ -3556,7 +3573,14 @@ and reconciliation against a changed server item. The platform owns the **execut
   `Last-Modified`. Dulcet Server names a strong `ETag` for every song it sends, stored or converted, and gives a
   part only when `If-Range` still names it (§28, 2026-12-25).
 - **Partial files** keep platform-supplied resume data; resume data older than 7 days, or rejected by
-  the platform, causes a restart from zero rather than a stuck row.
+  the platform, causes a restart from zero rather than a stuck row. So does every delivery that isn't
+  kept (a refused sign-in, a busy server, a damaged song) and a new sign-in, since the data repeats the
+  request it was cut from. On Apple it holds that request whole, credentials included (OBSERVED on
+  macOS 27): it lies as a file in the download directory, which no backup takes, the row has a mark with the
+  bytes received so far, and each start deletes the files no row asks for and those past their age. A 401 or 403
+  to such a request says nothing about today's sign-in, so the song is asked for once more from zero.
+- **Five failed tries** stop a song until it is asked for again. A try that left more of the song on the device
+  than there was before isn't counted.
 - **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
   wait for unmetered Wi-Fi or Ethernet with Low Data Mode off. Download Now allows cellular
   and Low Data Mode for the selected pending transfer, or for the pending songs in the selected
@@ -3565,9 +3589,12 @@ and reconciliation against a changed server item. The platform owns the **execut
   the app stages up to 50 Wi-Fi-only requests in Background URLSession, which can start those
   transfers during suspension. Further requests can stage as slots open and the app runs. The
   staging limit applies only while the network is restricted. Restored tasks and resumed
-  requests must match the current policy. Wi-Fi-only downloads restart without opaque resume
-  data. With no network, known tracks and albums with known songs can still queue a download.
+  requests must match the current policy. A task made of resume data keeps the limits of the request
+  it was cut from (OBSERVED on macOS 27), so a Wi-Fi-only download goes on where it stopped, and one
+  whose allowance has changed since begins anew. With no network, known tracks and albums with known
+  songs can still queue a download.
 - **Credential change mid-flight** invalidates outstanding tasks; the reconciler re-issues them.
+  Finished files stay as they are: they belong to the account, not to its password.
 - **Server-side change** (duration or size changed since download) is detected at the next sync and
   marks the file stale; stale files still play but are flagged for re-download. **Revision 104:**
   there is no next sync. The change is detected when the track's album is next read live, and after
@@ -3726,6 +3753,23 @@ and Show Complete Album, which lists the whole album in place (§28, 2026-12-09)
 downloaded, and what plays offline, is one core rule, `OnDeviceMedia` (§14.5.1).
 
 ### 14.6 Storage budget and eviction priority
+
+**A full device.** Before a download starts, the device is asked what it can still take; the full size
+of every download already on its way is taken off, since an executor may have handed hundreds to its
+system at once. Songs that load by themselves wait while it has no room, and go on by themselves when
+there is. What somebody asked for goes first. While the device is full, Downloaded and a waiting album,
+playlist or song say "Not Enough Space", and each can still be asked for. Nothing on the device is
+deleted to make that room.
+
+On iOS and macOS the two answers are the system's `volumeAvailableCapacityForOpportunisticUsage` and
+`...ForImportantUsage`, and they are the only limit (2026-12-25). Where the system gives none, on Apple TV
+and some external drives, the plain free space counts, less 2 GiB for what loads by itself, and that is
+held to 10 GiB for each account. Past the 10 GiB a song that would load by itself shows as one that isn't
+downloaded, with Download offered: nothing says "Downloading" for what isn't. Android starts one download
+at a time and holds both kinds to its disk budget (§14.5).
+
+Turning Automatic Downloads off removes what came by itself, so it asks first, with the number of songs
+and their size.
 
 One disk budget per account, user-configurable, with a strict priority order:
 
@@ -4757,7 +4801,8 @@ under an unchanged epoch.
 
 1. **Epoch reads** happen on connect, on every return to the foreground of a session connected in
    this process or restored from storage (§13.1), on reconnect (§16.14), and
-   every **5 minutes** while a library screen is visible and the app is in the foreground (ASSUMED
+   every **5 minutes** (every 10 s by `getScanStatus` alone while the server scans or has no songs, §28 2026-12-25)
+   while a library screen is visible and the app is in the foreground (ASSUMED
    interval — a `getScanStatus` is a few milliseconds; tune from measurement, never raise it to
    hide a cost). Nothing reads the epoch in the background — neither this cadence nor a
    reconnect's automatic retry (§16.14), which also runs only in the foreground. Each page read
@@ -5161,6 +5206,7 @@ or "sync".
 |---|---|
 | a list window that was read | its cached pages, `cached(offline)`, with coverage |
 | a list never read (a sort order never chosen, a genre never opened) | the **local view** of the cached entities known to belong in that list, sorted locally and labelled "Available offline"; `unavailable` when there are none. A genre shows its own albums, years theirs, Recently and Most Played those with a known play; when an album was added is not cached, so Newest has no local view |
+| an artist, or a genre's songs, never opened (§28, 2026-12-25) | the artist's albums or the genre's songs other pages brought, coverage `open`: the server may have more. An artist without an entry of its own stands under the name in those credits, in the Artists list too |
 | an album that was opened or looked ahead | its tracks, each with playability |
 | an album seen only in a grid | its cached summary (title, artist, year, artwork if cached), and `unavailable` for the track list — distinguished from an album with no tracks by `detail_complete`, never by `songCount` (§16.11) |
 | downloads | always complete: pinned metadata and artwork |
@@ -5349,8 +5395,10 @@ is being rested, it takes as long as those do.
 
 Nothing watches or asks in the background, and a server held to be away is not held so there: songs play
 on behind a locked phone, and what isn't on the device would stay unplayable long after the line is back.
-A phone locked with the car's screen in front counts as the background. The return to the foreground asks
-at once, and so does a new network path, which drops the pings that went out over the old one.
+A phone locked with the car's screen in front counts as the background here; only a saved sign-in that isn't
+through yet, and a reconnect that failed, are tried again for the car's screen as well, after 1, 2, 4, 8 and then every
+12 s (§28, 2026-12-25). Such a failure isn't told to the player, which finds out by itself: it would pass over the
+coming songs that aren't downloaded. Nothing is read ahead there. The return to the foreground asks at once, and so does a new network path, which drops the pings that went out over the old one.
 The figures are ASSUMED. OBSERVED by `aSilentLineIsNoticedAndASlowOneIsNot` (core, virtual time) and on
 an iPhone simulator behind a proxy that holds every byte back.
 
@@ -6434,6 +6482,18 @@ while no answer is kept (offline, or before the first read) publishes the stored
 provisional instance that is never kept. The Swift model applies the rule above by admission: each
 load, retry or reload of a track takes a generation, and an answer from an earlier generation is
 dropped; the stored document paints only while nothing newer has.
+
+*Translated lyrics* (iPhone, iPad and Mac; iOS 18, macOS 15 and later). The system's Translation framework
+translates on the device; a song's words are never sent anywhere for it. A round button at the foot of the lyrics
+shows and hides the translation, and it is there only when the lyrics are in a language that is not among the
+listener's preferred ones and the system can translate that pair. The language is read from the words, six lines at a
+time (the system's recognizer looks only at the beginning of a text), never from the server's tag; a quarter of the
+words in another language is enough, and lines in the listener's own language keep standing alone. The original line
+keeps its size, place and timing; the translation stands under it, smaller, and all of them come at once, so the page
+moves once, around the sung line. The choice stays for the next song. A pair whose languages are not on the device is
+asked for only at the listener's tap, by the system's own sheet. A finished translation is kept in the caches folder
+per account, named by a hash of the words and the languages, and goes with the account. OBSERVED: Apple's framework does
+not translate in the iOS simulators (its documentation), so this is looked at on a Mac and a real iPhone.
 
 *Future work — word-by-word highlighting.* The core does not model cues: `enhanced=true` is read for
 its extra layers (translation, pronunciation), and the `cueLine` data it also carries is downloaded,
@@ -8933,9 +8993,116 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25 — An open page follows a server that is still adding music (§16.11).** OBSERVED on Android with a new server of
+2,660 songs: somebody who signed in while it had none kept an empty Library after the first 101 were there, because the scan
+state was read every five minutes. While the server says that it scans, or that it has no songs, and the app is in front with
+a page open, one `getScanStatus` goes out every 10 s. When its `count` has changed since the pages were read, they and My
+Library's numbers are read again, at most once a minute, and once more when the scan is over. The stamp can't tell: a first
+import writes its songs in parts for hours before it sets one. A `count` that stands still reads nothing.
+
+**2026-12-25 — Without a connection an artist or a genre never opened shows what the device knows of it (§16.14).** OBSERVED in
+the iPhone app with the server gone: an artist opened from the player for the first time said "Can't reach your server" under no
+name, while the Albums list on the same device held that artist's albums, and a genre did the same. Both now show what other pages
+brought, with coverage `open`, until the server's answer is here. While it is asked for the first time they are held back, so that
+its answer moves nothing under a finger.
+
+**2026-12-25 — Opened from the car with the phone locked, the app signs in; a song waits for the network as long as
+recovery tries (§12.9, §12.10, §16.14).** Only the phone's own window said that the app is in front. Started from the car
+behind a locked phone, the saved sign-in was therefore not used until a tap needed the server, and pages never read before
+stayed empty. The car's screen now counts for that sign-in and its retries. It doesn't count for what the reader watches: in
+front, a server that is silent is held to be away and its songs unplayable, which in the car would end the music in every
+dead spot. The silent file that keeps the app awake while a song waits played once, 150 s; it goes round now until the engine
+ends it, and a Pause ends it also while the song waits for the sign-in or for its file. A reconnect that failed after a dead
+spot was never tried again behind a locked phone with nothing playing, so the car's lists stayed on "Can't reach your server";
+it goes on now while the car shows the app, and is made at once when the app comes back to the car's screen. Without the server
+an album or artist plays what is downloaded of it, also when its page was never opened, and Shuffle turns to the downloads when
+nothing of My Library is on the device. Found by reading the code; not tried in a car.
+
+**2026-12-25 — A read on a connection that went silent is asked once more (§16.14).** A phone that goes from Wi-Fi to a mast
+can keep connections that bring nothing any more and are never closed, while the server takes new ones. OBSERVED on macOS
+with URLSession, plain HTTP/1.1 and a server that falls silent on its open connections: the read took 30.1 s and then failed
+(`SilentConnectionAppleTest` before the change, two of two). OBSERVED over HTTPS with HTTP/2: neither `URLSession.flush` nor
+`reset` gives up the shared connection; later requests went to the silent one until the session was replaced. The rule:
+- Reads only (`get…`, `search…`). A write and a form post go out once.
+- After 3 s without a byte from the server, or 5 s while other answers keep coming, a `ping` goes out on a new connection.
+  Answered while the read still has nothing, it proves the line and not the read's connection, and the read is asked once
+  more beside the ping. The first answer counts and the other request is cancelled. On a slow line the read's answer comes
+  before the ping's, and nothing is asked twice.
+- One ping at a time for each reader, the oldest read first.
+- Once a second try has answered, the connection is known to be lost: every other read that went out before asks once more
+  at once, without a ping of its own. After word from the system that the network changed, the ping goes out after 1 s.
+- One loss counts once, however many second tries answer after it. OBSERVED 2026-12-25 in the iPhone app: with each of them
+  counting, the requests already on the new connection were asked again too, and New came in three rounds.
+- After a change of topology or a loss, the ordinary requests of an account get a new client. The old one closes after its
+  last request. A loss alone doesn't have the address checked again: a ping has just been answered there.
+
+**2026-12-25 — Apple TV's player comes to rest, and a mix has a page of its own (§16.15, §18, §29.4.1).** Twelve seconds after the
+remote was last used, the player that lies over a page shows the cover alone, a little larger. Then a press at the right of the pad
+plays the next song and one at the left goes back, as in Apple Music there; the middle pauses, which brings the controls; up,
+down, a stroke or a finger at rest only bring them, and Back leaves the player. Presses are read in UIKit: SwiftUI's
+`onMoveCommand` fires for strokes along the Siri Remote's pad too, so a thumb that picks the remote up would change the song. It
+doesn't rest while the music is paused, with lyrics or Up Next open, with VoiceOver on or at the accessibility text sizes. Between
+the song's times stands Lossless or Dolby Atmos; the choice between Atmos and stereo is in the "…" menu, and the speaker's button
+beside it opens the system's list.
+
+A mix's card on Home opened a plain list under its row's name. It opens a page now, with the card's own name, a cover made of its
+songs, Play and Shuffle, on every device; a row's heading still opens the whole row under that name.
+
+**2026-12-25 — Apple TV's pages are laid out as in Apple Music there (§3.1, §16.15, §16.18, §18, §29.4.1).** The bar reads Home,
+Library, New, Radio, a glass for Search, Now Playing and the account's sign. Home and New are the iPhone's, shelf by shelf, and
+stand there at once on the next start; this ends the exception of 2026-12-19. **Library** is a narrow column of its pages, the rows
+the iPad's sidebar and the Mac's list, with the chosen one's covers beside it: a page opens when the remote has rested on its row
+for 0.22 s, a press goes on into it, and Back leads from the covers to the column and from there to the bar. **Search** is the
+system's own page: results follow each letter, the genres stand there before the first one, and a heading opens its whole group
+in place. **An album, a playlist and a genre** stand in two columns, cover and buttons at the left on the cover's own colours and
+the songs at the right; **an artist** has the wide photo behind the name, Top Songs in columns of four, and the albums on shelves
+to the side. The remote's Play on a cover plays that album or playlist, and pauses it again. **The playing song's bar** takes the
+remote: left and right step ten seconds and run on while held, and a finger along the pad carries the playhead; the song goes there
+0.4 s after the last move, or at once with a press, and a press with nothing moved pauses. The player of a started
+song lies over the page it was started from. Back closes lyrics or Up Next first, then the player, with focus where it was; as a
+section of the bar the player lost that place, and the focus engine put the remote on the page's first control. An album or artist
+opened from the player that was chosen on the bar lies on the player, in its own section, and Back leads to the player again. A page
+asks for the remote until it has it: asked for once, while a menu closes or the bar moves, it stays on the bar without a sign.
+**A new listener's Home** shows the server's music as on iPhone, with the remote on the first cover. **A page's status** (offline,
+a failed refresh) stands above the page and aside once it is scrolled: over the covers it cut a band out of them. The names Browse and
+Listen Now are gone from Apple TV.
+
 **2026-12-25 — A download that was cut off goes on where it stopped (§14.5).** OBSERVED on macOS with a server that hangs up
 after half of a file: without an `ETag` the download task ended without resume data and had to begin again, with one it went
-on at that byte. Dulcet Server sent a mark only with the MP3s it makes, so an original began again after every cut.
+on at that byte. Dulcet Server sent a mark only with the MP3s it makes, so an original began again after every cut. With the mark
+the system's background download service goes on by itself after 1, 2 and 4 s, and the app isn't asked (OBSERVED on the iOS 27
+simulator: two cuts in one song, the file whole). The app has to go on itself only where the system ended the download for good, as
+it does when the app is swiped away (Apple's words, not tried yet). There it dropped what was loaded: with every download limited to
+Wi-Fi, which is the setting it comes with, and after a second cut. It keeps both now, until a delivery is refused or the sign-in
+changes. The system reports such an end at the next start before the app has read its rows, and there it was lost: it waits for
+them now. Five ends stopped a song even when each had brought more of it; only those that brought nothing count now. A resumed
+task counts the bytes that were there before as received too (OBSERVED on macOS 27), so the app compares with what it had kept.
+An account with several addresses still begins anew, because the kept request names the old one.
+
+**2026-12-25 — A song in a format the players don't know comes as FLAC (§12.5, §14.5).** OBSERVED in the Apple TV app
+against Dulcet Server: none of an album's WavPack songs played. The app knew no container for them and asked for
+nothing, though the server can convert them. They have a container of their own now, `Other`, and play, jump, are read
+ahead and are kept on the device as the FLAC the server makes. Android's downloads do the same.
+
+**2026-12-25 — Downloads look at the space that is left (§14.6).** OBSERVED on a Mac: a fresh sign-in handed 191 songs of the
+account's own playlists to the system within minutes and went on with 11 GB free, since only finished songs counted against the
+10 GiB and nothing asked the device. The scheduler now counts what is on its way and takes the system's answer for free space;
+what somebody asked for goes first, and says "Not Enough Space" when it doesn't fit. On an external APFS drive with 845 GB free
+the system answered 0 to both of its questions, so the plain figure stands in there. The account's own 10 GiB is gone wherever the
+system answers: it kept part of a larger library offline and nothing said why. Turning Automatic Downloads off removed what had
+come by itself without a word; it now asks first, with the number of songs and their size.
+OBSERVED on an iPhone: signing in with a new password queued all 188 finished songs again and loaded 8 GB anew; finished files now
+stay (§15). And an album's Download passed over songs that had come by themselves, so one of them went when Automatic Downloads was
+turned off; it now asks for every song, and what it names is the listener's own.
+
+**2026-12-25 — Siri plays music by name (§12.11, §22.3).** "Play Johnny Cash in Dulcet" starts the nearest match
+without asking back: My Library first, then the Server Library, and without the server what is on the device. Apple
+names two ways and asks for both (developer.apple.com/forums/thread/833920): the App Intents audio schemas for a Siri
+with Apple Intelligence (iOS 27, macOS 27), and SiriKit's `INPlayMediaIntent`, handled in the iOS app, for the others.
+SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported`, `INSupportedMediaCategories` and
+`NSSiriUsageDescription`, so §22.3's allowlist has these three. `INAlternativeAppNames` lets the DEV app answer to
+"Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled; an album and a
+playlist play in their order. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
@@ -9008,6 +9175,12 @@ rule before asked that 0.4 of an artist's tags be the genre. Songs carry many ta
 library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new
 song. An artist is now measured against its own strongest other genre, and a genre nobody is at home in goes by those
 who carry it often; 230 of the 263 have artists. The other 33 stay with the library's songs.
+
+**2026-12-25 — Translated lyrics, and fewer playlists before the songs (§18.4, §16.15).** Lyrics in a language the
+listener doesn't have can be shown with a translation under each line on iPhone, iPad and Mac, made on the device (§18.4).
+In Search on iPhone and iPad, a playlist called exactly what was typed leads the rows; of those that only begin so, one
+stands before the first songs and the others after the first six rows; for a single letter none stands before them.
+OBSERVED: Apple Music's library search answers a single letter with artists alone.
 
 **2026-12-24 — Every search result on Apple is two lines (§16.15).** OBSERVED on an iPhone 11 Pro Max: a song whose album
 didn't fit beside its artist took a third line and, without the server, "On this device" a fourth, so three results stood
@@ -15703,7 +15876,7 @@ fresh disposable server before landing; items 11–14 are what that review chang
     the code was right. A reconnect operation that is cancelled stops only its caller's wait, because
     the reconnect may be shared. `pendingCount` counts every queued row, including one this build
     cannot decode, which is never sent and would be lost at sign-out just the same (§14.7). A track's
-    `sourceContainer` crosses as `Mp3`, `Mp4`, `Wav`, `Flac`, `Ogg` or `AdtsAac`, through an exhaustive
+    `sourceContainer` crosses as `Mp3`, `Mp4`, `Wav`, `Flac`, `Ogg`, `AdtsAac` or `Other`, through an exhaustive
     mapping and a pinned table. The seen counts are null for the facade's own `deviceServerFailed`
     (`internalFailure`, `closed`), and the documentation now says so. "No server text" now reads "no
     server *error* text": titles are server text by design. A subscribe on another thread that races a

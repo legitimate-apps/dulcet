@@ -3,7 +3,9 @@ package com.legitimateapps.dulcet.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -375,6 +377,32 @@ class LibraryDepthTest {
         assertEquals(2, env.server.count("getRandomSongs"))
     }
 
+    @Test fun withoutAConnectionAnArtistOrGenreNeverOpenedStandsWithWhatOtherPagesBrought() = readerTest { env ->
+        val cache = env.store.bind(binding)
+        val one = CacheCredit(CreditRole.AlbumArtist, "Artist One", "artist-1")
+        val two = CacheCredit(CreditRole.AlbumArtist, "Artist Two", "artist-2")
+        cache.writeEntities(stamp(cache), CacheEntitySource.ListPage, CacheEntities(albums = listOf(
+            CacheAlbumRecord("old", "Old", listOf(one), year = 1999),
+            CacheAlbumRecord("new", "New", listOf(one), year = 2020),
+            CacheAlbumRecord("joint", "Joint", listOf(two, one), year = 2010),
+            CacheAlbumRecord("other", "Other", listOf(two), year = 2015),
+        ), tracks = listOf(track("song").copy(genre = "Jazz"), track("else").copy(genre = "Folk"))))
+        val reader = env.reader()
+        reader.setOnline(false)
+        val page = Publications(env.server)
+        reader.open(LibraryQuery.Artist("artist-1"), page)
+        assertEquals("Artist One", assertIs<LibraryItem.Artist>(page.last.header).name)
+        assertEquals(listOf("new", "joint", "old"), page.ids())
+        assertEquals(LibraryCoverage.Open, page.last.coverage, "the server may have more of them")
+        val artists = Publications(env.server)
+        reader.open(LibraryQuery.Artists(), artists)
+        assertEquals(listOf("artist-1", "artist-2"), artists.ids())
+        val genre = Publications(env.server)
+        reader.open(LibraryQuery.SongsByGenre("jazz"), genre)
+        assertEquals(listOf("song"), genre.ids())
+        assertTrue(env.server.log.isEmpty())
+    }
+
     @Test fun downloadedAlbumAndArtistFilterUsesKnownTrackRelationshipsWithoutAlbumDetailRead() = readerTest { env ->
         val cache = env.store.bind(binding)
         cache.writeEntities(stamp(cache), CacheEntitySource.ListPage, CacheEntities(
@@ -486,7 +514,7 @@ class LibraryDepthTest {
         val reader = env.reader()
         val items = listOf(track("Zulu"), track("Alpha"))
         fun sorted(fallback: String = "title") = reader.applyMyLibraryCategory(
-            items, "myLibrary.songs", { it.rawId }, { if (it.rawId == "Zulu") 2L else 1L }, fallback,
+            items, "myLibrary.songs", { it.title }, false, { it.rawId }, { if (it.rawId == "Zulu") 2L else 1L }, fallback,
         ) { LibraryItem.Track(it.rawId, it.title, it.albumRawId, it.albumTitle, null, null, null, null, null, null, null, false, null, 0, LibraryPlayability.Downloaded, false) }
         assertEquals("title", reader.cache.libraryDepthState().sort("myLibrary.songs"))
         assertEquals(listOf("Alpha", "Zulu"), sorted().map { it.rawId })
@@ -507,6 +535,38 @@ class LibraryDepthTest {
         reader.changeLibraryDepth { it.cache.setLibraryCategory("songs", "title", "all") }
         assertEquals(null, reader.libraryDepthState().errorKind)
         assertEquals("title", reader.libraryDepthState().sort("songs"))
+    }
+
+    @Test fun artistTopSongsClearsFailureAndStopsRetryingAfterRetrySucceeds() = readerTest { env ->
+        val cache = env.store.bind(binding)
+        cache.writeEntities(stamp(cache), CacheEntitySource.Detail, CacheEntities(artists = listOf(CacheArtistRecord("artist-1", "Artist One"))))
+        var topSongsCalls = 0
+        env.server.responseOverride = { request ->
+            if (request.endpoint == "getTopSongs") {
+                topSongsCalls += 1
+                if (topSongsCalls == 1) LibraryEndpointResponse(502, "", "<redacted>")
+                else body(""""topSongs":{"song":[{"id":"top-1","title":"Top One"}]}""")
+            } else null
+        }
+        val reader = env.reader()
+        reader.setForeground(true)
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(LibraryQuery.ArtistTopSongs("artist-1"), pubs)
+        runCurrent()
+        assertIs<LibraryCachedReason.Failed>(assertIs<LibraryFreshness.Cached>(pubs.last.freshness).reason)
+
+        advanceTimeBy(LibraryReaderConfig().reconnectRetryInitialMillis + 1)
+        runCurrent()
+        assertEquals(listOf("top-1"), pubs.ids())
+        assertIs<LibraryFreshness.Live>(pubs.last.freshness)
+        assertEquals(2, topSongsCalls)
+
+        advanceTimeBy(LibraryReaderConfig().reconnectRetryMaxMillis * 2)
+        runCurrent()
+        assertEquals(2, topSongsCalls, "a successful retry must not keep polling getTopSongs")
+        handle.close()
+        reader.setForeground(false)
     }
 
 }

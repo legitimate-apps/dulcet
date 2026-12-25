@@ -86,7 +86,10 @@ inside one component.
   (16 dp) further in. Headings, notes, footers and standalone buttons take `Modifier.tvInkColumn()` so
   they share that ink line. Rows never bleed into the overscan margin to meet a heading.
 - Apple TV detail pages use `DulcetTVDetailColumns`, with `DulcetTVDetailMetrics.leadingColumnWidth` and
-  `columnGap` (`DulcetSpacing.xl`). Focus platters grow into the margin; resting content stays on it.
+  `columnGap` (`DulcetSpacing.xl`). Focus platters grow into the margin; resting content stays on it. An artist's page
+  leads with `DulcetTVArtistHero` instead.
+- Apple TV's Library is a column of its pages, `DulcetMetrics.tvLibraryColumnWidth`, and the chosen one beside it,
+  whose first line is `DulcetTVPageHeading`: the page's name, and at the far end what orders it.
 
 ## Element sizes
 
@@ -135,7 +138,9 @@ inside one component.
   `DulcetSizes.icon` (24 dp); an empty state's glyph is `DulcetSizes.emptyIcon` (48 dp).
 - **tvOS:** a focusable element lifts with the system focus effect or `DulcetTVFocusedRowButtonStyle`,
   with no plate at rest, and neighbours keep at least `DulcetSpacing.md` apart so a lifted control never
-  touches another.
+  touches another. An artist lifts as a circle (`dulcetMediaButtonStyle(circular: true)`). A cover also takes the
+  remote's Play (`dulcetTVPlaysOnPlayPause`, `DulcetTVPlayKey`; never an `onPlayPauseCommand` of its own). The first
+  item of a page takes focus when the page opens (`dulcetTakesFocusOnArrival`).
 - **Android TV:** toolbar controls on one line share `TV_CONTROL_HEIGHT` (40 dp); focus surfaces stay
   inside `TV_PAGE_GUTTER`.
 - **Mac:** regular controls; the one primary action of an empty or first-run state is

@@ -56,9 +56,19 @@ internal fun startsWithCatalogLetter(value: String): Boolean {
  */
 internal fun catalogSortKey(value: String, stripArticles: Boolean = false): String {
     val effective = if (stripArticles) stripCatalogArticle(value) else value.trim()
-    val folded = normalizeSearchText(effective).replace(WHITESPACE_RUN, " ").trim()
-    return (if (startsWithCatalogLetter(effective)) "0" else "1") + folded
+    var folded = normalizeSearchText(effective)
+    // Nearly every name has single plain spaces only, and the expression costs more than the rest of the key.
+    if (folded.indices.any { folded[it].isWhitespace() && (folded[it] != ' ' || it == 0 || folded[it - 1] == ' ') }) {
+        folded = folded.replace(WHITESPACE_RUN, " ")
+    }
+    return (if (startsWithCatalogLetter(effective)) "0" else "1") + folded.trim()
 }
+
+/** In the catalog's alphabetical order, then by id. Each key is made once a row, not once a comparison. */
+internal inline fun <T> Iterable<T>.sortedByCatalogKey(stripArticles: Boolean, name: (T) -> String, id: (T) -> String): List<T> =
+    map { Triple(catalogSortKey(name(it), stripArticles), id(it), it) }
+        .sortedWith(compareBy<Triple<String, String, T>> { it.first }.thenBy { it.second })
+        .map { it.third }
 
 // Keep identity, ordering and exact credit comparisons on their original fold.
 internal fun nameSearchKey(value: String): String {
