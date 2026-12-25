@@ -17,8 +17,8 @@ class AskAgainWhenSilentTest {
     private var asked = 0
     private val turn = Mutex()
 
-    private suspend fun TestScope.ask(heard: () -> Long = { 0 }, lost: () -> Long = { 0 }, changed: () -> Long = { 0 }, ping: suspend () -> Boolean = { delay(100); true }, request: suspend (again: Boolean, answering: () -> Unit) -> String) =
-        askAgainWhenSilent(turn, heard, lost, changed, ping) { again, answering -> asked += 1; request(again, answering) }
+    private suspend fun TestScope.ask(heard: () -> Long = { 0 }, lost: () -> Long = { 0 }, changed: () -> Long = { 0 }, lose: (Long) -> Unit = {}, ping: suspend () -> Boolean = { delay(100); true }, request: suspend (again: Boolean, answering: () -> Unit) -> String) =
+        askAgainWhenSilent(turn, heard, lost, changed, lose, ping) { again, answering -> asked += 1; request(again, answering) }
 
     @Test fun aQuickAnswerIsAskedForOnce() = runTest {
         assertEquals("first", ask { _, _ -> delay(300); "first" })
@@ -73,6 +73,16 @@ class AskAgainWhenSilentTest {
         assertEquals("second", ask(lost = { if (currentTime >= 1_200) 1 else 0 }, ping = { pings += 1; true }) { again, _ -> if (again) "second" else awaitCancellation() })
         assertEquals(1_500, currentTime)
         assertEquals(0, pings)
+    }
+
+    @Test fun oneLossCountsOnceAndWakesNobodyWhoAskedAfterIt() = runTest {
+        var losses = 0L
+        val lose = { since: Long -> if (losses == since) losses += 1 }
+        repeat(3) { launch { ask(lost = { losses }, lose = lose) { again, _ -> if (again) { delay(100L * (it + 1)); "second" } else awaitCancellation() } } }
+        launch { delay(3_250); ask(lost = { losses }, lose = lose) { _, _ -> delay(1_000); "first" } }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, losses)
+        assertEquals(7, asked)
     }
 
     @Test fun afterAWordAboutTheNetworkThePingComesSooner() = runTest {

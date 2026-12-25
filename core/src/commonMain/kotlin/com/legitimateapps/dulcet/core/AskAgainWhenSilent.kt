@@ -20,8 +20,9 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
  * (or [BUSY_MILLIS] while other answers keep coming): answered while this request still has nothing, the line is there
  * and this request's connection isn't. The first answer counts and the other request is given up. [turn] lets one
  * request at a time ping, the oldest first, so the reads of a page follow each other as the line carries them. The
- * first of them that is answered so speaks for the rest: [lost] has moved, and they ask again without a ping. A word
- * from the system about the network since the request went out, [changed], makes the ping come after [CHANGED_MILLIS].
+ * first of them that is answered so speaks for the rest: [lost] has moved, and they ask again without a ping, and
+ * their answers are no loss of their own ([lose]). A word from the system about the network since the request went out,
+ * [changed], makes the ping come after [CHANGED_MILLIS].
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal suspend fun <T> askAgainWhenSilent(
@@ -29,6 +30,7 @@ internal suspend fun <T> askAgainWhenSilent(
     heard: () -> Long = ConnectionNetworkEvents::heardCount,
     lost: () -> Long = ConnectionNetworkEvents::lostCount,
     changed: () -> Long = ConnectionNetworkEvents::generation,
+    lose: (since: Long) -> Unit = ConnectionNetworkEvents::connectionLost,
     ping: suspend () -> Boolean,
     ask: suspend (again: Boolean, answering: () -> Unit) -> T,
 ): T = coroutineScope {
@@ -73,7 +75,7 @@ internal suspend fun <T> askAgainWhenSilent(
     }
     coroutineContext.cancelChildren()
     // The first one's connection is dead, and so may be the others kept beside it.
-    if (again && result.isSuccess) ConnectionNetworkEvents.connectionLost()
+    if (again && result.isSuccess) lose(lostBefore)
     result.getOrThrow()
 }
 

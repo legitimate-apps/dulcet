@@ -8947,8 +8947,10 @@ with URLSession, plain HTTP/1.1 and a server that falls silent on its open conne
 - One ping at a time for each reader, the oldest read first.
 - Once a second try has answered, the connection is known to be lost: every other read that went out before asks once more
   at once, without a ping of its own. After word from the system that the network changed, the ping goes out after 1 s.
-- After a change of topology, which a second try that answered also reports, the ordinary requests of an account get a new
-  client. The old one closes after its last request.
+- One loss counts once, however many second tries answer after it. OBSERVED 2026-12-25 in the iPhone app: with each of them
+  counting, the requests already on the new connection were asked again too, and New came in three rounds.
+- After a change of topology or a loss, the ordinary requests of an account get a new client. The old one closes after its
+  last request. A loss alone doesn't have the address checked again: a ping has just been answered there.
 
 **2026-12-25 — Apple TV's pages are laid out as in Apple Music there (§3.1, §16.15, §16.18, §18, §29.4.1).** The bar reads Home,
 Library, New, Radio, a glass for Search, Now Playing and the account's sign. Home and New are the iPhone's, shelf by shelf, and
