@@ -144,7 +144,6 @@ PROD_KEYS = {
         "UIRequiredDeviceCapabilities", "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
         "SKIncludeConsumableInAppPurchaseHistory", "NSAppleMusicUsageDescription", "CFBundleURLTypes",
         "NSBonjourServices", "NSCameraUsageDescription",
-
         "INIntentsSupported", "INSupportedMediaCategories", "NSSiriUsageDescription",
     },
 }
