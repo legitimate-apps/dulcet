@@ -89,6 +89,38 @@ class ScannerTest {
         assertEquals(ScanResultCounts(0, 0, 0, 7), counts(scanner.scan()!!))
     }
 
+    @Test fun aMoveStoppedBetweenPartsKeepsEveryPlaylistEntryAndFinishesOnTheNextScan() {
+        for (n in 1..6) put("Before/$n.flac", 0.2 + n * 0.03, song + ("title" to "Song $n"))
+        ctx.scanner.scan()
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track SELECT 'pl',rowid,id FROM track")
+        }
+        fun songs() = ctx.db.read {
+            query("SELECT position,id,title,created FROM playlist_track JOIN track ON track_id=id ORDER BY position") {
+                listOf(it.string("position"), it.string("id"), it.string("title"), it.string("created"))
+            }
+        }
+        fun moved() = ctx.db.read {
+            assertEquals(6L, long("SELECT COUNT(*) FROM track"))
+            long("SELECT COUNT(*) FROM track WHERE path LIKE 'After/%'")
+        }
+        val before = songs()
+        assertEquals(6, before.size)
+        Files.move(music.resolve("Before"), music.resolve("After"))
+        fun scanner(after: () -> Unit) = com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music,
+            com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe), rehearsedChanges = 4, afterLyricsScan = after)
+        assertFails { scanner { error("Stopped after the first write") }.scan() }
+        assertEquals(2L, moved())
+        assertEquals(before, songs())
+        val seen = mutableListOf<Long>()
+        val result = scanner { seen += moved(); assertEquals(before, songs()) }.scan(force = false)!!
+        assertEquals(listOf(4L, 6L), seen)
+        assertEquals(ScanResultCounts(4, 0, 4, 2), counts(result))
+        assertEquals(ScanResultCounts(0, 0, 0, 6), counts(ctx.scanner.scan()!!))
+    }
+
     @Test
     fun aSongThatMovesDuringAFirstImportKeepsItsIdAndTheParts() {
         seed()
