@@ -9,7 +9,7 @@ follow [Discover](dulcet-discover-extension.md).
 |---|---|---|
 | `getDulcetStreaming` | none | `dulcetStreaming` |
 | `getDulcetStreamingFinds` | `station` | `dulcetStreamingFinds` |
-| `findDulcetStreamingSongs` | `songs` | `dulcetStreamingSongs` |
+| `findDulcetStreamingSongs` | `songs`; `album` | `dulcetStreamingSongs` |
 | `orderDulcetStreaming` | repeated `id`, the first one asked first | the same |
 | `disconnectDulcetStreaming` | `id` | the same |
 | `connectDulcetStreaming` | `service` | `dulcetStreamingStep` |
@@ -54,7 +54,9 @@ within eight seconds. A new `session` of that station then opens with it.
 lacks, in the order they would play: `key`, the app's own to know the song again, `artist`, `title`, and where known `seconds` and
 `isrc`. It answers as soon as the first of them is settled, within eight seconds: `found[]` with `key` and the `song`, which plays
 like one of Radio's; `waiting[]`, the keys still being looked for, to be asked for again; and `missing[]`, those no connected
-service has. What was found is remembered until the person's services change, what wasn't for an hour. The artist and title of
+service has. With `album` beside them, a JSON object with `title`, `artist` and
+optionally `tracks`, the album is looked for and the songs on it, which asks a service twice instead of once for each song.
+`albumFound` says whether a service has it; without it nothing is said of the songs, and each can be asked for by itself. What was found is remembered until the person's services change, what wasn't for an hour. The artist and title of
 such a song go to Deezer's open catalogue and to the person's own service.
 
 **What somebody plays elsewhere.** `setDulcetStreamingTaste` takes `artists`, a JSON object of up to 200 artist names

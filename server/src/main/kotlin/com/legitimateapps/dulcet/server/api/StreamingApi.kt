@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.api
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.streaming.AskedAlbum
 import com.legitimateapps.dulcet.server.streaming.AskedSong
 import com.legitimateapps.dulcet.server.streaming.MusicAssistantFailure
 import com.legitimateapps.dulcet.server.streaming.Players
@@ -50,10 +51,13 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
         "findDulcetStreamingSongs" to handler { c ->
             val asked = runCatching { (Json.parseToJsonElement(c.required("songs")) as JsonArray).map { it as JsonObject; AskedSong.of(it) } }.getOrNull()?.takeIf { it.size in 1..25 }
                 ?: throw SubsonicError(0, "songs is a JSON array of 1 to 25, each with key, artist and title", "invalid-request")
-            val answer = ctx.serviceSongs.look(c.user.id, asked)
+            val album = c.param("album")?.let { text ->
+                runCatching { AskedAlbum.of(Json.parseToJsonElement(text) as JsonObject) }.getOrElse { throw SubsonicError(0, "album is a JSON object with title and artist", "invalid-request") }
+            }
+            val answer = ctx.serviceSongs.look(c.user.id, asked, album)
             extensionReply("dulcetStreamingSongs", j(
                 "found" to answer.found.map { (key, song) -> j("key" to key, "song" to ctx.serviceSongs.node(song).toJson()) },
-                "waiting" to answer.waiting, "missing" to answer.missing,
+                "waiting" to answer.waiting, "missing" to answer.missing, *listOfNotNull(answer.albumFound?.let { "albumFound" to it }).toTypedArray(),
             ))
         },
         "orderDulcetStreaming" to handler { c -> services.order(c.user.id, c.params("id")); answer(c) },

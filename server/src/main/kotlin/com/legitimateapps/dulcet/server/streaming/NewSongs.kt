@@ -318,15 +318,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val found = (services.ask(userId, "music/search") {
             put("search_query", "${row.artist} ${row.title}"); putJsonArray("media_types") { add("track") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
         } as? JsonObject)?.get("tracks").objects().filter { at(it, source) != null }
-        fun name(track: JsonObject) = track.text("name").orEmpty().replace(UNSEEN, "").trim()
-        fun isrc(track: JsonObject) = (track["external_ids"] as? kotlinx.serialization.json.JsonArray).orEmpty()
-            .mapNotNull { it as? kotlinx.serialization.json.JsonArray }.firstOrNull { (it.firstOrNull() as? JsonPrimitive)?.content == "isrc" }?.let { (it[1] as JsonPrimitive).content }
-        fun seconds(track: JsonObject) = (track["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
-        val track = found.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
-            ?: found.firstOrNull { track ->
-                SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(name(track), row.title) && abs(seconds(track) - row.seconds) <= 4 &&
-                    track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
-            } ?: return null
+        val track = same(found, row) ?: return null
         val album = track["album"] as? JsonObject
         if (!isMeant && CHRISTMAS.containsMatchIn(album?.text("name").orEmpty())) return null
         // Film and game music by one composer is no song to find; a film's album of songs by many artists is.
@@ -335,13 +327,45 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
             val by = album?.get("artists").objects().mapNotNull { it.text("name") }
             if (by.isEmpty() || by.any { SongTitles.sameArtist(it, row.artist) }) return null
         }
-        val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
+        return song(userId, row, track, source)
+    }
+
+    private fun name(track: JsonObject) = track.text("name").orEmpty().replace(UNSEEN, "").trim()
+    private fun isrc(track: JsonObject) = (track["external_ids"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+        .mapNotNull { it as? kotlinx.serialization.json.JsonArray }.firstOrNull { (it.firstOrNull() as? JsonPrimitive)?.content == "isrc" }?.let { (it[1] as JsonPrimitive).content }
+    private fun seconds(track: JsonObject) = (track["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+
+    /** The one of [found] that is [row]: the same recording by its number, else the same title and version, as long and by the artist. */
+    private fun same(found: List<JsonObject>, row: OpenSongRow) = found.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
+        ?: found.firstOrNull { track ->
+            SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(name(track), row.title) && abs(seconds(track) - row.seconds) <= 4 &&
+                track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
+        }
+
+    /** The songs of one album at the first service that has it, for each of [rows] its own or null; nothing where no service does. */
+    internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>): List<ServiceSong?>? = services.of(userId).filter { it.working }.firstNotNullOfOrNull { source ->
+        val albums = (services.ask(userId, "music/search") {
+            put("search_query", "$artist $title"); putJsonArray("media_types") { add("album") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
+        } as? JsonObject)?.get("albums").objects().filter { album ->
+            at(album, source) != null && SongTitles.album(name(album)) == SongTitles.album(title) && album["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), artist) }
+        }
+        // Editions of one name: the one that holds most of what is asked for.
+        albums.take(EDITIONS).firstNotNullOfOrNull { album ->
+            val on = services.ask(userId, "music/albums/album_tracks") { put("item_id", at(album, source)); put("provider_instance_id_or_domain", source.instance) }.objects().filter { at(it, source) != null }
+            val matched = rows.map { row -> same(on, row)?.let { song(userId, row, it, source, album) } }
+            matched.takeIf { found -> found.any { it != null } && (found.all { it != null } || tracks == null || on.size >= tracks || album === albums.last()) }
+        }
+    }
+
+    private suspend fun song(userId: String, row: OpenSongRow, track: JsonObject, source: StreamingServices.Source, on: JsonObject? = null): ServiceSong {
+        val album = track["album"] as? JsonObject ?: on
+        val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject) + (on?.get("metadata") as? JsonObject)?.get("images").objects() + listOfNotNull(on?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
         return ServiceSong(
             "", userId, source.service, "${source.instance}://track/${at(track, source)}", name(track), track["artists"].objects().map(::name).filter(String::isNotEmpty).joinToString(", "),
             album?.let(::name).orEmpty(), seconds(track),
             // SoundCloud names no recording, and a request needs one.
             isrc(track) ?: row.isrc, images.firstOrNull { it.startsWith("https://") } ?: row.cover, (album?.get("year") as? JsonPrimitive)?.intOrNull,
-            row.explicit, row.preview?.let { quietly { loudness(it) } }?.let(::replayGain), row.id,
+            row.explicit, row.preview?.let { quietly { loudness(it) } }?.let(::replayGain), row.id.ifEmpty { null },
         )
     }
 
@@ -370,6 +394,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         private const val SHOWN_WEIGHT = 2.0
         private const val TRIES = 9
         private const val STATIONS = 3
+        private const val EDITIONS = 3
         private const val REST_AFTER_FAILURE_MILLIS = 600_000L
         private const val PER_ARTIST = 4
         private const val CANDIDATES = 260
