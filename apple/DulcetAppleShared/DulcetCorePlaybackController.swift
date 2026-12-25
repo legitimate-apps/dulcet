@@ -1740,7 +1740,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 guard transition.errorKind == nil else { return publishFailure() }
                 startSelected(transition, in: snapshot)
             case .previous:
-                let transition = queueClient.replayCurrent()
+                let transition = queueClient.replayCurrent(shouldAutoPlay: skipKeepsPlaying)
                 guard transition.errorKind == nil else { return publishFailure() }
                 startSelected(transition, in: snapshot)
             case .next:
@@ -4793,8 +4793,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// the restart resumes there (§12.1), so that is what is shown. A stop at or past a known end
     /// is shown at the start: the core clears that position once the play has counted, so the
     /// restart then begins at zero. With no session, a finished queue replays from the start.
-    private static func restartPosition(of session: ApplePlaybackCoreSessionDto?) -> Duration {
-        guard let session, session.phase == stoppedPhase, session.positionMilliseconds > 0 else {
+    private func restartPosition(of session: ApplePlaybackCoreSessionDto?) -> Duration {
+        guard let session else { return .milliseconds(queueClient.selectedResumePositionMilliseconds()) }
+        guard session.phase == stoppedPhase, session.positionMilliseconds > 0 else {
             return .zero
         }
         if session.durationMilliseconds > 0, session.positionMilliseconds >= session.durationMilliseconds {
@@ -4829,7 +4830,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 currentIndex: queue.currentEntryIndex ?? index,
                 sourceDisplayName: queue.all[index].sourceDisplayName,
                 source: Self.source(of: queue.all[index]),
-                elapsed: unreportedStart(of: snapshot.currentSession) ?? Self.restartPosition(of: snapshot.currentSession),
+                elapsed: unreportedStart(of: snapshot.currentSession) ?? restartPosition(of: snapshot.currentSession),
                 isPlaying: false,
                 outputName: currentOutputName,
                 volume: 1,

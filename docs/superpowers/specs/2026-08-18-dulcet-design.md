@@ -2709,7 +2709,8 @@ It now keeps the whole contract, as the Apple shell does:
   never a seek or replay target: Previous moves to a prior entry, or does nothing if there is none,
   as Android does after clearing its active plan. Apple publishes that core decision to both the
   button and the retained system Now Playing capabilities; a remote Previous with no action is
-  refused. On Apple with no session, Previous still replays the selected entry from zero. While an Apple
+  refused. On Apple with no session, the selected entry shows the position Play will resume from.
+  Previous returns it to zero and keeps it paused. While an Apple
   restart seek is pending, a second press uses the intended zero position to move back when a prior
   entry exists, without
   changing the observed core position until SeekCompleted. Rejection or SeekFailed clears the
