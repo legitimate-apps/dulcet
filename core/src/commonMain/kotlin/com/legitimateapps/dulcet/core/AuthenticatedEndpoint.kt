@@ -236,11 +236,12 @@ internal class AuthenticatedEndpointClient(
                     contentType(ContentType.Application.Json)
                     setBody(jsonBody)
                 }
+                val answer = ConnectionNetworkEvents.pace.Answer()
                 statement.execute { response ->
                     ConnectionNetworkEvents.heard()
                     if (response.status.value in setOf(401, 403, 429))
                         validatedRefusal = response.toSnapshot(ByteArray(0))
-                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes))
+                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer))
                 }
             } catch (failure: Throwable) {
                 if (clientTransport.challengeTracker.consumeUnsupported()) {
@@ -364,13 +365,13 @@ internal class AuthenticatedEndpointClient(
      * into its own buffer until the cancellation reaches the task, so several megabytes more cross
      * the network before the refusal (§18.4 residual 1 has the measurements).
      */
-    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?): ByteArray {
+    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?, pace: LinePace.Answer): ByteArray {
         val refusal = bodyBeyondLimit(status.value, headers[HttpHeaders.RetryAfter])
         val declared = headers[HttpHeaders.ContentLength]?.toLongOrNull()
         if (limit != null && declared != null && declared > limit) throw AuthenticatedEndpointFailure(refusal)
         val channel = bodyAsChannel()
         // One that the system unpacked has no length left, and more bytes than the line carried.
-        val answer = declared?.let { ConnectionNetworkEvents.pace.Answer() }
+        val answer = pace.takeIf { declared != null }
         val chunks = mutableListOf<ByteArray>()
         var total = 0L
         val scratch = ByteArray(16 * 1024)

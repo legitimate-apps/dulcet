@@ -20,8 +20,7 @@ class LinePaceTest {
             time += 500.milliseconds
             covers.forEach { it.piece(16_384) }
         }
-        covers.forEach { it.ended() }
-        assertEquals(1_245, pace.kbps())
+        assertEquals(1_048, pace.kbps())
     }
 
     @Test
@@ -35,10 +34,25 @@ class LinePaceTest {
         val list = pace.Answer()
         time += 5.seconds
         list.piece(1_400)
-        time += 100.milliseconds
+        time += 500.milliseconds
         list.piece(50_000)
-        list.ended()
-        assertEquals(4_000, pace.kbps())
+        assertEquals(800, pace.kbps())
+    }
+
+    @Test
+    fun what_was_all_here_before_it_was_read_only_proves_a_faster_line() {
+        fun cover(wait: Int) = pace.Answer().run {
+            time += wait.milliseconds
+            repeat(5) { piece(16_384) }
+            ended()
+        }
+        cover(wait = 200)
+        assertEquals(0, pace.kbps())
+        pace.Answer().run { piece(1_400); time += 1.seconds; piece(50_000) }
+        cover(wait = 12_600)
+        assertEquals(400, pace.kbps())
+        cover(wait = 200)
+        assertEquals(3_276, pace.kbps())
     }
 
     @Test
@@ -49,9 +63,9 @@ class LinePaceTest {
             piece(50_000)
             ended()
         }
-        answer(100)
+        answer(200)
         answer(1_000)
-        assertEquals(4_000, pace.kbps())
+        assertEquals(2_000, pace.kbps())
         time += 11.seconds
         answer(1_000)
         assertEquals(400, pace.kbps())

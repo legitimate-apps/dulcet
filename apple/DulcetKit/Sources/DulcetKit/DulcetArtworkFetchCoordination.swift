@@ -3,8 +3,8 @@ import ImageIO
 import os
 
 /// Coordinates cover-art network starts against active song openings and data stalls so the song
-/// gets the link first. Memory and disk cache hits never consult this gate, and transfers already
-/// running are never cancelled when the gate closes.
+/// gets the link first. Memory and disk cache hits never consult this gate. Transfers under way go on
+/// when the gate closes, except on a slow link when a song starts to open: they begin anew after it.
 @MainActor
 public final class DulcetArtworkFetchGate {
     public typealias Scheduler = @MainActor (Duration, @escaping @MainActor () -> Void) -> (@MainActor () -> Void)
@@ -40,6 +40,8 @@ public final class DulcetArtworkFetchGate {
     private struct Waiter {
         let id: UUID
         let cover: DulcetArtworkCacheKey?
+        /// Stops the download, which can begin anew. False when there is none to stop.
+        let stepBack: (@MainActor () -> Bool)?
         let proceed: @MainActor (Turn) -> Void
     }
 
@@ -48,7 +50,7 @@ public final class DulcetArtworkFetchGate {
     private var activeHold: Hold?
     private var expiredOpeningID: String?
     private var waiters: [Waiter] = []
-    private var running: [UUID: (cover: DulcetArtworkCacheKey?, since: ContinuousClock.Instant)] = [:] {
+    private var running: [UUID: (waiter: Waiter, since: ContinuousClock.Instant)] = [:] {
         didSet {
             let until = running.values.map(\.since).max().map { $0 + Self.countsFor }
             busyUntil.withLock { $0 = until }
@@ -74,7 +76,7 @@ public final class DulcetArtworkFetchGate {
         }
         // One size of a picture at a time: the others can use it.
         return !isShared || underWay.count < Self.besideASong
-            && !underWay.contains { $0.cover != nil && $0.cover?.artworkKey == cover?.artworkKey }
+            && !underWay.contains { $0.waiter.cover != nil && $0.waiter.cover?.artworkKey == cover?.artworkKey }
     }
 
     private func isOfTheSong(_ cover: DulcetArtworkCacheKey?) -> Bool {
@@ -88,8 +90,8 @@ public final class DulcetArtworkFetchGate {
         return (own + waiters.indices).first { lets(waiters[$0].cover) }
     }
 
-    /// Covers under way at once while a song on a slow link still has bytes to come. They can't be called back, so they
-    /// are few enough for the song to take the link again soon. One that takes long no longer counts: after a dead spot
+    /// Covers under way at once while a song on a slow link still has bytes to come. Only a song that starts to open calls
+    /// them back, so they are few enough for this one to take the link again soon. One that takes long no longer counts: after a dead spot
     /// its connection can hang for a minute.
     private static let besideASong = 2, countsFor: Duration = .seconds(12)
 
@@ -121,6 +123,16 @@ public final class DulcetArtworkFetchGate {
         expiredOpeningID = nil
         assumeRoom()
         installHold(id: id, kind: .opening)
+        if isShared { callBack() }
+    }
+
+    /// The rest of a large cover would keep the song waiting for seconds. They are the first to go on afterwards.
+    private func callBack() {
+        for (id, download) in running.sorted(by: { $0.value.since > $1.value.since }) where download.waiter.stepBack?() == true {
+            running[id] = nil
+            waiters.insert(download.waiter, at: 0)
+            Self.log.info("cover steps back size=\(download.waiter.cover?.sizeBucket.rawValue ?? 0, privacy: .public)")
+        }
     }
 
     /// The song prepared behind `id` took over from it.
@@ -176,9 +188,10 @@ public final class DulcetArtworkFetchGate {
 
     func whenOpen(
         for cover: DulcetArtworkCacheKey?,
+        stepBack: (@MainActor () -> Bool)? = nil,
         _ proceed: @escaping @MainActor (Turn) -> Void
     ) -> any DulcetArtworkFetchOperation {
-        let waiter = Waiter(id: UUID(), cover: cover, proceed: proceed), token = waiter.id
+        let waiter = Waiter(id: UUID(), cover: cover, stepBack: stepBack, proceed: proceed), token = waiter.id
         if lets(cover) { start(waiter, waited: false) } else { waiters.append(waiter) }
         return DulcetArtworkWait { [weak self] in
             guard let self else { return }
@@ -232,7 +245,7 @@ public final class DulcetArtworkFetchGate {
     }
 
     private func start(_ waiter: Waiter, waited: Bool) {
-        running[waiter.id] = (waiter.cover, .now)
+        running[waiter.id] = (waiter, .now)
         Self.log.debug("cover goes size=\(waiter.cover?.sizeBucket.rawValue ?? 0, privacy: .public) own=\(self.isOfTheSong(waiter.cover), privacy: .public) waited=\(waited, privacy: .public)")
         waiter.proceed(Turn(most: isShared ? .pixels512 : .pixels1024, waited: waited))
     }
@@ -317,6 +330,8 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
         var stopTransfer: (@MainActor () -> Void)?
         var finished = false
         var cancelledByWaiters = false
+        /// Counts the transfers begun and called back, so that one called back can't answer any more.
+        var round = 0
     }
 
     private var inFlight: [Key: Entry] = [:]
@@ -358,8 +373,10 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
 
         let beginTransfer: @MainActor (DulcetArtworkFetchGate.Turn) -> Void = { [weak self, weak entry] turn in
             guard let self, let entry, !entry.finished, self.inFlight[key] === entry else { return }
+            entry.round += 1
+            let round = entry.round
             let stop = start(turn) { [weak self, weak entry] value in
-                guard let self, let entry, !entry.finished, self.inFlight[key] === entry else { return }
+                guard let self, let entry, !entry.finished, entry.round == round, self.inFlight[key] === entry else { return }
                 entry.finished = true
                 self.inFlight[key] = nil
                 entry.stopTransfer = nil
@@ -380,7 +397,13 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
         }
 
         if waitsForGate, let gate {
-            let wait = gate.whenOpen(for: cover, beginTransfer)
+            let wait = gate.whenOpen(for: cover, stepBack: { [weak entry] in
+                guard let entry, !entry.finished, let stop = entry.stopTransfer else { return false }
+                entry.stopTransfer = nil
+                entry.round += 1
+                stop()
+                return true
+            }, beginTransfer)
             if entry.finished { wait.cancel() } else { entry.gateWait = wait }
         } else {
             beginTransfer(.init(most: .pixels1024, waited: false))

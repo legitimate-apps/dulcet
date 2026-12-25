@@ -1880,9 +1880,10 @@ default. The preference is:
   the opening decision. A request with no bytes retains normal recovery. Keep the
   median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
   song about to open may use one of the last five minutes: a complete song measures nothing more.
-  Before the first song the pages' own answers tell: the pace of one that brought 32 KiB or more, from its first piece on
-  and with the other pages and covers that came beside it, for five minutes on the same network path, and only when it is
-  under 1,170 kb/s and no song has said anything in that time: beside a song or a download a page gets only a part of the link.
+  Before the first song the pages' own answers tell, while they are still coming: the pace since one's first piece, once
+  32 KiB and 200 ms have passed, with the other pages and covers that come beside it. It holds for five minutes on the same
+  network path, and only when it is under 1,170 kb/s and no song has said anything in that time: beside a song or a download a
+  page gets only a part of the link. An answer that was all here before it was read proves only a faster link than was known.
   Compare against the source's exact byte length divided by catalog duration. A FLAC whose rate nobody has said yet
   counts as 900 kb/s. With no estimate or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
   the highest of 256, 192, 128 and 96 kb/s that is below the source's bitrate and that the link carries 1.6 times (its
@@ -2081,7 +2082,8 @@ is a link that needs 2 s or more for half a megabyte. There they also wait while
 than the next piece takes, half a megabyte at least, and 2 s; with more in hand they come two at a time until the song
 is complete. The playing song's own cover goes before all others, and as soon as the next piece, 64 KB and 2 s are in
 hand. Beside a song on a slow link a page gets 512 pixels where it asked for 1024, and one picture is fetched in one size
-at a time, so that the others can use it (§28, 2026-12-24).
+at a time, so that the others can use it (§28, 2026-12-24). When a song starts to open there, the covers under way are
+called back and are the first to go on after it (§28, 2026-12-25).
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -8937,6 +8939,11 @@ version is asked for straight away. Where they say nothing, the song's own first
 it 0.2 to 0.5 s after it was given the song, and joins that read) and brings 40 KiB of a FLAC instead of 8, enough for one
 speed window, which so far came a trip later. The address of a song's read is made off the main thread: at a new song that one was
 busy with the screen for 0.65 s in a debug build, and the first read stood behind it.
+
+**2026-12-25 — The link's pace is known while an answer is still coming, and covers step back for a song (§12.5, §12.8).**
+OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s: at the first tap the album's cover of 146 KB had been coming for 2 s,
+but only a finished answer told its pace. So the original was tried for 4.3 s, and the cover went on beside the song for another
+3.4 s. Another time a cover of 72 KB that had waited in the app while the phone was locked counted as 511 Mbit/s.
 
 **2026-12-25 — Covers go on two at a time when an opening song brings nothing (§12.8).** They wait for a song that is opening, and
 go on when nothing came for it for 4 s. OBSERVED on an iPhone 11 Pro Max at 780 kbit/s: seven of them at once then kept its first

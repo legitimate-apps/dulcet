@@ -450,7 +450,7 @@ struct ArtworkFetchCoordinationTests {
 
         // A song starts opening while the first transfer is already running.
         gate.beginOpening(id: "attempt-new")
-        #expect(remote.cancelledCount == 0, "transfers already running must not be cancelled")
+        #expect(remote.cancelledCount == 0, "only a slow link calls back what is under way")
 
         // A second cover waits, while the already-running one completes normally.
         _ = pipeline.fetch(makeRequest(key: "cover-second", size: .pixels512)) { _ in }
@@ -462,6 +462,31 @@ struct ArtworkFetchCoordinationTests {
         await artworkSettles { firstOutcome != nil }
         #expect(firstOutcome?.imageData == png)
         #expect(remote.cancelledCount == 0)
+    }
+
+    /// A song tapped at 3G stood behind the rest of its album's large cover for seconds. The cover must still come.
+    @Test @MainActor
+    func onASlowLinkACoverUnderWayStepsBackForASongAndComesAfterIt() {
+        let gate = DulcetArtworkFetchGate(schedule: ManualGateClock().scheduler)
+        let coalescer = DulcetArtworkFetchCoalescer<Int, Int>(gate: gate)
+        var finish: [@MainActor (Int) -> Void] = []
+        var stopped = 0
+        var came: [Int] = []
+        gate.isLinkSlow = { true }
+        _ = coalescer.request(key: 0, start: { finish.append($0); return { stopped += 1 } }, completion: { came.append($0) })
+        #expect(finish.count == 1)
+
+        gate.beginOpening(id: "song")
+        #expect(stopped == 1)
+        finish[0](1)
+        #expect(came.isEmpty, "the download that was called back no longer answers")
+
+        gate.note(.some, for: "song")
+        #expect(finish.count == 2)
+        finish[1](2)
+        #expect(came == [2])
+        #expect(coalescer.activeCount == 0)
+        #expect(!gate.isBusy)
     }
 
     @Test @MainActor
