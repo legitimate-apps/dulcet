@@ -5706,7 +5706,8 @@ paths:
       summary: Outlines to choose from, and the requests behind made playlists
       description: |
         An outline is a request nobody has made yet (`state: open`). Suggested ones come first, newest first,
-        and only while they suit. Not paged; a client reads it again when a `playlistRecipe` event says so.
+        for four days; the last ones stay until there are newer ones. Not paged; a client reads it again when a
+        `playlistRecipe` event says so.
       security:
         - oauth2: [user:read]
         - personalToken: [user:read]
