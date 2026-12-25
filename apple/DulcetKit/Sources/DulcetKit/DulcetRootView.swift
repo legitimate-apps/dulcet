@@ -659,10 +659,12 @@ private struct DulcetTVPushedPageFocus: UIViewRepresentable {
         private func catchIfOutsidePage(focused: UIView?) {
             guard isTop, let window, !bounds.isEmpty, let page, let pageView = page.view,
                   page.presentedViewController == nil, window.rootViewController?.presentedViewController == nil else { return }
-            if let focused, focused.window !== window { return }
-            guard focused == nil || !focused.isDescendant(of: pageView) else {
-                if focused !== self { holding = false }
-                return
+            if let focused {
+                guard focused.window === window else { return }
+                guard !focused.isDescendant(of: pageView) else {
+                    if focused !== self { holding = false }
+                    return
+                }
             }
             holding = true
             UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
