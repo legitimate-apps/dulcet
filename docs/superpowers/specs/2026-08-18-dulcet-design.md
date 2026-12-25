@@ -1872,7 +1872,8 @@ default. The preference is:
   `dulcetMp3Ranges` version 1 (§29.4). Discovery runs in the background when Automatic
   is configured. A missing, pending or failed answer leaves Original in effect. Explicit
   choices keep their behavior on every server. On an advertising server, estimate payload speed inside the first 32 KiB of a media read, excluding
-  the wait for the first packet. Exclude low-priority and preload transfers. Drop interrupted
+  the wait for the first packet. Exclude low-priority transfers, and those of the song read ahead while the
+  playing one still has bytes to come. Drop interrupted
   windows on pause or path change and when elapsed wall time and uptime differ by at least
   250 ms. Keep measuring slow transfers. If the first original payload is still short of
   a window two seconds after bytes start arriving, use 131 kb/s as an upper bound for
@@ -1880,12 +1881,15 @@ default. The preference is:
   median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
   song about to open may use one of the last five minutes: a complete song measures nothing more.
   Compare against the source's exact byte length divided by catalog duration. With no estimate
-  or no known source rate, open the original. For a source above 256 kb/s and less than 1.3 times
-  its bitrate available, request MP3 at 256 kb/s using the ordinary legacy hints. Opening the original adds no
+  or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
+  the highest of 256, 192, 128 and 96 kb/s that is below the source's bitrate and that the link carries 1.6 times (its
+  pieces are small, and each is a trip of its own), else at the lowest one below the source's, using the ordinary
+  legacy hints. Opening the original adds no
   metadata request. One correction may replace the opening attempt in the same listening session
   before the decoder is ready. A transport failure before measurement keeps the normal failure
-  and retry policy. On retry, respect the 256 kb/s source cutoff, using the usual getSong
-  check if the source rate is unknown. A speed change never switches a playing song.
+  and retry policy. On retry, ask for 256 kb/s at most when the source is above that, using the usual getSong
+  check if the source rate is unknown. A speed change never switches a playing song; one that has run dry goes
+  on lighter where it stopped.
   Only a track-owned failure of the Automatic MP3 retries the original, once in the same
   listen at the saved position. Connection and account failures retain normal recovery.
   A foreground 429 waits Retry-After, capped at ten seconds per wait within the transport
@@ -2054,9 +2058,12 @@ the network makes it ask anew. The wait ends when the player says so or when the
 song that is thrown away gives up what it waits for (§28, 2026-12-23).
 
 Covers come after the audible song too. While it opens or waits for bytes, no further cover is asked for, as long as
-bytes for it keep coming; when none came for 4 s the covers go on. On a link that needs 2 s or more for half a megabyte
-they also wait while what the listener has in hand is less than the next piece takes, half a megabyte at least, and 2 s;
-with more in hand they come two at a time until the song is complete (§28, 2026-12-24).
+bytes for it keep coming; when none came for 4 s the covers go on, or for 12 s where a song opens on a slow link. That
+is a link that needs 2 s or more for half a megabyte. There they also wait while what the listener has in hand is less
+than the next piece takes, half a megabyte at least, and 2 s; with more in hand they come two at a time until the song
+is complete. The playing song's own cover goes before all others, and as soon as the next piece, 64 KB and 2 s are in
+hand. Beside a song on a slow link a page gets 512 pixels where it asked for 1024, and one picture is fetched in one size
+at a time, so that the others can use it (§28, 2026-12-24).
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -8889,11 +8896,31 @@ the reader's reconnect took, and the app made "Can’t reach your server" of it.
 has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
 one.
 
+**2026-12-24 — A song read ahead tells how quick the link has become (§12.5).** OBSERVED on an iPhone simulator: after a
+song at 240 kbit/s the link went to 12 Mbit/s, and the next three songs, the last of them 50 s later, still came as MP3 at
+128 kb/s. A song that is here as a whole before its turn leaves nothing to measure in it, and what it read before wasn't
+counted. It counts now while the playing song asks for nothing, and in the same drive all three came as the original. The
+song already prepared stays what it is when the link gets better: it plays through the next dead spot. When the link gets
+worse, it is asked for once more as a lighter one, as long as less than half of it is here and more than 18 s of the
+playing song are left: from 780 to 240 kbit/s that took 8 s, from 256 to 128 kb/s.
+
+**2026-12-24 — Automatic goes below 256 kb/s where the link can't carry that (§12.5, §29.4).** On a line of 240 kbit/s,
+400 ms each way, a lossless song went on as MP3 at 256 kb/s and played 10 to 11 seconds of every 15.5. It now goes on at
+128 kb/s: sound 11.3 seconds after the tap, one gap of a second right after it, none after that, and all of the song was
+there 90 seconds in. The rate may be any of 256, 192, 128 and 96 kb/s; a server that offers `dulcetMp3Ranges` answers
+each by range, and has since it first offered it. A song that has run dry goes on lighter once more where it stopped.
+
 **2026-12-24 — The next song comes as soon as the one that plays is here (§12.5, §12.8).** OBSERVED on an iPhone
 simulator at 780 kbit/s: a song of 2:49 was complete 90 s before its end, and the next one was asked for only 16 s before
 it, as the original, because the last measured speed was older than 30 s. The next song is now asked for when the current
 one asks for nothing more, and the choice between original and MP3 for a song about to open uses a speed measured in the
 last five minutes.
+
+**2026-12-24 — The playing song's cover goes first, and none beside a song's first bytes (§12.8).** The player can call a
+song playing a moment before it is ready. That word let all waiting covers out beside the first bytes of the song, up to
+1024 pixels each: OBSERVED four at once on an iPhone simulator at 240 kbit/s with 0.8 s a round trip, where one of 200 KB
+takes 7 s. It counts from Ready on. In the same place, three times Next in 4 s: sound came 7.4 and 7.7 s after the
+last one, with no cover beside its first bytes, and its cover stood there within 3 s.
 
 **2026-12-24 — Looking around no longer stops the music on a slow line (§12.8).** OBSERVED on an iPhone simulator at
 240 kbit/s with 0.8 s a round trip: with an MP3 of 96 kbit/s playing, the artist list, an artist and the albums were
@@ -18063,8 +18090,8 @@ Work already admitted can overlap a new scan or transcode.
 
 An authenticated `getOpenSubsonicExtensions` response listing
 `{"name":"dulcetMp3Ranges","versions":[1]}` promises exact byte ranges on the ordinary
-`stream` request with `format=mp3`, `maxBitRate=256` and no time offset. A cold or warm
-single-range response carries HTTP 206, the exact total in Content-Range and a strong
+`stream` request with `format=mp3`, no time offset and `maxBitRate` at any constant rate of MPEG-1 layer III, 32 to 320.
+A cold or warm single-range response carries HTTP 206, the exact total in Content-Range and a strong
 ETag stable across requests for that representation. No new stream parameter is required.
 
 #### Dolby Atmos (`dulcetAtmos` v1)

@@ -1605,6 +1605,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     /// What the song that plays left of the link when it was last looked at. The owner asks on its own thread.
     public var linkRoom: DulcetPlaybackLinkRoom { room.withLock { $0 } }
+    public var isLinkSlow: Bool { linkPace.isSlow }
 
     private func noteLinkRoom(_ context: PlayerItemContext, at position: TimeInterval) {
         let left = context.loader.room(inHand: context.item.loadedTimeRanges.lazy.map(\.timeRangeValue)

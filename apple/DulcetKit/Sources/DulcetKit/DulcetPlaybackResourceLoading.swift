@@ -1151,8 +1151,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.lock()
         transfersByTask[taskIdentifier] = PlaybackTransfer(completion: completion, cancellation: cancellation,
             receive: receive, bodySnapshot: bodySnapshot, progress: progress, startedAt: now)
-        // A promoted item may still have a low-priority task in flight.
-        transfersByTask[taskIdentifier]?.measuresSpeed = !prefetch
+        transfersByTask[taskIdentifier]?.isPrefetch = prefetch
         transfersByTask[taskIdentifier]?.isTimed = !playbackPaused
         lock.unlock()
     }
@@ -1171,7 +1170,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.lock()
         if transfersByTask[taskIdentifier] != nil { receivedBytes &+= UInt64(data.count) }
         let http = transfersByTask[taskIdentifier]?.response as? HTTPURLResponse
+        // A song whose turn has come may still have a low-priority task in flight, which measures nothing for it.
         let measuring = throughputSample != nil && !playbackCancelled && transfersByTask[taskIdentifier]?.measuresSpeed == true &&
+            transfersByTask[taskIdentifier]?.isPrefetch == isPrefetch &&
             (http?.statusCode == 200 || http?.statusCode == 206)
         let sample = measuring ? transfersByTask[taskIdentifier]?.measure(data.count) : nil
         if measuring && openingWindowPending {
@@ -1295,6 +1296,7 @@ struct PlaybackTransfer {
     private var windowTarget = 32 * 1024
 
     var measuresSpeed = true
+    var isPrefetch = false
 
     mutating func measure(_ bytes: Int, now: Timestamp = .init()) -> Double? {
         guard measuresSpeed else { return nil }
@@ -2217,8 +2219,9 @@ public enum DulcetPlaybackLinkRoom: Sendable {
     case all
     /// It has bytes to come, on a quick link.
     case ample
-    /// On a slow one, with more in the listener's hand than the next piece takes, and with less.
-    case some, none
+    /// On a slow one, with plenty in the listener's hand; with enough for the song's own cover beside its next piece;
+    /// and with less.
+    case some, little, none
 }
 
 public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate,
@@ -2344,13 +2347,17 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// as it plays: half a megabyte is over four seconds of an ordinary FLAC.
     var leavesRoom: Bool { !hasPendingRequests || pace.link.map { $0.seconds(for: DulcetPlaybackPieces.largest / 2) < 2 } == true }
 
+    /// Most covers of 512 pixels are smaller.
+    private static let coverLength: Int64 = 64 * 1024
+
     /// A link nobody has seen lately counts as quick.
     func room(inHand seconds: @autoclosure () -> TimeInterval) -> DulcetPlaybackLinkRoom {
         guard hasPendingRequests else { return .all }
         guard !leavesRoom, let link = pace.link else { return .ample }
         let piece = lock.withLock { contexts.values.map(\.pieceLength).max() } ?? 0
-        return seconds() < link.seconds(for: max(DulcetPlaybackPieces.largest / 2, piece)) + DulcetPlaybackPieces.reserve
-            ? .none : .some
+        let spare = seconds() - DulcetPlaybackPieces.reserve
+        if spare >= link.seconds(for: max(DulcetPlaybackPieces.largest / 2, piece)) { return .some }
+        return spare >= link.seconds(for: piece) + link.seconds(for: Self.coverLength) ? .little : .none
     }
 
     /// The song prepared here gets the next piece of its beginning. A FLAC only: others have it in their opening

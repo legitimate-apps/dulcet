@@ -281,7 +281,7 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
         var place: (any DulcetArtworkFetchOperation)?
         var operation: AppleLibraryReaderOperation?
         var isOver = false
-        func end() { isOver = true; place?.cancel() }
+        func end() { isOver = true; operation = nil; place?.cancel() }
     }
     private let client: AppleDiscoverClient
     private let lifetime = DulcetDiscoverLifetime()

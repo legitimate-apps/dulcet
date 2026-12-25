@@ -1168,11 +1168,6 @@ public enum DulcetPlaybackStrings {
         defaultValue: "This Device",
         bundle: .module
     )
-    public static let automaticMP3 = String(
-        localized: "player.automaticMP3",
-        defaultValue: "MP3 256 kb/s",
-        bundle: .module
-    )
     public static let unknownAudioFormat = String(
         localized: "player.unknownAudioFormat",
         defaultValue: "Audio",
