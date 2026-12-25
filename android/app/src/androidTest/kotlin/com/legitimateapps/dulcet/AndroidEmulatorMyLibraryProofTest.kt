@@ -99,8 +99,8 @@ class AndroidEmulatorMyLibraryProofTest {
                 }
                 step(shots, "server-library") {
                     click("library.open")
-                    awaitTag("library.surface") && awaitTag("library.view.artists") &&
-                        awaitTag("library.view.albums") && awaitTag("library.view.songs") && shots.settle(2_000)
+                    awaitTag("mylibrary.surface") && listOf("artists", "albums", "songs").all { reveal("library.view.$it") } &&
+                        shots.settle(2_000)
                 }
                 step(shots, "album-add") {
                     click("library.open")
@@ -160,14 +160,20 @@ class AndroidEmulatorMyLibraryProofTest {
     }
 
     private fun click(tag: String) {
-        if (tag.startsWith("library.view.")) {
-            runCatching { compose.onNodeWithTag("library.home").performScrollToNode(hasTestTag(tag)) }
-            runCatching { compose.onNodeWithTag("mylibrary.surface").performScrollToNode(hasTestTag(tag)) }
-        }
-        check(awaitTag(tag)) { "No touch target: $tag" }
+        check(if (tag.startsWith("library.view.")) reveal(tag) else awaitTag(tag)) { "No touch target: $tag" }
         compose.onNodeWithTag(tag).performClick()
         compose.waitForIdle()
     }
+
+    /** The server's rows stand under My Library's, where a small screen has to scroll. */
+    private fun reveal(tag: String): Boolean = runCatching {
+        compose.waitUntil("$tag on screen", 30_000) {
+            for (list in listOf("library.home", "mylibrary.surface")) {
+                runCatching { compose.onNodeWithTag(list).performScrollToNode(hasTestTag(tag)) }
+            }
+            compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+        }
+    }.isSuccess
 
     private fun awaitTag(tag: String, timeoutMillis: Long = 30_000): Boolean = runCatching {
         compose.waitUntil("$tag on screen", timeoutMillis) {
