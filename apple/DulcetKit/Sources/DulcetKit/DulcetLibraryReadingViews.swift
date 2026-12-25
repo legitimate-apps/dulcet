@@ -3072,7 +3072,7 @@ struct DulcetReaderFavouritesView: View {
 #if !os(tvOS)
         if !playable.isEmpty {
             DulcetTrackCollectionActions(tracks: playable, sourceName: DulcetStrings.readerFavorites,
-                                         identifier: "dulcet.favourites")
+                                         identifier: "dulcet.favourites", isOverList: true)
                 .padding(.bottom, DulcetSpacing.md)
         }
 #endif
