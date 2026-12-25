@@ -27,7 +27,7 @@ class ApiDiscoverTest {
                 application { dulcetModule(ctx) }
                 val caps=Json.parseToJsonElement(client.get("/dulcet/v1/capabilities").bodyAsText()).jsonObject["capabilities"]!!.jsonObject
                 assertFalse("dulcet.discover" in caps);assertEquals("[1]",caps["dulcet.wishlist"]!!.jsonObject["versions"].toString())
-                val paths=listOf("/search?kind=artist&q=a","/shelves/trendingArtists","/artists/$id","/artists/$id/albums","/albums/$id","/albums/$id/tracks?releaseId=$id","/playlists?q=","/playlists/$id","/artwork/da_unknown")
+                val paths=listOf("/search?kind=artist&q=a","/shelves/newReleases","/artists/$id","/artists/$id/albums","/albums/$id","/albums/$id/tracks?releaseId=$id","/playlists?q=","/playlists/$id","/artwork/da_unknown")
                 for(path in paths) {
                     assertEquals(401,client.get("/dulcet/v1/discover$path").status.value)
                     assertEquals(403,client.get("/dulcet/v1/discover$path") { bearerAuth(wrong) }.status.value)
@@ -81,11 +81,11 @@ class ApiDiscoverTest {
                 val user=ctx.users.create("user","password",false);val token=ctx.apiAuth.bootstrapPersonal(user,setOf("catalog:read"))
                 f.json("/ws/2/artist/$id",resource("musicbrainz/artist"));f.json("/ws/2/release-group","""{"release-group-count":1,"release-groups":[{"id":"$id","title":"Album","first-release-date":"2026-10","artist-credit":[{"name":"Artist"}]}]}""")
                 f.json("/ws/2/release-group/$id",resource("musicbrainz/release-group"));f.json("/ws/2/release","""{"release-count":1,"releases":[${resource("musicbrainz/release")}]}""")
-                f.json("/1/playlist/search",resource("listenbrainz/playlist-search"));f.json("/1/playlist/$id",resource("listenbrainz/playlist"));f.json("/1/stats/sitewide/artists",resource("listenbrainz/trending-artists"))
+                f.json("/1/playlist/search",resource("listenbrainz/playlist-search"));f.json("/1/playlist/$id",resource("listenbrainz/playlist"));f.json("/1/explore/fresh-releases/",resource("listenbrainz/fresh-releases"))
                 f.respond("/release-group/$id/front-500",body=artworkFixture("png"))
                 application { dulcetModule(ctx) }
                 suspend fun get(path:String)=client.get("/dulcet/v1/discover$path") { bearerAuth(token) }
-                for(path in listOf("/shelves/trendingArtists","/shelves/publicPlaylists","/artists/$id","/artists/$id/albums","/playlists?q=","/playlists/$id"))assertEquals(200,get(path).status.value,path)
+                for(path in listOf("/shelves/newReleases","/artists/$id","/artists/$id/albums","/playlists?q=","/playlists/$id"))assertEquals(200,get(path).status.value,path)
                 val response=get("/albums/$id");assertEquals(200,response.status.value)
                 val album=Json.parseToJsonElement(response.bodyAsText()).jsonObject
                 val item=album["item"]!!.jsonObject;assertTrue(item["id"]!!.jsonPrimitive.content.startsWith("di_"))
@@ -95,32 +95,6 @@ class ApiDiscoverTest {
                 assertEquals(200,get("/albums/$id/tracks?releaseId=$release").status.value)
                 val etag=response.headers["ETag"]!!
                 assertEquals(304,client.get("/dulcet/v1/discover/albums/$id") {bearerAuth(token);header("If-None-Match",etag)}.status.value)
-            } finally {ctx.close();ctx.db.close()}
-        }
-    }
-    @Test fun trendingSongsAndAlbumsCarryTheNamedReleaseCoverAndArtistsCarryNone() = testApplication {
-        FixtureDiscoverUpstream().use { f -> val ctx=context(f)
-            try {
-                val user=ctx.users.create("user","password",false);val token=ctx.apiAuth.bootstrapPersonal(user,setOf("catalog:read"))
-                ctx.discoverHttp.configureOrigin(f.baseUrl,0)
-                val recording="11111111-2222-4333-8444-555555555555";val artist="66666666-7777-4888-8999-aaaaaaaaaaaa";val cover="bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
-                f.json("/1/stats/sitewide/recordings","""{"payload":{"recordings":[
-                    {"recording_mbid":"$recording","track_name":"Song","artist_name":"Artist","artist_mbids":["$artist"],"listen_count":5,"release_mbid":"$id","caa_release_mbid":"$cover","caa_id":1},
-                    {"recording_mbid":"22222222-3333-4444-8555-666666666666","track_name":"No Cover","artist_name":"Artist","artist_mbids":["$artist"],"listen_count":4}]}}""")
-                f.json("/1/stats/sitewide/artists",resource("listenbrainz/trending-artists"))
-                f.respond("/release/$cover/front-250",body=artworkFixture("png"))
-                application { dulcetModule(ctx) }
-                suspend fun get(path:String)=client.get("/dulcet/v1/discover$path") { bearerAuth(token) }
-                val songs=Json.parseToJsonElement(get("/shelves/trendingSongs").bodyAsText()).jsonObject["items"]!!.jsonArray.map { it.jsonObject }
-                val art=songs[0]["artworkId"]!!.jsonPrimitive.content;assertTrue(art.startsWith("da_"))
-                assertNull(songs[1]["artworkId"],"a song whose source names no cover has none")
-                val image=get("/artwork/$art");assertEquals(200,image.status.value);assertEquals("image/png",image.headers["Content-Type"])
-                assertTrue(f.requests.any { it.path=="/release/$cover/front-250" })
-                // The cover id is stable across reads and across a later sighting without a cover.
-                val again=Json.parseToJsonElement(get("/shelves/trendingSongs").bodyAsText()).jsonObject["items"]!!.jsonArray[0].jsonObject["artworkId"]!!.jsonPrimitive.content
-                assertEquals(art,again)
-                val artists=Json.parseToJsonElement(get("/shelves/trendingArtists").bodyAsText()).jsonObject["items"]!!.jsonArray.map { it.jsonObject }
-                assertTrue(artists.isNotEmpty() && artists.all { it["artworkId"]==null },"CAA holds no artist images")
             } finally {ctx.close();ctx.db.close()}
         }
     }

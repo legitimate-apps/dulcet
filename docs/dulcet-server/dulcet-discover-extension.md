@@ -31,8 +31,7 @@ is optional on the first page and opaque thereafter. `mbid` is a canonical Music
 | `getDulcetDiscoverPlaylist` | required `mbid`, a playlist summary's `id`; `size`, `cursor` | `dulcetDiscoverPlaylist` |
 | `getDulcetDiscoverCoverArt` | required opaque artwork `id` | binary thumbnail, or ordinary failure envelope |
 
-Shelf ids are `topSongs`, `topAlbums`, `topPlaylists`, `newReleases`, `similarArtists`, and for apps
-from before 2026-12-24 `trendingArtists`, `trendingAlbums`, `trendingSongs` and `publicPlaylists`.
+Shelf ids are `topSongs`, `topAlbums`, `topPlaylists`, `newReleases` and `similarArtists`.
 `topSongs` and `topAlbums` are Apple Music's public charts of the country in `charts-country`, each
 entry found in Deezer's catalogue by title and artist; one that isn't found for certain is left out.
 `topPlaylists` are the lists Deezer's editors keep. The three come in one page without a cursor and
@@ -87,7 +86,7 @@ to ordinary library pages. **This isn't it** uses the rejection method in the Wi
 
 ## Cache and paging
 
-Search caches for 1 hour, entity metadata and playlist contents for 24 hours, trending, charts and new releases
+Search caches for 1 hour, entity metadata and playlist contents for 24 hours, charts and new releases
 for 6 hours, similarities for 7 days and thumbnails for 30 days. Negative results cache for 24 hours.
 Valid stale data can be served for up to 90 days when a source fails; its age remains visible. A
 failure never replaces a last good cache entry. An uncached failure is unavailable, not an empty

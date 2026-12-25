@@ -255,7 +255,7 @@ public object DiscoverWishlistConformanceContract {
                     navClient.observe {navPublication=it};navClient.refreshHome()
                     waitFor {navPublication?.access?.detection=="known"}
                     check(!navPublication!!.access.discoverAvailable && navPublication!!.home?.shelves.orEmpty().isEmpty())
-                    check(awaitDiscover<DiscoverShelfPage> {navClient.shelf("trendingSongs",null,it)} is DiscoverResult.Failed)
+                    check(awaitDiscover<DiscoverShelfPage> {navClient.shelf("newReleases",null,it)} is DiscoverResult.Failed)
                     check(awaitDiscover<DiscoverPlaylistList> {navClient.playlists("",null,it)} is DiscoverResult.Failed)
                     check(awaitDiscover<DiscoverPlaylist> {navClient.playlist(id,null,it)} is DiscoverResult.Failed)
                     val endpoints=control.call("/control/requests?since=$start").discoverRows("requests")

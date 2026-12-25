@@ -75,7 +75,6 @@ class DiscoverShelvesTest {
             val u=ctx.users.create("empty","password",false)
             val shelves=DiscoverShelves(ctx.db,ctx.access,ListenBrainzClient(h,DiscoverCache(ctx.db),DiscoverSettings(listenBrainzLabsUrl=f.baseUrl)))
             assertTrue(shelves.shelf(u.id,"similarArtists").value.isEmpty()); assertEquals(0,f.requests.size)
-            assertEquals("Trending on ListenBrainz",DiscoverShelves.TRENDING_LABEL)
             assertEquals("Data from MusicBrainz and ListenBrainz",DiscoverShelves.CREDIT)
         } } }
     }

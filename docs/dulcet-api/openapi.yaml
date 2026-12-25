@@ -4437,7 +4437,7 @@ paths:
         or acquisition. All lists default to 20 and allow 1..100. Cursors bind caller, collection and immutable
         cached answers; cache refresh or eviction expires a cursor. Source failures use stale last-good data
         for at most 90 days, otherwise 503 upstream-unavailable. Public playlist search pages a bounded top-100
-        upstream result window. Trending shelves are labelled Trending on ListenBrainz.
+        upstream result window.
       security:
       - oauth2:
         - catalog:read
@@ -4526,7 +4526,7 @@ paths:
         or acquisition. All lists default to 20 and allow 1..100. Cursors bind caller, collection and immutable
         cached answers; cache refresh or eviction expires a cursor. Source failures use stale last-good data
         for at most 90 days, otherwise 503 upstream-unavailable. Public playlist search pages a bounded top-100
-        upstream result window. Trending shelves are labelled Trending on ListenBrainz.
+        upstream result window.
       security:
       - oauth2:
         - catalog:read
@@ -4539,9 +4539,8 @@ paths:
         schema:
           type: string
         description: >-
-          topSongs, topAlbums, topPlaylists, newReleases, similarArtists, trendingArtists, trendingAlbums,
-          trendingSongs or publicPlaylists. The first three are what many people play today; they come in one page and
-          are empty while requests go nowhere. topPlaylists and publicPlaylists hold playlists.
+          topSongs, topAlbums, topPlaylists, newReleases or similarArtists. The first three are what many people play
+          today; they come in one page and are empty while requests go nowhere. topPlaylists holds playlists.
       - $ref: '#/components/parameters/DiscoverLimit'
       - $ref: '#/components/parameters/Cursor'
       - $ref: '#/components/parameters/IfNoneMatch'
@@ -4599,7 +4598,7 @@ paths:
         or acquisition. All lists default to 20 and allow 1..100. Cursors bind caller, collection and immutable
         cached answers; cache refresh or eviction expires a cursor. Source failures use stale last-good data
         for at most 90 days, otherwise 503 upstream-unavailable. Public playlist search pages a bounded top-100
-        upstream result window. Trending shelves are labelled Trending on ListenBrainz.
+        upstream result window.
       security:
       - oauth2:
         - catalog:read
@@ -4667,7 +4666,7 @@ paths:
         or acquisition. All lists default to 20 and allow 1..100. Cursors bind caller, collection and immutable
         cached answers; cache refresh or eviction expires a cursor. Source failures use stale last-good data
         for at most 90 days, otherwise 503 upstream-unavailable. Public playlist search pages a bounded top-100
-        upstream result window. Trending shelves are labelled Trending on ListenBrainz.
+        upstream result window.
       security:
       - oauth2:
         - catalog:read
@@ -4737,7 +4736,7 @@ paths:
         or acquisition. All lists default to 20 and allow 1..100. Cursors bind caller, collection and immutable
         cached answers; cache refresh or eviction expires a cursor. Source failures use stale last-good data
         for at most 90 days, otherwise 503 upstream-unavailable. Public playlist search pages a bounded top-100
-        upstream result window. Trending shelves are labelled Trending on ListenBrainz.
+        upstream result window.
       security:
       - oauth2:
         - catalog:read
@@ -4813,7 +4812,7 @@ paths:
         or acquisition. All lists default to 20 and allow 1..100. Cursors bind caller, collection and immutable
         cached answers; cache refresh or eviction expires a cursor. Source failures use stale last-good data
         for at most 90 days, otherwise 503 upstream-unavailable. Public playlist search pages a bounded top-100
-        upstream result window. Trending shelves are labelled Trending on ListenBrainz.
+        upstream result window.
       security:
       - oauth2:
         - catalog:read
@@ -4890,7 +4889,7 @@ paths:
         or acquisition. All lists default to 20 and allow 1..100. Cursors bind caller, collection and immutable
         cached answers; cache refresh or eviction expires a cursor. Source failures use stale last-good data
         for at most 90 days, otherwise 503 upstream-unavailable. Public playlist search pages a bounded top-100
-        upstream result window. Trending shelves are labelled Trending on ListenBrainz.
+        upstream result window.
       security:
       - oauth2:
         - catalog:read
@@ -4962,7 +4961,7 @@ paths:
         or acquisition. All lists default to 20 and allow 1..100. Cursors bind caller, collection and immutable
         cached answers; cache refresh or eviction expires a cursor. Source failures use stale last-good data
         for at most 90 days, otherwise 503 upstream-unavailable. Public playlist search pages a bounded top-100
-        upstream result window. Trending shelves are labelled Trending on ListenBrainz.
+        upstream result window.
       security:
       - oauth2:
         - catalog:read
