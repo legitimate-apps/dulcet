@@ -550,7 +550,7 @@ extension DulcetSystemActions {
                   let track = row.result.playableTrack else { throw Failure.unavailable }
             return .init(first: [track])
         }
-        func songs(in page: DulcetLibraryWindow) async throws -> Songs {
+        func firstSongs(in page: DulcetLibraryWindow) async throws -> Songs {
             guard startingQueue, match.kind == .genre, let store else { return .init(first: page.playableTracks) }
             let generation = session.readerGeneration
             var first: DulcetListRun?
@@ -563,11 +563,11 @@ extension DulcetSystemActions {
         }
         // What the device has of it doesn't wait for the server.
         if isConnecting, let page = try? await window(query, patience: 10, in: session) {
-            let here = try await songs(in: page)
+            let here = try await firstSongs(in: page)
             if !here.first.isEmpty { return here }
         }
         await untilConnected(session)
-        return try await songs(in: window(query, patience: 120, in: session))
+        return try await firstSongs(in: window(query, patience: 120, in: session))
     }
 
     /// For at most three seconds.
