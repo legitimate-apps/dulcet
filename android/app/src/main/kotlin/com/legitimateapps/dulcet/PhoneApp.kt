@@ -408,7 +408,7 @@ internal fun PhoneApp(
             } else null), myLibrary = myLibrarySession.takeIf { split }, elsewhere = remember(discoverSession) {
                     PhoneSearchElsewhere(discoverSession, openDiscoverArtist, openDiscoverAlbum)
                 }.takeIf { discoverPublication?.access?.requestsAvailable == true },
-                    places = SearchedSongPlaces(actions.addToPlaylist, actions.openAlbum, actions.openArtist)) }
+                    places = SearchedSongPlaces(actions.addToPlaylist, actions.openAlbum, actions.openArtist, library)) }
         }
         }
     }
