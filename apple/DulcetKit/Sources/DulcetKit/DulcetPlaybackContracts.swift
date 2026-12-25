@@ -70,6 +70,8 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
     public let expectedContainer: DulcetAudioContainer
     public let resource: any DulcetPlaybackResource
     public let metadata: DulcetNowPlayingMetadata
+    /// By the catalogue, before the song is open.
+    public var duration: TimeInterval?
     /// The cover the owner already holds for this track, so the system's first Now Playing entry
     /// for the session shows it rather than a blank cover until a fetch lands. A later
     /// `setNowPlayingArtwork` for the same session replaces it.

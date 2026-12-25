@@ -21,6 +21,8 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     /// What the song that plays leaves of the link for covers and for the song behind it.
     var linkRoom: DulcetPlaybackLinkRoom { get }
     var isLinkSlow: Bool { get }
+    /// The sound goes to CarPlay or an AirPlay speaker, which want a song's beginning in one lot.
+    var beginsInOneLot: Bool { get }
     func spareLink(while wanted: @escaping @Sendable () -> Bool)
     /// Up to where in the song that plays the music is here.
     var loadedUntil: TimeInterval { get }
@@ -34,6 +36,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
 extension DulcetCorePlaybackEngine {
     var linkRoom: DulcetPlaybackLinkRoom { .ample }
     var isLinkSlow: Bool { false }
+    var beginsInOneLot: Bool { false }
     func spareLink(while wanted: @escaping @Sendable () -> Bool) {}
     var loadedUntil: TimeInterval { 0 }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
@@ -413,7 +416,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             defer { arrived = now }
             return now.bytes != 0 && now != arrived
         }
-        self.artworkFetchGate?.isLinkSlow = { [weak engine] in engine?.isLinkSlow == true }
+        self.artworkFetchGate?.isLinkSlow = { [weak engine] in engine?.isLinkSlow == true || Self.pagesComeSlowly }
         engine.spareLink { [weak covers = self.artworkFetchGate] in covers?.isBusy == true }
         installEngineListener()
         engine.setRemoteCommandRouter(remoteBridge)
@@ -720,15 +723,36 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     /// A song that was complete long ago says nothing new about the link. What it said last is a better guess
     /// for the next one than none, and none would open the original.
+    /// Before the first song there is what the pages' answers came with, where that is too little for a lossless one.
     private func measuredQuality(_ track: DulcetTrack, speed: Int32? = nil) -> StreamingQuality {
-        StreamingQuality.automatic.resolved(sourceKbps: sourceRates[track.id] ?? 0,
-            speedKbps: speed ?? recentSpeed(within: .seconds(300)))
+        let speed = speed ?? recentSpeed(within: .seconds(300))
+        return StreamingQuality.automatic.resolved(
+            sourceKbps: sourceRates[track.id] ?? (track.sourceContainer == .flac ? Self.usualFLAC : 0),
+            speedKbps: speed == 0 && Self.pagesComeSlowly ? ConnectionNetworkEvents.shared.paceKbps() : speed)
     }
+
+    /// Kilobits per second of a FLAC whose rate nobody has said yet. Half of them have more.
+    private static let usualFLAC: Int32 = 900
+    private static var pagesComeSlowly: Bool { (1..<usualFLAC * 13 / 10).contains(ConnectionNetworkEvents.shared.paceKbps()) }
 
     private static func kbps(_ quality: StreamingQuality) -> Int32 { quality.maxBitRateKbps?.int32Value ?? .max }
 
+    /// A little more than the lot, or its last bytes cost a trip of their own.
+    private static func openingLength(_ quality: StreamingQuality) -> Int64 {
+        Int64((DulcetPlaybackLot.whole + 0.25) * Double(kbps(quality)) * 125)
+    }
+
+    /// A lighter version of a song that is opening comes as a whole lot of its own, after another trip.
+    private func isSooner(_ lighter: StreamingQuality, than read: DulcetQualityRead, speed: Int32) -> Bool {
+        guard let opening = read.openingLength, let here = currentResource?.receivedPlaybackBytes else { return true }
+        return opening - Int64(here) > Self.openingLength(lighter) + Int64(speed) * 125
+    }
+
     private func automaticRead(_ track: DulcetTrack, attempt: String, quality: StreamingQuality) -> DulcetQualityRead {
         let read = DulcetQualityRead(attempt: attempt, track: track, quality: quality)
+        if engine.beginsInOneLot, quality != .original {
+            read.openingLength = Self.openingLength(quality)
+        }
         read.sample = { [weak self, weak read] kbps, total in
             let observed = ContinuousClock.now
             Task { @MainActor [weak self, weak read] in
@@ -831,6 +855,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                         artist: read.track.artistNames.joined(separator: ", "),
                         albumTitle: read.track.albumTitle
                     ),
+                    duration: duration,
                     retaining: wireSource,
                     fixtureRequestOrigin: fixtureRequestOrigin?(corePlan),
                     qualityRead: ahead,
@@ -901,8 +926,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let evidence = freshWindows
         guard evidence.count == 3, evidence.allSatisfy({
             let fitting = measuredQuality(next.track, speed: $0.speed)
-            return $0.instant > choiceStart &&
-                (byItself ? Self.kbps(fitting) < Self.kbps(choice.quality) : fitting != choice.quality)
+            guard $0.instant > choiceStart, fitting != choice.quality else { return false }
+            // A light version that was begun stays until the link carries the original, or can't carry even this one.
+            return choice.quality == .original || $0.speed < Self.kbps(choice.quality) || fitting == .original && !byItself
         }) else { return }
         successorChoice = (choice.session, choice.id, measuredQuality(next.track), true)
         discardPreload(next, reason: "quality")
@@ -932,7 +958,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                   preload?.endHeld != true else { return false }
             committedQuality = (session.playbackSessionId, lighter)
         } else {
-            guard isCurrentStart(read.attempt), pending != nil,
+            // A light version that is opening stays, unless the link can't carry it at all and a lighter one is here sooner.
+            guard read.quality == .original || speed < Self.kbps(read.quality) && isSooner(lighter, than: read, speed: speed),
+                  isCurrentStart(read.attempt), pending != nil,
                   !progressingSessions.contains(session.playbackSessionId),
                   automaticRetry?.session != session.playbackSessionId,
                   committedQuality?.session != session.playbackSessionId else { return false }
@@ -2428,7 +2456,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 requestedQuality = measured
             }
         }
-        if automatic { currentRead = automaticRead(track, attempt: directive.attemptId, quality: requestedQuality) }
+        if automatic {
+            Self.log.notice("quality opening=\(Self.kbps(requestedQuality), privacy: .public) speed=\(self.recentSpeed(within: .seconds(300)), privacy: .public) pages=\(ConnectionNetworkEvents.shared.paceKbps(), privacy: .public) rate=\(self.sourceRates[track.id] ?? 0, privacy: .public)")
+            currentRead = automaticRead(track, attempt: directive.attemptId, quality: requestedQuality)
+        }
         stereoOnceItems.remove(track.id)
         atmosAttempt = nil
         atmosHeldCache = nil
@@ -2561,8 +2592,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return true
         }
         publishPreparing()
-        // A retry with no known rate must use the ordinary cap, which checks
-        // getSong and drops the hint for an original already at or below 256.
+        // With no known rate the ordinary cap checks getSong and drops the hint for an
+        // original already at or below 256. A FLAC is above that, and its first tap waits.
         let request = PlaybackResolveRequest(
             playbackSessionId: PlaybackSessionId(value: directive.playbackSessionId),
             attemptId: AttemptId(value: directive.attemptId),
@@ -2573,7 +2604,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             sourceContainer: sourceContainer,
             supportsTranscodingExtension: false,
             deviceProfile: Self.deviceProfile,
-            legacyPreference: automatic && requestedQuality != .original && sourceRates[track.id] != nil
+            legacyPreference: automatic && requestedQuality != .original
+                && (sourceRates[track.id] != nil || track.sourceContainer == .flac)
                 ? LegacyPlaybackPreference(format: .mp3, maxBitRateKbps: KotlinInt(int: 256))
                 : LegacyPlaybackPreference(format: nil, maxBitRateKbps: nil),
             legacyTimeOffset: nil,
@@ -2637,6 +2669,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                         artist: track.artistNames.joined(separator: ", "),
                         albumTitle: track.albumTitle
                     ),
+                    duration: track.duration?.playbackTimeInterval,
                     retaining: wireSource,
                     fixtureRequestOrigin: self.fixtureRequestOrigin?(corePlan),
                     qualityRead: self.currentRead,
@@ -3450,8 +3483,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         preloadRetry = (itemID, failures, routeRecoveryNow().advanced(by: .seconds(min(30, 1 << min(failures, 5)))))
     }
 
+    /// The one that plays has enough in hand for the next one to begin: the engine makes that one wait as soon as it hasn't.
     private func isTooEarlyToPreload(_ session: ApplePlaybackCoreSessionDto) -> Bool {
         session.durationMilliseconds - session.positionMilliseconds > Self.preloadWindowMilliseconds && engine.linkRoom != .all
+            && engine.loadedUntil - Double(session.positionMilliseconds) / 1_000 < DulcetAVPlayerEngine.plentyInHand
     }
 
     private func requestPreloadIfNeeded() {
@@ -3461,8 +3496,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               let session = snapshot.currentSession,
               progressingSessions.contains(session.playbackSessionId) else { return }
         // Two unconstrained decoders can split a single connection evenly despite
-        // URLSession priority. Require room for both with overhead, or give the
-        // current item a head start until it has all it needs, or the final 18 s (12 s fade + 6 s to open).
+        // URLSession priority. Require room for both with overhead, or give the current
+        // item a head start until it has plenty, or the final 18 s (12 s fade + 6 s to open).
         // Check the controller clock again after a seek, never start a wall timer.
         if let read = currentRead, read.attempt == session.attemptId,
            nextStreamingQuality == .automatic, isTooEarlyToPreload(session),
@@ -3681,6 +3716,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     client: wireClient,
                     corePlan: corePlan,
                     metadata: metadata,
+                    duration: track.duration?.playbackTimeInterval,
                     retaining: wireSource,
                     fixtureRequestOrigin: self.fixtureRequestOrigin?(corePlan),
                     qualityRead: current.qualityRead,

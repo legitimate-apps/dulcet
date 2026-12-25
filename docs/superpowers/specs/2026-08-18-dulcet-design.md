@@ -1880,8 +1880,10 @@ default. The preference is:
   the opening decision. A request with no bytes retains normal recovery. Keep the
   median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
   song about to open may use one of the last five minutes: a complete song measures nothing more.
-  Compare against the source's exact byte length divided by catalog duration. With no estimate
-  or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
+  Before the first song the pages' own answers tell: the pace of one that brought 32 KiB or more, from its first piece on
+  and with all that came beside it, for five minutes on the same network path, and only when it is under 1,170 kb/s.
+  Compare against the source's exact byte length divided by catalog duration. A FLAC whose rate nobody has said yet
+  counts as 900 kb/s. With no estimate or no known source rate, open the original. With less than 1.3 times its bitrate available, request MP3 at
   the highest of 256, 192, 128 and 96 kb/s that is below the source's bitrate and that the link carries 1.6 times (its
   pieces are small, and each is a trip of its own), else at the lowest one below the source's, using the ordinary
   legacy hints. Opening the original adds no
@@ -2018,14 +2020,14 @@ changes neither the slot size nor the number of virtual frames.
 Clear the minimum frame size and MD5. Fill spare slot bytes with zeros.
 All opening requests share one decision based on STREAMINFO and the first
 frame. Unsupported or unseekable inputs use original bytes throughout.
-The header is read with the file's first 8 KiB. A metadata block that ends
+The header is read with the file's first 40 KiB, enough for one speed window (§12.5). A metadata block that ends
 beyond them, usually a cover, is skipped. The read behind it takes the first
 audio, 128 KiB or two of the longest frames, and 32 KiB for the remaining
 block headers. More padding than fits there costs one more read, and so does
 every further block that ends beyond what was read. After four such reads,
 only the next header is read each time. A file with an ID3 tag in front of
 `fLaC` is not covered: it uses its original bytes, or is refused when the tag
-is longer than the first 8 KiB.
+is longer than the first 40 KiB.
 
 Continue sequential reads from the previous frame. For jumps and tail reads,
 verify seek-table hints or narrow the byte interval by frame number.
@@ -2046,8 +2048,10 @@ a replacement after detach. Native buffering, retries and restoration apply.
 ### 12.8 Gapless and preload
 
 On Apple, an Automatic stream with less than three times its playing bitrate available
-defers the next preload until the current item asks for nothing more, or until 18 seconds remain. That allows six
-seconds of preparation before the longest crossfade. Use the current item's position so a seek can bring the
+defers the next preload until 14 seconds of the current item are in hand, it asks for nothing more, or 18 seconds
+remain. That allows six seconds of preparation before the longest crossfade. On any link the prepared song reads
+nothing more once fewer than 8 seconds of the current one are in hand, and goes on at 14 (§28, 2026-12-25). While its first
+bytes are on the way the current one asks for no further piece, as long as it has those 8 seconds. Use the current item's position so a seek can bring the
 boundary forward. Low task priority alone let two active decoders split the link and
 stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload on buffering.
 For a remote successor with unknown bitrate, ask getSong in the background before opening
@@ -2061,6 +2065,14 @@ further transfer, whoever asks for it: the player, the FLAC reader or the repeti
 is still being authorized waits too. The time it waits is no part of an outage (§12.9), also when a change of
 the network makes it ask anew. The wait ends when the player says so or when the song's time moves. A prepared
 song that is thrown away gives up what it waits for (§28, 2026-12-23).
+
+**CarPlay and AirPlay speakers get a song's beginning in one lot.** Their output starts at once when it finds six
+seconds of music, and else takes in twelve to fourteen first. While the sound goes there, the player gets at most one
+second at a song's opening or after a jump, enough to open it, then nothing until six and a half are here, and then all
+of them together; what comes later goes to it as it arrives. A light version's first read brings them. The song
+prepared behind the current one is kept at one second the same way, until its turn or until the current one has less
+than 20 seconds left, since the two then run into each other. Once a song is heard, or the sound goes elsewhere, nothing
+is kept back (§28, 2026-12-25).
 
 Covers come after the audible song too. While it opens or waits for bytes, no further cover is asked for, as long as
 bytes for it keep coming; when none came for 4 s the covers go on two at a time, or for 12 s where a song opens on a slow link. That
@@ -8904,6 +8916,26 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — In the car a song starts as soon as six and a half seconds of it are here (§12.5, §12.8).** OBSERVED on an iPhone 11
+Pro Max with iOS 27.2 in CarPlay, with a small player of its own at 650 kbit/s: the output takes music in by blocks of
+two seconds. It starts at once when it finds three of them; else its audio chain starts and swallows each block as it
+comes, until twelve to fourteen seconds are through. A song that reached the player in pieces of 64 KB therefore stood at
+0:00 for 6.5 to 7 s although it was ready. With one second handed over first and the rest up to 6.4 s in one go, ten of
+ten starts had a running clock 0.35 to 0.5 s after those bytes were here, half of them after a Next. 3.1 s first and more
+later, or 4.3 s in all, were as slow as before, and so was a new player for each song. In the middle of a song nothing
+of this is needed: after a stall the music is back with the first piece. The phone's own speaker starts with two to three
+seconds, so there nothing is kept back.
+The next song is read as soon as 14 seconds of the playing one are in hand, and its beginning has the link to itself, so
+that a Next finds those seconds; until now it waited until the playing one was complete, which on a slow link is most of
+the song.
+
+**2026-12-25 — A slow link is known before the first song (§12.5, §12.7).** At 780 kbit/s the first tap spent 4 of its 6 s to
+a ready song on finding out that the original wouldn't do. The pages and covers read just before tell it now, so the light
+version is asked for straight away. Where they say nothing, the song's own first read goes out at once (the player asks for
+it 0.2 to 0.5 s after it was given the song, and joins that read) and brings 40 KiB of a FLAC instead of 8, enough for one
+speed window, which so far came a trip later. The address of a song's read is made off the main thread: at a new song that one was
+busy with the screen for 0.65 s in a debug build, and the first read stood behind it.
 
 **2026-12-25 — Covers go on two at a time when an opening song brings nothing (§12.8).** They wait for a song that is opening, and
 go on when nothing came for it for 4 s. OBSERVED on an iPhone 11 Pro Max at 780 kbit/s: seven of them at once then kept its first

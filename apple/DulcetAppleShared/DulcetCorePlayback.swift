@@ -114,6 +114,8 @@ final class DulcetQualityRead {
     let delivery = DulcetPlaybackDelivery()
     var hasRanges: Bool { delivery.information?.supportsByteRanges == true }
     var committed = false
+    /// Of a light version, when its beginning is to come in one lot.
+    var openingLength: Int64?
     private var openingWindows = 0.0
     private var openingTime = 0.0
     var sample: (@Sendable (Double, Int64) -> Void)?
@@ -145,6 +147,7 @@ enum DulcetCorePlaybackPlanFactory {
         client: ApplePlaybackWireClient,
         corePlan: AppleRemotePlaybackPlanDto,
         metadata: DulcetNowPlayingMetadata,
+        duration: TimeInterval? = nil,
         retaining source: DulcetCorePlaybackWireSource? = nil,
         fixtureRequestOrigin: String? = nil,
         qualityRead: DulcetQualityRead? = nil,
@@ -173,12 +176,13 @@ enum DulcetCorePlaybackPlanFactory {
             source: source ?? DulcetCorePlaybackWireSource(client: client),
             fixtureRequestOrigin: fixtureRequestOrigin,
             automaticMP3: qualityRead.map { $0.quality != .original } == true && corePlan.isTranscoded,
+            openingLength: qualityRead?.openingLength,
             prefetch: prefetch,
             sample: qualityRead?.sample,
             delivery: qualityRead?.delivery
         )
         onResource(resource.sessionResource)
-        return DulcetPlaybackPlan(
+        var plan = DulcetPlaybackPlan(
             playbackSessionID: DulcetPlaybackSessionID(corePlan.playbackSessionId),
             attemptID: DulcetPlaybackAttemptID(corePlan.attemptId),
             deliveryProtocol: deliveryProtocol,
@@ -186,6 +190,8 @@ enum DulcetCorePlaybackPlanFactory {
             resource: wrapResource?(resource, expectedContainer) ?? resource,
             metadata: metadata
         )
+        plan.duration = duration
+        return plan
     }
 }
 
@@ -201,6 +207,7 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
         source: DulcetCorePlaybackWireSource,
         fixtureRequestOrigin: String?,
         automaticMP3: Bool,
+        openingLength: Int64?,
         prefetch: Bool,
         sample: (@Sendable (Double, Int64) -> Void)?,
         delivery: DulcetPlaybackDelivery?
@@ -216,6 +223,7 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
             redirectEvaluator: context,
             streamsWholeResponses: plan.isTranscoded,
             automaticMP3: automaticMP3,
+            openingLength: openingLength ?? 32 * 1024,
             isPrefetch: prefetch,
             throughputSample: sample,
             delivery: delivery,

@@ -365,6 +365,8 @@ internal class AuthenticatedEndpointClient(
         val declared = headers[HttpHeaders.ContentLength]?.toLongOrNull()
         if (limit != null && declared != null && declared > limit) throw AuthenticatedEndpointFailure(refusal)
         val channel = bodyAsChannel()
+        // One that the system unpacked has no length left, and more bytes than the line carried.
+        val answer = declared?.let { ConnectionNetworkEvents.pace.Answer() }
         val chunks = mutableListOf<ByteArray>()
         var total = 0L
         val scratch = ByteArray(16 * 1024)
@@ -373,6 +375,7 @@ internal class AuthenticatedEndpointClient(
             if (count < 0) break
             if (count == 0) continue
             ConnectionNetworkEvents.heard()
+            answer?.piece(count)
             total += count
             if (limit != null && total > limit) throw AuthenticatedEndpointFailure(refusal)
             chunks += scratch.copyOf(count)
@@ -382,6 +385,7 @@ internal class AuthenticatedEndpointClient(
         // An encoded body's declared length isn't the one read here.
         if (declared != null && declared > 0 && headers[HttpHeaders.ContentEncoding] == null)
             check(total == declared) { "The body ended after $total of $declared bytes" }
+        answer?.ended()
         return concatenate(chunks, total.toInt())
     }
 

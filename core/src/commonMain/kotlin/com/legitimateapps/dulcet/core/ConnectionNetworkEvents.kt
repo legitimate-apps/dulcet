@@ -12,7 +12,15 @@ public object ConnectionNetworkEvents {
     private val version = AtomicLong(0)
     private val rechecks = AtomicLong(0)
     private val signs = AtomicLong(0)
+    internal val pace = LinePace()
     public fun topologyChanged() { version.fetchAndAdd(1) }
+    /** Another network, not one more word about the same one: what the old one carried says nothing any more. */
+    public fun networkChanged() {
+        topologyChanged()
+        pace.forget()
+    }
+    /** How fast the server's answers came lately ([LinePace]), in kbit/s; 0 when none was long enough to tell. */
+    public fun paceKbps(): Int = pace.kbps()
     public fun recheckRequested() { rechecks.fetchAndAdd(1) }
     /** Bytes came from the server, on any connection: an answer's, a cover's, a song's. A line that brings them is alive. */
     public fun heard() { signs.fetchAndAdd(1) }

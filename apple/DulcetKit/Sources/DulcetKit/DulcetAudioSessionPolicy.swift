@@ -26,6 +26,12 @@ public protocol DulcetAudioSessionManaging: AnyObject, Sendable {
     func setEventHandler(_ handler: (@Sendable (DulcetAudioSessionEvent) -> Void)?)
     func activate() throws
     func deactivate()
+    /// The sound goes to CarPlay or an AirPlay speaker (``DulcetPlaybackLot``).
+    var beginsInOneLot: Bool { get }
+}
+
+public extension DulcetAudioSessionManaging {
+    var beginsInOneLot: Bool { false }
 }
 
 #if os(iOS) || os(tvOS)
@@ -260,6 +266,13 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
             new: routeKind(session.currentRoute),
             becomingNoisy: reason == .oldDeviceUnavailable
         ))
+    }
+
+    public var beginsInOneLot: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-dulcet-debug-one-lot") { return true }
+        #endif
+        return session.currentRoute.outputs.contains { [.carAudio, .airPlay].contains($0.portType) }
     }
 
     private func routeKind(_ route: AVAudioSessionRouteDescription?) -> DulcetPlaybackRouteKind {
