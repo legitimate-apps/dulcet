@@ -274,6 +274,7 @@ public struct DulcetUpNextSection: View {
         guard let lift else { return }
         withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .spring(response: 0.25, dampingFraction: 0.9)) {
             lift.translation = drag.landing
+            lift.settles = true
         } completion: {
             // Lifted again on the way, it belongs to the finger.
             if handleDrag == nil, lift.entry?.id == drag.sourceID { lift.end() }
@@ -712,11 +713,14 @@ final class DulcetQueueLift {
     private(set) var origin: CGRect = .zero
     /// How far the finger has moved since.
     var translation: CGFloat = 0
+    /// Let go: on the way to its place it becomes an ordinary row again.
+    var settles = false
 
     func begin(entry: DulcetQueueEntry, origin: CGRect) {
         self.entry = entry
         self.origin = origin
         translation = 0
+        settles = false
     }
 
     func end() {
@@ -980,8 +984,9 @@ public struct DulcetUpNextList: View {
                     .fill(.regularMaterial)
                     .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
                     .padding(.horizontal, -Self.rowInset / 2)
+                    .opacity(lift.settles ? 0 : 1)
             }
-            .scaleEffect(1.03)
+            .scaleEffect(lift.settles ? 1 : 1.03)
             .offset(x: lift.origin.minX - listFrame.minX,
                     y: lift.origin.minY - listFrame.minY + lift.translation)
             .allowsHitTesting(false)
