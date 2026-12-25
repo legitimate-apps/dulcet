@@ -377,6 +377,8 @@ public final class DulcetLibrarySession {
     @ObservationIgnored public var onSavedReconnectRequested: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerIdentityChanged: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerConnectionChanged: (@MainActor (Bool) -> Void)?
+    /// The server didn't take this account's sign-in, for the connection or for a page.
+    @ObservationIgnored public var onSignInRefused: (@MainActor () -> Void)?
     /// The server was away and answers again.
     @ObservationIgnored public var onServerAnswersAgain: (@MainActor () -> Void)?
     @ObservationIgnored public var wantsPlaybackConnectionRecovery: (@MainActor () -> Bool)?
@@ -1185,6 +1187,7 @@ public final class DulcetLibrarySession {
                 scheduleRecoveryRetry()
             } else {
                 endRecoveryRetries()
+                if error.isRefusedSignIn { onSignInRefused?() }
             }
         }
         if connection.discardedPendingChanges > 0 {
@@ -1785,6 +1788,8 @@ public final class DulcetLibraryWindowModel {
         if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
         if window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
             session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
+        } else if window.freshness.isRefusedSignIn {
+            if self.window?.freshness.isRefusedSignIn != true { session?.onSignInRefused?() }
         } else if window.freshness == .live, self.window?.freshness != .live {
             session?.noteFreshServerAnswer()
             session?.noteSurfaceAnswered(DulcetReaderSurface(self))
@@ -2068,6 +2073,8 @@ public final class DulcetReaderSearchModel {
                       publication.query == self.query else { return }
                 if publication.scope.isConnectionFailure {
                     session.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
+                } else if case let .deviceServerFailed(kind, _) = publication.scope, kind.isRefusedSignIn {
+                    session.onSignInRefused?()
                 } else if publication.scope == .serverAndDevice,
                           self.current?.scope != .serverAndDevice || !self.subscriptionAnswered {
                     session.noteFreshServerAnswer()

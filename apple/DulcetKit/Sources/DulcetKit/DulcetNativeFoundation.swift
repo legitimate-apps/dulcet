@@ -210,6 +210,23 @@ struct DulcetRootTitle: ViewModifier {
     }
 }
 
+/// Opens the account, where this device has it.
+struct DulcetAccountOpener: DynamicProperty {
+#if os(iOS)
+    @Environment(\.dulcetOpenAccount) private var open
+#elseif os(macOS)
+    @Environment(\.openSettings) private var open
+#endif
+
+    @MainActor func callAsFunction(_ store: DulcetPresentationStore) {
+#if os(tvOS)
+        store.selectDestination(.settings)
+#else
+        open()
+#endif
+    }
+}
+
 #if os(iOS)
 struct DulcetAccountButton: View {
     @Environment(\.dulcetOpenAccount) private var open
@@ -505,6 +522,7 @@ struct DulcetDestinationStatus: View {
     var symbol = "wifi.slash"
     var identifier = "dulcet.destination.status"
     var retryIdentifier = "dulcet.destination.retry"
+    var retryTitle = DulcetStrings.tryAgain
     var retryEnabled = true
     /// Over the page's content on a material, only as wide as its words, rather than across the page.
     var floats = false
@@ -541,7 +559,7 @@ struct DulcetDestinationStatus: View {
 
     @ViewBuilder private var retryButton: some View {
         if let retry {
-            Button(DulcetStrings.tryAgain, action: retry)
+            Button(retryTitle, action: retry)
 #if os(tvOS)
                 .buttonStyle(DulcetTVActionButtonStyle())
 #else

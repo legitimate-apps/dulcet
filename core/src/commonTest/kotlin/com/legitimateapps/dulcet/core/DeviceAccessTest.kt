@@ -20,20 +20,24 @@ class DeviceAccessTest {
     }
 
     private val key = "dulcet_dk_0a1b2c3d-0000-4000-8000-000000000000." + "k".repeat(43)
-    private inner class Server(var owner: String = "sam", var lose: Int = 0) : ServerAdminExchange {
+    private inner class Server(var owner: String = "sam", var lose: Int = 0, val id: String = "home") : ServerAdminExchange {
         val asked = mutableListOf<String>()
+        /** What was asked with the key in the request. */
+        val withKey = mutableListOf<String>()
         /** Runs while the key is on its way. */
         var onClaim: suspend () -> Unit = {}
         override suspend fun send(request: ServerAdminRequest): ServerAdminAnswer {
             asked += "${request.method.value} ${request.path}"
+            if (request.bearer != null) withKey += asked.last()
             if (request.path.endsWith("/claim")) onClaim()
             fun answer(status: Int, body: String) = ServerAdminAnswer(status, Json.parseToJsonElement(body) as JsonObject)
             return when (request.path) {
-                "/.well-known/dulcet" -> answer(200, """{"server":{"instanceId":"home"}}""")
+                "/.well-known/dulcet" -> answer(200, """{"server":{"instanceId":"$id"}}""")
                 "/dulcet/v1/capabilities" -> answer(200, """{"capabilities":{"dulcet.deviceKeys":{"versions":[1]}}}""")
                 "/dulcet/v1/device-requests" -> answer(201, """{"secret":"s","code":"ABCD-EFGH","expiresIn":300}""")
                 "/dulcet/v1/device-requests/claim" -> if (lose-- > 0) throw ServerAdminFailure(ServerAdminFailureKind.Unreachable)
                     else answer(200, """{"key":"$key","id":"g1","user":{"id":"u","username":"$owner"}}""")
+                "/dulcet/v1/me" -> answer(200, """{"token":{"id":"g1"}}""")
                 else -> ServerAdminAnswer(204, null)
             }
         }
@@ -51,6 +55,18 @@ class DeviceAccessTest {
         }
     }
 
+    @Test fun theKeyGoesOnlyToTheServerThatGaveIt() = runTest {
+        fun device(server: Server) = DeviceAccess(server, "sam", "$key@home", "Phone")
+        // Another machine stands at the saved address by now, or this is somebody else's network.
+        val other = Server(id = "elsewhere")
+        assertEquals(DeviceAccessFailureKind.DifferentServer, assertFailsWith<DeviceAccessFailure> { device(other).devices() }.kind)
+        device(other).leave()
+        assertEquals(emptyList(), other.withKey)
+        val own = Server()
+        device(own).leave()
+        assertEquals(listOf("GET /dulcet/v1/me", "DELETE /dulcet/v1/me/tokens/g1"), own.withKey)
+    }
+
     @Test fun anAnswerThatGetsLostIsAskedForAgain() = runTest {
         val server = Server(lose = 2)
         assertFailsWith<DeviceAccessFailure> { join(server, AccountConnectionResult.Failed(DomainError.Transport.Timeout)) }
@@ -62,6 +78,6 @@ class DeviceAccessTest {
         val joining = launch(start = CoroutineStart.LAZY) { join(server, AccountConnectionResult.Failed(DomainError.Transport.Timeout)) }
         server.onClaim = { joining.cancel(); delay(1_000) }
         joining.join()
-        assertEquals(listOf("POST /dulcet/v1/device-requests/claim", "DELETE /dulcet/v1/me/tokens/g1"), server.asked.takeLast(2))
+        assertEquals(listOf("POST /dulcet/v1/device-requests/claim", "GET /.well-known/dulcet", "DELETE /dulcet/v1/me/tokens/g1"), server.asked.takeLast(3))
     }
 }

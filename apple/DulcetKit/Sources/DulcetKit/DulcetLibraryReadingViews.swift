@@ -244,13 +244,15 @@ struct DulcetReaderStatusView: View {
 
 struct DulcetReaderRetryButton: View {
     @Environment(DulcetPresentationStore.self) private var store
+    private let openAccount = DulcetAccountOpener()
 
     var body: some View {
+        let isRefused = store.offersSignOutWhileRefused
         Button(
-            DulcetStrings.readerTryAgain,
-            systemImage: "arrow.clockwise"
+            isRefused ? DulcetStrings.signInAgain : DulcetStrings.readerTryAgain,
+            systemImage: isRefused ? "person.crop.circle" : "arrow.clockwise"
         ) {
-            dulcetReaderRetry(store)
+            if isRefused { openAccount(store) } else { dulcetReaderRetry(store) }
         }
 #if os(tvOS)
         .buttonStyle(.bordered)
@@ -274,7 +276,8 @@ struct DulcetReaderUnavailableView: View {
     /// Again, and no notice floats over it.
     private var connection: DulcetConnectionIndicator? {
 #if os(iOS)
-        reason.isConnectionFailure ? store.readerConnectionIndicator(serverReadFailed: true) : nil
+        let indicator = store.readerConnectionIndicator(serverReadFailed: reason.isConnectionFailure)
+        return reason.isConnectionFailure || indicator?.isRefused == true ? indicator : nil
 #else
         nil
 #endif
@@ -314,7 +317,8 @@ struct DulcetReaderUnavailableView: View {
 
 extension DulcetPresentationStore {
     func readerConnectionIndicator(serverReadFailed: Bool = false) -> DulcetConnectionIndicator? {
-        librarySession?.connectionIndicator(connecting: snapshot.accountConnection == .connecting,
+        if offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
+        return librarySession?.connectionIndicator(connecting: snapshot.accountConnection == .connecting,
             serverReadFailed: serverReadFailed)
     }
 }
@@ -347,6 +351,7 @@ struct DulcetConnectionStatus: View {
     var asksServer = false
     @State private var isShown = false
     @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+    private let openAccount = DulcetAccountOpener()
 
     private func shows(_ indicator: DulcetConnectionIndicator) -> Bool {
 #if os(iOS)
@@ -360,8 +365,9 @@ struct DulcetConnectionStatus: View {
             if let indicator, shows(indicator) {
                 let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
                 let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
-                    retryIdentifier: retryIdentifier, floats: accountBannerStyle == .floating,
-                    retry: indicator.offersRetry ? retry : nil)
+                    retryIdentifier: retryIdentifier, retryTitle: indicator.isRefused ? DulcetStrings.signInAgain : DulcetStrings.tryAgain,
+                    floats: accountBannerStyle == .floating,
+                    retry: indicator.isRefused ? { if let store { openAccount(store) } } : indicator.offersRetry ? retry : nil)
                 if let accountBannerStyle {
                     status.modifier(DulcetAccountBannerFrame(style: accountBannerStyle)).transition(.opacity)
                 } else { status }

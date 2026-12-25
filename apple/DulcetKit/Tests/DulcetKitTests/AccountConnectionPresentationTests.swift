@@ -167,6 +167,7 @@ func accountPresentationTransitionsGivenConnectorOutcomes() {
         // advice to update, never as a wrong specific cause.
         .unrecognizedFailure: .accountErrorServer,
         .invalidCredentials: .accountErrorAuthentication,
+        .deviceRemoved: .accountErrorAuthentication,
         .tokenAuthenticationUnsupported: .accountErrorAuthentication,
         .forbidden: .accountErrorAuthentication,
         .unsupportedAuthenticationChallenge: .accountErrorAuthentication,
@@ -2299,7 +2300,7 @@ private final class ControlledPlaybackController: DulcetPlaybackControlling {
 }
 
 @MainActor
-private final class ControlledDownloadController: DulcetDownloadControlling, DulcetOfflineLibraryControlling {
+final class ControlledDownloadController: DulcetDownloadControlling, DulcetOfflineLibraryControlling {
     private(set) var identityRejectionCount = 0
     func rejectServerIdentity() { identityRejectionCount += 1 }
     private(set) var authenticatedAdoptions: [(DulcetPlaybackAccount, DulcetPlaybackAccount)] = []

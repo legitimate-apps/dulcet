@@ -194,6 +194,10 @@ public final class DulcetPresentationStore {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.savedServers ?? []
     }
+    var offersSignOutWhileRefused: Bool {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.offersSignOutWhileRefused ?? false
+    }
     public var pendingDownloadRemovalCount: Int? {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.pendingDownloadRemovalCount
@@ -204,6 +208,17 @@ public final class DulcetPresentationStore {
         return (source as? any DulcetSavedServerManaging)?.quietReconnectServerName
     }
     public func addServer() { (source as? any DulcetSavedServerManaging)?.addServer() }
+    func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount {
+        await (source as? any DulcetSavedServerManaging)?.besideSaved(joined) ?? .init(joined)
+    }
+    /// Signs in with what another device handed over.
+    func signIn(_ account: DulcetJoinedAccount) {
+        // Or it would take the place of the account that is open here, with its music.
+        if account.isAnother { addServer() }
+        fillIn(account.request)
+        (source as? any DulcetSavedServerManaging)?.willTry(account.joined)
+        submitAccountConnection()
+    }
     public func selectSavedServer(_ id: String) {
         (source as? any DulcetSavedServerManaging)?.selectSavedServer(id)
     }
@@ -517,6 +532,8 @@ public final class DulcetPresentationStore {
     /// The server's own settings, for an administrator. Without one Settings says nothing about them.
     @ObservationIgnored public var serverAdmin: DulcetServerAdminModel?
 #endif
+    /// Getting in with a signed-in device and letting others in, installed by the production composition.
+    @ObservationIgnored public var joining: DulcetJoinModel?
     /// The device's streaming-quality setting (spec §12.5), installed by the production
     /// composition. Without one the settings screen offers no choice.
     @ObservationIgnored public var streamingQualitySetting: (any DulcetStreamingQualitySetting)? {

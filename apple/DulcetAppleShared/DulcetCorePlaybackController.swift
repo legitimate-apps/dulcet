@@ -4790,6 +4790,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             routeRecoveryError = .transport
             askWhetherServerAnswers()
         }
+        // The server didn't take this account: one look at the connection says why, in the account.
+        if errorKind == "authentication" { onPlaybackGaveUpOnServer?() }
         noteSkippedAfterFailure(transition)
         if transition.errorKind == nil, let directive = transition.startDirective {
             start(directive, presentsPausedSelection: directive.shouldAutoPlay == false)

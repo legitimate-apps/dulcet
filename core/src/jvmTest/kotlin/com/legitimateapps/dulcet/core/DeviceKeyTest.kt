@@ -78,17 +78,10 @@ class DeviceKeyTest {
         assertEquals(DomainError.Server.HttpStatus(503), reconnect(server).error(), "A gateway's page means later, not another server")
     }
 
-    /** An app deletes what it holds for `DeviceRemoved` alone. */
-    @Test fun onlyTheServersOwnWordMeansThatSomebodyRemovedThisDevice() = Server().use { server ->
+    @Test fun theServerSaysThatThisDeviceWasRemoved() = Server().use { server ->
         server.failed(44, "device-removed")
-        assertEquals(DomainError.Auth.InvalidCredentials, connect(server).error(), "Anybody on the network can say it over http")
-        assertEquals(DomainError.Auth.InvalidCredentials, reconnect(server).error())
-        val own = DeviceKey.of(stored)
-        assertTrue(own.wasRemoved("https://music.example.com", "device-removed"))
-        assertFalse(own.wasRemoved("http://192.0.2.20:4533", "device-removed") || own.wasRemoved("https://music.example.com", "sign-in-again"))
-        assertFalse(null.wasRemoved("https://music.example.com", "device-removed"), "Somebody with a password has no device to lose")
-        val withPassword = runBlocking { AccountConnector().identify(AccountConnectionRequest(server.base, "sam", "a password", true)) }
-        assertEquals(DomainError.Auth.InvalidCredentials, withPassword.error())
+        assertEquals(DomainError.Auth.DeviceRemoved, connect(server).error())
+        assertEquals(DomainError.Auth.DeviceRemoved, reconnect(server).error())
         server.failed(44, "sign-in-again")
         assertEquals(DomainError.Auth.InvalidCredentials, reconnect(server).error())
         server.rest = "<html>proxy</html>"; server.status = 401

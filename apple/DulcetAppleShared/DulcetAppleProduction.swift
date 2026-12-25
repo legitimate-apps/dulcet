@@ -353,6 +353,9 @@ enum DulcetAppleProduction {
                     connectedUrl: newURL, confirmedUsername: newUser)
             }, isReplacement: { old, new in
                 SavedServerPolicy.shared.isServerReplacement(savedServerIdentity: old, connectedServerIdentity: new)
+            }, joinedAddress: { saved, identity, joined in
+                DulcetJoinedAddress(rawValue: SavedServerPolicy.shared.joinedAddress(savedUrl: saved.serverURL, savedUsername: saved.username,
+                    savedServerIdentity: identity, joinedUrl: joined.serverURL, username: joined.username, deviceKey: joined.password).name) ?? .another
             }),
             countAccountDownloads: { id in
                 let count = Int(AppleMediaBindingClient.shared.downloadCount(databaseName: databaseName, providerInstanceId: id))
@@ -385,6 +388,10 @@ enum DulcetAppleProduction {
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections
+        let joining = DulcetJoinModel(serving: DulcetCoreJoining(credentials: credentialStore, connections: connections))
+        store.joining = joining
+        accountSource.onAccountEnding = { joining.leave() }
+        accountSource.onKeyDropped = { joining.end($0) }
         #if os(iOS) || os(macOS)
         store.listenTogether = DulcetListening(player: playbackController) { [weak connections] in connections?.activeServer }
         #endif
@@ -397,7 +404,7 @@ enum DulcetAppleProduction {
         store.support = makeSupport()
         let serverAdmin = DulcetCoreServerAdministration.model(credentialStore: credentialStore)
         store.serverAdmin = serverAdmin
-        accountSource.onAccountEnding = { serverAdmin.end() }
+        accountSource.onAccountEnding = { serverAdmin.end(); joining.leave() }
         #endif
         store.listeningSetting = listening
         store.dolbyAtmosSetting = dolbyAtmos
