@@ -300,8 +300,14 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private struct PendingPausedSelection {
         let attemptID: DulcetPlaybackAttemptID
         let state: DulcetSystemNowPlayingState
+        /// A song that is to play and has nothing to play yet (``presentWaitingSelection``).
+        var waits = false
+        var isPlaying = false
     }
 
+    /// While a song that waited is handed over: it goes on counting as playing while it opens, or the car
+    /// would offer Play for a moment at each try, and iOS could suspend the app in a pocket.
+    private var keepsOpeningSilence = false
     private var pendingPausedSelection: PendingPausedSelection?
     /// Validated artwork bytes per session: pruned to the current one at each advance and emptied
     /// whenever the engine lets go of its items.
@@ -621,7 +627,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 return
             }
             guard !selection.isPlaying else { return }
-            if pendingPausedSelection?.attemptID == attemptID {
+            if let pending = pendingPausedSelection, pending.attemptID == attemptID, !pending.waits {
                 presented = true
                 return
             }
@@ -633,6 +639,65 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             presented = true
         }
         return presented
+    }
+
+    /// The song that is to play next, for as long as nothing of it is here: in a dead spot, or while its
+    /// server is away. The system shows it from the start, as Music does, with its time standing still. The
+    /// audio session stays, and with it the app in the background, so the song can start once the line is back.
+    /// While the song before it still sounds, it keeps the display until the new one can take over, unless
+    /// `silencing` says that nothing is about to: then the old one falls silent here.
+    public func presentWaitingSelection(
+        _ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID, silencing: Bool
+    ) {
+        enqueue { [selection, attemptID, silencing] engine in
+            engine.presentWaitingSelectionOnQueue(selection, attemptID: attemptID, silencing: silencing)
+        }
+    }
+
+    private func presentWaitingSelectionOnQueue(
+        _ selection: DulcetSystemNowPlayingState, attemptID: DulcetPlaybackAttemptID, silencing: Bool
+    ) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let sounds = current.map { $0.playRequested && !$0.endEmitted && !$0.failureEmitted } == true
+        guard !released, activeAudioSessionID != nil, !audioSessionNeedsActivation, silencing || !sounds else {
+            withdrawPausedSelectionOnQueue(for: nil)
+            return
+        }
+        cancelAudioSessionGrace?()
+        cancelAudioSessionGrace = nil
+        pendingPausedSelection = PendingPausedSelection(attemptID: attemptID, state: selection, waits: true, isPlaying: true)
+        if let artwork = selection.artworkImageData { artworkBySession[selection.sessionID] = artwork }
+        remoteCommandCapabilities = selection.remoteCapabilities
+        publishPendingPausedSelection()
+        // The item stays: a call or an unplugged headphone is reported only for an item the engine has.
+        if sounds, let current {
+            endOverlap()
+            current.playRequested = false
+            current.cancelStartupRecovery()
+            silencePlayer()
+        }
+        holdPlayingWhileWaiting(attemptID)
+    }
+
+    /// Pause and Play of a song that waits.
+    public func setWaitingSelectionPlaying(_ isPlaying: Bool) {
+        enqueue { [isPlaying] engine in engine.setWaitingSelectionPlayingOnQueue(isPlaying) }
+    }
+
+    private func setWaitingSelectionPlayingOnQueue(_ isPlaying: Bool) {
+        guard let pending = pendingPausedSelection, pending.waits, pending.isPlaying != isPlaying else { return }
+        pendingPausedSelection?.isPlaying = isPlaying
+        if isPlaying { holdPlayingWhileWaiting(pending.attemptID) } else { openingSilence?.end() }
+        publishPendingPausedSelection()
+    }
+
+    private func holdPlayingWhileWaiting(_ attemptID: DulcetPlaybackAttemptID) {
+        guard openingSilence != nil else { return }
+        queue.asyncAfter(deadline: .now() + Self.openingSilenceDelay) { [weak self] in
+            guard let self, !released, let pending = pendingPausedSelection, pending.attemptID == attemptID,
+                  pending.waits, pending.isPlaying, !audioSessionNeedsActivation else { return }
+            openingSilence?.begin()
+        }
     }
 
     /// Enqueues the withdrawal and returns; its order against the engine's other work is the
@@ -659,7 +724,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             duration: selection.duration,
             position: selection.position,
             rate: selection.rate,
-            isPlaying: false,
+            isPlaying: pendingPausedSelection?.isPlaying == true,
             seekability: .unknown,
             remoteCapabilities: remoteCommandCapabilities,
             artworkImageData: artworkBySession[selection.sessionID]
@@ -688,7 +753,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         guard current?.plan.playbackSessionID == sessionID || pendingPausedSelection?.state.sessionID == sessionID else { return }
         guard remoteCommandCapabilities != capabilities else { return }
         remoteCommandCapabilities = capabilities
-        if let current { publishNowPlaying(current) }
+        if let current, pendingPausedSelection?.waits != true { publishNowPlaying(current) }
         else { publishPendingPausedSelection() }
     }
 
@@ -762,7 +827,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 completion(.rejected(commandID: commandID, reason: .invalidState))
                 return
             }
+            keepsOpeningSilence = playing && pendingPausedSelection.map { $0.waits && $0.isPlaying } == true
             stop(reason: .user, withdrawsSystemEntry: .handOver)
+            keepsOpeningSilence = false
             prepare(plan, replacing: false, playing: playing, commandID: commandID, completion: completion)
         case let .play(commandID):
             guard let current else {
@@ -1214,7 +1281,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func stop(reason: DulcetPlaybackSkipReason, withdrawsSystemEntry withdrawal: SystemEntryWithdrawal) {
         current?.loader.drain()
         preloaded?.loader.drain()
-        let hadPendingSelection = pendingPausedSelection != nil
+        // What takes the place of a song that waits is written over it, never after an empty display.
+        let hadPendingSelection = pendingPausedSelection.map { !$0.waits } == true
         pendingPausedSelection = nil
         interruptionWasPlaying = false
         endOverlap()
@@ -1226,7 +1294,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             silencePlayer()
         } else {
             cancelScheduledStart()
-            openingSilence?.end()
+            if !keepsOpeningSilence { openingSilence?.end() }
         }
         if let current {
             let position = currentPosition(for: current)
@@ -2162,7 +2230,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func pausePlayer() {
         cancelScheduledStart()
-        openingSilence?.end()
+        if !keepsOpeningSilence { openingSilence?.end() }
         player.pause()
     }
 
@@ -2675,6 +2743,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         case .interruptionBegan, .mediaServicesReset: audioSessionNeedsActivation = true
         default: break
         }
+        switch event {
+        case .interruptionBegan, .externalPlaybackBegan, .routeChanged(_, _, becomingNoisy: true):
+            setWaitingSelectionPlayingOnQueue(false)
+        default: break
+        }
         guard let current else {
             if case .externalPlaybackBegan = event, pendingPausedSelection != nil {
                 stop(reason: .user, withdrawsSystemEntry: .immediately)
@@ -2779,6 +2852,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         seekability: DulcetPlaybackSeekability,
         isPlaying: Bool
     ) {
+        guard pendingPausedSelection?.waits != true else { return }
         systemMediaControls.publish(DulcetSystemNowPlayingState(
             sessionID: plan.playbackSessionID,
             metadata: plan.metadata,
@@ -2798,7 +2872,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         isPlaying: Bool,
         rateOverride: Double? = nil
     ) {
-        guard let context = context ?? current else { return }
+        guard let context = context ?? current, pendingPausedSelection?.waits != true else { return }
         guard context.readyEmitted else {
             // Before Ready there is no transport yet, only the entry published at Preparing. A
             // handed-over skip published it playing, so when it stops before Ready -- a Pause, a

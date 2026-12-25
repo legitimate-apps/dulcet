@@ -219,7 +219,7 @@ func urlSessionPlaybackResourcePassesEveryNegativeHTTPShapeToTheCoreValidator() 
         (
             "bare HTTP error with no envelope",
             .response(
-                status: 503,
+                status: 500,
                 headers: ["Content-Type": "text/plain"],
                 body: Data("temporarily unavailable".utf8)
             ),
@@ -765,7 +765,7 @@ private final class NegativeShapeValidator: DulcetPlaybackResponseValidating, @u
             #expect(String(decoding: response.body, as: UTF8.self).contains("subsonic-response"))
             return .rejected(error: .authentication, refreshReason: .unauthorized)
         case "bare HTTP error with no envelope":
-            #expect(response.statusCode == 503)
+            #expect(response.statusCode == 500)
             #expect(!String(decoding: response.body, as: UTF8.self).contains("subsonic-response"))
             return .rejected(error: .sourceUnavailable, refreshReason: .validationFailed)
         case "truncated successful audio body":
@@ -2494,6 +2494,23 @@ extension PlaybackResourceLoadingTests {
             #expect(await next.end == .failed(.transport, 0))
             #expect(server.requests.count == 2)
         }
+    }
+
+    /// A proxy answers for a server that is being restarted: the song asks again and keeps what it has.
+    @Test
+    func aGatewayThatCannotReachTheServerIsALostConnection() async {
+        let server = OpeningServer()
+        let resource = server.resource()
+        let first = OpeningQuestion(resource)
+        await server.receives(1)
+        server.answer(0)
+        #expect(await first.end == .loaded(OpeningServer.bytes))
+        let next = OpeningQuestion(resource, range: OpeningServer.later)
+        await server.receives(2)
+        server.answer(1, status: 502)
+        await server.receives(3)
+        server.answer(2)
+        #expect(await next.end == .loaded(OpeningServer.bytes))
     }
 
     /// The answer of a read that was given up is refused while its replacement already runs.

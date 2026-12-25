@@ -713,10 +713,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         clock.advance(milliseconds: 6_000)
         fixture.controller.send(.setShuffle(false))
 
-        // Drive repeated transport preload failures on track "b" up to the preload cap (2).
+        // Drive repeated preload failures of the song itself on track "b" up to the preload cap (2).
         for iteration in 1 ... 2 {
             let preload = try await fixture.waitForPreload(rawID: "b", after: iteration + 1)
-            fixture.emit(.failedBeforeStart(attemptID: preload.attempt, error: .transport))
+            fixture.emit(.failedBeforeStart(attemptID: preload.attempt, error: .sourceUnavailable))
             await fixture.waitFor {
                 fixture.engine.commands.contains { $0.kind == "discard" && $0.attempt == preload.attempt.rawValue }
             }
@@ -1448,9 +1448,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 let retry = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 2)
                 XCTAssertNotEqual(retry, attempt)
                 XCTAssertEqual(delays.last, 0)
-                // Recovery may ask many times while the server is away: none of its restarts opens
-                // as playing, or the system would show a song playing at each.
-                XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [])
+                // The waiting song was shown as playing all along, and goes on so while it opens.
+                XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [true])
                 XCTAssertEqual(fixture.session(ofPrepare: retry), session.playbackSessionId)
                 XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.queueEntryId, session.queueEntryId)
                 XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds, session.positionMilliseconds)
@@ -3309,6 +3308,38 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(fixture.engine.count("preload"), preloadsBefore)
+    }
+
+    /// The server is away for a moment while the next song is already prepared: it is prepared again
+    /// before its turn, after a wait that grows, and the song that plays hears nothing of it.
+    func testAPreloadLostToAServerErrorIsPreparedAgainBeforeItsTurn() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        let clock = VirtualRecoveryClock()
+        fixture.controller.routeRecoveryNow = { clock.now }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        var lost = try await fixture.waitForPreload(rawID: "b").attempt
+        var position = 1.0
+        for (failure, wait) in [(DulcetPlaybackFailure.unrecognizedServerError(code: 502), Int64(2)), (.transport, 4)] {
+            fixture.emit(.ready(attemptID: lost, duration: 120, seekability: .seekable))
+            let before = fixture.engine.count("preload")
+            fixture.emit(.failedBeforeStart(attemptID: lost, error: failure))
+            await fixture.waitFor { fixture.engine.commands.contains { $0.kind == "discard" && $0.attempt == lost.rawValue } }
+            for (step, expected) in [(wait * 1_000 - 100, before), (200, before + 1)] {
+                clock.advance(milliseconds: step)
+                if expected == before { fixture.controller.send(.setShuffle(false)) } // other occasions wait too
+                position += 1
+                fixture.emit(.positionChanged(attemptID: first, mediaPosition: position,
+                    monotonicTime: .init(uptimeNanoseconds: UInt64(position) * 1_000_000_000)))
+                await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == Int64(position) * 1_000 }
+                if expected > before { await fixture.waitFor { fixture.engine.count("preload") == expected } }
+                XCTAssertEqual(fixture.engine.count("preload"), expected, "\(failure) after \(step) ms")
+            }
+            lost = DulcetPlaybackAttemptID(try XCTUnwrap(fixture.engine.commands.last { $0.kind == "preload" }?.attempt))
+        }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.current.id.rawID, "a")
     }
 
     /// The engine held the preload, the current item ended, and then the preload FAILED -- so
