@@ -109,6 +109,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private static let automaticAtOnce = 3, automaticInPocket = 50
     /// Over HTTP/2 every task runs at the same time, so those beyond the pace wait here, stopped.
     private var pacedTaskIdentifiers: Set<Int> = []
+    /// Another account's, handed to the system before this one was used. They wait for it.
+    private var othersTaskIdentifiers: Set<Int> = []
     /// Downloads on their way that nobody asked for; nil once that can have changed.
     private var automaticIdentifiers: Set<String>?
     private var isInFront = true { didSet { if isInFront != oldValue { paceChanged() } } }
@@ -261,7 +263,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// Starts waiting for this device's media to be read after a launch or an account change.
     private var localMediaWaiters: [@MainActor () -> Void] = []
     private var automaticDownloadContactPermitted = false
-    private var remoteEligible = false
+    private var remoteEligible = false { didSet { if !remoteEligible { endHandOver() } } }
     private var identityRejected = false
     private var identityValidationOperation: (any AppleDownloadOperation)?
     private var identityValidationID: UUID?
@@ -849,6 +851,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pendingTracks.removeAll { rawIDs.contains($0.track.id.rawID) && $0.track.id.providerInstanceID == account.providerInstanceID }
         let outcome = client.removeDownloads(rawIds: rawIDs)
         guard outcome.errorKind == nil else { return .init() }
+        // What Automatic Downloads keeps goes on by itself now.
+        automaticIdentifiers = nil
+        defer { applyPace() }
         let cancelled = Set(outcome.taskIdentifiersToCancel)
         if !cancelled.isEmpty {
             cancelFramingVerifications(downloadIdentifiers: cancelled)
@@ -1978,9 +1983,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         removedTaskIdentifiers.formUnion(rejectedIDs)
         let admittedTasks = tasks.filter { !rejectedIDs.contains($0.taskIdentifier) }
-        // Another account was used in between; these are this one's again.
-        removedTaskIdentifiers.subtract(admittedTasks.filter { $0.state == .running || $0.state == .suspended }.map(\.taskIdentifier))
-        automaticIdentifiers = nil
         for task in admittedTasks {
             knownTasks[task.taskIdentifier] = task
         }
@@ -2005,6 +2007,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         removedTaskIdentifiers.formUnion(removed.map(\.taskIdentifier))
         removed.forEach { $0.cancel() }
+        let kept = admittedTasks.filter { task in
+            (task.state == .running || task.state == .suspended) && task.downloadIdentifier.map(cancel.contains) == false
+        }
+        let own = Set(kept.filter { $0.downloadIdentifier.map(client.ownsDownloadTask) == true }.map(\.taskIdentifier))
+        // Another account was used in between; these are this one's again.
+        removedTaskIdentifiers.subtract(own)
+        othersTaskIdentifiers = Set(kept.map(\.taskIdentifier)).subtracting(own)
+        automaticIdentifiers = nil
         earlyEnds = []
         reconciled = true
         reconciledWithEnrolledConnections = client.connectionsEnrolled
@@ -2283,6 +2293,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// only when the answer named the file's version; without that it begins anew, and what was here comes a second time.
     private func canStopForLong(_ task: URLSessionTask) -> Bool {
         guard task.countOfBytesReceived > 0 else { return true }
+        // Where an account has several addresses, a download that was cut begins anew.
+        guard client?.connectionsEnrolled != true else { return false }
         let resumes = allowsResumeByTaskIdentifier[task.taskIdentifier]
             ?? task.downloadIdentifier.map { client?.allowsResume(downloadIdentifier: $0) == true } ?? false
         allowsResumeByTaskIdentifier[task.taskIdentifier] = resumes
@@ -2297,7 +2309,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func applyPace() {
         guard reconciled, remoteEligible, !identityRejected else { return }
         let live = knownTasks.filter {
-            !removedTaskIdentifiers.contains($0.key) && !completedTaskIdentifiers.contains($0.key) && $0.value.state != .completed
+            !removedTaskIdentifiers.contains($0.key) && !othersTaskIdentifiers.contains($0.key)
+                && !completedTaskIdentifiers.contains($0.key) && $0.value.state != .completed
         }
         pacedTaskIdentifiers.formIntersection(live.keys)
         let need = isAppRunning ? songsNeed : .nothing
@@ -2330,6 +2343,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             freeSpace = (value, .now)
             freeSpaceRead = nil
             scheduleNextDownload()
+            endHandOverIfDone()
         }
     }
 
@@ -2341,7 +2355,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // The core takes off the whole size of a song on its way; what has arrived is already gone
         // from the free space.
         let arrived = knownTasks.values.reduce(Int64(0)) { sum, task in
-            let isOnItsWay = task.state == .running || pacedTaskIdentifiers.contains(task.taskIdentifier)
+            let isOnItsWay = (task.state == .running || pacedTaskIdentifiers.contains(task.taskIdentifier))
+                && !othersTaskIdentifiers.contains(task.taskIdentifier)
             return isOnItsWay ? sum + max(0, task.countOfBytesReceived) : sum
         }
         let generation = reconciliationGeneration
@@ -2370,7 +2385,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                         scheduleNextDownload()
                     }
                     // A song taken from the streaming cache needs no download, and the next one is being prepared already.
-                    if outcome.prepared == nil { endHandOverIfDone() }
+                    endHandOverIfDone()
                 }
                 if outcome.prepared != nil, let preparedDownloadDelivery { preparedDownloadDelivery(deliver) }
                 else { deliver() }

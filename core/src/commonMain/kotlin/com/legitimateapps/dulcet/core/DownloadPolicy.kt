@@ -609,7 +609,7 @@ internal class DownloadPolicyEngine(
         // download they also asked for may still fit.
         val eligible = when {
             fitsDevice(first) -> first
-            isManual(first) -> allowed.firstOrNull { isManual(it) && fitsDevice(it) }
+            !comesByItself(first) -> allowed.firstOrNull { !comesByItself(it) && fitsDevice(it) }
             else -> null
         } ?: return DownloadScheduleResult.NotEnoughSpace
         // The account's own limit is for what loads by itself: what somebody asks for stops only
@@ -663,6 +663,8 @@ internal class DownloadPolicyEngine(
     internal fun nextRetryNotBefore(
         serverId: String,
         includeAutomatic: Boolean,
+        askedFor: (DownloadRecord) -> Boolean = { false },
+        after: Long = Long.MIN_VALUE,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean,
     ): Long? {
         requireReconciled()
@@ -682,12 +684,12 @@ internal class DownloadPolicyEngine(
                 if (includeAutomatic) true
                 else {
                     val ownership = retentionByIdentity[row.identity]
-                    ownership == null || ownership.explicit_download == 1L || row.identity.rawId in explicitPlaylistTracks
+                    ownership == null || ownership.explicit_download == 1L || row.identity.rawId in explicitPlaylistTracks || askedFor(row)
                 }
             }
             .filter(eligibleOnCurrentNetwork)
             .mapNotNull(DownloadRecord::retryNotBeforeWallClock)
-            .filter { it != Long.MAX_VALUE }
+            .filter { it != Long.MAX_VALUE && it > after }
             .minOrNull()
     }
 

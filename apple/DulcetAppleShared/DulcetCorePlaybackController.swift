@@ -224,8 +224,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var isSounding = false {
         didSet {
             guard isSounding != oldValue else { return }
-            // After a song that failed or the last one, nobody needs the line.
-            if !isSounding { artworkFetchGate?.endAll() }
+            // After the last song nobody needs the line. One that is paused while it opens still does.
+            if !isSounding, pendingStarts.isEmpty { artworkFetchGate?.endAll() }
             onSoundingChange?(isSounding)
         }
     }
@@ -4753,7 +4753,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // snapshot is a general refresh, so stop that playback echo before it reaches the source.
         guard presentation != currentPresentation else { return }
         currentPresentation = presentation
-        isSounding = presentation.nowPlaying?.isPlaying == true
+        // A song that isn't named yet is on its way all the same.
+        isSounding = presentation.nowPlaying?.isPlaying == true || presentation.status == .preparing && routePlaybackWanted
         presentationHandler?(presentation)
     }
 
@@ -4846,7 +4847,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         } else {
             engine.withdrawPausedSelection(for: .init(attemptId))
             // The song before it may still sound, and the screen and Pause are already about this one.
-            if transition.errorKind == nil { execute(.stop(commandID: commandID("start-failed"))) }
+            if transition.errorKind == nil {
+                execute(.stop(commandID: commandID("start-failed")))
+                artworkFetchGate?.endAll()
+            }
             publishFailure()
         }
     }

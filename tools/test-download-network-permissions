@@ -55,8 +55,10 @@ struct ApplePreparedDownloadDto {
     var routeAttemptGeneration: Int64 = 4
     var downloadIdentifier = "same-download-id"
     var allowsResume = true
+    var isExplicit = true
 }
 @MainActor final class Client {
+    func hasMeteredOverride(downloadIdentifier: String) -> Bool { false }
     var useResumeData = false
     var discardedResumeData = false
     var acceptedServerIdentity: String? = "server-identity"
@@ -208,6 +210,7 @@ __REFUSAL__
     var deliveryAuthorities: [Int: DeliveryAuthority] = [:]
     var authorizedTaskGenerations: [Int: Int] = [:]
     var allowsResumeByTaskIdentifier: [Int: Bool] = [:]
+    var automaticIdentifiers: Set<String>?
     var framingVerificationSessions: [UUID: FramingVerification] = [:]
     init(_ configuration: URLSessionConfiguration) { sessionConfiguration = configuration }
     func requiresWiFi(_ identifier: String) -> Bool { wifiOnly }

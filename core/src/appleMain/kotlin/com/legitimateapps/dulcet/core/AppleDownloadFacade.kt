@@ -1885,13 +1885,13 @@ public class AppleDownloadClient(
             null,
             "queued",
             null,
-            policy.nextRetryNotBefore(account.providerInstanceId, context.allowAutomaticDownloads, eligibleOnCurrentNetwork),
+            policy.nextRetryNotBefore(account.providerInstanceId, context.allowAutomaticDownloads, eligibleOnCurrentNetwork = eligibleOnCurrentNetwork),
         )
         DownloadScheduleResult.WaitingForUnmeteredNetwork -> AppleDownloadPreparationOutcomeDto(
             null,
             "waitingForWiFi",
             null,
-            policy.nextRetryNotBefore(account.providerInstanceId, context.allowAutomaticDownloads, eligibleOnCurrentNetwork),
+            policy.nextRetryNotBefore(account.providerInstanceId, context.allowAutomaticDownloads, eligibleOnCurrentNetwork = eligibleOnCurrentNetwork),
         )
         DownloadScheduleResult.DiskBudgetExceeded ->
             AppleDownloadPreparationOutcomeDto(null, null, "diskBudgetExceeded", null)
@@ -1899,7 +1899,7 @@ public class AppleDownloadClient(
             AppleDownloadPreparationOutcomeDto(null, "waitingForSpace", null, null)
         // Something that was asked for can be waiting for its next try.
         DownloadScheduleResult.EnoughAtOnce -> AppleDownloadPreparationOutcomeDto(null, "queued", null,
-            policy.nextRetryNotBefore(account.providerInstanceId, false, eligibleOnCurrentNetwork)?.takeIf { it > context.wallClockMilliseconds })
+            policy.nextRetryNotBefore(account.providerInstanceId, false, askedFor, context.wallClockMilliseconds, eligibleOnCurrentNetwork))
         DownloadScheduleResult.TranscodeBudgetReservedForPlayback ->
             AppleDownloadPreparationOutcomeDto(null, "queued", null, null)
     }
