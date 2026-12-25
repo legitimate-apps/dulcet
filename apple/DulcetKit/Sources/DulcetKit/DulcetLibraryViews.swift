@@ -919,6 +919,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var extraMenuActions = AnyView(EmptyView())
     private var allowsTrackDrag = true
     private var onUnavailable: (() -> Void)?
+    private var offersAlbum: Bool?
     private var activationIdentifier: String?
     private var selection: DulcetTrackRowSelection?
     private var moreIdentifier = "dulcet.track.more"
@@ -971,6 +972,13 @@ struct DulcetTrackRow<Trailing: View>: View {
         var row = self
         row.showsAdder = shows
         row.adder = person
+        return row
+    }
+
+    /// Go to Album in the menu, whether or not the row names the album.
+    func offeringAlbum(_ offers: Bool?) -> Self {
+        var row = self
+        row.offersAlbum = offers
         return row
     }
 
@@ -1375,7 +1383,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             searchPresentation.menu
         } else {
             DulcetTrackMenuItems(track: track, onPlay: unavailableOffline ? nil : onActivate,
-                queueAddition: queueAddition, offersAlbum: showAlbum, publishedRating: publishedRating,
+                queueAddition: queueAddition, offersAlbum: offersAlbum ?? showAlbum, publishedRating: publishedRating,
                 onDownload: onDownload,
                 onNavigate: {}, unavailableOffline: unavailableOffline)
             extraMenuActions

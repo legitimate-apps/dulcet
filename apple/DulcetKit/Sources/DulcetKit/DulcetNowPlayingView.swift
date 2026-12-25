@@ -315,6 +315,14 @@ struct DulcetNowPlayingView: View {
         .onGeometryChange(for: Bool.self) { sideBySide($0.size) } action: {
             regularLayout = $0
         }
+#if os(macOS)
+        .onChange(of: showingLyrics ? DulcetMacSidePanel.lyrics : queueIsVisible ? .queue : nil, initial: true) { store.playerPanel = $1 }
+        .onChange(of: store.askedPlayerPanel) { _, asked in
+            guard let asked else { return }
+            store.askedPlayerPanel = nil
+            if asked == .queue { toggleUpNext() } else { toggleLyrics() }
+        }
+#endif
 #if os(tvOS)
         .onExitCommand(perform: closePanel)
         .onAppear(perform: claimArrivalFocus)

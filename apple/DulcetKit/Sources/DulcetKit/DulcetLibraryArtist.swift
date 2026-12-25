@@ -330,7 +330,7 @@ struct DulcetLibraryArtistAlbumView: View {
         return VStack(spacing: 0) {
             ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
                 DulcetReaderTrackRow(
-                    item: song, index: song.trackNumber ?? index + 1, showsAlbum: false, showsArtwork: false,
+                    item: song, index: song.trackNumber ?? index + 1, showsAlbum: false, offersAlbum: true, showsArtwork: false,
                     albumArtists: album.item.artistName.map { [$0] } ?? []
                 ) { track in
                     store.playReaderTracks(playable, startingAt: track, sourceKind: .album, sourceID: album.id,
