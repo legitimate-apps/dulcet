@@ -627,6 +627,7 @@ private fun PlayerCover(account: SearchAccount, state: AndroidPlaybackState, not
         Artwork(account, state.artworkKey, state.title, null,
             Modifier.fillMaxSize().shadow(24.dp, RoundedCornerShape(12.dp)), ArtworkEntity.Song)
         if (notice) PhoneSkipNotice(state, visible = true, Modifier.align(Alignment.Center).fillMaxSize())
+        ServiceHintOnCover(account, Modifier.align(Alignment.BottomCenter))
     }
 }
 

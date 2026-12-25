@@ -1,0 +1,302 @@
+package com.legitimateapps.dulcet
+
+import android.content.SharedPreferences
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import com.legitimateapps.dulcet.core.AndroidPlaybackController
+import com.legitimateapps.dulcet.core.AndroidPlaybackState
+import com.legitimateapps.dulcet.core.AndroidStationKey
+import com.legitimateapps.dulcet.core.StreamingFind
+import com.legitimateapps.dulcet.library.StreamingServicesSession
+import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.ui.ArtworkEntity
+import com.legitimateapps.dulcet.ui.DulcetIcons
+import com.legitimateapps.dulcet.ui.streamingServiceName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Tells somebody who listens to a station and has no streaming service what it would play with one, at a moment
+ * when they can hear what is missing, and brings the first new song in once they have connected one.
+ */
+internal class ServiceHint(private val services: StreamingServicesSession, private val notes: SharedPreferences?, account: String) {
+    /** What the station would play beside the library's songs. */
+    var songs by mutableStateOf<List<StreamingFind>>(emptyList()); private set
+    var shown by mutableStateOf(false); private set
+    /** Streaming services over the player. */
+    var connecting by mutableStateOf(false)
+    val offered: List<String> get() = services.state.value.available
+
+    var inFront = true
+    var scope: CoroutineScope? = null
+    var renew: () -> Unit = {}
+    private val key = "serviceHint.$account."
+    private var station: AndroidStationKey? = null
+    private var entry: String? = null
+    /** How many of its songs were on since the station began. */
+    private var heard = 0
+    private var brings = false
+    private var looking: Job? = null
+    private var waiting: Job? = null
+    private var renewing: Job? = null
+
+    /** To be called with every song that comes on, and when the player empties. */
+    fun follow(playing: AndroidStationKey?, now: String?) {
+        if (playing != station) begin(playing)
+        if (playing == null || now == null || now == entry) return
+        entry = now
+        heard += 1
+        waiting?.cancel()
+        if (shown || heard < 2) return
+        // With the second song, once it has been on for a moment; whoever has already gone past two looks for something else.
+        waiting = scope?.launch { if (heard == 2) delay(5_000); show() }
+    }
+
+    private fun begin(playing: AndroidStationKey?) {
+        looking?.cancel(); waiting?.cancel(); renewing?.cancel()
+        station = playing; entry = null; heard = 0; songs = emptyList(); brings = false; shown = false
+        if (playing == null || !due()) return
+        looking = scope?.launch {
+            services.refreshed()
+            if (!wanted()) return@launch
+            val finds = services.finds(playing.id) ?: return@launch
+            brings = finds.brings; songs = finds.song
+            // The third song was on before the server had answered.
+            if (heard > 2) show()
+        }
+    }
+
+    private fun wanted() = services.state.value.let { it.available.isNotEmpty() && it.connections.isEmpty() }
+
+    private fun show() {
+        if (!brings || !inFront || !wanted() || !due()) return
+        shown = true
+        notes?.edit()?.putLong(key + "shown", System.currentTimeMillis())?.apply()
+    }
+
+    /** Songs passed while the app was away: whoever comes back to the station sees it then. */
+    fun cameToFront() {
+        if (station == null || shown || heard < 2) return
+        waiting?.cancel()
+        waiting = scope?.launch { delay(2_000); show() }
+    }
+
+    /** Closed by hand: it rests for two weeks, and after the second time for good. */
+    fun close() {
+        shown = false
+        notes?.edit()?.putInt(key + "closed", closed() + 1)?.putLong(key + "closedAt", System.currentTimeMillis())?.apply()
+    }
+
+    /** A service was connected, here or elsewhere: the station that plays goes on with a new song after this one. */
+    fun connected() {
+        shown = false; connecting = false
+        val playing = station ?: return
+        renewing?.cancel()
+        renewing = scope?.launch {
+            // The server answers as soon as one of them can be played, or after some seconds without.
+            repeat(8) {
+                val finds = services.finds(playing.id)
+                if (finds?.brings == false) return@launch
+                if (finds?.song?.any { it.playable } == true) { renew(); return@launch }
+                delay(2_000)
+            }
+        }
+    }
+
+    private fun closed() = notes?.getInt(key + "closed", 0) ?: 0
+    private fun due(now: Long = System.currentTimeMillis()): Boolean = when {
+        notes == null || closed() > 1 -> false
+        now - notes.getLong(key + "closedAt", 0) < 14 * DAY_MILLIS -> false
+        // Seen and neither closed nor taken up: not with every station of the same day.
+        else -> now - notes.getLong(key + "shown", 0) >= DAY_MILLIS
+    }
+
+    private companion object { const val DAY_MILLIS = 86_400_000L }
+}
+
+/** Null where nothing plays from a server's stations. */
+internal val LocalServiceHint = compositionLocalOf<ServiceHint?> { null }
+
+/** Watches what plays, for the hint. */
+@Composable
+internal fun ServiceHintWatch(hint: ServiceHint, services: StreamingServicesSession, state: AndroidPlaybackState, foreground: Boolean, playback: AndroidPlaybackController?) {
+    val scope = rememberCoroutineScope()
+    hint.scope = scope
+    hint.renew = { playback?.renewStation() }
+    val playing = state.station?.key?.takeIf { state.hasSession }
+    LaunchedEffect(hint, playing, state.queueEntryId) { hint.follow(playing, state.queueEntryId) }
+    LaunchedEffect(hint, foreground) { hint.inFront = foreground; if (foreground) hint.cameToFront() }
+    val working = services.state.collectAsState().value.connections.filter { it.working }.map { it.id }.toSet()
+    val before = androidx.compose.runtime.remember(hint) { arrayOf(working) }
+    LaunchedEffect(hint, working) {
+        if ((working - before[0]).isNotEmpty()) hint.connected()
+        before[0] = working
+    }
+}
+
+/** Streaming services over everything, with the way back to what was there. */
+@Composable
+internal fun ServiceHintServices(hint: ServiceHint, services: StreamingServicesSession, account: SearchAccount) {
+    AnimatedVisibility(hint.connecting, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+        Surface(Modifier.fillMaxSize()) {
+            BackHandler { hint.connecting = false }
+            Box(Modifier.safeDrawingPadding()) { StreamingServicesPage(services, account, back = { hint.connecting = false }) }
+        }
+    }
+}
+
+/** The hint over the lower part of the player's cover, wearing the covers of the songs it means. */
+@Composable
+internal fun ServiceHintOnCover(account: SearchAccount, modifier: Modifier) {
+    val hint = LocalServiceHint.current ?: return
+    AnimatedVisibility(hint.shown, modifier, enter = slideInVertically { it / 2 } + fadeIn(), exit = slideOutVertically { it / 2 } + fadeOut()) {
+        BoxWithConstraints(Modifier.padding(DulcetSpacing.s)) {
+            val scale = LocalDensity.current.fontScale
+            val covers = fitting(maxWidth.value, scale, DulcetSizes.hintCover.value, own = DulcetSizes.hintClose.value + DulcetSpacing.m.value * 4)
+            // On a cover this low the button does without the names under it, or the words without the covers.
+            val low = maxHeight.value < LOW_COVER * scale
+            Surface(Modifier.fillMaxWidth().testTag("service.hint"), shape = MaterialTheme.shapes.large, color = Color.Black.copy(alpha = 0.78f), contentColor = Color.White,
+                border = BorderStroke(DulcetPlayerSizes.miniProgressThickness / 4, Color.White.copy(alpha = 0.22f))) {
+                Column(Modifier.padding(DulcetSpacing.m), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.m)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.m), verticalAlignment = Alignment.CenterVertically) {
+                        Covers(account, hint, if (low) covers.coerceAtMost(1) else covers, large = true)
+                        Text(stringResource(R.string.streaming_hint_station), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Close(hint, Color.White.copy(alpha = 0.16f))
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
+                        Button({ hint.connecting = true }, Modifier.fillMaxWidth().testTag("service.hint.connect"),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)) {
+                            Text(stringResource(R.string.streaming_hint_connect), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (!low) names(hint.offered, 3)?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The hint above the small player. */
+@Composable
+internal fun ColumnScope.ServiceHintAbovePlayer(account: SearchAccount) {
+    val hint = LocalServiceHint.current ?: return
+    AnimatedVisibility(hint.shown, Modifier.align(Alignment.CenterHorizontally), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+        Surface(Modifier.padding(start = DulcetSpacing.pageGutter, end = DulcetSpacing.pageGutter, bottom = DulcetSpacing.s).widthIn(max = DulcetSizes.hintMaxWidth).fillMaxWidth().testTag("service.hint"),
+            shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+            BoxWithConstraints(Modifier.padding(DulcetSpacing.m)) {
+                val scale = LocalDensity.current.fontScale
+                val covers = fitting(maxWidth.value, scale, DulcetSizes.hintSmallCover.value, own = DulcetSizes.hintClose.value + CONNECT_WIDTH * scale + DulcetSpacing.s.value * 3)
+                if (scale < LARGE_TEXT) Row(horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.s), verticalAlignment = Alignment.CenterVertically) {
+                    Covers(account, hint, covers, large = false)
+                    Words(hint, Modifier.weight(1f))
+                    Connect(hint)
+                    Close(hint, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                } else Column(verticalArrangement = Arrangement.spacedBy(DulcetSpacing.s)) {
+                    // Large text: the words over the button, each with the whole width.
+                    Row(horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.s)) {
+                        Words(hint, Modifier.weight(1f))
+                        Close(hint, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                    }
+                    Connect(hint)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Words(hint: ServiceHint, modifier: Modifier) = Column(modifier) {
+    Text(stringResource(R.string.streaming_hint_title), style = MaterialTheme.typography.titleSmall)
+    names(hint.offered, 2)?.let {
+        Text(stringResource(R.string.streaming_hint_with, it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun Connect(hint: ServiceHint) {
+    val spoken = stringResource(R.string.streaming_hint_connect)
+    Button({ hint.connecting = true }, Modifier.testTag("service.hint.connect").semantics { contentDescription = spoken }) { Text(stringResource(R.string.connect), maxLines = 1) }
+}
+
+@Composable
+private fun Close(hint: ServiceHint, fill: Color) = IconButton(hint::close, Modifier.size(DulcetSizes.hintClose).background(fill, CircleShape).testTag("service.hint.close")) {
+    Icon(DulcetIcons.Close, stringResource(R.string.playlist_edit_close), Modifier.size(DulcetSizes.inlineIcon))
+}
+
+@Composable
+private fun Covers(account: SearchAccount, hint: ServiceHint, count: Int, large: Boolean) {
+    val songs = hint.songs.take(count).ifEmpty { return }
+    val size = if (large) DulcetSizes.hintCover else DulcetSizes.hintSmallCover
+    Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(-DulcetSizes.hintCoverOverlap)) {
+        songs.forEach { song ->
+            Box(Modifier.background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.small).padding(DulcetSizes.hintCoverRing)) {
+                Artwork(account, song.coverArt, song.title, size, entity = ArtworkEntity.Song)
+            }
+        }
+    }
+}
+
+/** The first services by name, and whether there are more; null without any. */
+@Composable
+private fun names(services: List<String>, most: Int): String? {
+    val names = services.take(most).map(::streamingServiceName).ifEmpty { return null }.joinToString(", ")
+    return if (services.size > most) stringResource(R.string.streaming_hint_more, names) else names
+}
+
+/** How many covers leave the words beside them enough of [width]. */
+private fun fitting(width: Float, scale: Float, cover: Float, own: Float): Int = (3 downTo 1).firstOrNull { count ->
+    width - own - (cover + (count - 1) * (cover - DulcetSizes.hintCoverOverlap.value)) >= DulcetSizes.hintWords.value * scale
+} ?: 0
+
+private const val LOW_COVER = 210f
+private const val CONNECT_WIDTH = 100f
+private const val LARGE_TEXT = 1.5f

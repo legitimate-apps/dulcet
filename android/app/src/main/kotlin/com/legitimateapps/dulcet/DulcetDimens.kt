@@ -48,6 +48,15 @@ internal object DulcetSizes {
     /** Signing in with another device: the page's column, and the most a camera's picture is tall. */
     val joinPage = 560.dp
     val joinCamera = 420.dp
+    /** The hint that a station would play new songs: its covers on the player and above the small player, how far each lies over the next, and the ring that parts them. */
+    val hintCover = 48.dp
+    val hintSmallCover = 42.dp
+    val hintCoverOverlap = 15.dp
+    val hintCoverRing = 2.dp
+    /** The hint's words beside the covers get at least this, or a cover goes. */
+    val hintWords = 116.dp
+    val hintMaxWidth = 420.dp
+    val hintClose = 28.dp
     /** The minimum size of anything a finger presses. */
     val touchTarget = 48.dp
     /** Every Material glyph, including a row's status glyph and its reserved box. */

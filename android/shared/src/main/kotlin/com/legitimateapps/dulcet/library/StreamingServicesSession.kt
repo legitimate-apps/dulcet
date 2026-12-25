@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.core.AndroidStreamingServices
 import com.legitimateapps.dulcet.core.AndroidStreamingStepOutcome
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
+import com.legitimateapps.dulcet.core.StreamingFinds
 import com.legitimateapps.dulcet.core.StreamingServiceKind
 import com.legitimateapps.dulcet.core.StreamingServicesPage
 import com.legitimateapps.dulcet.core.StreamingStep
@@ -60,6 +61,16 @@ public class StreamingServicesSession internal constructor(
     }
 
     public fun refresh(): Unit = services.page { take(it.page) }
+
+    /** [refresh], and back once it was read; false where it wasn't. */
+    public suspend fun refreshed(): Boolean = suspendCancellableCoroutine { waiting ->
+        services.page { take(it.page); if (waiting.isActive) waiting.resume(it.page != null) }
+    }
+
+    /** What a station has, or with a service would have, beside the library's songs; null where the server didn't say. */
+    public suspend fun finds(station: String): StreamingFinds? = suspendCancellableCoroutine { waiting ->
+        services.finds(station) { if (waiting.isActive) waiting.resume(it.finds) }
+    }
 
     /** Moves the connection at [from] to [to] in the order they are asked. */
     public fun move(from: Int, to: Int) {

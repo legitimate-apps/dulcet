@@ -40,6 +40,11 @@
     <string name="streaming_disconnect">Disconnect</string>
     <string name="streaming_disconnect_ask">Disconnect %1$s?</string>
     <string name="streaming_sign_in">Sign in</string>
+    <string name="streaming_hint_station">Hear new songs on this station</string>
+    <string name="streaming_hint_title">Hear new songs</string>
+    <string name="streaming_hint_connect">Connect a streaming service</string>
+    <string name="streaming_hint_with">with %1$s</string>
+    <string name="streaming_hint_more">%1$s and more</string>
     <string name="streaming_more">More</string>
     <string name="streaming_untested">Untested</string>
     <string name="streaming_help">Help</string>
