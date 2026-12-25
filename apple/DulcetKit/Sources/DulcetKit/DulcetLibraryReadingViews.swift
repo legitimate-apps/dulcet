@@ -329,6 +329,8 @@ extension DulcetPresentationStore {
         let indicator = readerConnectionIndicator(serverReadFailed: librarySession?.serverIsAway == true)
         return indicator?.cause == .connecting ? nil : indicator?.title
     }
+    /// Why a song didn't play, when it wasn't the song.
+    var playbackFailureReason: String? { snapshot.playbackFailed ? connectionTrouble : nil }
 
     /// Whether a cover that isn't on the device can come now. Covers that failed are asked for again once it can.
     var coversArrive: Bool {

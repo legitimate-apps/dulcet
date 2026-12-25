@@ -5710,6 +5710,28 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// A healthy queue and a local asset cannot bypass failed submitted-play persistence.
     /// The injected result comes from the real facade with an unavailable database; only the
     /// delivery configuration fails, so a queue failure cannot mask unsafe engine preparation.
+    /// The app opens with a song selected that isn't on this device, and the server doesn't let it
+    /// in. Play names the song and says it didn't play; it once did nothing at all.
+    func testPlayAfterARelaunchWithoutTheServerSaysTheSongDidNotPlay() async throws {
+        let seed = makeFixture(tracks: ["a", "b"])
+        seed.controller.replaceQueueAndPlay(seed.intent(startIndex: 0))
+        _ = try await seed.waitForPrepare(rawID: "a")
+
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let engine = RecordingCommandEngine()
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: seed.tracks)
+        defer { controller.disconnect(); queue.close() }
+        controller.configureOffline(account: account(provider))
+        controller.restorePersistedQueue(with: seed.tracks, catalogCoverage: .wholeLibrary)
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.current.id.rawID, "a", "control: the song is selected")
+
+        controller.send(.play)
+        XCTAssertEqual(controller.currentPresentation.status, .failed)
+        XCTAssertEqual(controller.currentPresentation.failure?.track?.id.rawID, "a")
+        XCTAssertEqual(controller.currentPresentation.failure?.canRetry, true)
+        XCTAssertEqual(engine.count("prepare"), 0)
+    }
+
     func testOfflinePersistenceFailureBlocksLocalPlaybackUntilReconnect() async throws {
         let track = DulcetTrack(
             id: DulcetProviderItemID(providerInstanceID: provider, rawID: "offline-persistence"),

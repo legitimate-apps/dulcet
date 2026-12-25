@@ -1651,11 +1651,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             case .play, .toggle:
                 let transition = queueClient.startCurrent()
                 guard transition.errorKind == nil else { return publishFailure() }
-                start(transition.startDirective)
+                startSelected(transition, in: snapshot)
             case .previous:
                 let transition = queueClient.replayCurrent()
                 guard transition.errorKind == nil else { return publishFailure() }
-                start(transition.startDirective)
+                startSelected(transition, in: snapshot)
             case .next:
                 // Next goes where the queue would have gone: round to the first entry under
                 // repeat-all. The presentation offers Next exactly when this can act, so an
@@ -5119,6 +5119,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             queueEntryID: entry.queueEntryId,
             attemptID: snapshot.currentSession?.attemptId
         )
+    }
+
+    /// Starts the selected song. One that isn't on this device, with nobody to get it from, begins no session: then this says so.
+    private func startSelected(_ transition: ApplePlaybackQueueTransitionDto, in snapshot: ApplePlaybackQueueSnapshotDto) {
+        guard transition.startDirective == nil, snapshot.entries.indices.contains(Int(snapshot.currentIndex)) else {
+            return start(transition.startDirective)
+        }
+        let entry = snapshot.entries[Int(snapshot.currentIndex)]
+        emitPresentation(.init(status: .failed, nowPlaying: nil, failure: DulcetFailedPlayback(
+            track: catalog[DulcetProviderItemID(providerInstanceID: entry.providerInstanceId, rawID: entry.rawId)],
+            canSkip: snapshot.canSkipPastCurrent, canRetry: true, queueEntryID: entry.queueEntryId)))
     }
 
     private func handleRemoteCommand(_ command: DulcetRemotePlaybackCommand) -> Bool {

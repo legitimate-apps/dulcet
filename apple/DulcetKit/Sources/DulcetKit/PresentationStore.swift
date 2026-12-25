@@ -194,6 +194,11 @@ public final class DulcetPresentationStore {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.savedServers ?? []
     }
+    /// Whether Sign In Again can try what is saved once more, with nothing typed.
+    var canTrySavedSignIn: Bool {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.canTrySavedSignIn(accountFormRequest) ?? false
+    }
     var offersSignOutWhileRefused: Bool {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.offersSignOutWhileRefused ?? false

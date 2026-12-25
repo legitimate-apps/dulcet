@@ -563,6 +563,8 @@ private struct DulcetIOSShell: View {
     /// The last place the person was, so a Now Playing destination arriving from elsewhere (the
     /// Show Now Playing command, a restored selection) opens the player over that place.
     @State private var lastPlace: DulcetSidebarDestination = .listenNow
+    @Environment(\.dulcetOpenAccount) private var openAccount
+    @State private var accountFollowsPlayer = false
 
     static let places: [DulcetSidebarDestination] = [.listenNow, .browse, .radio, .library, .search]
 
@@ -614,6 +616,8 @@ private struct DulcetIOSShell: View {
                         .dulcetSongLinkSheet($songLink, store: store, isActive: playerTransition.isPresented, onNavigate: closePlayer)
                         .environment(store)
                         .tint(.dulcetAccent)
+                        // The account can only open once the player has gone.
+                        .environment(\.dulcetOpenAccount, { accountFollowsPlayer = true; closePlayer() })
                         .environment(\.dulcetPlayerTransition, playerTransition))
                 },
                 artworkImage: {
@@ -624,7 +628,11 @@ private struct DulcetIOSShell: View {
                 }
             )
         }
-        .onChange(of: playerTransition.isPresented) { _, covers in store.librarySession?.pagesCovered(covers) }
+        .onChange(of: playerTransition.isPresented) { _, covers in
+            store.librarySession?.pagesCovered(covers)
+            if !covers, accountFollowsPlayer { openAccount() }
+            accountFollowsPlayer = false
+        }
         // The player carries its own while it is up; this one speaks for the shell under it.
         .dulcetPlaybackFeedback(store: store, isActive: !playerTransition.isPresented)
         .onAppear { DulcetPlayerFrameProbe.startIfRequested(); absorbNowPlayingDestination() }
