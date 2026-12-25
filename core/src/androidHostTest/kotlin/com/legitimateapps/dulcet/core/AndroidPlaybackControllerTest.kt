@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.core
 
 import android.os.Looper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestCoroutineScheduler
