@@ -2874,11 +2874,13 @@ Move Up/Down and Remove actions in place of swipe gestures.
 
 ### 12.14 Sound Check
 
-On iPhone, iPad, Mac and Apple TV, Settings places Sound Check beside Dolby Atmos. The switch
-defaults to off and belongs to the device. A change leaves the playing item alone and rebuilds
-the next preload unless the handoff has already begun. Capture the stereo level once per
-listening session, including bypass. Keep it across seeks, stalls and replacement attempts
-such as route recovery. A promoted preload brings its own session level.
+On iPhone, iPad, Mac and Apple TV, Settings places Sound Check beside Dolby Atmos; on Android
+phone and Android TV, Playback settings show Sound Check with the line "Evens out volume between
+songs.". The switch defaults to off and belongs to the device. A change leaves the playing item
+alone and rebuilds the next preload unless the handoff has already begun (on Android, only when
+the preload's gain changes, so an unchanged prepared song keeps its prefetched bytes). Capture
+the stereo level once per listening session, including bypass. Keep it across seeks, stalls and
+replacement attempts such as route recovery. A promoted preload brings its own session level.
 
 Use the song's gain in dB and linear peak from OpenSubsonic `replayGain.trackGain` and
 `replayGain.trackPeak`, or Dulcet API v1 `loudness.trackGainDb` and `loudness.trackPeak`.
@@ -2892,7 +2894,12 @@ fields independently. Limit the correction to −20…0 dB and cap it at −20 l
 when the peak is known. Install attenuation on the
 AVPlayerItem at time zero before insertion. Each side of a gapless transition or crossfade
 retains its own mix. Listener volume stays independent. Off, unknown gain and actual Atmos
-renditions bypass processing. A stereo fallback uses the song's level.
+renditions bypass processing. A stereo fallback uses the song's level. On Android, a custom
+`MediaCodecAudioRenderer` and 16-bit PCM `AudioProcessor` scale each stream by its `MediaItem`
+gain keyed on `outputStreamOffsetUs` before `AudioTrack` (each crossfade player has its own
+processor; E-AC-3 JOC and AC-4 formats bypass), leaving `player.volume` to listener volume,
+sleep fade and crossfade; when an incoming `AndroidTrack` lacks loudness values while Sound Check
+is on, the controller looks them up off the main thread from `localTrack` and `cache_track`.
 
 Track discovery can delay initial attachment. If discovery is still pending at natural end,
 start the successor immediately at unity on the same asset with ordinary startup recovery.
@@ -8932,6 +8939,15 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — Sound Check on Android (§12.14).** Android phone and Android TV gain the
+device-scoped Sound Check switch in Playback settings ("Evens out volume between songs."), off
+by default. Loudness metadata (`trackGainDb`, `trackPeak`) now flows through `AndroidTrack` and
+all Android library/search/radio/download/Auto adapters, with an off-main fallback to `localTrack`
+and `cache_track` when Sound Check is on. A `MediaCodecAudioRenderer` + 16-bit PCM `AudioProcessor`
+scales decoded samples per stream offset before `AudioTrack` (bypassing Atmos MIME types and
+keeping `player.volume` for volume, sleep fade and crossfade), and toggling Sound Check discards
+a prepared preload only when its gain changes.
 
 **2026-12-25 — Android plays on through dead spots (§12.9, §12.12).** Android now matches iPhone's
 30-minute outage ride-out for both single- and multi-address accounts: `AndroidPlaybackDataSource`

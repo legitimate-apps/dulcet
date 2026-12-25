@@ -34,8 +34,6 @@ internal class AndroidMedia3Engine(
     private val removeCompletedGapless: (() -> Unit)? = null,
     private val onGaplessAdvanced: (PlaybackPlan) -> Unit = {},
     private val onPlaybackActivityChanged: () -> Unit = {},
-    /** Non-null only when Sound Check is not handled inside a custom AudioProcessor. */
-    private val soundCheckGain: ((AttemptId) -> Float)? = null,
 ) : PlaybackEngine {
     internal var player: Player = player
         private set
@@ -54,8 +52,6 @@ internal class AndroidMedia3Engine(
     private var fadeLength = 0L
     private var sleepGain = 1.0
     private var userVolume = 1.0
-    private var currentGain = 1.0
-    private var tailGain = 1.0
     // Smooth the overlap independently of the slower core progress/reporting sampler.
     private val fader = object : Runnable {
         override fun run() {
@@ -76,8 +72,8 @@ internal class AndroidMedia3Engine(
     private fun applyGains() {
         val fraction = if (tail == null || fadeLength == 0L) 1.0 else
             ((monotonicMillis() - fadeStarted).toDouble() / fadeLength).coerceIn(0.0, 1.0)
-        player.volume = (userVolume * sleepGain * currentGain * fraction).toFloat()
-        tail?.volume = (userVolume * sleepGain * tailGain * (1.0 - fraction)).toFloat()
+        player.volume = (userVolume * sleepGain * fraction).toFloat()
+        tail?.volume = (userVolume * sleepGain * (1.0 - fraction)).toFloat()
         if (fraction >= 1.0) releaseTail()
     }
     private fun releaseTail() { handler.removeCallbacks(fader); tail?.release(); tail = null }
@@ -107,8 +103,6 @@ internal class AndroidMedia3Engine(
         emit(PlaybackEngineEvent.EndedNaturally(outgoing.attemptId, oldPosition))
         player = incoming.second
         current = incoming.first
-        tailGain = currentGain
-        currentGain = (soundCheckGain?.invoke(incoming.first.attemptId) ?: 1f).toDouble()
         ready = false; began = false; terminal = false; buffering = false; interrupted = false
         lastPosition = 0; confirmedPosition = 0; duration = null; startWall = null
         fadeStarted = monotonicMillis()
@@ -148,8 +142,6 @@ internal class AndroidMedia3Engine(
         gaplessPreloaded = null; isAdvancingOverlap = true
         emit(PlaybackEngineEvent.EndedNaturally(outgoing.attemptId, outgoingEnd))
         current = incoming; ready = false; began = false; terminal = false; buffering = false; interrupted = false
-        currentGain = (soundCheckGain?.invoke(incoming.attemptId) ?: 1f).toDouble()
-        if (soundCheckGain != null) applyGains()
         lastPosition = 0; confirmedPosition = 0; duration = null; startWall = null
         removeCompletedGapless?.invoke(); onGaplessAdvanced(incoming)
         emit(PlaybackEngineEvent.AdvancedToPreloaded(outgoing.attemptId, incoming.attemptId))
@@ -163,8 +155,6 @@ internal class AndroidMedia3Engine(
         if (current == null || terminal || released || incoming.attemptId != attemptId || !player.playWhenReady) return false
         gaplessPreloaded = null
         current = incoming; ready = false; began = false; terminal = false; buffering = false; interrupted = false
-        currentGain = (soundCheckGain?.invoke(incoming.attemptId) ?: 1f).toDouble()
-        if (soundCheckGain != null) applyGains()
         lastPosition = 0; confirmedPosition = 0; duration = null; startWall = null
         takingOverGapless = true
         try { onGaplessAdvanced(incoming); player.seekToNextMediaItem(); removeCompletedGapless?.invoke() }
@@ -363,8 +353,6 @@ internal class AndroidMedia3Engine(
                     current?.let { emit(PlaybackEngineEvent.AttemptReplaced(it.attemptId, plan.attemptId)) }
                     discardPreload(clearGaplessInPlayer = false)
                     current = plan
-                    currentGain = (soundCheckGain?.invoke(plan.attemptId) ?: 1f).toDouble()
-                    if (soundCheckGain != null) applyGains()
                     ready = false; began = false; terminal = false; buffering = false; interrupted = false
                     lastPosition = 0; confirmedPosition = 0; duration = null; startWall = null
                     status = PlaybackObservationStatus.Preparing
@@ -386,7 +374,6 @@ internal class AndroidMedia3Engine(
                 is PlaybackCommand.Stop -> {
                     current?.takeUnless { terminal }?.let { emit(PlaybackEngineEvent.Skipped(it.attemptId, position, PlaybackSkipReason.User)) }
                     current = null
-                    currentGain = 1.0; tailGain = 1.0
                     discardPreload(clearGaplessInPlayer = false); releaseTail()
                     player.pause(); player.stop(); player.clearMediaItems()
                     status = PlaybackObservationStatus.Stopped
@@ -442,7 +429,6 @@ internal class AndroidMedia3Engine(
                 is PlaybackCommand.Release -> {
                     current?.let { emit(PlaybackEngineEvent.EngineTornDown(it.attemptId, PlaybackEngineTeardownReason.Released)) }
                     released = true; current = null
-                    currentGain = 1.0; tailGain = 1.0
                     discardPreload(clearGaplessInPlayer = false); releaseTail()
                     handler.removeCallbacks(sampler); sampling = false
                     player.removeListener(callbacks); player.release()

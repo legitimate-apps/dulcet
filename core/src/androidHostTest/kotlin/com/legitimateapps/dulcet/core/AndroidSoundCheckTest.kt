@@ -64,7 +64,6 @@ class AndroidSoundCheckTest {
 
     @Test fun arithmeticAndLimits() {
         assertNull(SoundCheck.gain(enabled = false, trackGainDb = -8.0, trackPeak = null))
-        assertNull(SoundCheck.gain(enabled = true, trackGainDb = -8.0, trackPeak = null, isAtmos = true))
         for (bad in listOf(null, Double.NaN, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, -40.01, 40.01)) {
             assertNull(SoundCheck.gain(enabled = true, trackGainDb = bad, trackPeak = null), "gain=$bad")
         }

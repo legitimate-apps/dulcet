@@ -28,8 +28,8 @@ public object SoundCheck {
     public const val PREFERENCES_NAME: String = "dulcet.sound-check"
     public const val ENABLED_KEY: String = "enabled"
 
-    public fun gain(enabled: Boolean, trackGainDb: Double?, trackPeak: Double?, isAtmos: Boolean = false): Float? {
-        if (!enabled || isAtmos || trackGainDb == null || trackGainDb !in -40.0..40.0) return null
+    public fun gain(enabled: Boolean, trackGainDb: Double?, trackPeak: Double?): Float? {
+        if (!enabled || trackGainDb == null || trackGainDb !in -40.0..40.0) return null
         val target = 10.0.pow((trackGainDb + 2.0).coerceIn(-20.0, 0.0) / 20.0)
         return if (trackPeak != null && trackPeak > 1.0 && trackPeak <= 10.0) minOf(target, 1.0 / trackPeak).toFloat()
         else target.toFloat()
@@ -42,17 +42,15 @@ public object SoundCheck {
  */
 @OptIn(UnstableApi::class)
 internal class SoundCheckAudioProcessor : BaseAudioProcessor() {
-    @Volatile private var gain = 1f
+    private var gain = 1f
 
     internal fun setGain(value: Float) {
         gain = if (value.isFinite() && value in 0.1f..1f) value else 1f
     }
 
+    // DefaultAudioSink converts to 16-bit PCM before custom processors and skips them for float output.
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
-        when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> inputAudioFormat
-            else -> AudioProcessor.AudioFormat.NOT_SET
-        }
+        if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) inputAudioFormat else AudioProcessor.AudioFormat.NOT_SET
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val count = inputBuffer.remaining()
@@ -62,17 +60,7 @@ internal class SoundCheckAudioProcessor : BaseAudioProcessor() {
         if (g >= 1f) { out.put(inputBuffer); out.flip(); return }
         val limit = inputBuffer.limit()
         var pos = inputBuffer.position()
-        when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT -> while (pos + 1 < limit) { out.putShort((inputBuffer.getShort(pos) * g).roundToInt().toShort()); pos += 2 }
-            C.ENCODING_PCM_FLOAT -> while (pos + 3 < limit) { out.putFloat(inputBuffer.getFloat(pos) * g); pos += 4 }
-            C.ENCODING_PCM_24BIT -> while (pos + 2 < limit) {
-                val sample = (inputBuffer.get(pos + 2).toInt() shl 16) or ((inputBuffer.get(pos + 1).toInt() and 0xFF) shl 8) or (inputBuffer.get(pos).toInt() and 0xFF)
-                val scaled = (sample * g.toDouble()).roundToInt()
-                out.put(scaled.toByte()).put((scaled shr 8).toByte()).put((scaled shr 16).toByte())
-                pos += 3
-            }
-            C.ENCODING_PCM_32BIT -> while (pos + 3 < limit) { out.putInt((inputBuffer.getInt(pos) * g.toDouble()).roundToInt()); pos += 4 }
-        }
+        while (pos + 1 < limit) { out.putShort((inputBuffer.getShort(pos) * g).roundToInt().toShort()); pos += 2 }
         inputBuffer.position(limit)
         out.flip()
     }

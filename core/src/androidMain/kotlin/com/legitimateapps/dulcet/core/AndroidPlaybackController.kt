@@ -519,8 +519,7 @@ public class AndroidPlaybackController internal constructor(
             replaceCurrentMediaItem(plan)
             sessionBridge?.refresh()
         },
-        onPlaybackActivityChanged = { if (!closed) settlePreload() },
-        soundCheckGain = if (boundaries?.player == null) null else { id -> attemptGain(id.value) })
+        onPlaybackActivityChanged = { if (!closed) settlePreload() })
 
     private val streamResources = mutableMapOf<AttemptId, AndroidCachingPlaybackResource>()
     private val prefetchResources = mutableMapOf<AttemptId, AndroidPrefetchPlaybackResource>()
@@ -832,13 +831,38 @@ public class AndroidPlaybackController internal constructor(
     /** The quality the next item is resolved at: the choice for the network last reported. */
     public val nextStreamingQuality: StreamingQuality get() = streamingQuality.currentQuality
 
-    /** Applies from the next song, including one already prepared; the playing song stays as it is (spec §12.14). */
+    /** Applies from the next song, discarding a prepared preload only if its gain changes (spec §12.14). */
     public fun setSoundCheck(enabled: Boolean) {
         val apply = {
             if (!closed && soundCheckEnabled != enabled) {
                 soundCheckEnabled = enabled
-                preloadTriedBoundary = null
-                preloadAttempt?.let(::discardPreload) ?: settlePreload()
+                val attempt = preloadAttempt
+                val plan = preloadPlan
+                if (attempt == null) {
+                    preloadTriedBoundary = null
+                    settlePreload()
+                } else if (plan != null) {
+                    val itemId = plan.androidItemId
+                    fun applyToPreload() {
+                        val nextGain = itemId?.let { id ->
+                            SoundCheck.gain(enabled, metadata[id]?.trackGainDb, metadata[id]?.trackPeak)
+                        }
+                        if ((nextGain ?: 1f) != attemptGain(attempt.value)) {
+                            preloadTriedBoundary = null
+                            discardPreload(attempt)
+                        } else {
+                            preloadedSoundCheck = preloadedSoundCheck?.first?.let { it to nextGain }
+                        }
+                    }
+                    if (enabled && itemId != null && metadata[itemId]?.trackGainDb == null) {
+                        scope.launch {
+                            ensureTrackLoudness(itemId)
+                            if (!closed && soundCheckEnabled == enabled && preloadAttempt == attempt && preloadPlan === plan) {
+                                applyToPreload()
+                            }
+                        }
+                    } else applyToPreload()
+                }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) apply() else scope.launch { apply() }
@@ -1543,10 +1567,8 @@ public class AndroidPlaybackController internal constructor(
     private fun addAutoplayFromDevice(): Boolean {
         val answer = queue.answerAutoplayFromDevice { localPlans?.isLocallyPlayable(it.rawId) == true } ?: return false
         answer.songs.forEach {
-            val cached = store.database.seenCacheQueries.selectTrack(account.providerInstanceId, it.rawId).executeAsOneOrNull()
             remember(AndroidTrack(account.providerInstanceId, it.rawId, it.title, it.artistName, it.albumTitle,
-                it.durationMilliseconds, it.artworkKey, it.albumRawId,
-                trackGainDb = cached?.track_gain_db, trackPeak = cached?.track_peak))
+                it.durationMilliseconds, it.artworkKey, it.albumRawId))
         }
         captureEdit(answer.transition)
         publish()
@@ -1772,7 +1794,15 @@ public class AndroidPlaybackController internal constructor(
         attemptGains[key] = gain ?: 1f
         recentAttemptGainKeys.remove(key)
         recentAttemptGainKeys.addLast(key)
-        while (recentAttemptGainKeys.size > 16) attemptGains.remove(recentAttemptGainKeys.removeFirst())
+        val protected = setOfNotNull(activePlan?.androidAttemptId?.value, preloadAttempt?.value, key)
+        val iterator = recentAttemptGainKeys.iterator()
+        while (recentAttemptGainKeys.size > 16 && iterator.hasNext()) {
+            val oldest = iterator.next()
+            if (oldest !in protected) {
+                iterator.remove()
+                attemptGains.remove(oldest)
+            }
+        }
     }
 
     private fun attemptGain(mediaId: String): Float = attemptGains[mediaId] ?: 1f
@@ -1786,12 +1816,20 @@ public class AndroidPlaybackController internal constructor(
     }
 
     private suspend fun ensureTrackLoudness(itemId: ProviderItemId) {
-        if (metadata[itemId]?.trackGainDb != null) return
+        if (!soundCheckEnabled || metadata[itemId]?.trackGainDb != null) return
         localTrack(itemId.rawId)?.let(::remember)
-        if (closed || metadata[itemId]?.trackGainDb != null) return
-        val cached = store.database.seenCacheQueries.selectTrack(itemId.providerInstanceId, itemId.rawId).executeAsOneOrNull()
-            ?: return
-        if (cached.track_gain_db == null && cached.track_peak == null) return
+        if (closed || !soundCheckEnabled || metadata[itemId]?.trackGainDb != null) return
+        val cached = try {
+            withContext(Dispatchers.IO) {
+                if (closed) null
+                else store.database.seenCacheQueries.selectTrack(itemId.providerInstanceId, itemId.rawId).executeAsOneOrNull()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return
+        if (closed || (cached.track_gain_db == null && cached.track_peak == null)) return
         val current = metadata[itemId]
         remember(AndroidTrack(itemId.providerInstanceId, itemId.rawId,
             current?.title?.takeIf { it.isNotBlank() } ?: cached.title.orEmpty(),
@@ -1961,7 +1999,14 @@ public class AndroidPlaybackController internal constructor(
                     lease.close()
                     return false
                 }
-                if (metadata[directive.itemId]?.title.isNullOrBlank() || metadata[directive.itemId]?.trackGainDb == null) {
+                if (metadata[directive.itemId]?.title.isNullOrBlank()) {
+                    localTrack(directive.itemId.rawId)?.let(::remember)
+                    if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) {
+                        lease.close()
+                        return false
+                    }
+                }
+                if (currentSoundCheck?.first != session) {
                     ensureTrackLoudness(directive.itemId)
                     if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) {
                         lease.close()
@@ -2052,8 +2097,10 @@ public class AndroidPlaybackController internal constructor(
                 when (result) {
                     is PlaybackResolutionResult.Failed -> if (!tryOfflineCacheFallback(result.error)) failBeforeStart(directive, result.error, generation)
                     is PlaybackResolutionResult.Resolved -> {
-                        ensureTrackLoudness(directive.itemId)
-                        if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
+                        if (currentSoundCheck?.first != session) {
+                            ensureTrackLoudness(directive.itemId)
+                            if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
+                        }
                         command(PlaybackCommand.Stop(id()))
                         activePlan = result.plan; currentStartDirective = null
                         pendingResume = if (result.plan.resolutionRequest.legacyTimeOffset != null) null
