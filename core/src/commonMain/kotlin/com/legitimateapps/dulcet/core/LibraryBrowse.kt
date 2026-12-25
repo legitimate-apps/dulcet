@@ -1080,7 +1080,7 @@ private fun JsonObject.lookupV1Track(rawId: String): CacheTrackRecord? {
         trackGainDb = songGainDb(),
         trackPeak = songPeak(),
         sourceSizeBytes = audio?.long("sizeBytes")?.takeIf { it >= 0 },
-        sourceBitRateKbps = audio?.int("bitRate")?.takeIf { it > 0 },
+        sourceBitRateKbps = audio?.int("bitrate")?.div(1_000)?.takeIf { it > 0 },
         artworkKey = (this["artwork"] as? JsonObject)?.string("id"),
         userState = CacheUserState(
             starred = state?.let { favorite != null },
