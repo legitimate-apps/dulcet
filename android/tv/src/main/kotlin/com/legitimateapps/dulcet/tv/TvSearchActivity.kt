@@ -87,6 +87,7 @@ import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencyOwner
 import com.legitimateapps.dulcet.ui.DulcetIcons
+import com.legitimateapps.dulcet.ui.rememberTypedText
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
 class TvSearchActivity : ComponentActivity() {
@@ -245,6 +246,7 @@ internal fun TvSearchScreen(
             modifier = Modifier.fillMaxSize().padding(horizontal = TV_PAGE_GUTTER).padding(top = TV_PAGE_TOP),
             verticalArrangement = Arrangement.spacedBy(TvSpacing.s),
         ) {
+            val typed = rememberTypedText(state.query, presenter::updateQuery)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -255,8 +257,8 @@ internal fun TvSearchScreen(
                     .padding(TvSpacing.l),
             ) {
                 BasicTextField(
-                    value = state.query,
-                    onValueChange = presenter::updateQuery,
+                    value = typed.text,
+                    onValueChange = typed::type,
                     singleLine = true,
                     readOnly = !editing,
                     textStyle = MaterialTheme.typography.titleLarge.copy(
@@ -267,7 +269,7 @@ internal fun TvSearchScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(TvSpacing.l), verticalAlignment = Alignment.CenterVertically) {
                             Icon(DulcetIcons.Search, null)
                             Box(Modifier.weight(1f)) {
-                                if (state.query.isEmpty()) Text(stringResource(R.string.tv_search_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (typed.text.isEmpty()) Text(stringResource(R.string.tv_search_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 inner()
                             }
                         }

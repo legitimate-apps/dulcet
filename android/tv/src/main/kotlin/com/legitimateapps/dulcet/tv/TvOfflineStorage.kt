@@ -29,9 +29,9 @@ import com.legitimateapps.dulcet.shared.R as SharedR
  * height that kept Clear and what it frees on screen.
  */
 @Composable
-private fun TvStorageTitle() {
+private fun TvStorageTitle(stats: OfflineLibraryStats?) {
     val context = LocalContext.current
-    val freeBytes = remember { runCatching { android.os.StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(0L) }
+    val freeBytes = remember(stats) { runCatching { android.os.StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(0L) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TvSpacing.xl)) {
         Text(stringResource(R.string.tv_downloads_storage), style = MaterialTheme.typography.displaySmall,
             modifier = Modifier.weight(1f).alignByBaseline())
@@ -61,7 +61,7 @@ internal fun TvStorageScreen() {
     var cleared by remember { mutableStateOf(false) }
     var clearFailed by remember { mutableStateOf(false) }
     val budgets = listOf(0L, 256L * 1024 * 1024, 512L * 1024 * 1024, 1024L * 1024 * 1024, 2L * 1024 * 1024 * 1024)
-    TvSettingsPage("account.storage.surface", header = { TvStorageTitle() }) {
+    TvSettingsPage("account.storage.surface", header = { TvStorageTitle(storage?.stats) }) {
         if (storage != null) {
             item(key = "downloads") {
                 Column(Modifier.testTag("offline.storage"), verticalArrangement = Arrangement.spacedBy(TvSpacing.xs)) {

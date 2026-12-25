@@ -94,7 +94,7 @@ internal fun ClearCacheRow(stats: OfflineLibraryStats, onClear: () -> Unit) {
 @Composable
 private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val freeBytes = remember { runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(0L) }
+    val freeBytes = remember(storage.stats) { runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(0L) }
     var budgetOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmAutomaticOff by remember { mutableStateOf(false) }
