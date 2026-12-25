@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /*
@@ -72,6 +73,8 @@ internal object DulcetSizes {
     val heroMax = 280.dp
     /** A glyph on a line of small text. */
     val inlineIcon = 14.dp
+    /** The check in a chosen filter chip. */
+    val chipIcon = 18.dp
     /** The capsule that asks for a song, in a row and in the player. */
     val requestWidth = 48.dp
     val requestHeight = 32.dp
@@ -97,6 +100,24 @@ internal object DulcetSizes {
     const val heroFractionLarge = 0.45f
     /** The most a rail tile widens with the font. */
     const val tileMaxScale = 1.5f
+}
+
+/** The letters beside a long list, and the bubble that names the one under the finger. */
+internal object DulcetIndexSizes {
+    val bar = 24.dp
+    /** What a list keeps free for the bar, so that a row's menu button stands clear of it. */
+    val reserve = 26.dp
+    val edge = 2.dp
+    /** A letter's own size, which grows with the text; a line is never lower than this. */
+    val letter = 11.sp
+    val letterLine = 12.sp
+    val minRow = 15.dp
+    val bubble = 48.dp
+    val bubbleCorner = 14.dp
+    val bubbleElevation = 4.dp
+    /** A row or a grid's line before any of them has been measured. */
+    val rowGuess = 72.dp
+    val gridLineGuess = 210.dp
 }
 
 /** Sizes specific to the phone playback surface. */

@@ -24,7 +24,6 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
 import com.legitimateapps.dulcet.library.CatalogIndex
 import com.legitimateapps.dulcet.library.growsAtEnd
@@ -33,11 +32,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-/** Trailing space reserved for [CatalogIndexBar] so row menu buttons stay clear of it. */
-internal val CATALOG_INDEX_RESERVE = 26.dp
-private val INDEX_BAR_WIDTH = 24.dp
-private val INDEX_BUBBLE_SIZE = 48.dp
 
 /** Wraps a [LazyListState] list with an A–Z bar when [enabled] and longer than two screens. */
 @Composable
@@ -53,7 +47,7 @@ internal fun IndexedListFrame(
             val vp = list.layoutInfo.viewportSize.height
             if (vp <= 0 || total == 0) return@derivedStateOf false
             val visible = list.layoutInfo.visibleItemsInfo.filter { it.index >= headerCount }
-            val avg = if (visible.isNotEmpty()) visible.map { it.size }.average().toFloat() else with(density) { 72.dp.toPx() }
+            val avg = if (visible.isNotEmpty()) visible.map { it.size }.average().toFloat() else with(density) { DulcetIndexSizes.rowGuess.toPx() }
             total * avg > vp * 2f
         }
     }
@@ -76,7 +70,7 @@ internal fun IndexedGridFrame(
             if (vp <= 0 || total == 0) return@derivedStateOf false
             val visible = grid.layoutInfo.visibleItemsInfo.filter { it.index >= headerCount }
             val cols = visible.map { it.column }.distinct().size.coerceAtLeast(1)
-            val avg = if (visible.isNotEmpty()) visible.map { it.size.height + grid.layoutInfo.mainAxisItemSpacing }.average().toFloat() else with(density) { 210.dp.toPx() }
+            val avg = if (visible.isNotEmpty()) visible.map { it.size.height + grid.layoutInfo.mainAxisItemSpacing }.average().toFloat() else with(density) { DulcetIndexSizes.gridLineGuess.toPx() }
             ((total + cols - 1) / cols) * avg > vp * 2f
         }
     }
@@ -96,7 +90,7 @@ private fun IndexedFrame(
         if (idx in publication.items.indices) scrollTo(headerCount + idx)
     }
     Box(Modifier.fillMaxSize()) {
-        content(Modifier.fillMaxSize().padding(end = if (show) CATALOG_INDEX_RESERVE else 0.dp))
+        content(Modifier.fillMaxSize().padding(end = if (show) DulcetIndexSizes.reserve else 0.dp))
         if (show) {
             val current by remember(names, skipsArticle, headerCount) {
                 derivedStateOf { names.getOrNull((firstVisible() - headerCount).coerceAtLeast(0))?.let { CatalogIndex.letter(it, skipsArticle) } ?: "A" }
@@ -153,22 +147,22 @@ internal fun BoxScope.CatalogIndexBar(currentLetter: String, immediate: Boolean,
     val indexLabel = stringResource(R.string.library_letter_index)
     val shown = activeLetter ?: currentLetter
     val activeIndex = CatalogIndex.LETTERS.indexOf(shown).coerceAtLeast(0)
-    BoxWithConstraints(Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 2.dp, top = 8.dp, bottom = 8.dp), Alignment.CenterEnd) {
-        val minRowPx = with(density) { maxOf(15.dp.toPx(), 11.sp.toPx() * 1.35f) }
+    BoxWithConstraints(Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = DulcetIndexSizes.edge, top = DulcetSpacing.s, bottom = DulcetSpacing.s), Alignment.CenterEnd) {
+        val minRowPx = with(density) { maxOf(DulcetIndexSizes.minRow.toPx(), DulcetIndexSizes.letter.toPx() * 1.35f) }
         val letters = remember(constraints.maxHeight, minRowPx) { CatalogIndex.visibleLetters(constraints.maxHeight.toFloat(), minRowPx) }
         if (letters.isEmpty()) return@BoxWithConstraints
         activeLetter?.let { letter ->
-            val bubblePx = with(density) { INDEX_BUBBLE_SIZE.roundToPx() }
+            val bubblePx = with(density) { DulcetIndexSizes.bubble.roundToPx() }
             val topY = (fingerYPx - bubblePx / 2f).roundToInt().coerceIn(0, (barHeightPx.roundToInt() - bubblePx).coerceAtLeast(0))
             Surface(
-                Modifier.align(Alignment.TopEnd).padding(end = INDEX_BAR_WIDTH + 12.dp).offset { IntOffset(0, topY) }
-                    .size(INDEX_BUBBLE_SIZE).clearAndSetSemantics {}.testTag("library.index.bubble"),
-                shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shadowElevation = 4.dp,
+                Modifier.align(Alignment.TopEnd).padding(end = DulcetIndexSizes.bar + DulcetSpacing.m).offset { IntOffset(0, topY) }
+                    .size(DulcetIndexSizes.bubble).clearAndSetSemantics {}.testTag("library.index.bubble"),
+                shape = RoundedCornerShape(DulcetIndexSizes.bubbleCorner), color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shadowElevation = DulcetIndexSizes.bubbleElevation,
             ) { Box(contentAlignment = Alignment.Center) { Text(letter, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1) } }
         }
         Column(
-            Modifier.align(Alignment.CenterEnd).width(INDEX_BAR_WIDTH).fillMaxHeight()
+            Modifier.align(Alignment.CenterEnd).width(DulcetIndexSizes.bar).fillMaxHeight()
                 .onSizeChanged { barHeightPx = it.height.toFloat() }
                 .pointerInput(touchSlop) {
                     awaitEachGesture {
@@ -209,7 +203,7 @@ internal fun BoxScope.CatalogIndexBar(currentLetter: String, immediate: Boolean,
                 .testTag("library.index"),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly,
         ) {
-            for (letter in letters) Text(letter, fontSize = 11.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+            for (letter in letters) Text(letter, fontSize = DulcetIndexSizes.letter, lineHeight = DulcetIndexSizes.letterLine, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
         }
     }
 }

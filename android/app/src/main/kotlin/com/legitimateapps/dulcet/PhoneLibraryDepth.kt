@@ -122,8 +122,8 @@ internal fun PhoneDownloadedPage(
                 enabled = queue.any { it.canBeQueued() },
                 modifier = Modifier.testTag("library.downloaded.shuffleAll"),
             ) {
-                Icon(DulcetIcons.Shuffle, contentDescription = null, Modifier.size(com.legitimateapps.dulcet.ui.textScaledIconSize(24.dp)))
-                Spacer(Modifier.width(8.dp))
+                Icon(DulcetIcons.Shuffle, contentDescription = null, Modifier.size(com.legitimateapps.dulcet.ui.textScaledIconSize(DulcetSizes.icon)))
+                Spacer(Modifier.width(DulcetSpacing.s))
                 Text(stringResource(SharedR.string.library_shuffle_all))
             }
         }
@@ -136,7 +136,7 @@ internal fun PhoneDownloadedPage(
             val names = remember(artists) { artists.map { it.name } }
             val list = rememberLazyListState()
             IndexedListFrame(list, names, enabled = true, skipsArticle = true) { listModifier ->
-                LazyColumn(listModifier.testTag("library.downloaded"), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
+                LazyColumn(listModifier.testTag("library.downloaded"), state = list, contentPadding = PaddingValues(bottom = DulcetSpacing.xl)) {
                     item {
                         Column {
                             ConnectionNotices(session, accountNotices = false, local = true)
@@ -167,8 +167,8 @@ internal fun PhoneDownloadedPage(
                 LazyVerticalGrid(
                     if (isLargeText()) GridCells.Fixed(1) else GridCells.Adaptive(DulcetSizes.gridMinCell),
                     listModifier.testTag("library.downloaded"), state = grid,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = if (albums.isEmpty()) 0.dp else 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
+                    contentPadding = PaddingValues(start = DulcetSpacing.pageGutter, end = DulcetSpacing.pageGutter, bottom = if (albums.isEmpty()) 0.dp else DulcetSpacing.l),
+                    horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap),
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column(Modifier.bleedKeyline()) {
@@ -193,7 +193,7 @@ internal fun PhoneDownloadedPage(
             val list = rememberLazyListState()
             val names = remember(shown) { shown.map { it.title.orEmpty() } }
             IndexedListFrame(list, names, CatalogIndex.isAvailableForSongs(controls.sort), skipsArticle = false) { listModifier ->
-                LazyColumn(listModifier.testTag("library.downloaded"), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
+                LazyColumn(listModifier.testTag("library.downloaded"), state = list, contentPadding = PaddingValues(bottom = DulcetSpacing.xl)) {
                     item {
                         Column {
                             ConnectionNotices(session, accountNotices = false, local = true)
@@ -244,7 +244,7 @@ private fun DownloadedSectionSwitch(section: DownloadedSection, onSelect: (Downl
                 selected = active,
                 onClick = { onSelect(choice) },
                 label = { Text(stringResource(choice.label), maxLines = 1, softWrap = false) },
-                leadingIcon = { if (active) Icon(DulcetIcons.Check, null, Modifier.size(18.dp)) },
+                leadingIcon = { if (active) Icon(DulcetIcons.Check, null, Modifier.size(DulcetSizes.chipIcon)) },
                 modifier = Modifier.testTag("library.downloaded.section.${choice.name.lowercase()}"),
             )
         }
@@ -279,7 +279,7 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
     val effectiveSort = publication?.songsOrder?.shown ?: controls.sort
     val names = remember(tracks) { tracks.map { it.title.orEmpty() } }
     IndexedListFrame(list, names, CatalogIndex.isAvailableForSongs(effectiveSort), skipsArticle = false, publication = publication, onJump = surface::jumpToLetter) { listModifier ->
-        LazyColumn(listModifier.testTag("library.$key"), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(listModifier.testTag("library.$key"), state = list, contentPadding = PaddingValues(bottom = DulcetSpacing.xl)) {
             item {
                 Column {
                     ConnectionNotices(session, accountNotices = false, local = false)
@@ -302,8 +302,8 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
                         },
                             enabled = !shuffle.busy && (!offline || tracks.any { it.canBeQueued() }),
                             modifier = Modifier.testTag("library.$key.shuffleAll")) {
-                            Icon(DulcetIcons.Shuffle, contentDescription = null, Modifier.size(com.legitimateapps.dulcet.ui.textScaledIconSize(24.dp)))
-                            Spacer(Modifier.width(8.dp))
+                            Icon(DulcetIcons.Shuffle, contentDescription = null, Modifier.size(com.legitimateapps.dulcet.ui.textScaledIconSize(DulcetSizes.icon)))
+                            Spacer(Modifier.width(DulcetSpacing.s))
                             Text(stringResource(if (offline) SharedR.string.library_shuffle_available else SharedR.string.library_shuffle_all))
                         }
                     }
@@ -323,8 +323,8 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
                     onClick = { actions.playTracksFrom(songsRun(tracks, track.rawId), track.rawId, title, false) })
             }
             if (tracks.isNotEmpty() && publication?.growsAtEnd() == true) item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.l, vertical = DulcetSpacing.s),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
                     Text(stringResource(R.string.library_filter_loaded_songs),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = surface::loadMore, modifier = Modifier.testTag("library.$key.loadMore")) {
