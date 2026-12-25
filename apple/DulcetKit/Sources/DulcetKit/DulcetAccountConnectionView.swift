@@ -124,7 +124,7 @@ struct DulcetAccountConnectionView: View {
 
     /// Nobody is signed in here, nothing is saved, and nothing is on its way.
     private var isSignedOut: Bool {
-        guard store.snapshot.accountRemoval == .idle else { return false }
+        guard store.snapshot.accountRemoval == .idle, !store.isDemoGuest else { return false }
         switch shownConnection { case .idle, .failed: return true; case .saved, .connecting, .connected: return false }
     }
 
@@ -890,7 +890,7 @@ struct DulcetAccountConnectionView: View {
         } else {
             VStack(spacing: 0) {
                 nativeAccountForm
-                if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+                if !store.snapshot.accountConnection.isConnected, !store.isDemoGuest { macPrimaryActionBar }
                 if isSignedOut { DulcetDemoButton(store: store, note: DulcetStrings.demoNote).padding(.bottom, DulcetSpacing.md) }
             }
         }
@@ -1087,6 +1087,17 @@ struct DulcetAccountConnectionView: View {
                 }
 #endif
                 if !store.isDemoGuest { savedServerSection }
+            } else if store.isDemoGuest {
+                Section {
+                    Label(DulcetStrings.demoName, systemImage: "music.note").font(.headline).accessibilityIdentifier("dulcet.account-connect.title")
+                    Group {
+                        if isConnecting { ProgressView(DulcetStrings.connecting) } else { Button(DulcetStrings.tryAgain) { store.submitAccountConnection() } }
+                        DulcetDemoEndButton(store: store)
+                    }
+#if os(iOS)
+                    .dulcetForeground(.accentTextOnWindow)
+#endif
+                } footer: { if !isConnecting { Text(DulcetStrings.demoUnreachable) } }
             } else {
                 if savedServerName != nil && !isConnecting {
                     Section {

@@ -86,7 +86,15 @@ struct DulcetDemoButton: View {
                     .accessibilityIdentifier("dulcet.demo.note")
             }
         }
+        // The guest's name and our address were never typed here, so an attempt that failed leaves the fields as they were.
+        .onChange(of: failed, initial: true) { _, failed in
+            guard failed, !store.isDemoGuest, DulcetDemoMusic.isGuest(serverURL: store.accountServerURL, username: store.accountUsername) else { return }
+            store.fillIn(DulcetAccountConnectRequest(serverURL: "", username: "", password: "", allowLocalHTTP: false))
+            refusal = .unreachable
+        }
     }
+
+    private var failed: Bool { if case .failed = store.snapshot.accountConnection { true } else { false } }
 }
 
 /// Ends the demo, with everything it left here, and shows the sign-in page.
