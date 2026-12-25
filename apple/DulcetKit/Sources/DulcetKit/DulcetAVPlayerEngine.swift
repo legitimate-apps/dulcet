@@ -2519,8 +2519,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         let windowStart: TimeInterval = crossfadeDuration > 0
             ? max(0, duration - crossfadeDuration - 2 * scale)
             : max(0, duration - 3 * scale)
-        let position = max(currentPosition(for: current), finiteSeconds(player.currentTime()) ?? 0)
-        if position >= windowStart {
+        if currentPosition(for: current) >= windowStart {
             startPeriodicCrossfadeObserver()
         } else {
             removePeriodicCrossfadeObserver()
