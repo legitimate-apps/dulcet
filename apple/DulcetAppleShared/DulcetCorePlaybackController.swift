@@ -3001,6 +3001,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             routeRecoveryError = .transport
             askWhetherServerAnswers()
             engine.withdrawPausedSelection(for: event.attemptID)
+        } else if recoveryError == .authentication {
+            // The song itself was refused, so the plan came from before: one question says whether the sign-in still holds.
+            onPlaybackGaveUpOnServer?()
         }
         switch event {
         case .paused:

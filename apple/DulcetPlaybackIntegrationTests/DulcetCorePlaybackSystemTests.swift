@@ -5858,6 +5858,20 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.count("prepare"), 3, "Without a network there is no server to ask")
     }
 
+    /// Its plan came from before the password changed; without this the player couldn't say why, until some page read something.
+    func testASongTheServerRefusesAsksWhetherTheSignInStillHolds() async throws {
+        for (failure, asked) in [(DulcetPlaybackFailure.authentication, 1), (.sourceUnavailable, 0)] {
+            let fixture = makeFixture(tracks: ["a"], downloadController: EmptyLocalDownloads())
+            var checks = 0
+            fixture.controller.onPlaybackGaveUpOnServer = { checks += 1 }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let attempt = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.failedBeforeStart(attemptID: attempt, error: failure))
+            await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+            XCTAssertEqual(checks, asked, "\(failure)")
+        }
+    }
+
     func testExplicitRetryCannotBypassOSOfflineAndWorksWhenNetworkReturns() async throws {
         let fixture = makeFixture(tracks: ["a"], downloadController: EmptyLocalDownloads())
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
