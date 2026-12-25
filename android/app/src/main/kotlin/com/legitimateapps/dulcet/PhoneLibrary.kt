@@ -583,7 +583,8 @@ internal fun ServerStateNotice(
         condition.tone, title,
         modifier = Modifier.padding(start = DulcetSpacing.pageGutter, end = DulcetSpacing.pageGutter,
             top = DulcetSpacing.s, bottom = bottomGap),
-        body = detail,
+        // Right after the first sign-in there is no music on this device to speak of.
+        body = detail.takeIf { condition != ServerNoticeCondition.Connecting },
         actionLabel = if (refused) signIn?.let { stringResource(SharedR.string.library_sign_in_again) } else action,
         onAction = if (refused) signIn ?: {} else onAction, actionTag = actionTag, titleTag = lineTag,
     )
