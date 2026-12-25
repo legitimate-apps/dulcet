@@ -680,14 +680,23 @@ internal class LibraryReader(
                 afterFailedRead(identityFailure)
                 return ReaderConnectionOutcome.Failed(identityFailure)
             }
-            flushOutboxes()
             val baseline = completedSequence
                 ?: CompletedSequence((sessionEpoch ?: cache.storedEpoch()?.let(CatalogEpoch::fromStored))?.key)
             completedSequence = baseline
             readEpochReporting().also { reading ->
                 if (reading is ReaderConnectionOutcome.Read) {
-                    if (baseline.epochKey == null || baseline.epochKey != reading.epoch.key) recheckDownloadedAlbums()
-                    completedSequence = CompletedSequence(reading.epoch.key)
+                    scope.launch {
+                        flushOutboxes()
+                        if (!online) return@launch
+                        try {
+                            if (baseline.epochKey == null || baseline.epochKey != reading.epoch.key) recheckDownloadedAlbums()
+                            if (online) completedSequence = CompletedSequence(reading.epoch.key)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Throwable) {
+                            uncaughtFailures += failure
+                        }
+                    }
                 }
             }
         } catch (cancelled: CancellationException) {
