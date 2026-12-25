@@ -105,6 +105,24 @@ class ApiUserDataTest {
             assertEquals(JsonPrimitive("duplicate"),ctx.apiUserData.recordPlay(p.copy(user=other),play)["status"])
         }
     }
+    @Test fun aPlayReportedOverRestKeepsItsDateAndCountsOnceWhenItIsSentAgain() = testApplication {
+        val (ctx,p)=fixture()
+        application { dulcetModule(ctx) }
+        val began=System.currentTimeMillis()-600_000L
+        repeat(2) { client.rest("scrobble","listener","a-long-test-password","id" to "track","time" to "$began") }
+        val plays=ctx.db.read { query("SELECT id,started_at,payload FROM api_play WHERE user_id=?",p.user.id) { Triple(it.string("id"),it.long("started_at"),it.string("payload")) } }
+        assertEquals(listOf(began),plays.map { it.second })
+        assertEquals(JsonPrimitive(300_000L),Json.parseToJsonElement(plays.single().third).jsonObject["listenedMs"])
+        assertEquals(JsonPrimitive(1L),ctx.apiUserData.itemState("track",p)["playCount"])
+        ctx.apiUserData.deletePlay(p,plays.single().first)
+        client.rest("scrobble","listener","a-long-test-password","id" to "track","time" to "$began")
+        assertEquals(JsonPrimitive(0L),ctx.apiUserData.itemState("track",p)["playCount"])
+        // Some clients send no time, or one from 1970. Both plays count, and the first has the server's own date.
+        client.rest("scrobble","listener","a-long-test-password","id" to "track")
+        repeat(2) { client.rest("scrobble","listener","a-long-test-password","id" to "track","time" to "1000") }
+        assertEquals(JsonPrimitive(3L),ctx.apiUserData.itemState("track",p)["playCount"])
+        assertEquals(1L,ctx.db.read { long("SELECT COUNT(*) FROM api_play WHERE user_id=?",p.user.id) })
+    }
     @Test fun deletionScopeIsSeparateAndUserStateIsIsolated() {
         val (ctx,p)=fixture(); ctx.db.use {
             val limited=p.copy(scopes=setOf("user:write"))

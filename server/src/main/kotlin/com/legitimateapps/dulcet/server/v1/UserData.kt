@@ -23,6 +23,9 @@ import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
+/** 2000-01-01. A client whose clock says earlier has none. */
+private const val EARLIEST_PLAY = 946_684_800_000L
+
 /** User data stays in the OpenSubsonic tables; these tables retain the extra v1 semantics. */
 class ApiUserData(private val ctx: ServerContext) {
     private val db = ctx.db
@@ -317,6 +320,26 @@ class ApiUserData(private val ctx: ServerContext) {
             journal("play",id,p.user.id,"upsert")
             j("id" to id,"status" to "recorded")
         }
+    }
+
+    /**
+     * Keeps a play an app reported over `/rest` in the same history. [at] is when it began by the app's own word, or null.
+     * `/rest` can't say how much of the song was heard, so its length stands there. False when this play is known already:
+     * the app sent it again because it never got the answer.
+     */
+    internal fun Db.Session.keepReportedPlay(userId:String,track:String,at:Long?,client:String,playlist:String?):Boolean {
+        val now=System.currentTimeMillis()
+        val began=at?.takeIf { it in EARLIEST_PLAY..now+300000L }
+        if(at!=null && began==null) return true
+        val id=if(began!=null) UUID.nameUUIDFromBytes("$userId $track $began".toByteArray()).toString() else UUID.randomUUID().toString()
+        if(execute("INSERT OR IGNORE INTO api_play_id VALUES (?)",id)==0) return false
+        val started=began ?: now
+        val heard=single("SELECT duration FROM track WHERE id=?",track) { (it.double("duration")*1000).toLong() }
+        val play=j("id" to id,"trackId" to track,"startedAt" to stamp(started),"recordedAt" to stamp(now),"listenedMs" to heard,"client" to client)
+        val stored=if(playlist==null) play else JsonObject(play+j("context" to j("type" to "playlist","id" to playlist)))
+        execute("INSERT INTO api_play VALUES (?,?,?,?,?,?)",userId,id,track,started,stored.toString(),now)
+        journal("play",id,userId,"upsert")
+        return true
     }
 
     internal fun deletePlay(p:Principal,id:String) = db.write {
