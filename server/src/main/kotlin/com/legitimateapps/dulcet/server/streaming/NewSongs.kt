@@ -342,6 +342,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
                 track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
         }
 
+    /** The one of an album's [songs] that is [row]. Its title says which it is there; the length only tells two of one title apart. */
+    private fun onAlbum(songs: List<JsonObject>, row: OpenSongRow) = songs.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
+        ?: songs.filter { SongTitles.work(name(it)) == SongTitles.work(row.title) && SongTitles.sameVersion(name(it), row.title) }.minByOrNull { abs(seconds(it) - row.seconds) }
+
     /** The songs of one album at the first service that has it, for each of [rows] its own or null; nothing where no service does. */
     internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>): List<ServiceSong?>? = services.of(userId).filter { it.working }.firstNotNullOfOrNull { source ->
         val albums = (services.ask(userId, "music/search") {
@@ -352,7 +356,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         // Editions of one name: the one that holds most of what is asked for.
         albums.take(EDITIONS).firstNotNullOfOrNull { album ->
             val on = services.ask(userId, "music/albums/album_tracks") { put("item_id", at(album, source)); put("provider_instance_id_or_domain", source.instance) }.objects().filter { at(it, source) != null }
-            val matched = rows.map { row -> same(on, row)?.let { song(userId, row, it, source, album) } }
+            val matched = rows.map { row -> onAlbum(on, row)?.let { song(userId, row, it, source, album) } }
             matched.takeIf { found -> found.any { it != null } && (found.all { it != null } || tracks == null || on.size >= tracks || album === albums.last()) }
         }
     }
