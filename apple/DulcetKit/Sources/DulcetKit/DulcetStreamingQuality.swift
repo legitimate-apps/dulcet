@@ -82,18 +82,13 @@ public protocol DulcetDownloadQualitySetting: AnyObject {
 /// its two streaming rows.
 struct DulcetStreamingQualitySection: View {
     @Bindable var store: DulcetPresentationStore
-    var inForm = false
 
 #if os(macOS) || os(tvOS)
     private let unmeteredTitle = DulcetStrings.streamingQualityStandardNetworks
     private let meteredTitle = DulcetStrings.streamingQualityLimitedNetworks
-    private let fixedFootnote = DulcetStrings.streamingQualityLimitedFootnote
-    private let fixedDownloadsFootnote = DulcetStrings.audioQualityLimitedDownloadsFootnote
 #else
     private let unmeteredTitle = DulcetStrings.streamingQualityUnmetered
     private let meteredTitle = DulcetStrings.streamingQualityMetered
-    private let fixedFootnote = DulcetStrings.streamingQualityFootnote
-    private let fixedDownloadsFootnote = DulcetStrings.audioQualityDownloadsFootnote
 #endif
 
     private var downloadChoice: DulcetDownloadQuality? {
@@ -104,59 +99,26 @@ struct DulcetStreamingQualitySection: View {
 #endif
     }
 
-    private func footnote(for preference: DulcetStreamingQualityPreference?, downloadQuality: DulcetDownloadQuality?) -> String {
-        guard let preference else {
-            return DulcetStrings.audioQualityOnlyDownloadsFootnote
-        }
-        let hasAutomatic = preference.unmetered == .automatic || preference.metered == .automatic
-        if downloadQuality != nil {
-            return hasAutomatic ? DulcetStrings.audioQualityAutomaticDownloadsFootnote : fixedDownloadsFootnote
-        }
-        return hasAutomatic ? DulcetStrings.streamingQualityAutomaticFootnote : fixedFootnote
-    }
-
     var body: some View {
         let preference = store.streamingQuality
         let downloads = downloadChoice
         if preference != nil || downloads != nil {
-            let footerText = footnote(for: preference, downloadQuality: downloads)
 #if os(tvOS)
             if let preference {
-                DulcetTVFormSection(title: DulcetStrings.streamingQualityTitle, footnote: footerText) {
+                let automatic = preference.unmetered == .automatic || preference.metered == .automatic
+                DulcetTVFormSection(title: DulcetStrings.streamingQualityTitle, footnote: automatic ? DulcetStrings.streamingQualityAutomaticFootnote : DulcetStrings.streamingQualityLimitedFootnote) {
                     choices(preference, downloadQuality: nil)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dulcet.streaming-quality")
             }
 #else
-            if inForm {
-                Section {
-                    choices(preference, downloadQuality: downloads)
-                } header: {
-                    Text(DulcetStrings.streamingQualityTitle)
-                } footer: {
-                    DulcetSettingNote(footerText)
-                }
+            // A container of its own: without it the section's identifier is applied to every
+            // element inside it, and each choice loses its own (OBSERVED on iOS and tvOS 26.5:
+            // both pickers, and every tvOS choice, reported `dulcet.streaming-quality`).
+            Section(DulcetStrings.streamingQualityTitle) { choices(preference, downloadQuality: downloads) }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dulcet.streaming-quality")
-            } else {
-                VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                    Text(DulcetStrings.streamingQualityTitle)
-                        .font(.title3.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    choices(preference, downloadQuality: downloads)
-                    Text(footerText)
-                        .font(.callout)
-                        .dulcetForeground(.secondaryTextOnWindow)
-                        .lineLimit(nil)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // A container of its own: without it the section's identifier is applied to every
-                // element inside it, and each choice loses its own (OBSERVED on iOS and tvOS 26.5:
-                // both pickers, and every tvOS choice, reported `dulcet.streaming-quality`).
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("dulcet.streaming-quality")
-            }
 #endif
         }
     }
@@ -269,7 +231,6 @@ struct DulcetStreamingQualitySection: View {
 /// The Crossfade section of the settings screen (§12.8): off, or one to twelve seconds.
 struct DulcetCrossfadeSection: View {
     @Bindable var store: DulcetPresentationStore
-    var inForm = false
 
     var body: some View {
         if let listening = store.listening {
@@ -280,30 +241,10 @@ struct DulcetCrossfadeSection: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dulcet.crossfade")
 #else
-            if inForm {
-                // The row is already labelled Crossfade; a header repeating it is redundant.
-                Section {
-                    picker(listening.crossfadeSeconds)
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.crossfadeFootnote)
-                }
+            // The row is already labelled Crossfade; a header repeating it is redundant.
+            Section { picker(listening.crossfadeSeconds) }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dulcet.crossfade")
-            } else {
-                VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                    Text(DulcetStrings.crossfadeTitle)
-                        .font(.title3.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    picker(listening.crossfadeSeconds)
-                    Text(DulcetStrings.crossfadeFootnote)
-                        .font(.callout)
-                        .dulcetForeground(.secondaryTextOnWindow)
-                        .lineLimit(nil)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("dulcet.crossfade")
-            }
 #endif
         }
     }

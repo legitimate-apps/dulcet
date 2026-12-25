@@ -670,19 +670,6 @@ private struct DulcetShelfHeaderAccessibility: ViewModifier {
     }
 }
 
-/// What a setting does, in a sentence, on the Mac alone: on iPhone and iPad its name says it.
-struct DulcetSettingNote: View {
-    let text: String
-
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-#if os(macOS)
-        Text(text)
-#endif
-    }
-}
-
 struct DulcetPlaybackSettingsPage: View {
     @Bindable var store: DulcetPresentationStore
     var body: some View {
@@ -703,10 +690,10 @@ struct DulcetPlaybackSettingsPage: View {
         }
 #else
         Form {
-            DulcetStreamingQualitySection(store: store, inForm: true)
-            DulcetDolbyAtmosSection(store: store, inForm: true)
+            DulcetStreamingQualitySection(store: store)
+            DulcetDolbyAtmosSection(store: store)
             DulcetSoundCheckSection()
-            DulcetCrossfadeSection(store: store, inForm: true)
+            DulcetCrossfadeSection(store: store)
         }
 #if os(macOS)
         .formStyle(.grouped)
@@ -719,7 +706,7 @@ struct DulcetPlaybackSettingsPage: View {
 struct DulcetDownloadsStoragePage: View {
     @Bindable var store: DulcetPresentationStore
     var body: some View {
-        Form { DulcetOfflineLibrarySection(store: store, inForm: true) }
+        Form { DulcetOfflineLibrarySection(store: store) }
 #if os(macOS)
             .formStyle(.grouped)
             .fixedSize(horizontal: false, vertical: true)
