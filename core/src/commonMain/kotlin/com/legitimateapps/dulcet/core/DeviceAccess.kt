@@ -140,7 +140,8 @@ internal class NewDeviceAccess(
 
     private suspend fun end(key: String, id: String?) {
         if (id != null) withContext(NonCancellable) {
-            try { exchange.send(ServerAdminRequest(HttpMethod.Delete, "$API/me/tokens/${id.pathSegment()}", bearer = key)) } catch (_: ServerAdminFailure) {}
+            try { if (exchange.instanceId() == instanceId) exchange.send(ServerAdminRequest(HttpMethod.Delete, "$API/me/tokens/${id.pathSegment()}", bearer = key)) }
+            catch (_: ServerAdminFailure) {} catch (_: DeviceAccessFailure) {}
         }
     }
 

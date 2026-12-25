@@ -180,6 +180,7 @@ internal class AccountConnectViewModel internal constructor(
                 mutableAdding.value = false
                 if (isDeviceKey(submitted.password)) musicStaysAt.value = staysAt
                 staysAt = null
+                joined = null
             }
             mutableState.update { current ->
                 when (outcome) {
