@@ -1396,9 +1396,25 @@ internal class BoundSeenCache internal constructor(
             }
 
     fun localArtists(): List<CachedArtist> =
-        queries.selectLocalArtists(serverId).executeAsList()
-            .map { it.toCached() }
+        (queries.selectLocalArtists(serverId).executeAsList().map { it.toCached() } +
+            queries.selectAlbumArtists(serverId).executeAsList().map { nameOnlyArtist(it.artist_raw_id!!, it.artist_name!!) })
             .sortedByCatalogKey(stripArticles = true, { it.record.name }, { it.record.rawId })
+
+    /** The albums any list has brought of an artist, whose own page may never have been read. */
+    fun albumsBy(artistRawId: String): List<CachedAlbum> =
+        queries.selectAlbumsByArtist(serverId, artistRawId).executeAsList()
+            .map { it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id)) }
+
+    /** The songs any page has brought of a genre, album by album. */
+    fun tracksByGenre(genre: String): List<CachedTrack> =
+        queries.selectTracksByGenre(serverId, genre, 500).executeAsList().mapNotNull(::track)
+
+    /** An artist without an entry of its own here, by the name on an album or a song. */
+    fun creditedArtist(artistRawId: String): CachedArtist? =
+        queries.selectCreditedName(serverId, artistRawId).executeAsOneOrNull()?.let { nameOnlyArtist(artistRawId, it) }
+
+    private fun nameOnlyArtist(rawId: String, name: String) =
+        CachedArtist(CacheArtistRecord(rawId, name, nameOnly = true), CacheRowState(null, null, 0, 0, false))
 
     /**
      * A whole window's members with their entities, in server order, in one statement per item

@@ -804,6 +804,29 @@ selectLocalArtists:
 SELECT * FROM cache_artist WHERE server_id = ? AND gone = 0
 ORDER BY name COLLATE NOCASE, raw_id;
 
+-- An artist's albums as far as any list has brought them here.
+selectAlbumsByArtist:
+SELECT * FROM cache_album WHERE server_id = :server_id AND gone = 0 AND (artist_raw_id = :artist_raw_id OR raw_id IN (
+  SELECT owner_raw_id FROM cache_credit
+  WHERE server_id = :server_id AND owner_kind = 'album' AND role = 'album_artist' AND artist_raw_id = :artist_raw_id
+));
+
+selectCreditedName:
+SELECT name FROM cache_credit WHERE server_id = ? AND artist_raw_id = ? LIMIT 1;
+
+-- Artists this device knows only by the albums any list has brought.
+selectAlbumArtists:
+SELECT artist_raw_id, artist_name FROM cache_album
+WHERE server_id = :server_id AND gone = 0 AND artist_raw_id IS NOT NULL AND artist_name IS NOT NULL
+  AND artist_raw_id NOT IN (SELECT raw_id FROM cache_artist WHERE server_id = :server_id)
+GROUP BY artist_raw_id;
+
+-- A genre's songs as far as any page has brought them here, album by album.
+selectTracksByGenre:
+SELECT raw_id FROM cache_track
+WHERE server_id = ? AND gone = 0 AND metadata_missing = 0 AND genre COLLATE NOCASE = ?
+ORDER BY normalized_album_title, album_raw_id, disc_number, track_number, raw_id LIMIT ?;
+
 countSearchableAlbums:
 SELECT count(*) FROM cache_album WHERE server_id = ? AND gone = 0;
 
