@@ -72,6 +72,8 @@ struct DulcetAccountConnectionView: View {
 #endif
     }
     @State private var showingSignOutConfirmation = false
+    /// The address was changed since the last Sign In: what was wrong with it isn't said any longer.
+    @State private var addressIsCorrected = false
 #if os(macOS)
     @State private var windowAnchor = DulcetAccountWindowAnchor()
 #endif
@@ -1255,8 +1257,12 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityIdentifier("dulcet.account-connect.server-address")
                     .focused($focusedControl, equals: .serverAddress)
                     .submitLabel(.next)
+                    .onChange(of: store.accountServerURL) {
+                        if !addressIsCorrected { withAnimation { addressIsCorrected = true } }
+                    }
             }
-            if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .invalidServerURL {
+            if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .invalidServerURL,
+               !addressIsCorrected {
                 fieldError(failure).id(Self.failureRowID)
             }
             credentialRow(DulcetStrings.username) {
@@ -1617,6 +1623,7 @@ struct DulcetAccountConnectionView: View {
             store.cancelAccountConnection()
         } else {
             lastSubmissionTimestamp = actionTimestamp
+            addressIsCorrected = false
             store.submitAccountConnection()
             primaryActionCount &+= 1
         }
