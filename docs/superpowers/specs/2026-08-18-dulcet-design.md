@@ -9983,7 +9983,8 @@ a spinner while reading, "Can't reach your server" when it does not answer, and 
 no account. The Library tab shows what the phone's Library shows, added music or all of it. Rows carry covers (artists
 round), loaded a few at a time and only for a list on screen. An album, artist or playlist opens with its cover, Play and
 Shuffle (`CPListTemplateDetailsHeader` from iOS 26.4, two rows before it). A page holds up to 100 rows, fewer where the
-car allows fewer; More… and Previous turn it, and a list in name order can start at a letter. Now Playing has Shuffle,
+car allows fewer. More… and Previous keep the position even when a song repeats at a page boundary.
+A list in name order can start at a letter. Now Playing has Shuffle,
 Repeat, the heart, the album and Up Next, which takes the place of the Queue tab; the tabs are Library, Playlists,
 Radio and Recently Played. Switching accounts clears covers and stations even on hidden pages. A lost
 connection leaves the last list on screen. Now Playing appears only if the person is still on the list they started it from.

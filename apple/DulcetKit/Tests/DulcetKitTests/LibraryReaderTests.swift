@@ -3665,6 +3665,16 @@ func aSongTappedInAListPlaysTheListFromThere() throws {
     #expect(source.queues.count == 2)
 }
 
+@Test
+func moreStartsAtTheSecondCopyOfTheFirstSong() {
+    var songs = (0..<100).map { item("track", "t\($0)") }
+    songs.append(songs[0])
+    let more = DulcetListPosition(at: 100, in: songs)
+    #expect(more.index(in: songs) == 100)
+    songs.insert(item("track", "new"), at: 0)
+    #expect(more.index(in: songs) == 101)
+}
+
 @Test @MainActor
 func aTapUsesTheNewPlaylistEvenWhenOnlyTheNextPageChanged() throws {
     let factory = RecordingReaderFactory()

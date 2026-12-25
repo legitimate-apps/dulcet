@@ -595,7 +595,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     /// A page is on screen from the moment it is pushed; a tab only once it is chosen.
     private var visible: Bool
     /// The row the page starts with, and where a page still being read will start.
-    private var firstID: DulcetProviderItemID?
+    private var anchor: DulcetListPosition?
     private var wantedFirst: Int?
     private var answeredLetter = 0
     private var letter: String?
@@ -631,7 +631,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         cover = nil
         latest = nil
         shown = nil
-        firstID = nil
+        anchor = nil
         wantedFirst = nil
         answeredLetter = 0
         tracks = [:]
@@ -721,11 +721,13 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         latest = (items, window)
         if let request = model.anchorRequest, request.isChosen, request.sequence != answeredLetter, own == nil {
             answeredLetter = request.sequence
-            firstID = request.id
+            wantedFirst = items.firstIndex { $0.id == request.id } ?? 0
+        }
+        if let wanted = wantedFirst, items.indices.contains(wanted) {
+            anchor = DulcetListPosition(at: wanted, in: items)
             wantedFirst = nil
         }
-        if let wanted = wantedFirst, wanted < items.count { firstID = items[wanted].id; wantedFirst = nil }
-        let first = firstID.flatMap { id in items.firstIndex { $0.id == id } } ?? 0
+        let first = anchor?.index(in: items) ?? 0
         let page = Array(items.dropFirst(first).prefix(capacity))
         let more = items.count > first + page.count || window?.growsAtEnd == true
         let next = Shown(items: page, header: window?.header, first: first, more: more)
@@ -787,7 +789,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         if page.first > 0 {
             top.append(owner.action("Previous", symbol: "chevron.up") { [weak self] in
                 guard let self else { return }
-                self.firstID = items[max(0, page.first - self.capacity)].id
+                self.wantedFirst = max(0, page.first - self.capacity)
                 self.observe()
             })
         }
@@ -799,7 +801,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                 .map { CPListSection(items: $0.value.map(\.1), header: $0.key, sectionIndexTitle: $0.key) }
         } else { sections.append(CPListSection(items: rows)) }
         if page.more {
-            sections.append(CPListSection(items: [owner.action("More…", symbol: "chevron.down") { [weak self] in await self?.turnPage(from: page, items: items) }]))
+            sections.append(CPListSection(items: [owner.action("More…", symbol: "chevron.down") { [weak self] in await self?.turnPage(from: page) }]))
         }
         template.updateSections(sections)
         loadPictures()
@@ -840,7 +842,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         return []
     }
 
-    private func turnPage(from page: Shown, items: [DulcetReaderItem]) async {
+    private func turnPage(from page: Shown) async {
+        guard page == shown, let items = latest?.items else { return }
         let next = page.first + page.items.count
         wantedFirst = next
         if items.count > next { return observe() }
@@ -884,8 +887,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                 guard let self else { return }
                 if let items {
                     // Names that start with a number or a sign can stand before A as well as after Z.
-                    let row = items.first { letter == "#" ? Self.letter(of: $0.displayTitle) == "#" : Self.isLetter(Self.letter(of: $0.displayTitle), from: letter) }
-                    self.firstID = (row ?? items.last)?.id
+                    let index = items.firstIndex { letter == "#" ? Self.letter(of: $0.displayTitle) == "#" : Self.isLetter(Self.letter(of: $0.displayTitle), from: letter) }
+                    self.wantedFirst = index ?? items.indices.last
                     self.observe()
                 }
                 else { self.model.jumpToLetter(letter) }
