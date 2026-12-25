@@ -45,8 +45,8 @@ public interface AccountCredentialStore {
     fun savedAccounts(): List<StoredAccount> = listOfNotNull(load())
     /** Strongest accepted lineage, including identity learned after a legacy credential was saved. */
     fun acceptedServerIdentity(account: StoredAccount): String = account.serverIdentity
-    /** Whether a server with another identity still holds [account]'s library: null when it does and is accepted. */
-    suspend fun checkLibrary(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest):
+    /** Whether the server [signedInTo], which has just let the person in, still holds [account]'s library: null when it does and is accepted. */
+    suspend fun checkLibrary(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest, signedInTo: String):
         com.legitimateapps.dulcet.core.DomainError? = com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged
     /** Route enrollment is additive; unsupported stores retain single-address behavior. */
     suspend fun enrollConnections(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest) {}
@@ -140,10 +140,10 @@ public class AndroidAccountCredentialStore public constructor(
         throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed, failure)
     }
 
-    override suspend fun checkLibrary(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest):
+    override suspend fun checkLibrary(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest, signedInTo: String):
         com.legitimateapps.dulcet.core.DomainError? = try {
         com.legitimateapps.dulcet.core.AndroidServerIdentity.checkLibrary(applicationContext, account.id,
-            acceptedServerIdentity(account), request)
+            acceptedServerIdentity(account), request, signedInTo)
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
     } catch (failure: Exception) {

@@ -100,7 +100,7 @@ import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.AccountConnectOutcome
 import com.legitimateapps.dulcet.AccountCredentialStore
 import com.legitimateapps.dulcet.CredentialStoreException
-import com.legitimateapps.dulcet.accountFailurePresentation
+import com.legitimateapps.dulcet.signInFailurePresentation
 import com.legitimateapps.dulcet.connectAndSaveAccount
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AccountConnectionResult
@@ -233,7 +233,7 @@ internal fun TvConnectScreen(
         }
     }
 
-    val errorPresentation = failure?.accountFailurePresentation(ownKeyFailed)
+    val errorPresentation = failure?.signInFailurePresentation(ownKeyFailed)
     val addressError = if (failure is DomainError.Input.InvalidServerUrl) {
         errorPresentation?.let { stringResource(it.title) }
     } else null

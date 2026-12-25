@@ -2,7 +2,6 @@ package com.legitimateapps.dulcet
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.key
@@ -16,10 +15,11 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidPlaylistOutcome
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -31,14 +31,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -61,16 +59,9 @@ class PlaylistAdditionTest {
         server.albumGate.countDown()
         registration.close()
         session.close()
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
-        assertTrue(closed, "reader closed before the next test")
     }
 
     private fun show(addition: PlaylistAddition) {
@@ -86,13 +77,7 @@ class PlaylistAdditionTest {
     }
 
     private fun settle(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (true) {
-            compose.waitForIdle()
-            if (runCatching(done).getOrDefault(false)) return
-            check(System.nanoTime() < deadline) { "never: $what; requests=${server.requests}" }
-            Thread.sleep(10)
-        }
+        waitOnMain(what, compose = compose, detail = { "requests=${server.requests}" }, condition = done)
     }
 
     /** Two already-delivered taps before recomposition, including a stale semantics callback. */

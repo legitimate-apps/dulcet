@@ -73,7 +73,7 @@ class FreshnessCopyTest {
     }
 
     @Test fun aPhraseThatIsAlreadyASentenceGetsOneFullStop() {
-        assertEquals("This address now belongs to a different server. Your saved content is kept offline. Last updated 2 hours ago",
+        assertEquals("A different server answers at your server’s address. Last updated 2 hours ago",
             line(twoHoursAgo, AndroidLibraryCachedReason.Failed(com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged)))
         assertEquals("One", resources.reasonThenAge("one.", null))
     }

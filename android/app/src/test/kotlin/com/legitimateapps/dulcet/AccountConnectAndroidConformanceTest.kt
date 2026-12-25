@@ -298,6 +298,37 @@ class AccountConnectAndroidConformanceTest {
         }
     }
 
+    /** A password nobody typed goes to the server it was saved for, or to none. */
+    @Test
+    fun theSavedPasswordAsksWhoAnswersAndATypedOneGoesWhereThePersonSays() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val saved = storedAccount().copy(serverIdentity = "the server of this account")
+            val again = mutableListOf<String>()
+            val typed = mutableListOf<AccountConnectionRequest>()
+            val model = viewModel(object : AccountConnectionGateway {
+                override suspend fun connect(request: AccountConnectionRequest): AccountConnectionResult =
+                    AccountConnectionResult.Failed(DomainError.Transport.Unreachable).also { typed += request }
+
+                override suspend fun connectAgain(request: AccountConnectionRequest, savedIdentity: String): AccountConnectionResult =
+                    AccountConnectionResult.Failed(DomainError.Protocol.ServerIdentityChanged).also { again += savedIdentity }
+            }, MemoryCredentialStore(saved))
+            model.submitOrCancel()
+            runCurrent()
+            assertEquals(listOf(saved.serverIdentity), again)
+            assertEquals("", model.state.value.password)
+            assertEquals(com.legitimateapps.dulcet.shared.R.string.error_other_server_title,
+                assertIs<AccountConnectStatus.Failed>(model.state.value.status).presentation.title)
+            model.updatePassword(saved.password)
+            model.submitOrCancel()
+            runCurrent()
+            assertEquals(listOf(saved.password), typed.map { it.password })
+            assertEquals(1, again.size)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     private fun viewModel(
         gateway: AccountConnectionGateway,
         credentialStore: AccountCredentialStore = MemoryCredentialStore(),
