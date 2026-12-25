@@ -571,31 +571,55 @@ private struct DulcetTVPlayerCover: View {
     }
 }
 
-/// Tells of every move of the focus: whether it went to something in this view's own page, not to a menu over it, and whether the
-/// remote moved it.
-struct DulcetTVFocusWatch: UIViewRepresentable {
-    let moved: (_ isInside: Bool, _ byRemote: Bool) -> Void
-    func makeUIView(context: Context) -> Watcher { Watcher(moved: moved) }
-    func updateUIView(_ view: Watcher, context: Context) { view.moved = moved }
+/// Tells whether the focus is on something in this view's own page, not in a menu over it, and of every press and touch of the
+/// remote there.
+struct DulcetTVRemoteWatch: UIViewRepresentable {
+    let focusMoved: (_ isInside: Bool) -> Void
+    let used: () -> Void
+    func makeUIView(context: Context) -> Watcher { Watcher(self) }
+    func updateUIView(_ view: Watcher, context: Context) { view.watch = self }
 
     final class Watcher: UIView {
-        var moved: (Bool, Bool) -> Void
-        init(moved: @escaping (Bool, Bool) -> Void) {
-            self.moved = moved
+        var watch: DulcetTVRemoteWatch
+        private let uses = Uses()
+        init(_ watch: DulcetTVRemoteWatch) {
+            self.watch = watch
             super.init(frame: .zero)
             isUserInteractionEnabled = false
+            uses.used = { [weak self] in self?.watch.used() }
             NotificationCenter.default.addObserver(self, selector: #selector(focusMoved(_:)), name: UIFocusSystem.didUpdateNotification, object: nil)
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
         isolated deinit { NotificationCenter.default.removeObserver(self) }
 
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            uses.view?.removeGestureRecognizer(uses)
+            if window != nil { page?.view.addGestureRecognizer(uses) }
+        }
+
+        private var page: UIViewController? {
+            var responder: UIResponder? = self
+            while let next = responder, !(next is UIViewController) { responder = next.next }
+            return responder as? UIViewController
+        }
+
         @objc private func focusMoved(_ notification: Notification) {
             guard let update = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
-            var page: UIResponder? = self
-            while let next = page, !(next is UIViewController) { page = next.next }
-            let isInside = (page as? UIViewController).flatMap { page in update.nextFocusedView.map { $0.isDescendant(of: page.view) } } ?? true
-            moved(isInside, !update.focusHeading.isEmpty)
+            watch.focusMoved(page.flatMap { page in update.nextFocusedView.map { $0.isDescendant(of: page.view) } } ?? true)
         }
+    }
+
+    /// Sees each press and touch begin, and leaves it to whatever it is meant for.
+    private final class Uses: UIGestureRecognizer {
+        var used: () -> Void = {}
+        init() {
+            super.init(target: nil, action: nil)
+            allowedPressTypes = [UIPress.PressType.upArrow, .downArrow, .leftArrow, .rightArrow, .select, .playPause].map { NSNumber(value: $0.rawValue) }
+            cancelsTouchesInView = false
+        }
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) { used(); state = .failed }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { used(); state = .failed }
     }
 }
 

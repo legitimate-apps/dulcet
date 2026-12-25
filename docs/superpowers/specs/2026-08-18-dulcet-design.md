@@ -8988,6 +8988,18 @@ with URLSession, plain HTTP/1.1 and a server that falls silent on its open conne
 - After a change of topology, which a second try that answered also reports, the ordinary requests of an account get a new
   client. The old one closes after its last request.
 
+**2026-12-25 — Apple TV's player comes to rest, and a mix has a page of its own (§16.15, §18, §29.4.1).** Twelve seconds after the
+remote was last used, the player that lies over a page shows the cover alone, a little larger. Then a press at the right of the pad
+plays the next song and one at the left goes back, as in Apple Music there; the middle pauses, which brings the controls; up,
+down, a stroke or a finger at rest only bring them, and Back leaves the player. Presses are read in UIKit: SwiftUI's
+`onMoveCommand` fires for strokes along the Siri Remote's pad too, so a thumb that picks the remote up would change the song. It
+doesn't rest while the music is paused, with lyrics or Up Next open, with VoiceOver on or at the accessibility text sizes. Between
+the song's times stands Lossless or Dolby Atmos; the choice between Atmos and stereo is in the "…" menu, and the speaker's button
+beside it opens the system's list.
+
+A mix's card on Home opened a plain list under its row's name. It opens a page now, with the card's own name, a cover made of its
+songs, Play and Shuffle, on every device; a row's heading still opens the whole row under that name.
+
 **2026-12-25 — Apple TV's pages are laid out as in Apple Music there (§3.1, §16.15, §16.18, §18, §29.4.1).** The bar reads Home,
 Library, New, Radio, a glass for Search, Now Playing and the account's sign. Home and New are the iPhone's, shelf by shelf, and
 stand there at once on the next start; this ends the exception of 2026-12-19. **Library** is a narrow column of its pages, the rows

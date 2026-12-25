@@ -78,7 +78,7 @@ struct DulcetNowPlayingView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverRuns
     /// Nobody has touched the remote for a while: the cover and the title are all there is.
     @State private var isCalm = false
-    @State private var remoteMoves = 0
+    @State private var remoteUses = 0
     @State private var remoteIsElsewhere = false
 #endif
     /// The side-by-side player's own height, cover to footer, once laid out.
@@ -327,10 +327,7 @@ struct DulcetNowPlayingView: View {
         }
         .background {
             if growsCalm {
-                DulcetTVFocusWatch { isInside, byRemote in
-                    remoteIsElsewhere = !isInside
-                    if byRemote { remoteMoves += 1 }
-                }
+                DulcetTVRemoteWatch { remoteIsElsewhere = !$0 } used: { remoteUses += 1 }
             }
         }
         .task(id: calmWait) {
@@ -362,14 +359,14 @@ struct DulcetNowPlayingView: View {
 
     /// What the calm waits for: 12 s without any of it changing.
     private struct CalmWait: Equatable {
-        let canCome: Bool, moves: Int, song: DulcetProviderItemID?, shuffles: Bool, repeats: DulcetRepeatMode
+        let canCome: Bool, uses: Int, song: DulcetProviderItemID?
     }
 
     private var calmWait: CalmWait {
-        CalmWait(canCome: growsCalm && player.isPlaying && !showingLyrics && !showingQueue && !remoteIsElsewhere && !voiceOverRuns
-                     && !dynamicTypeSize.isAccessibilitySize,
+        CalmWait(canCome: growsCalm && player.isPlaying && scrubPreview?.selection != ScrubSelection(player)
+                     && !showingLyrics && !showingQueue && !remoteIsElsewhere && !voiceOverRuns && !dynamicTypeSize.isAccessibilitySize,
                  // A song that ends by itself leaves the calm alone.
-                 moves: remoteMoves, song: isCalm ? nil : player.current.id, shuffles: player.shuffleEnabled, repeats: player.repeatMode)
+                 uses: remoteUses, song: isCalm ? nil : player.current.id)
     }
 
     /// As Apple's guide has it for Music: right is the next song, left the song's beginning or the one before, the middle pauses, and
