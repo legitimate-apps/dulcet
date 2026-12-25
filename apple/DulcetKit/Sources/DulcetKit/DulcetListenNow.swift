@@ -363,6 +363,7 @@ struct DulcetListenNowShelfView: View {
 #if !os(tvOS)
                 // One line, as its place had. The accessibility sizes let it wrap.
                 .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+                .minimumScaleFactor(textSize.isAccessibilitySize ? 1 : 0.8)
 #endif
 #if !os(tvOS)
                 // Songs are rows wherever they are: a cover on its own looks like an album, and opens one.
