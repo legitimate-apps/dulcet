@@ -2335,10 +2335,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     let wakeAgain = scheduleAfterPreparation
                     scheduleAfterPreparation = false
                     handlePreparationOutcome(outcome, fallbackItemID: nil)
-                    if outcome.prepared == nil { flushPendingMissingNotice(); fillMixes(); endHandOver() }
+                    if outcome.prepared == nil { flushPendingMissingNotice(); fillMixes() }
                     if wakeAgain || (outcome.terminalState == "waitingForWiFi" && allowAutomaticDownloadsOnCurrentNetwork) {
                         scheduleNextDownload()
                     }
+                    // A song taken from the streaming cache needs no download, and the next one is being prepared already.
+                    if outcome.prepared == nil, queuePrepareOperation == nil, freeSpaceRead == nil { endHandOver() }
                 }
                 if outcome.prepared != nil, let preparedDownloadDelivery { preparedDownloadDelivery(deliver) }
                 else { deliver() }
