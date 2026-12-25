@@ -9979,7 +9979,8 @@ round), loaded a few at a time and only for a list on screen. An album, artist o
 Shuffle (`CPListTemplateDetailsHeader` from iOS 26.4, two rows before it). A page holds up to 100 rows, fewer where the
 car allows fewer; More… and Previous turn it, and a list in name order can start at a letter. Now Playing has Shuffle,
 Repeat, the heart, the album and Up Next, which takes the place of the Queue tab; the tabs are Library, Playlists,
-Recently Played and Recently Added. Now Playing appears only if the person is still on the list they started it from.
+Radio and Recently Played. Switching accounts clears covers and stations even on hidden pages. A lost
+connection leaves the last list on screen. Now Playing appears only if the person is still on the list they started it from.
 A refused transition to it is logged and never shown: the music plays either way (OBSERVED on an iPhone with Device Hub's
 CarPlay window, 2026-12-22: "The specified template does not exist in the current navigation hierarchy" over a playing song).
 

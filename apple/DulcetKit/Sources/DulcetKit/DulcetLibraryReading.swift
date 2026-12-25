@@ -358,11 +358,14 @@ public final class DulcetLibrarySession {
 
     private var serverIdentityRejected = false
     public private(set) var reader: (any DulcetLibraryReading)?
+    /// CarPlay retains even hidden templates. Clear them before the next reader can publish.
+    @ObservationIgnored public var onCarAccountChange: (() -> Void)?
     public private(set) var account: DulcetLibraryReaderAccount? {
         didSet {
             // Named here before the last account's reader has stopped, so nothing later can tell the two apart.
             if account?.providerInstanceID != oldValue?.providerInstanceID || account?.username != oldValue?.username {
                 playedAlbums = DulcetPlayedAlbums()
+                onCarAccountChange?()
             }
         }
     }
