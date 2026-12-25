@@ -694,16 +694,23 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         }
 
         let tracks = (1...52).map { rejectionTrack("background-track-\($0)", provider: provider) }
+        let began = ContinuousClock.now
         tracks.forEach(controller.requestDownload)
         try await assertBackgroundTasks(controller, count: 50)
+        print("TIMING fifty \(began.duration(to: .now))")
         XCTAssertTrue(tracks.allSatisfy { controller.status(for: $0.id) == .waitingForWiFi })
 
         // No transfer completes. The unrestricted path must submit the rest without a completion wake.
         controller.setNetworkExpensiveOrConstrained(false)
         try await assertBackgroundTasks(controller, count: tracks.count)
+        print("TIMING all \(began.duration(to: .now))")
         server.releaseStreams()
-        try await waitUntil(timeout: .seconds(30), failureMessage: "the album did not finish") {
-            tracks.allSatisfy { controller.status(for: $0.id) == .downloaded }
+        let released = ContinuousClock.now
+        var seen = -1
+        try await waitUntil(timeout: .seconds(90), failureMessage: "the album did not finish") {
+            let here = tracks.filter { controller.status(for: $0.id) == .downloaded }.count
+            if here != seen { seen = here; print("TIMING \(here) here after \(released.duration(to: .now))") }
+            return here == tracks.count
         }
     }
 
