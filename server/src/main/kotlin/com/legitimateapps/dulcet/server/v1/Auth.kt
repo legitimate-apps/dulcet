@@ -466,12 +466,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         }
         with(route.whole(ctx)) {
             get("/me/device-requests/{code}") {
-                val p=principal(call);requireScopes(p,*LETS_IN);checkBuckets(call,listOf("let-in:${ctx.config.clientAddresses.resolve(call)}:${p.user.id}"))
+                val p=principal(call);requireScopes(p,*LETS_IN);checkBuckets(call,listOf("let-in:${p.user.id}"))
                 val r=db.read { deviceRequest(this,"user_code",call.parameters["code"]!!) }?.takeIf { it.grantId==null && !it.refused && (it.userId==null || it.userId==p.user.id) } ?: throw ApiProblem(404,"not-found")
                 call.send(j("name" to r.name,"kind" to r.kind,"expiresAt" to ts(r.expires),"scopes" to DEVICE_SCOPES.sorted()))
             }
             post("/me/device-requests/{code}") {
-                val p=principal(call);requireScopes(p,*LETS_IN);checkBuckets(call,listOf("let-in:${ctx.config.clientAddresses.resolve(call)}:${p.user.id}"))
+                val p=principal(call);requireScopes(p,*LETS_IN);checkBuckets(call,listOf("let-in:${p.user.id}"))
                 val yes=(call.body()["approve"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: throw ApiProblem(400,"invalid-request")
                 db.write {
                     // Nobody lets a device in with more than they have themselves.
