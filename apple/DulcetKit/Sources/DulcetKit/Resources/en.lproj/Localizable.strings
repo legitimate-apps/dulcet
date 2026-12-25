@@ -401,9 +401,6 @@
 "reader.section.playlists" = "Playlists";
 "reader.section.favorites" = "Favorites";
 "reader.section.songs" = "Songs";
-"reader.home.recentlyAdded" = "Recently Added";
-"reader.home.recentlyPlayed" = "Recently Played";
-"reader.home.mostPlayed" = "Most Played";
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
 "songs.column.time" = "Time";
