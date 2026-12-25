@@ -225,6 +225,10 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
                 withTakenPorts.append(connection)
                 self.connection = nil
                 queue.asyncAfter(deadline: .now() + 0.05 * Double(withTakenPorts.count)) { [weak self] in self?.start(onlyNew: true) }
+            case .waiting(.tls):
+                finish(error: URLError(.secureConnectionFailed))
+            case .waiting(.posix(.ECONNREFUSED)):
+                finish(error: URLError(.cannotConnectToHost))
             default: break
             }
         }
