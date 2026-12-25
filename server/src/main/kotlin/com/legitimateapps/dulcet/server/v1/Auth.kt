@@ -47,6 +47,8 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private val identities = ClientIdentities { ctx.testing.trustedClient(it) }
     private val cursorCodec by lazy { CursorCodec(ctx) }
     private val rate = ConcurrentHashMap<String, Pair<Long, Int>>()
+    /** Each is good for one try. */
+    private val challenges = LinkedHashMap<String, Long>()
     private val verifiedBearers = ConcurrentHashMap<String, Pair<String, Long>>()
     init {
         db.write {
@@ -292,21 +294,38 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         // The account's own password, straight to a grant: no page in between for an app that keeps it anyway.
         // Counted by address and by account, never by client: that name is public, and one caller could use it up for all.
         // Whoever sends the password is the person, so any client may get what the account may, `admin` too.
+        // Over a line that isn't encrypted an app proves instead that it has it (docs/dulcet-api, "Without sending it").
+        route.post("/session/challenge") {
+            call.response.headers.append(HttpHeaders.CacheControl,"no-store")
+            checkBuckets(call,listOf("ip:${ctx.config.clientAddresses.resolve(call)}"))
+            if(call.configuredRoute()?.authAlias==false) throw ApiProblem(404,"not-found")
+            val now=clock();val value=entropy()
+            synchronized(challenges) {
+                challenges.values.removeIf { it<=now }
+                while(challenges.size>=1024) challenges.remove(challenges.keys.first())
+                challenges[value]=now+CHALLENGE_TTL
+            }
+            call.send(j("challenge" to value,"expiresIn" to CHALLENGE_TTL/1000),201)
+        }
         route.post("/session") {
             call.response.headers.append(HttpHeaders.CacheControl,"no-store")
             checkBuckets(call,listOf("ip:${ctx.config.clientAddresses.resolve(call)}"))
             if(call.configuredRoute()?.authAlias==false) throw ApiProblem(404,"not-found")
             val b=call.body()
             fun text(name:String,max:Int)=(b[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length<=max } ?: throw ApiProblem(400,"invalid-request")
-            val username=text("username",256);val password=text("password",1024);val client=text("clientId",200);val name=text("name",100)
+            val username=text("username",256);val proof=if("proof" in b) text("challenge",100) to text("proof",100) else null
+            val password=if(proof==null) text("password",1024) else "".also { if("password" in b) throw ApiProblem(400,"invalid-request") };val client=text("clientId",200);val name=text("name",100)
             val requested=(b["scopes"] as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content ?: throw ApiProblem(400,"invalid-request") }?.toSet() ?: throw ApiProblem(400,"invalid-request")
             if(requested.isEmpty() || !SCOPES.containsAll(requested)) throw ApiProblem(422,"invalid-request")
+            // What somebody who reads along could take over is no more than a device's own key may do, and no longer than an hour.
+            if(proof!=null && !DEVICE_SCOPES.containsAll(requested)) throw ApiProblem(403,"permission-denied")
             limitedUser(call,username.lowercase())
-            val proven=ctx.users.authenticateDulcet(username,password) as? AuthOutcome.Ok ?: throw ApiProblem(401,"unauthenticated")
+            val fresh=proof!=null && synchronized(challenges) { challenges.remove(proof.first) }?.let { it>clock() } ?: false
+            val proven=(if(proof==null) ctx.users.authenticateDulcet(username,password) else if(fresh) ctx.users.authenticateProof(username,proof.first,proof.second) else null) as? AuthOutcome.Ok ?: throw ApiProblem(401,"unauthenticated")
             val result=db.write {
                 val user=ctx.users.stillProven(proven)?.takeIf { call.configuredRoute()?.visible(it)!=false } ?: throw ApiProblem(401,"unauthenticated")
                 if(!allowed(user,requested)) throw ApiProblem(403,"permission-denied")
-                val gid=createGrant(this,user,requested,"oauth",name,client,false,null,null)
+                val gid=createGrant(this,user,requested,"oauth",name,client,false,null,if(proof==null) null else clock()+3_600_000)
                 execute("UPDATE api_grant SET issuance_origin=? WHERE id=?",issuer(call),gid)
                 pair(this,grant(this,gid)!!)
             }
@@ -711,6 +730,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         fun holdsDeviceKey(header:String?)=header?.startsWith(DEVICE_PREFIX,ignoreCase=true)==true
         private const val DAY=86_400_000L
         private const val DEVICE_UNUSED=365L*DAY
+        private const val CHALLENGE_TTL=60_000L
         private const val REFRESH_TTL=90L*DAY
     }
 }

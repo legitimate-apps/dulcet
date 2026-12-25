@@ -127,11 +127,18 @@ consent screen show a verifiable name when it can, and a server with no internet
 saying plainly what it could not check.
 
 **`POST /session`** is for an app that signs in to the same server over another protocol with the
-password it keeps. It takes the password itself, never a value derived from it that travels in URLs,
+password it keeps. It takes the password itself or the proof below, never a value derived from it that travels in URLs,
 so nothing found in a log can become a session. It is limited per address and per
 account, grants `admin` and `wish:fulfil` only to administrators, and creates an ordinary grant:
 listed under `GET /me/tokens` by the name the app gave, refreshed at `/oauth/token` with the same
 `clientId` as `client_id`, and ended by revoking it or by changing the password.
+
+*Without sending it.* An app shouldn't send a password it keeps over a connection that isn't encrypted, which most servers at
+home have. There it asks `POST /session/challenge` for a `challenge`, good for one try within a minute, and sends `challenge`
+and `proof` instead of `password`: the HMAC-SHA256 in lowercase hex, with the password as its key, over `dulcet-session`, the
+challenge and the username as sent, joined by line feeds. Such a session ends after an hour and holds at most what a device's
+own key does (below), so never `account` or `admin`. Whoever reads along gets that session's token, but neither the password
+nor anything that opens another one.
 
 **A key for each device (`dulcet.deviceKeys`).** A new device gets in through one that is in already, and nobody types a
 password. How the two find and prove each other is theirs, over the local network with a code or a QR code; the server only

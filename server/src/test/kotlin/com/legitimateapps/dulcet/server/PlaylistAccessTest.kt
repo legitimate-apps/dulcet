@@ -296,7 +296,7 @@ class PlaylistAccessTest {
             "PUT /me/playlist-folders/{folderId}/playlists/{playlistId}", "DELETE /me/playlist-folders/{folderId}/playlists/{playlistId}",
             // Rules are their maker's alone; who else may see or change what is in SmartPlaylistsTest.
             "createDulcetSmartPlaylist", "updateDulcetSmartPlaylist", "previewDulcetSmartPlaylist", "POST /me/smart-playlists", "POST /me/smart-playlists/preview", "PUT /me/smart-playlists/{playlistId}",
-            "POST /session", "POST /device-requests", "POST /device-requests/claim", "POST /me/device-requests/{code}", "POST /playlist-jobs/claim", "POST /playlist-jobs/{jobId}/alive", "POST /playlist-jobs/{jobId}/finish", "POST /playlist-jobs/{jobId}/mcp", "DELETE /playlist-jobs/{jobId}/mcp",
+            "POST /session", "POST /session/challenge", "POST /device-requests", "POST /device-requests/claim", "POST /me/device-requests/{code}", "POST /playlist-jobs/claim", "POST /playlist-jobs/{jobId}/alive", "POST /playlist-jobs/{jobId}/finish", "POST /playlist-jobs/{jobId}/mcp", "DELETE /playlist-jobs/{jobId}/mcp",
             "POST /wish-jobs/claim", "PATCH /wish-jobs/{jobId}", "POST /wish-jobs/{jobId}/alive", "POST /wish-jobs/{jobId}/finish", "claim_wish_job", "update_wish_job", "finish_wish_job", "list_wish_jobs",
             "PUT /admin/wish-delivery", "POST /admin/wishes/{wishId}/approve", "PUT /admin/connections/lidarr", "DELETE /admin/connections/lidarr", "POST /admin/connections/lidarr/test")
         val paths = ways.map { it.path }.toSet()

@@ -105,6 +105,29 @@ class DeviceKeysTest {
         assertEquals(403, client.send("POST", "/device-requests/claim", body = j("secret" to asked.text("secret"))).status.value)
     }
 
+    /** At home most servers have no encryption. There a phone shows that it has the password and lets a TV in, without sending it. */
+    @Test fun aPhoneWithAPasswordLetsADeviceInWithoutSendingIt() = world { ctx ->
+        fun proof(password: String, challenge: String, user: String = "robin") = javax.crypto.Mac.getInstance("HmacSHA256").run {
+            init(javax.crypto.spec.SecretKeySpec(password.toByteArray(), algorithm))
+            doFinal("dulcet-session\n$challenge\n$user".toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+        suspend fun challenge() = client.send("POST", "/session/challenge").json().text("challenge")
+        suspend fun open(challenge: String, proof: String, scopes: Set<String> = ApiAuth.DEVICE_SCOPES, user: String = "robin") = client.send("POST", "/session",
+            body = j("username" to user, "challenge" to challenge, "proof" to proof, "clientId" to "dulcet-app", "name" to "Robin's phone", "scopes" to scopes.toList()))
+        val once = challenge()
+        val answer = open(once, proof("robin-password", once)).json()
+        assertNull(answer["refresh_token"])
+        assertEquals("ok", client.restWith(client.letIn(answer.text("access_token")).text("key"), "ping").text("status"))
+        assertEquals(401, open(once, proof("robin-password", once)).status.value, "Good once: nothing overheard opens another")
+        for (wrong in listOf<suspend (String) -> HttpResponse>({ open(it, proof("wrong", it)) }, { open(it, proof("robin-password", it), user = "sam") },
+            { open(it, proof("robin-password", it, "nobody"), user = "nobody") })) assertEquals(401, wrong(challenge()).status.value)
+        assertEquals(401, open("made-up", proof("robin-password", "made-up")).status.value)
+        for (more in listOf("admin", "account", "offline_access"))
+            assertEquals(403, challenge().let { open(it, proof("robin-password", it), setOf("devices", more)) }.status.value, more)
+        val grant = ctx.db.read { long("SELECT expires-created FROM api_grant WHERE name=?", "Robin's phone") }
+        assertTrue(grant in 3_590_000..3_600_000, "$grant")
+    }
+
     /** A year without use ends a key, so use has to be on record; every request would be too often. */
     @Test fun useIsWrittenDownOnceAnHour() = world { ctx ->
         val key = client.letIn(client.session("sam", "sam-password"))

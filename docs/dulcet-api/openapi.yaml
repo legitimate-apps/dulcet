@@ -697,6 +697,9 @@ paths:
         `offline_access` to get a refresh token, and refresh at `/oauth/token` with `clientId` as
         `client_id`. The grant is listed under `/me/tokens` by `name`. `401` for a wrong name or
         password, `403` for scopes the account may not have. Rate limited like the sign-in page.
+        Instead of `password` it takes `challenge` and `proof`: lowercase hex of HMAC-SHA256 with the password as its key
+        over `dulcet-session\n{challenge}\n{username}`. Such a session ends after an hour and gets neither `account`,
+        `admin` nor `offline_access`.
       security: []
       requestBody:
         required: true
@@ -726,6 +729,32 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+
+  /session/challenge:
+    post:
+      tags: [Auth]
+      operationId: createSessionChallenge
+      summary: A number to prove the password with, instead of sending it
+      description: For `createSession` over a connection that isn't encrypted. Good for one try within `expiresIn` seconds.
+      security: []
+      responses:
+        '201':
+          description: The challenge.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenge, expiresIn]
+                properties:
+                  challenge: {type: string, maxLength: 100}
+                  expiresIn: {type: integer}
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -7773,10 +7802,15 @@ components:
 
     SessionCreate:
       type: object
-      required: [username, password, scopes, clientId, name]
+      required: [username, scopes, clientId, name]
+      oneOf:
+        - required: [password]
+        - required: [challenge, proof]
       properties:
         username: {type: string, maxLength: 256}
         password: {type: string, maxLength: 1024, format: password, writeOnly: true}
+        challenge: {type: string, maxLength: 100, description: 'From `createSessionChallenge`.'}
+        proof: {type: string, maxLength: 100, writeOnly: true}
         scopes:
           type: array
           minItems: 1
