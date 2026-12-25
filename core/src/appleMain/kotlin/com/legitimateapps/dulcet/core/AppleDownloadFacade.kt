@@ -659,7 +659,7 @@ public class AppleDownloadClient(
     /** Downloads on their way that nobody asked for. */
     public fun automaticDownloadIdentifiers(): List<String> = try {
         requireReconciled()
-        requireNotNull(engine).automaticOnTheirWay(account.providerInstanceId).map { it.value }
+        requireNotNull(engine).automaticOnTheirWay(account.providerInstanceId).map { it.value } - meteredDownloadIdentifiers().toSet()
     } catch (_: Throwable) { emptyList() }
 
     private fun clearMeteredOverride(downloadId: DownloadId) {

@@ -2155,9 +2155,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             ? Set(client?.automaticDownloadIdentifiers() ?? []) : []
         var going = 0
         for (identifier, task) in live.sorted(by: { $0.key < $1.key }) {
-            let comesByItself = task.downloadIdentifier.map(automatic.contains) == true
+            // Handed to the system for the next Wi-Fi: it takes nothing from anybody now.
+            let isForWiFi = !allowAutomaticDownloadsOnCurrentNetwork && task.originalRequest?.allowsCellularAccess == false
+            let comesByItself = !isForWiFi && task.downloadIdentifier.map(automatic.contains) == true
             let waitsLong = need == .stillLoads || comesByItself && going >= Self.automaticAtOnce
-            let waits = need == .now || waitsLong && canStopForLong(task)
+            let waits = !isForWiFi && (need == .now || waitsLong && canStopForLong(task))
             if comesByItself, !waits { going += 1 }
             if waits {
                 if task.state == .running { task.suspend(); pacedTaskIdentifiers.insert(identifier) }
@@ -2199,7 +2201,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             prioritizeMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork,
             automaticFreeBytes: freeSpace.automatic.addingClamped(arrived),
             requestedFreeBytes: freeSpace.requested.addingClamped(arrived),
-            maximumAutomaticAtOnce: Int32(isAppRunning ? Self.automaticAtOnce : Self.automaticInPocket)
+            maximumAutomaticAtOnce: Int32(isAppRunning && allowAutomaticDownloadsOnCurrentNetwork ? Self.automaticAtOnce : Self.automaticInPocket)
         ) { [weak self] outcome in
             Task { @MainActor [weak self] in
                 guard let self, generation == reconciliationGeneration else { return }

@@ -589,8 +589,9 @@ internal class DownloadPolicyEngine(
             DownloadScheduleResult.NothingQueued
         }
 
-        if (!isManual(first) &&
-            rows.count { it.state == DownloadState.Downloading && !isManual(it) } >= context.maximumAutomaticAtOnce
+        fun comesByItself(row: DownloadRecord) = !isManual(row) && !prioritize(row)
+        if (comesByItself(first) &&
+            rows.count { it.state == DownloadState.Downloading && comesByItself(it) } >= context.maximumAutomaticAtOnce
         ) {
             return DownloadScheduleResult.EnoughAtOnce
         }

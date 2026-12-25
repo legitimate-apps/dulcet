@@ -33,6 +33,8 @@ class OfflineLibraryPolicyTest {
         assertEquals("asked", assertIs<DownloadScheduleResult.Start>(engine.schedule(pace)).record.identity.rawId)
         assertEquals(2, engine.automaticOnTheirWay("a").size)
         assertEquals(DownloadScheduleResult.EnoughAtOnce, engine.schedule(pace))
+        // Download Now on a playlist that is kept by itself.
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(pace, { true }, { it.state != DownloadState.Downloading }))
     }
 
     @Test fun whatTurningOffSaysItRemovesIsWhatItRemoves() = fixture { engine, policy ->
