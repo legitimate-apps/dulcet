@@ -241,6 +241,19 @@ def song_link_types(scheme: str) -> list[dict]:
              "CFBundleURLSchemes": [scheme]}]
 
 
+# What the iOS app says to Siri, word for word in both channels: playing music and nothing else.
+SIRI_KEYS = {
+    "INIntentsSupported": ["INPlayMediaIntent"],
+    "INSupportedMediaCategories": ["INMediaCategoryMusic"],
+    "NSSiriUsageDescription": "So you can ask Siri to play your music.",
+}
+
+
+def siri_names(channel: str) -> list[dict] | None:
+    """The other names Siri may know an app by: the DEV app also answers to "Dulcet", the PROD app is called that."""
+    return [{"INAlternativeAppName": "Dulcet"}] if channel == "dev" else None
+
+
 # Keys Xcode generates for a target whose plist it generates, which a hand-written PROD plist
 # therefore spells out as build-setting references; neither side can carry a value in them.
 IMPLICIT_PLIST_KEYS = {
@@ -1039,6 +1052,11 @@ def check_twins(errors: list[str], objects: dict, name: str, prod: dict, prod_se
         if document.get("CFBundleURLTypes") != expected:
             errors.append(f"Info.plist CFBundleURLTypes: {side} must register "
                           + (f"{scheme}:// for a sent song and nothing else" if expected else "none"))
+    for side, document, channel in ((dev_name, dev_plist, "dev"), (name, prod_document, "prod")):
+        siri = dict(SIRI_KEYS, INAlternativeAppNames=siri_names(channel)) if name == "DulcetiOSRelease" else {}
+        for key in [*SIRI_KEYS, "INAlternativeAppNames"]:
+            if document.get(key) != siri.get(key):
+                errors.append(f"Info.plist {key}: {side} must declare {siri.get(key)!r}, not {document.get(key)!r}")
 
     dev_id, prod_id = dev_settings.get("PRODUCT_BUNDLE_IDENTIFIER", ""), prod_settings.get("PRODUCT_BUNDLE_IDENTIFIER", "")
 

@@ -393,9 +393,13 @@ def without(document: dict, *path: str) -> dict:
 
 IOS_PROD = {**STAMPED, **IOS_ICONS, "CFBundleURLTypes": [], "LSRequiresIPhoneOS": True, "UIBackgroundModes": ["audio"], "UILaunchScreen": {},
             "MinimumOSVersion": "17.0", "UIDeviceFamily": [1, 2],
-            "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": True}}
+            "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": True},
+            "INIntentsSupported": ["INPlayMediaIntent"], "INSupportedMediaCategories": ["INMediaCategoryMusic"],
+            "NSSiriUsageDescription": "So you can ask Siri to play your music."}
 TV_DEV = {**STAMPED, **TV_ICONS, "UIBackgroundModes": ["audio"], "UIDeviceFamily": [3]}
 VALIDATIONS = [
+    ("iOS PROD that takes another request from Siri", "ios", "prod", {**IOS_PROD, "INIntentsSupported": ["INSendMessageIntent"]}, None, 1,
+     "PROD Info.plist INIntentsSupported must be ['INPlayMediaIntent']"),
     # (label, platform, channel, info, files, expected rc, reason in stderr)
     ("tvOS DEV with actool's string-form icon and both top-shelf images", "tvos", "dev", TV_DEV, None, 0, ""),
     ("tvOS DEV with the dictionary-form icon", "tvos", "dev",
