@@ -4471,21 +4471,48 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
 // MARK: - Sign-out
 
 extension View {
+    /// Account-wide alerts (sign-out with unsent changes, server replacement) on whichever surface is in front.
+    func dulcetAccountAlerts(store: DulcetPresentationStore, isActive: Bool = true) -> some View {
+        modifier(DulcetAccountAlerts(store: store, isActive: isActive))
+    }
+
     /// The offer for changes that have not reached the server (§14.7 step 2).
-    func dulcetSignOutOffer(store: DulcetPresentationStore) -> some View {
-        modifier(DulcetSignOutOfferDialog(store: store))
+    func dulcetSignOutOffer(store: DulcetPresentationStore, isActive: Bool = true) -> some View {
+        modifier(DulcetSignOutOfferDialog(store: store, isActive: isActive))
+    }
+}
+
+private struct DulcetAccountAlerts: ViewModifier {
+    @Bindable var store: DulcetPresentationStore
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .dulcetSignOutOffer(store: store, isActive: isActive)
+            .alert(DulcetStrings.serverReplacementTitle, isPresented: Binding(
+                get: { isActive && store.pendingDownloadRemovalCount != nil },
+                set: { if !$0, isActive { store.cancelServerReplacement() } }
+            )) {
+                Button(DulcetStrings.serverReplacementAction, role: .destructive) { store.confirmServerReplacement() }
+                    .accessibilityIdentifier("dulcet.account.confirm-replacement")
+                Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
+                    .accessibilityIdentifier("dulcet.account.cancel-replacement")
+            } message: {
+                Text(DulcetStrings.serverReplacementBody(downloadCount: store.pendingDownloadRemovalCount ?? 0))
+            }
     }
 }
 
 private struct DulcetSignOutOfferDialog: ViewModifier {
     @Bindable var store: DulcetPresentationStore
+    let isActive: Bool
 
     func body(content: Content) -> some View {
         content.alert(
             title,
             isPresented: Binding(
-                get: { store.signOutOffer != nil },
-                set: { presented in if !presented, store.signOutOffer?.phase != .sending { store.dismissSignOutOffer() } }
+                get: { isActive && store.signOutOffer != nil },
+                set: { presented in if !presented, isActive, store.signOutOffer?.phase != .sending { store.dismissSignOutOffer() } }
             ),
             presenting: store.signOutOffer
         ) { offer in
