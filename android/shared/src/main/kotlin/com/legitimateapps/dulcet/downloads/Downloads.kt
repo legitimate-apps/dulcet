@@ -87,7 +87,7 @@ public object AndroidDownloads {
         controller(context.applicationContext, AndroidAccountCredentialStore(context.applicationContext))
 
     internal fun controller(context: Context, credentials: AccountCredentialStore): AndroidDownloadController? {
-        val activeId = credentials.savedAccountId()
+        val activeId = try { credentials.activeAccountId() } catch (_: CredentialStoreException) { null }
         val account = try { credentials.load() } catch (_: CredentialStoreException) { null }
         // Validate raw saved state before constructing an endpoint or retiring either owner.
         if (account != null && !com.legitimateapps.dulcet.core.MediaBindingIdentity.isValidBinding(
@@ -98,8 +98,6 @@ public object AndroidDownloads {
         // playback there; Main must never wait for a monitor held by a caller waiting for Main.
         return runBlocking(Dispatchers.Main.immediate) {
             synchronized(this@AndroidDownloads) {
-                // Another account was saved while this waited for Main: its playback isn't this call's to close.
-                if (credentials.savedAccountId() != activeId) return@synchronized null
                 endpoint?.let(AndroidPlaybackController::prepareForMediaBinding)
                 current?.let { existing ->
                     if (existing.providerInstanceId == activeId && endpoint != null &&
@@ -125,9 +123,6 @@ public object AndroidDownloads {
             }
         }
     }
-
-    private fun AccountCredentialStore.savedAccountId(): String? =
-        try { activeAccountId() } catch (_: CredentialStoreException) { null }
 
     /**
      * Stops every download task of [serverId] and closes its controller (spec §14.7 step 4), before
