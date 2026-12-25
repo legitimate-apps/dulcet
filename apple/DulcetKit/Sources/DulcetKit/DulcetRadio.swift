@@ -155,8 +155,10 @@ final class DulcetStationStarter {
                   current.account?.providerInstanceID == account else { return }
             switch outcome {
             case let .answered(start) where !start.tracks.isEmpty:
+                let tracks = first.map { song in [song] + start.tracks.filter { $0.id != song.id } } ?? start.tracks
+                DulcetUIProofMarkers.record("station-play:" + tracks.map { $0.id.rawID }.joined(separator: ","))
                 store.playTracks(DulcetPlaybackQueueIntent(
-                    tracks: first.map { song in [song] + start.tracks.filter { $0.id != song.id } } ?? start.tracks, sourceKind: .library, sourceID: nil,
+                    tracks: tracks, sourceKind: .library, sourceID: nil,
                     sourceDisplayName: start.station.title, startIndex: 0, shuffle: false,
                     station: start.station))
             case .answered:
