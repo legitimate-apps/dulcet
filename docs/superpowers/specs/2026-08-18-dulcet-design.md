@@ -8945,6 +8945,8 @@ with URLSession, plain HTTP/1.1 and a server that falls silent on its open conne
   more beside the ping. The first answer counts and the other request is cancelled. On a slow line the read's answer comes
   before the ping's, and nothing is asked twice.
 - One ping at a time for each reader, the oldest read first.
+- Once a second try has answered, the connection is known to be lost: every other read that went out before asks once more
+  at once, without a ping of its own. After word from the system that the network changed, the ping goes out after 1 s.
 - After a change of topology, which a second try that answered also reports, the ordinary requests of an account get a new
   client. The old one closes after its last request.
 
