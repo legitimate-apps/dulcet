@@ -777,7 +777,7 @@ paths:
       operationId: claimDeviceKey
       summary: Take the key once somebody has said yes
       description: |
-        `409` while nobody has answered, `403` after a no, `404` when the request ran out. Asked again, it ends the key it gave
+        `409` while nobody has answered, `403` after a no or when the device that said yes is itself signed out, `404` when the request ran out. Asked again, it ends the key it gave
         before and gives another, for an answer that got lost on the way.
       security: []
       requestBody:
@@ -1034,7 +1034,7 @@ paths:
         - $ref: '#/components/parameters/Limit'
       responses:
         '200':
-          description: Tokens. Secrets are never returned after creation.
+          description: Tokens. Secrets are never returned after creation. With `devices` and without `account`, only those of kind `device`.
           content:
             application/json:
               schema:
@@ -1122,7 +1122,7 @@ paths:
       tags: [Account]
       operationId: revokeTokenById
       summary: Revoke a personal access token or sign an app session out
-      description: Takes effect at once, for the token, every token and webhook created under it, and every signed media URL issued under it.
+      description: Takes effect at once, for the token, every token and webhook created under it, and every signed media URL issued under it. With `devices` and without `account`, only a `device`; `403` for others.
       security:
         - oauth2: [account]
         - personalToken: [account]
@@ -8048,6 +8048,7 @@ components:
         parentId: {type: [string, 'null'], description: The grant or token this one was created under; it is revoked with it.}
         deviceKind: {type: [string, 'null'], description: 'For `device`. Known values: `phone`, `tablet`, `tv`, `computer`, `other`.'}
         letInBy: {type: [string, 'null'], description: 'For `device`: the id of what let it in. It is not revoked with that one.'}
+        letInByName: {type: [string, 'null'], description: 'What that one was called. In lists only.'}
 
     TokenPage:
       allOf:

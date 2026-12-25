@@ -45,6 +45,7 @@ class DeviceKeysTest {
         assertEquals(204, send("POST", "/me/device-requests/${asked.text("code")}", approver, j("approve" to true)).status.value)
         return send("POST", "/device-requests/claim", body = j("secret" to asked.text("secret"))).json()
     }
+    private suspend fun HttpClient.listed(bearer: String) = send("GET", "/me/tokens", bearer).json()["items"]!!.jsonArray.map { it.jsonObject }
     private fun world(test: suspend ApplicationTestBuilder.(ServerContext) -> Unit) = testApplication {
         val ctx = Fixtures.context(createTempDirectory("device-keys"))
         ctx.users.create("robin", "robin-password", true); ctx.users.create("sam", "sam-password", false)
@@ -68,10 +69,8 @@ class DeviceKeysTest {
         assertEquals("ok", client.restWith(key.text("key"), "getPlaylists").text("status"))
         assertEquals("sam", client.restWith(key.text("key"), "getUser", "username" to "sam")["user"]!!.jsonObject.text("username"))
 
-        val listed = client.send("GET", "/me/tokens", key.text("key")).json()["items"]!!.jsonArray.map { it.jsonObject }
-        val tv = listed.single { it.text("kind") == "device" }
-        assertEquals(key.text("id"), tv.text("id")); assertEquals("Bedroom TV", tv.text("name"))
-        assertEquals("sam's phone", listed.single { it.text("id") == tv.text("letInBy") }.text("name"))
+        val tv = client.listed(key.text("key")).single { it.text("id") == key.text("id") }
+        assertEquals("Bedroom TV" to "sam's phone", tv.text("name") to tv.text("letInByName"))
 
         val refused = client.send("POST", "/device-requests", body = j("name" to "Laptop", "kind" to "computer")).json()
         client.send("POST", "/me/device-requests/${refused.text("code")}", phone, j("approve" to false))
@@ -87,6 +86,35 @@ class DeviceKeysTest {
         assertEquals(401, client.send("GET", "/me", phone.text("key")).status.value)
         assertEquals("ok", client.restWith(tv.text("key"), "ping").text("status"), "The device it let in stays")
         assertEquals("ok", client.rest("ping", "sam", "sam-password").text("status"), "A key that keeps asking doesn't lock the address")
+    }
+
+    /** A lost phone may end the person's devices, not the apps, scripts and sessions they let in. Its own yes ends with it. */
+    @Test fun aDevicesKeyReachesOnlyDevicesAndItsYesEndsWithIt() = world { ctx ->
+        val session = client.session("sam", "sam-password", ApiAuth.DEVICE_SCOPES + "account")
+        val phone = client.letIn(session, "Phone"); val tv = client.letIn(session)
+        ctx.apiAuth.bootstrapPersonal(ctx.users.find("sam")!!, setOf("catalog:read"))
+        assertEquals(setOf("device"), client.listed(phone.text("key")).map { it.text("kind") }.toSet())
+        val all = client.listed(session)
+        assertEquals(setOf("device", "oauth", "personal"), all.map { it.text("kind") }.toSet())
+        for (other in all.filter { it.text("kind") != "device" }) assertEquals(403, client.send("DELETE", "/me/tokens/${other.text("id")}", phone.text("key")).status.value)
+        assertEquals(all.size, client.listed(session).size)
+
+        val asked = client.send("POST", "/device-requests", body = j("name" to "Laptop", "kind" to "computer")).json()
+        assertEquals(204, client.send("POST", "/me/device-requests/${asked.text("code")}", phone.text("key"), j("approve" to true)).status.value)
+        client.send("DELETE", "/me/tokens/${phone.text("id")}", tv.text("key"))
+        assertEquals(403, client.send("POST", "/device-requests/claim", body = j("secret" to asked.text("secret"))).status.value)
+    }
+
+    /** A year without use ends a key, so use has to be on record; every request would be too often. */
+    @Test fun useIsWrittenDownOnceAnHour() = world { ctx ->
+        val key = client.letIn(client.session("sam", "sam-password"))
+        suspend fun after(minutes: Long): Long {
+            val before = System.currentTimeMillis() - minutes * 60_000
+            ctx.db.write { execute("UPDATE api_grant SET last_used=? WHERE id=?", before, key.text("id")) }
+            client.restWith(key.text("key"), "ping"); delay(200)
+            return ctx.db.read { long("SELECT last_used FROM api_grant WHERE id=?", key.text("id")) } - before
+        }
+        assertEquals(0, after(50)); assertTrue(after(70) > 0)
     }
 
     @Test fun onlyADeviceSomebodyTookOutIsCalledRemoved() = world {

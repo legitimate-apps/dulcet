@@ -33,7 +33,7 @@ internal class OAuthFailure(val error: String) : RuntimeException(error)
 
 /** What a request with a device's key deserves. */
 sealed interface DeviceKey {
-    data class Good(val user: User, val id: String) : DeviceKey
+    data class Good(val user: User, val id: String, val lastUsed: Long?) : DeviceKey
     /** Somebody took this device out. Said only when that is on record. */
     data object Removed : DeviceKey
     /** Ended some other way, or never seen: a server set back to an older copy of its data doesn't know newer keys. */
@@ -126,7 +126,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         val secret = header.substring(7)
         val selector = secret.substringBefore('.').substringAfterLast('_')
         if (!secret.matches(Regex("dulcet_(?:at|pat|dk)_[a-f0-9-]{36}\\.[A-Za-z0-9_-]{43}"))) return null
-        val principal = db.read {
+        val (principal, lastUsed) = db.read {
             val credential = single("SELECT * FROM api_credential WHERE id=? AND kind IN $BEARERS", selector) { Triple(it.string("grant_id"),it.string("secret_hash"),it.long("expires")) } ?: return@read null
             if (credential.third <= clock()) return@read null
             val fingerprint=sha(secret)
@@ -137,16 +137,22 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(verifiedBearers.size<1024) verifiedBearers[selector]=fingerprint to clock()+30_000
             val g = grant(this,credential.first) ?: return@read null
             if (!active(this,g)) return@read null
-            Principal(ctx.users.byId(g.userId)!!,g.id,g.parent,g.scopes,selector)
+            Principal(ctx.users.byId(g.userId)!!,g.id,g.parent,g.scopes,selector) to g.lastUsed
         } ?: return null
-        used(principal.tokenId)
+        used(principal.tokenId,lastUsed)
         return principal
     }
-    /** When it was last used is worth a write, but no request waits for one because of it. */
-    private fun used(gid: String) = db.later("used:$gid") {
-        execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at < ? AND retry_pair IS NOT NULL",clock()-60_000)
-        execute("UPDATE api_grant SET last_used=? WHERE id=?",clock(),gid)
+    /** When it was last used is worth one write an hour, and no request waits for it. A cover or a piece of a song writes nothing. */
+    private fun used(gid: String, before: Long?) {
+        val now=clock()
+        val due=forgetPairs.get()
+        if(due<=now && forgetPairs.compareAndSet(due,Long.MAX_VALUE)) db.later("retry-pairs") {
+            execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at < ? AND retry_pair IS NOT NULL",clock()-60_000)
+        }
+        if(before==null || before+3_600_000<=now) db.later("used:$gid") { execute("UPDATE api_grant SET last_used=? WHERE id=?",clock(),gid) }
     }
+    /** When the answer kept for a repeated refresh is due to be forgotten. */
+    private val forgetPairs=java.util.concurrent.atomic.AtomicLong(0)
     /** The device's key in an `Authorization` header, for `/rest`. Null when there is none in it: a proxy may use that header for itself. */
     fun deviceKey(header: String?): DeviceKey? {
         if (!holdsDeviceKey(header)) return null
@@ -156,9 +162,9 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             val stored = single("SELECT grant_id,secret_hash FROM api_credential WHERE id=? AND kind='device'", secret.substringBefore('.').substringAfterLast('_')) { it.string("grant_id") to it.string("secret_hash") }
             if (stored == null || !matches(secret, stored.second)) return@read DeviceKey.SignInAgain
             val g = grant(this, stored.first) ?: return@read DeviceKey.SignInAgain
-            if (active(this, g)) DeviceKey.Good(ctx.users.byId(g.userId)!!, g.id) else if (g.ended == "removed") DeviceKey.Removed else DeviceKey.SignInAgain
+            if (active(this, g)) DeviceKey.Good(ctx.users.byId(g.userId)!!, g.id, g.lastUsed) else if (g.ended == "removed") DeviceKey.Removed else DeviceKey.SignInAgain
         }
-        if (found is DeviceKey.Good) used(found.id)
+        if (found is DeviceKey.Good) used(found.id, found.lastUsed)
         return found
     }
     /** Test restores retain only the calling grant family, never unrelated post-checkpoint tokens. */
@@ -250,7 +256,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         s.execute("UPDATE api_credential SET retry_pair=NULL WHERE grant_id IN (SELECT id FROM api_grant WHERE revoked=1)")
     }
     private fun principal(call:ApplicationCall):Principal=authenticate(call.request.headers[HttpHeaders.Authorization]) ?: throw ApiProblem(401,"unauthenticated")
-    private fun tokenJson(g:Grant):JsonObject=j("id" to g.id,"kind" to g.kind,"name" to g.name,"clientName" to g.name,"scopes" to g.scopes.sorted(),"createdAt" to ts(g.created),"lastUsedAt" to ts(g.lastUsed),"expiresAt" to ts(g.expires),"hint" to g.hint,"parentId" to g.parent,"deviceKind" to g.deviceKind,"letInBy" to g.letInBy)
+    private fun tokenJson(g:Grant,letInByName:String?=null):JsonObject=j("id" to g.id,"kind" to g.kind,"name" to g.name,"clientName" to g.name,"scopes" to g.scopes.sorted(),"createdAt" to ts(g.created),"lastUsedAt" to ts(g.lastUsed),"expiresAt" to ts(g.expires),"hint" to g.hint,"parentId" to g.parent,"deviceKind" to g.deviceKind,"letInBy" to g.letInBy,"letInByName" to letInByName)
     private fun me(p:Principal):JsonObject=db.read {
         val g=grant(this,p.tokenId)!!
         val profile=single("SELECT display_name,settings FROM api_profile WHERE user_id=?",p.user.id) { it.stringOrNull("display_name") to it.string("settings") }
@@ -335,8 +341,10 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 if(value["kind"]?.jsonPrimitive?.content!="tokens" || value["user"]?.jsonPrimitive?.content!=p.user.id) throw ApiProblem(400,"invalid-request","Cursor belongs to a different request.")
                 value["after"]?.jsonPrimitive?.content ?: throw ApiProblem(400,"invalid-request")
             } ?: ""
-            val values=db.read { query("SELECT id FROM api_grant WHERE user_id=? AND revoked=0 AND id>? ORDER BY id",p.user.id,cursor) { grant(this,it.string("id"))!! }.filter { active(this,it) }.take(limit+1) }
-            call.send(j("items" to values.take(limit).map(::tokenJson),"nextCursor" to if(values.size>limit) cursorCodec.encode(j("kind" to "tokens","user" to p.user.id,"after" to values[limit-1].id)) else null))
+            // With `devices` alone, only devices: not the apps and scripts somebody let in, nor their hints.
+            val only=if("account" in p.scopes) "" else " AND kind='device'"
+            val values=db.read { query("SELECT id FROM api_grant WHERE user_id=? AND revoked=0 AND id>?$only ORDER BY id",p.user.id,cursor) { grant(this,it.string("id"))!! }.filter { active(this,it) }.take(limit+1).map { g -> g to g.letInBy?.let { grant(this,it)?.name } } }
+            call.send(j("items" to values.take(limit).map { (g,letInByName) -> tokenJson(g,letInByName) },"nextCursor" to if(values.size>limit) cursorCodec.encode(j("kind" to "tokens","user" to p.user.id,"after" to values[limit-1].first.id)) else null))
         }
         post("/me/tokens") {
             val p=principal(call);requireScopes(p,"account");val b=call.body()
@@ -361,8 +369,9 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         delete("/me/tokens/{tokenId}") {
             val p=principal(call);requireOwnDevices(p)
             db.write {
-                live(p)
+                val now=live(p)
                 grant(this,call.parameters["tokenId"]!!)?.takeIf { it.userId==p.user.id }?.let {
+                    if(it.kind!="device") requireScopes(now,"account")
                     // On record as taken out: only then may the device be told so, and forget what it holds.
                     if(it.kind=="device" && it.id!=p.tokenId) execute("UPDATE api_grant SET ended='removed' WHERE id=? AND revoked=0",it.id)
                     revoke(this,it.id)
@@ -414,6 +423,8 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 if(r.refused) throw ApiProblem(403,"permission-denied","The request was refused.")
                 val user=r.userId?.let(ctx.users::byId) ?: throw ApiProblem(409,"conflict","Nobody has said yes yet.")
                 if(call.configuredRoute()?.visible(user)==false) throw ApiProblem(404,"not-found")
+                // Whoever said yes may have been taken out since, because it was lost, say: then its yes is worth nothing.
+                if(r.letInBy?.let { grant(this,it) }?.let { active(this,it) }!=true) throw ApiProblem(403,"permission-denied","The request was refused.")
                 // Asked again because the answer got lost on the way: the key nobody received ends.
                 r.grantId?.let { revoke(this,it) }
                 val (gid,key)=createDevice(this,user,r.name,r.kind,r.letInBy)
@@ -662,6 +673,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         if(!g.scopes.containsAll(requested)) throw OAuthFailure("invalid_scope")
         val result=pair(s,g,requested)
         s.execute("UPDATE api_credential SET used_at=?,retry_pair=? WHERE id=?",clock(),vault.seal(result.toString()),cid)
+        forgetPairs.set(clock()+60_001)
         return result
     }
     private fun deviceToken(s:Db.Session,device:String,client:String):JsonObject {

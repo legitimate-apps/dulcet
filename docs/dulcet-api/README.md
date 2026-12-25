@@ -142,12 +142,14 @@ sees what comes after:
 2. The other device asks `GET /me/device-requests/{code}` who that is, shows it to its person, and answers with
    `POST /me/device-requests/{code}` and `{"approve": true}` or `false`.
 3. The new device takes its key with `POST /device-requests/claim` and its `secret`. If the answer gets lost it asks again: the
-   key nobody received ends and it gets another. A request runs out after 5 minutes.
+   key nobody received ends and it gets another. A request runs out after 5 minutes, and the yes counts only as long as the
+   device that gave it is signed in: `403` afterwards.
 
 The key (`dulcet_dk_…`) goes from the server to the device and nowhere else. It lasts until somebody ends it: with
 `DELETE /me/tokens/{id}` from any other device of that person, by a new password, or by a year without use. It isn't a child of the device
-that let it in (`letInBy` names that one), so taking out an old phone doesn't sign the TV out. It holds `catalog:read media:read user:read
+that let it in (`letInBy` and `letInByName` say which), so taking out an old phone doesn't sign the TV out. It holds `catalog:read media:read user:read
 user:write user:delete plays:write devices`, never `account` or `admin`, and whoever lets a device in must hold all of these.
+With `devices` and without `account`, `/me/tokens` shows and ends only what is a device: no apps, scripts or sessions.
 It is apart from OAuth on purpose: no client can ask for such a key with a scope, and no page takes a password for one, so
 nobody can be sent a link to it.
 
