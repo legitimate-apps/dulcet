@@ -390,7 +390,8 @@ horizontal size class**, never by the device:
   persistent now-playing bar opens it; a request to show it from elsewhere (a menu command, a
   restored selection) opens the player over the place the person was, which stays as it was left.
   Starting playback leaves the person where they were (`DulcetPlaybackStartNavigation.platformDefault`);
-  tvOS alone moves to Now Playing, because it has no bar.
+  tvOS alone opens the player, because it has no now-playing bar: it lies over the page the song was started
+  from, and Back takes it away with focus where it was. Chosen on tvOS's section bar, the player is a section.
 - **Each destination keeps its own navigation stack.** Leaving a destination and coming back finds
   the page it was left on; choosing the destination that is already selected -- its tab or its
   sidebar row -- returns it to its root, as every tab bar does. The stack is held by the
@@ -1933,6 +1934,13 @@ default. The preference is:
   (`LegacyPlaybackPreference.originalWhenItFits`), never to an explicit hint an adapter or a test
   sets to ask for a transcode. Path A needs no such read, because the server compares the source
   against the `ClientInfo` limits itself.
+- **A format no player knows comes converted (§28, 2026-12-25).** A song whose `suffix` and content type
+  name a format outside §12.6's table, such as WavPack, Monkey's Audio or Windows Media, is
+  `AudioContainer.Other`. It is never asked for as it lies, and its own file is refused if it comes.
+  Where the server promises exact ranges on what it converts (`dulcetMp3Ranges`), `stream` is asked for
+  `format=flac` without a bitrate, and the answer is read like a stored FLAC, by ranges and with jumps.
+  Elsewhere it is MP3 at 320 kbps. A cap, or the light version Automatic chooses, asks for its MP3 as
+  always. Android's player asks for MP3. A song whose format the server doesn't name stays unplayable.
 - **A hint may be ignored.** A Path-B `format` is a hint. A reference server without a working
   transcoder answers it with the original file (trap 28), which played before the cap existed. A
   hinted plan therefore accepts the hinted container first and the source's container second.
@@ -3496,6 +3504,9 @@ and reconciliation against a changed server item. The platform owns the **execut
   MP3" of one track are two rows. Each row holds a stable `downloadId` that is **also** the platform
   task's identifier (`URLSessionTask.taskDescription`, `WorkManager` tag), so a relaunched process can
   map a delivered task back to its row.
+- **A song in a format no player knows (§12.5)** is kept as what the server makes of it: its row and its
+  file's name say FLAC, or MP3 where the server promises no ranges. The first request is a range, so that
+  the server converts the song to its end and the FLAC's header names its length.
 - **Relaunch reconciliation** runs before anything else touches the subsystem: enumerate the platform's
   outstanding tasks, match them to rows, mark rows with no task as interrupted, and mark tasks with no
   row for cancellation. Duplicate delivery after relaunch is harmless because promotion is keyed on the
@@ -3726,6 +3737,23 @@ and Show Complete Album, which lists the whole album in place (§28, 2026-12-09)
 downloaded, and what plays offline, is one core rule, `OnDeviceMedia` (§14.5.1).
 
 ### 14.6 Storage budget and eviction priority
+
+**A full device.** Before a download starts, the device is asked what it can still take; the full size
+of every download already on its way is taken off, since an executor may have handed hundreds to its
+system at once. Songs that load by themselves wait while it has no room, and go on by themselves when
+there is. What somebody asked for goes first. While the device is full, Downloaded and a waiting album,
+playlist or song say "Not Enough Space", and each can still be asked for. Nothing on the device is
+deleted to make that room.
+
+On iOS and macOS the two answers are the system's `volumeAvailableCapacityForOpportunisticUsage` and
+`...ForImportantUsage`, and they are the only limit (2026-12-25). Where the system gives none, on Apple TV
+and some external drives, the plain free space counts, less 2 GiB for what loads by itself, and that is
+held to 10 GiB for each account. Past the 10 GiB a song that would load by itself shows as one that isn't
+downloaded, with Download offered: nothing says "Downloading" for what isn't. Android starts one download
+at a time and holds both kinds to its disk budget (§14.5).
+
+Turning Automatic Downloads off removes what came by itself, so it asks first, with the number of songs
+and their size.
 
 One disk budget per account, user-configurable, with a strict priority order:
 
@@ -6435,6 +6463,18 @@ provisional instance that is never kept. The Swift model applies the rule above 
 load, retry or reload of a track takes a generation, and an answer from an earlier generation is
 dropped; the stored document paints only while nothing newer has.
 
+*Translated lyrics* (iPhone, iPad and Mac; iOS 18, macOS 15 and later). The system's Translation framework
+translates on the device; a song's words are never sent anywhere for it. A round button at the foot of the lyrics
+shows and hides the translation, and it is there only when the lyrics are in a language that is not among the
+listener's preferred ones and the system can translate that pair. The language is read from the words, six lines at a
+time (the system's recognizer looks only at the beginning of a text), never from the server's tag; a quarter of the
+words in another language is enough, and lines in the listener's own language keep standing alone. The original line
+keeps its size, place and timing; the translation stands under it, smaller, and all of them come at once, so the page
+moves once, around the sung line. The choice stays for the next song. A pair whose languages are not on the device is
+asked for only at the listener's tap, by the system's own sheet. A finished translation is kept in the caches folder
+per account, named by a hash of the words and the languages, and goes with the account. OBSERVED: Apple's framework does
+not translate in the iOS simulators (its documentation), so this is looked at on a Mac and a real iPhone.
+
 *Future work — word-by-word highlighting.* The core does not model cues: `enhanced=true` is read for
 its extra layers (translation, pronunciation), and the `cueLine` data it also carries is downloaded,
 counted against the response limit, and discarded. Highlighting each word or syllable as it is sung
@@ -8933,9 +8973,41 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25 — Apple TV's pages are laid out as in Apple Music there (§3.1, §16.15, §16.18, §18, §29.4.1).** The bar reads Home,
+Library, New, Radio, a glass for Search, Now Playing and the account's sign. Home and New are the iPhone's, shelf by shelf, and
+stand there at once on the next start; this ends the exception of 2026-12-19. **Library** is a narrow column of its pages, the rows
+the iPad's sidebar and the Mac's list, with the chosen one's covers beside it: a page opens when the remote has rested on its row
+for 0.22 s, a press goes on into it, and Back leads from the covers to the column and from there to the bar. **Search** is the
+system's own page: results follow each letter, the genres stand there before the first one, and a heading opens its whole group
+in place. **An album, a playlist and a genre** stand in two columns, cover and buttons at the left on the cover's own colours and
+the songs at the right; **an artist** has the wide photo behind the name, Top Songs in columns of four, and the albums on shelves
+to the side. The remote's Play on a cover plays that album or playlist, and pauses it again. **The playing song's bar** takes the
+remote: left and right step ten seconds and run on while held, and a finger along the pad carries the playhead; the song goes there
+0.4 s after the last move, or at once with a press, and a press with nothing moved pauses. The player of a started
+song lies over the page it was started from. Back closes lyrics or Up Next first, then the player, with focus where it was; as a
+section of the bar the player lost that place, and the focus engine put the remote on the page's first control. An album or artist
+opened from the player that was chosen on the bar lies on the player, in its own section, and Back leads to the player again. A page
+asks for the remote until it has it: asked for once, while a menu closes or the bar moves, it stays on the bar without a sign.
+**A new listener's Home** shows the server's music as on iPhone, with the remote on the first cover. **A page's status** (offline,
+a failed refresh) stands above the page and aside once it is scrolled: over the covers it cut a band out of them. The names Browse and
+Listen Now are gone from Apple TV.
+
 **2026-12-25 — A download that was cut off goes on where it stopped (§14.5).** OBSERVED on macOS with a server that hangs up
 after half of a file: without an `ETag` the download task ended without resume data and had to begin again, with one it went
 on at that byte. Dulcet Server sent a mark only with the MP3s it makes, so an original began again after every cut.
+
+**2026-12-25 — A song in a format the players don't know comes as FLAC (§12.5, §14.5).** OBSERVED in the Apple TV app
+against Dulcet Server: none of an album's WavPack songs played. The app knew no container for them and asked for
+nothing, though the server can convert them. They have a container of their own now, `Other`, and play, jump, are read
+ahead and are kept on the device as the FLAC the server makes. Android's downloads do the same.
+
+**2026-12-25 — Downloads look at the space that is left (§14.6).** OBSERVED on a Mac: a fresh sign-in handed 191 songs of the
+account's own playlists to the system within minutes and went on with 11 GB free, since only finished songs counted against the
+10 GiB and nothing asked the device. The scheduler now counts what is on its way and takes the system's answer for free space;
+what somebody asked for goes first, and says "Not Enough Space" when it doesn't fit. On an external APFS drive with 845 GB free
+the system answered 0 to both of its questions, so the plain figure stands in there. The account's own 10 GiB is gone wherever the
+system answers: it kept part of a larger library offline and nothing said why. Turning Automatic Downloads off removed what had
+come by itself without a word; it now asks first, with the number of songs and their size.
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
@@ -9008,6 +9080,12 @@ rule before asked that 0.4 of an artist's tags be the genre. Songs carry many ta
 library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new
 song. An artist is now measured against its own strongest other genre, and a genre nobody is at home in goes by those
 who carry it often; 230 of the 263 have artists. The other 33 stay with the library's songs.
+
+**2026-12-25 — Translated lyrics, and fewer playlists before the songs (§18.4, §16.15).** Lyrics in a language the
+listener doesn't have can be shown with a translation under each line on iPhone, iPad and Mac, made on the device (§18.4).
+In Search on iPhone and iPad, a playlist called exactly what was typed leads the rows; of those that only begin so, one
+stands before the first songs and the others after the first six rows; for a single letter none stands before them.
+OBSERVED: Apple Music's library search answers a single letter with artists alone.
 
 **2026-12-24 — Every search result on Apple is two lines (§16.15).** OBSERVED on an iPhone 11 Pro Max: a song whose album
 didn't fit beside its artist took a third line and, without the server, "On this device" a fourth, so three results stood
@@ -15729,7 +15807,7 @@ fresh disposable server before landing; items 11–14 are what that review chang
     the code was right. A reconnect operation that is cancelled stops only its caller's wait, because
     the reconnect may be shared. `pendingCount` counts every queued row, including one this build
     cannot decode, which is never sent and would be lost at sign-out just the same (§14.7). A track's
-    `sourceContainer` crosses as `Mp3`, `Mp4`, `Wav`, `Flac`, `Ogg` or `AdtsAac`, through an exhaustive
+    `sourceContainer` crosses as `Mp3`, `Mp4`, `Wav`, `Flac`, `Ogg`, `AdtsAac` or `Other`, through an exhaustive
     mapping and a pinned table. The seen counts are null for the facade's own `deviceServerFailed`
     (`internalFailure`, `closed`), and the documentation now says so. "No server text" now reads "no
     server *error* text": titles are server text by design. A subscribe on another thread that races a

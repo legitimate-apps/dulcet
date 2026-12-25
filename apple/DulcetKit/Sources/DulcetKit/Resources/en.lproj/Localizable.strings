@@ -68,6 +68,7 @@
 "playlist.people.leave.failed" = "Couldn’t leave · %@";
 "download.playlist.waiting" = "Waiting to Download";
 "download.unavailableOffline" = "Connect to your server to load the album’s songs.";
+"download.notEnoughSpace" = "Not Enough Space";
 "download.state.waitingForWiFi" = "Downloads on Wi-Fi";
 "action.download.now" = "Download Now";
 "download.state.queued" = "Queued";
@@ -380,6 +381,7 @@
 "genres.chooseOne" = "Select a Genre";
 "find.genres" = "Find in Genres";
 "artists.chooseOne" = "Select an Artist";
+"artists.all" = "All Artists";
 "miniPlayer.window" = "Mini Player";
 "miniPlayer.nothing" = "Not Playing";
 "miniPlayer.switch" = "Switch to Mini Player";
@@ -673,6 +675,9 @@
 // Offline library storage and retention
 "offline.music" = "Offline Music";
 "offline.automaticDownloads" = "Automatic Downloads";
+"offline.automaticOff.title" = "Turn Off Automatic Downloads?";
+"offline.automaticOff.action" = "Turn Off";
+"offline.automaticOff.body" = "%1$@ (%2$@) will be removed from this device. Music you downloaded yourself stays.";
 "offline.automaticDownloads.cellular" = "Download Over Cellular";
 "offline.automaticHint" = "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
 "offline.downloads" = "Downloads";
@@ -788,7 +793,6 @@
 "account.connections.add_https" = "Add HTTPS Connection";
 "account.connections.verify" = "Verify Connections";
 "account.connections.offline" = "Offline · Your downloads are available";
-"account.connections.privacy" = "Connections use HTTPS. A remote connection may terminate encryption at your server administrator's proxy, which can read authentication and content.";
 /* Discover shelves and destinations. */
 "discover.discoverAgeUnavailable" = "Age unavailable";
 "discover.discoverUnavailable" = "Discovery is temporarily unavailable.";

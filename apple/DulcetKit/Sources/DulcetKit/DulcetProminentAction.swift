@@ -85,7 +85,7 @@ struct DulcetProminentAction: View {
 /// role, a focus binding, a custom label layout, or a `Link`. Use it as
 /// `.buttonStyle(.dulcetProminent)` and set `.controlSize(_:)` beside it; never
 /// `.buttonStyle(.borderedProminent)` directly. It is `.borderedProminent` with the label colour
-/// rule described on `DulcetProminentAction`.
+/// rule described on `DulcetProminentAction`, and Apple TV's one action control there.
 struct DulcetProminentButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         DulcetProminentButtonBody(configuration: configuration)
@@ -130,7 +130,9 @@ private struct DulcetProminentButtonBody: View {
             button.buttonStyle(.borderedProminent)
         }
 #else
-        button.buttonStyle(.borderedProminent)
+        // On Apple TV the remote says which button is meant. The system's fill took the player's white tint, and the
+        // white words with it.
+        button.buttonStyle(DulcetTVActionButtonStyle())
 #endif
     }
 

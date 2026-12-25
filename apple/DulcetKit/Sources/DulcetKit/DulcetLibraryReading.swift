@@ -424,9 +424,9 @@ public final class DulcetLibrarySession {
     /// Home and New, made with each reader so that neither starts empty when the device has it.
     private(set) var homePage: DulcetShelfPageModel?
     private(set) var newPage: DulcetShelfPageModel?
-#if os(iOS) || os(macOS)
     /// Where both are kept for the next start. Nil keeps nothing.
     @ObservationIgnored public var pageFiles: DulcetPageFiles?
+#if os(iOS) || os(macOS)
     /// The mini player's cover, for the app's first frame.
     @ObservationIgnored private(set) var playerCover: DulcetPlayerCoverFile?
 #endif
@@ -695,18 +695,14 @@ public final class DulcetLibrarySession {
         }
     }
 
-#if os(iOS) || os(macOS)
     func shows(_ page: DulcetShelfPageModel) -> Bool { page === homePage || page === newPage }
-#endif
 
     private func openPages(storedFirst: Bool, reader: any DulcetLibraryReading) {
         let home = DulcetShelfPageModel(kind: .home, session: self)
-#if os(tvOS)
-        // Apple TV's shelves open as they appear: its focus follows the first one up.
-        home.startEmpty()
-#else
+#if !os(tvOS)
         // Its small file first: the player's bar is what is drawn first.
         playerCover = account.flatMap { account in pageFiles.map { DulcetPlayerCoverFile(files: $0, account: account) } }
+#endif
         let new = DulcetShelfPageModel(kind: .new, session: self)
         if storedFirst, let reader = reader as? any DulcetStoredPageReading {
             let stored = reader.readStoredPages(DulcetShelfPageModel.storedQueries(.home), then: DulcetShelfPageModel.storedQueries(.new))
@@ -716,7 +712,6 @@ public final class DulcetLibrarySession {
             for page in [home, new] { page.startEmpty() }
         }
         newPage = new
-#endif
         homePage = home
     }
 
@@ -739,11 +734,11 @@ public final class DulcetLibrarySession {
     /// Closes the reader. `completion` runs once its thread has stopped, which is when the
     /// account's rows may be deleted (§14.7 step 6).
     public func close(completion: @escaping @MainActor () -> Void = {}) {
-#if os(iOS) || os(macOS)
         // Closing is what comes before an account's rows are deleted.
+#if !os(tvOS)
         playerCover = nil
-        pageFiles?.removeAll()
 #endif
+        pageFiles?.removeAll()
         // A reader waiting for the previous one to close is never made.
         awaitingOpen = nil
 #if !os(tvOS)

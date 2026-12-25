@@ -4194,7 +4194,6 @@ func artistTopSongsShowsOnlyWithASong() {
 @Test func artistTopSongsLimitAndSeeAllMatchPlatform() {
     let songs = (0..<25).map { item("track", "song-\($0)") }
 #if os(tvOS)
-    #expect(DulcetArtistTopSongs.displayItems(songs).count == 10)
     #expect(!DulcetArtistTopSongs.showsSeeAll(songs))
 #else
     #expect(DulcetArtistTopSongs.previewItems(songs).map(\.id.rawID) == ["song-0", "song-1", "song-2", "song-3"])

@@ -205,9 +205,7 @@ enum DulcetAppleProduction {
             reachability: reachability,
             foreground: initialForeground
         )
-        #if os(macOS) || os(iOS)
         librarySession.pageFiles = .production()
-        #endif
         librarySession.wantsPlaybackConnectionRecovery = { [weak playbackController] in
             playbackController?.wantsPlaybackConnectionRecovery == true
         }

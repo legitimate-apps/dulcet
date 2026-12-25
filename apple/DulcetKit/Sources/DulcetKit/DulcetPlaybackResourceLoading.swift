@@ -3022,6 +3022,7 @@ private extension DulcetAudioContainer {
         case .flac: "flac"
         case .ogg: "ogg"
         case .adtsAAC: "aac"
+        case .other: ""
         }
         return UTType(filenameExtension: extensionName)?.identifier ?? UTType.audio.identifier
     }

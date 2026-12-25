@@ -1204,7 +1204,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               let floor = failure.automaticRetryFloor else { return }
         cancelReconnectRetry()
         let wait = max(reconnectRetryDelay, min(floor, .seconds(300)))
-        reconnectRetryDelay = min(reconnectRetryDelay * 2, .seconds(60))
+        // Only while the app is open: whoever waits for the server sees its music soon after it is back.
+        reconnectRetryDelay = min(reconnectRetryDelay * 2, .seconds(15))
         reconnectRetry = reconnectDelays.schedule(after: wait) { [weak self] in
             self?.requestSavedReconnect(quietly: true)
         }
