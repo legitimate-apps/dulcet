@@ -2,11 +2,28 @@ package com.legitimateapps.dulcet.tv
 
 import com.legitimateapps.dulcet.library.canBeQueued
 import com.legitimateapps.dulcet.ui.sortControlSemantics
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -53,14 +70,46 @@ internal fun TvLibraryCategoryControls(state: LibraryCategoryState, showSort: Bo
             Spacer(Modifier.width(TvSpacing.l))
         }
         if (state.category.endsWith("playlists")) {
+            val focusManager = LocalFocusManager.current
+            val softKeyboard = LocalSoftwareKeyboardController.current
             var focused by remember { mutableStateOf(false) }
+            var editing by remember { mutableStateOf(false) }
+            LaunchedEffect(editing) {
+                if (editing) { withFrameNanos { }; softKeyboard?.show() }
+            }
             val outline = if (focused) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.border
-            androidx.compose.foundation.text.BasicTextField(
+            BasicTextField(
                 value = state.filter.takeUnless { it == "all" }.orEmpty(),
                 onValueChange = state::filter,
+                readOnly = !editing,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    editing = false
+                    focusManager.moveFocus(FocusDirection.Down)
+                }),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.width(TV_PLAYLIST_FILTER_WIDTH).height(TV_CONTROL_HEIGHT)
-                    .tvFocus("library.${state.category}.filter").onFocusChanged { focused = it.isFocused }
+                    .tvFocus("library.${state.category}.filter")
+                    .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            editing = true
+                        }
+                    }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                if (editing) softKeyboard?.show() else editing = true
+                                true
+                            }
+                            Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
+                            Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Up)
+                            else -> false
+                        }
+                    }
                     .border(1.dp, outline, RoundedCornerShape(TV_CONTROL_RADIUS)),
                 decorationBox = { inner ->
                     Box(Modifier.fillMaxSize().padding(horizontal = TvSpacing.l), contentAlignment = Alignment.CenterStart) {

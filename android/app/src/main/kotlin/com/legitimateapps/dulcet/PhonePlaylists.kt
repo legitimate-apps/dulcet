@@ -175,12 +175,15 @@ internal fun PlaylistsList(
     var note by remember { mutableStateOf<String?>(null) }
     val questions by session.playlistQuestions.asking.collectAsState()
     val playlists = current?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Playlist>()
-    val settledEmpty = current != null && current.items.isEmpty() && current.itemsState == AndroidLibraryItemsState.Present &&
+    val filtered = controls.filter.isNotBlank() && controls.filter != "all"
+    val rows = current.playlistRows(typed = filtered)
+    val settledEmpty = current != null && current.items.isEmpty() && rows.folders.isEmpty() &&
+        current.itemsState == AndroidLibraryItemsState.Present &&
         current.freshness !is AndroidLibraryFreshness.Unavailable && current.freshness != AndroidLibraryFreshness.Loading
     PullToRefreshBox(isRefreshing = current?.freshness == AndroidLibraryFreshness.Loading && current.items.isNotEmpty(),
         onRefresh = session::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().testTag("library.playlists")) {
-            if (settledEmpty) {
+            if (settledEmpty && !filtered && questions.isEmpty()) {
                 item {
                     ConnectionNotices(session, accountNotices = false)
                     EmptyState(
@@ -198,18 +201,26 @@ internal fun PlaylistsList(
                     Column {
                         ConnectionNotices(session, accountNotices = false)
                         // Filter and sort stay hidden while there is nothing to act on.
-                        if (playlists.isNotEmpty() || controls.filter.isNotBlank()) {
+                        if (playlists.isNotEmpty() || filtered) {
                             OutlinedTextField(
                                 value = controls.filter.takeUnless { it == "all" }.orEmpty(),
                                 onValueChange = controls::filter,
                                 placeholder = { Text(stringResource(SharedR.string.library_filter)) },
                                 leadingIcon = { Icon(DulcetIcons.Search, null) },
+                                trailingIcon = if (filtered) {
+                                    {
+                                        IconButton(onClick = { controls.filterChoice("all") },
+                                            modifier = Modifier.testTag("library.playlists.filter.clear")) {
+                                            Icon(PhoneSearchIcons.Clear, stringResource(R.string.restyle_search_clear))
+                                        }
+                                    }
+                                } else null,
                                 singleLine = true,
                                 shape = CircleShape,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter)
                                     .testTag("library.playlists.filter"),
                             )
-                            LibraryFilterChips(
+                            if (playlists.isNotEmpty()) LibraryFilterChips(
                                 controls.filter, controls::filterChoice, "playlists", showFilters = false,
                                 sorts = titleSortChoices(), selectedSort = controls.sort, onSort = controls::choose,
                             )
@@ -233,9 +244,18 @@ internal fun PlaylistsList(
                                 question.name ?: playlists.firstOrNull { it.rawId == question.localId }?.name,
                                 "library.playlists.question.${question.localId}")
                         }
+                        if (settledEmpty && filtered) {
+                            EmptyState(
+                                icon = DulcetIcons.QueueMusic,
+                                title = stringResource(R.string.search_empty),
+                                body = stringResource(R.string.library_empty_filter_body),
+                                modifier = Modifier.testTag("library.playlists.empty"),
+                                fillsPage = true,
+                            )
+                        }
                     }
                 }
-                playlistRows(account, current.playlistRows(typed = controls.filter.isNotBlank() && controls.filter != "all"), actions, myLibrary, ofServer == true)
+                playlistRows(account, rows, actions, myLibrary, ofServer == true)
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
