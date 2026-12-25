@@ -2540,7 +2540,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 guard ended != nil, !Task.isCancelled else { return }
                 if whole { hasWhole = true } else { hasBeginning = true }
             }
-            if whole { Self.log.notice("next song read ahead, memory=\(Self.megabytes, privacy: .public) MB") }
+            if whole, ended != nil { Self.log.notice("next song read ahead, memory=\(Self.megabytes, privacy: .public) MB") }
             // A refusal ends the resource, so it is reported like one the player ran into. With its beginning here the
             // song can start: whether the rest was refused for good, its own read finds out.
             if !whole, case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
