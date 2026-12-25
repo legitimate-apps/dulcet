@@ -1224,7 +1224,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         refreshQueueAvailability()
         applyListeningPreference()
         publish(queueClient.snapshot())
-        if !sameBinding || openedWire { restorePersistedQueue(with: [], catalogCoverage: .partial) }
+        if !sameBinding || (openedWire && !otherAudioIsPlaying()) {
+            restorePersistedQueue(with: [], catalogCoverage: .partial)
+        } else if openedWire {
+            restoreUnreadSelection()
+        }
         startWhatAwaitedConnection()
     }
 

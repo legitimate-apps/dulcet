@@ -167,6 +167,21 @@ class PlaybackStationQueueTest {
     }
 
     @Test
+    fun restoreCurrentPausedDoesNotBlockAStationWaitingForItsNextPage() {
+        val player = Fixture().controller()
+        val only = assertNotNull(player.replaceAndStart(station(1..1)).startDirective)
+        player.recordPlaybackEvent(PlaybackEngineEvent.Ready(only.attemptId, 180.seconds, PlaybackSeekability.Seekable))
+        player.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(only.attemptId, 180.seconds))
+        assertNull(player.snapshot().currentSession)
+
+        assertNull(player.restoreCurrentPaused().startDirective)
+        assertNull(player.snapshot().currentSession)
+
+        val ask = assertNotNull(player.takeAutoplayRequest())
+        assertEquals("song-2", assertNotNull(player.appendStationPage(ask.key, items(2..26), returned = 25).startDirective).itemId.rawId)
+    }
+
+    @Test
     fun aStationThatRanOutAndWasClearedStaysStopped() {
         val player = Fixture().controller()
         val only = assertNotNull(player.replaceAndStart(station(1..1)).startDirective)
