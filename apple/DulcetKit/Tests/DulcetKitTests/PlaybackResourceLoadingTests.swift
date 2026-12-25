@@ -776,7 +776,7 @@ private func load(
         holder.operation = resource.load(
             DulcetPlaybackResourceLoadRequest(
                 range: range,
-                requiresAudioSignature: true
+                requiresAudioSignature: range.start == 0
             )
         ) { outcome in
             withExtendedLifetime(holder) {
