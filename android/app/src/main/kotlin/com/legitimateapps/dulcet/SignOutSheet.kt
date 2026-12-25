@@ -39,6 +39,8 @@ internal class AccountActions(
     val addServer: (() -> Unit)? = null,
     /** The sign-in page for this very account, whose saved sign-in the server refuses. What it holds stays. */
     val signInAgain: (() -> Unit)? = null,
+    val isDemoGuest: Boolean = false,
+    val endDemo: (() -> Unit)? = null,
     val requestSignOut: () -> Unit,
 )
 
@@ -62,9 +64,13 @@ internal fun AccountAvatarAction() {
         Surface(Modifier.size(32.dp).semantics { contentDescription = label }, shape = CircleShape,
             color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
             Box(contentAlignment = Alignment.Center) {
-                Text(account.username.firstOrNull()?.uppercase() ?: "?",
-                    // The letter is fixed to its 32 dp circle; a line height that scales with the font would push it low.
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = monogramSize, lineHeight = monogramSize))
+                if (account.isDemoGuest) {
+                    Icon(DulcetIcons.MusicNote, contentDescription = null, modifier = Modifier.size(DulcetSizes.coverMark))
+                } else {
+                    Text(account.username.firstOrNull()?.uppercase() ?: "?",
+                        // The letter is fixed to its 32 dp circle; a line height that scales with the font would push it low.
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = monogramSize, lineHeight = monogramSize))
+                }
             }
         }
     }

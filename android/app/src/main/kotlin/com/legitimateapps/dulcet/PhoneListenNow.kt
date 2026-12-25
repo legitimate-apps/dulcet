@@ -155,6 +155,7 @@ private fun LazyItemScope.ListenNowUnreachable(headline: String, session: Librar
         body = libraryResources().getString(R.string.library_notice_read_failed),
         actionLabel = libraryResources().getString(SharedR.string.library_try_again),
         onAction = session::retry, actionTag = "listenNow.retry", fillsPage = true, titleTag = "listenNow.freshness",
+        offerDemoEnd = true,
     )
 }
 

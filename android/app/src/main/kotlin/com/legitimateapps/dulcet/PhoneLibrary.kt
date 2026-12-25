@@ -487,7 +487,7 @@ internal fun ListStatus(publication: AndroidLibraryPublication, tag: String, ret
             EmptyState(DulcetCloudOff, resources.unavailableLine(freshness.reason, LibrarySubject.List),
                 body = stringResource(R.string.library_notice_read_failed), titleTag = "$tag.unavailable",
                 actionLabel = stringResource(SharedR.string.library_try_again).takeIf { freshness.offersRetry() },
-                onAction = retry, actionTag = "$tag.retry")
+                onAction = retry, actionTag = "$tag.retry", offerDemoEnd = true)
         }
         publication.itemsState == AndroidLibraryItemsState.Loading || freshness == AndroidLibraryFreshness.Loading ->
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("$tag.loading"))
@@ -564,7 +564,10 @@ internal fun ServerStateNotice(
     bottomGap: Dp = DulcetSpacing.s,
 ) {
     val refused = condition == ServerNoticeCondition.Refused
-    val signIn = LocalAccountActions.current?.signInAgain ?: LocalOpenAccount.current
+    val account = LocalAccountActions.current
+    // A guest of the demo has no sign-in to renew; the way on is their own server.
+    val demoEnd = account?.takeIf { it.isDemoGuest && condition != ServerNoticeCondition.Connecting }?.endDemo
+    val signIn = account?.signInAgain ?: LocalOpenAccount.current
     val resources = libraryResources()
     val body = if (refused) stringResource(R.string.library_notice_sign_in)
         else stringResource(R.string.library_notice_device_music)
@@ -584,9 +587,21 @@ internal fun ServerStateNotice(
         modifier = Modifier.padding(start = DulcetSpacing.pageGutter, end = DulcetSpacing.pageGutter,
             top = DulcetSpacing.s, bottom = bottomGap),
         // Right after the first sign-in there is no music on this device to speak of.
-        body = detail.takeIf { condition != ServerNoticeCondition.Connecting },
-        actionLabel = if (refused) signIn?.let { stringResource(SharedR.string.library_sign_in_again) } else action,
-        onAction = if (refused) signIn ?: {} else onAction, actionTag = actionTag, titleTag = lineTag,
+        body = detail.takeIf { condition != ServerNoticeCondition.Connecting && !(refused && demoEnd != null) },
+        actionLabel = when {
+            refused && demoEnd != null -> stringResource(SharedR.string.demo_end)
+            refused -> signIn?.let { stringResource(SharedR.string.library_sign_in_again) }
+            else -> action
+        },
+        onAction = when {
+            refused && demoEnd != null -> demoEnd
+            refused -> signIn ?: {}
+            else -> onAction
+        },
+        actionTag = if (refused && demoEnd != null) "demo.end" else actionTag,
+        titleTag = lineTag,
+        secondaryActionLabel = if (!refused && action != null) demoEnd?.let { stringResource(SharedR.string.demo_end) } else null,
+        onSecondaryAction = demoEnd, secondaryActionTag = "demo.end",
     )
 }
 

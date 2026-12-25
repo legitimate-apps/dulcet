@@ -22,6 +22,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
 
 /*
@@ -73,10 +75,12 @@ internal fun EmptyState(
     fillsPage: Boolean = false,
     pageInset: Dp = 0.dp,
     titleTag: String? = null,
+    offerDemoEnd: Boolean = false,
 ) {
     // A page with nothing else on it centres its statement, as the unreachable Listen Now does. A minimum, not a
     // fixed height: at large text in a short window the statement outgrows it and the list scrolls to its action.
     val pageHeight = if (fillsPage) (LocalConfiguration.current.screenHeightDp * EMPTY_PAGE_HEIGHT_FRACTION).dp - pageInset else 0.dp
+    val demoEnd = if (offerDemoEnd) LocalAccountActions.current?.takeIf { it.isDemoGuest }?.endDemo else null
     Box(modifier.fillMaxWidth().heightIn(min = pageHeight).padding(DulcetSpacing.xxl), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = DulcetSizes.emptyMaxWidth), horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(icon, null, Modifier.size(DulcetSizes.emptyIcon), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -91,6 +95,12 @@ internal fun EmptyState(
             if (actionLabel != null && onAction != null) {
                 Spacer(Modifier.height(DulcetSpacing.xl))
                 Button(onClick = onAction, modifier = if (actionTag != null) Modifier.testTag(actionTag) else Modifier) { Text(actionLabel) }
+                if (demoEnd != null) {
+                    Spacer(Modifier.height(DulcetSpacing.s))
+                    OutlinedButton(onClick = demoEnd, modifier = Modifier.testTag("demo.end")) {
+                        Text(stringResource(SharedR.string.demo_end))
+                    }
+                }
             }
         }
     }
@@ -126,6 +136,9 @@ internal fun DulcetNotice(
     titleTag: String? = null,
     detail: String? = null,
     showProgressIndicator: Boolean = true,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    secondaryActionTag: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val (container, content) = when (tone) {
@@ -167,6 +180,11 @@ internal fun DulcetNotice(
                     TextButton(onClick = onAction, modifier = Modifier.align(Alignment.End)
                         .let { base -> if (actionTag != null) base.testTag(actionTag) else base },
                         colors = ButtonDefaults.textButtonColors(contentColor = content)) { Text(actionLabel) }
+                }
+                if (secondaryActionLabel != null && onSecondaryAction != null) {
+                    TextButton(onClick = onSecondaryAction, modifier = Modifier.align(Alignment.End)
+                        .let { base -> if (secondaryActionTag != null) base.testTag(secondaryActionTag) else base },
+                        colors = ButtonDefaults.textButtonColors(contentColor = content)) { Text(secondaryActionLabel) }
                 }
             }
         }

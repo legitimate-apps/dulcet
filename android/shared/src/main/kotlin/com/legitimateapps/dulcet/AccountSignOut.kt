@@ -358,6 +358,34 @@ public class AccountSignOut(
         }
     }
 
+    /**
+     * Signs out at once with no confirmation and no server contact: releases playback, removes the
+     * credential and deletes everything the account left on the device. For a guest of the demo.
+     */
+    public fun signOutDiscardingChanges() {
+        val current = mutableState.value
+        if (current != SignOutState.Idle && current != SignOutState.Failed) return
+        val id = try {
+            credentials.activeAccountId()
+        } catch (_: CredentialStoreException) {
+            mutableState.value = SignOutState.Failed
+            return
+        }
+        if (id == null) {
+            reset(SignOutState.Idle)
+            onSignedOut()
+            return
+        }
+        // Null account so remove() never contacts the server to end a device key.
+        val chosen = Target(id, null)
+        target = chosen
+        mutableState.value = SignOutState.Removing
+        job = scope.launch {
+            if (!playback.release()) return@launch reset(SignOutState.Failed)
+            remove(chosen)
+        }
+    }
+
     public fun dismissFailure() {
         if (mutableState.value == SignOutState.Failed) mutableState.value = SignOutState.Idle
     }

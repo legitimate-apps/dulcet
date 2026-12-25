@@ -7,6 +7,7 @@ import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AccountConnectionResult
 import com.legitimateapps.dulcet.core.AccountConnector
 import com.legitimateapps.dulcet.core.DomainError
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +58,22 @@ internal data class AccountConnectUiState(
             "password=<redacted>, allowLocalHttp=$allowLocalHttp, status=$status)"
 }
 
+internal sealed interface DemoConnectStatus {
+    data object Idle : DemoConnectStatus
+    data object Running : DemoConnectStatus
+    data class Failed(val refusal: DemoMusic.Refusal) : DemoConnectStatus
+}
+
+internal class DemoServer(
+    val serverUrl: String,
+    val allowLocalHttp: Boolean = false,
+    val requestGuest: suspend () -> DemoMusic.Guest,
+) {
+    companion object {
+        val Production = DemoServer(DemoMusic.SERVER_URL, allowLocalHttp = false) { DemoMusic.newGuest() }
+    }
+}
+
 internal class AccountConnectViewModel internal constructor(
     application: Application,
     private val gateway: AccountConnectionGateway,
@@ -65,6 +82,7 @@ internal class AccountConnectViewModel internal constructor(
     accountData: AccountDataGateway = CoreAccountDataGateway(application),
     private val playbackRelease: PlaybackRelease = ServicePlaybackRelease(application),
     removalJournal: AccountRemovalJournal = AccountRemovalJournal(application),
+    private val demoServer: DemoServer = DemoServer.Production,
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(
         application = application,
@@ -76,8 +94,12 @@ internal class AccountConnectViewModel internal constructor(
     private val initialServerUrl = defaults.preconfiguredServerUrl.orEmpty()
     private val mutableState = MutableStateFlow(AccountConnectUiState(serverUrl = initialServerUrl))
     val state: StateFlow<AccountConnectUiState> = mutableState.asStateFlow()
+    private val mutableDemo = MutableStateFlow<DemoConnectStatus>(DemoConnectStatus.Idle)
+    val demo: StateFlow<DemoConnectStatus> = mutableDemo.asStateFlow()
     private var connectionJob: Job? = null
     private var connectionGeneration: Long = 0
+    private var demoJob: Job? = null
+    private var demoGeneration: Long = 0
     val replacement = AndroidAccountReplacement(application, credentialStore, playbackRelease, accountData)
     private val mutableAdding = MutableStateFlow(false)
     val adding = mutableAdding.asStateFlow()
@@ -90,6 +112,7 @@ internal class AccountConnectViewModel internal constructor(
     private var restored: StoredAccount? = null
     fun savedAccounts(): List<StoredAccount> = runCatching { credentialStore.savedAccounts() }.getOrDefault(emptyList())
     fun addServer() {
+        cancelDemo()
         mutableAdding.value = true
         mutableState.value = AccountConnectUiState()
     }
@@ -97,6 +120,11 @@ internal class AccountConnectViewModel internal constructor(
     /** The same page for the account that is open: its address and name stand there, and whoever gets in keeps what is here. */
     fun signInAgain() {
         val saved = runCatching { credentialStore.load() }.getOrNull() ?: return
+        if (saved.isDemoGuest) {
+            signOut.signOutDiscardingChanges()
+            return
+        }
+        cancelDemo()
         mutableAdding.value = true
         mutableState.value = AccountConnectUiState(saved.serverUrl, saved.username, allowLocalHttp = saved.allowLocalHttp)
     }
@@ -107,6 +135,7 @@ internal class AccountConnectViewModel internal constructor(
         restoreSavedAccount()
     }
     fun switchServer(id: String) {
+        cancelDemo()
         viewModelScope.launch {
             if (selectSavedServer(id, credentialStore, playbackRelease)) {
                 mutableAdding.value = false
@@ -139,6 +168,7 @@ internal class AccountConnectViewModel internal constructor(
      * [staysAt] and [joined] as in [com.legitimateapps.dulcet.join.JoinArrival.SignedIn].
      */
     fun signInWith(request: AccountConnectionRequest, submit: Boolean, staysAt: String? = null, joined: AccountConnectionRequest? = null) {
+        cancelDemo()
         // Somebody just said yes to this device; whatever else is being tried here comes second.
         if (mutableState.value.status == AccountConnectStatus.Connecting) submitOrCancel()
         mutableState.value = AccountConnectUiState(request.serverUrl, request.username, request.password, request.allowLocalHttp)
@@ -146,6 +176,81 @@ internal class AccountConnectViewModel internal constructor(
         this.joined = joined
         if (submit) submitOrCancel()
     }
+
+    fun startDemo() {
+        if (mutableDemo.value == DemoConnectStatus.Running || !canStartDemo()) return
+        demoGeneration += 1
+        val generation = demoGeneration
+        demoJob?.cancel()
+        mutableDemo.value = DemoConnectStatus.Running
+        demoJob = viewModelScope.launch {
+            val guest = try {
+                demoServer.requestGuest()
+            } catch (refusal: DemoMusic.Refusal) {
+                if (generation == demoGeneration) {
+                    mutableDemo.value = DemoConnectStatus.Failed(refusal)
+                    demoJob = null
+                }
+                return@launch
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                if (generation == demoGeneration) {
+                    mutableDemo.value = DemoConnectStatus.Failed(DemoMusic.Refusal.Unreachable)
+                    demoJob = null
+                }
+                return@launch
+            }
+            if (generation != demoGeneration || !canStartDemo()) {
+                if (generation == demoGeneration) {
+                    mutableDemo.value = DemoConnectStatus.Idle
+                    demoJob = null
+                }
+                return@launch
+            }
+            val outcome = connectAndSaveAccount(
+                AccountConnectionRequest(
+                    serverUrl = demoServer.serverUrl,
+                    username = guest.username,
+                    password = guest.password,
+                    allowLocalHttp = demoServer.allowLocalHttp,
+                ),
+                gateway::connect,
+                credentialStore,
+                stillWanted = { generation == demoGeneration && canStartDemo() },
+                replacement = replacement,
+                endKey = { endKeyLater(getApplication(), it) },
+            )
+            if (generation != demoGeneration) return@launch
+            demoJob = null
+            when (outcome) {
+                is AccountConnectOutcome.Connected -> {
+                    mutableDemo.value = DemoConnectStatus.Idle
+                    mutableAdding.value = false
+                    // The demo's address and guest name never stand in the form's fields.
+                    mutableState.value = AccountConnectUiState(status = AccountConnectStatus.Connected(outcome.serverName))
+                }
+                AccountConnectOutcome.Superseded -> mutableDemo.value = DemoConnectStatus.Idle
+                AccountConnectOutcome.PersistenceFailed, is AccountConnectOutcome.Failed ->
+                    mutableDemo.value = DemoConnectStatus.Failed(DemoMusic.Refusal.Unreachable)
+            }
+        }
+    }
+
+    fun cancelDemo() {
+        demoGeneration += 1
+        demoJob?.cancel()
+        demoJob = null
+        if (mutableDemo.value != DemoConnectStatus.Idle) mutableDemo.value = DemoConnectStatus.Idle
+    }
+
+    private fun canStartDemo(): Boolean =
+        !mutableAdding.value &&
+            signOut.state.value == SignOutState.Idle &&
+            mutableState.value.status.let {
+                it == AccountConnectStatus.Idle || it is AccountConnectStatus.Failed || it == AccountConnectStatus.PersistenceFailed
+            } &&
+            runCatching { credentialStore.activeAccountId() }.getOrNull() == null
 
     fun updateServerUrl(value: String) = updateFields { copy(serverUrl = value) }
     fun updateUsername(value: String) = updateFields { copy(username = value) }
@@ -173,6 +278,7 @@ internal class AccountConnectViewModel internal constructor(
             return
         }
         val submitted = mutableState.value
+        cancelDemo()
         // Whatever else was changed here: a password nobody typed goes to the server it was saved for.
         val untouched = restored?.takeIf { it.password == submitted.password }
         connectionGeneration += 1
@@ -237,12 +343,13 @@ internal class AccountConnectViewModel internal constructor(
     private fun restoreSavedAccount() {
         try {
             val saved = credentialStore.load() ?: return
-            restored = saved.takeUnless { it.holdsDeviceKey }
+            val guest = saved.isDemoGuest
+            restored = saved.takeUnless { it.holdsDeviceKey || guest }
             mutableState.value = AccountConnectUiState(
-                serverUrl = saved.serverUrl,
-                username = saved.username,
-                password = if (saved.holdsDeviceKey) "" else saved.password,
-                allowLocalHttp = saved.allowLocalHttp,
+                serverUrl = if (guest) "" else saved.serverUrl,
+                username = if (guest) "" else saved.username,
+                password = if (saved.holdsDeviceKey || guest) "" else saved.password,
+                allowLocalHttp = if (guest) false else saved.allowLocalHttp,
                 status = AccountConnectStatus.Saved(saved.serverName),
             )
         } catch (_: CredentialStoreException) {
@@ -255,6 +362,7 @@ internal class AccountConnectViewModel internal constructor(
      * otherwise stay in memory, and a later Connect would send it again.
      */
     private fun clearAfterSignOut() {
+        cancelDemo()
         connectionGeneration += 1
         connectionJob?.cancel()
         connectionJob = null

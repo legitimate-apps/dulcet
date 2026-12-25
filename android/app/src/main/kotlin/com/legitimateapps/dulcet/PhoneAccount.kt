@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.produceState
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +24,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -30,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -54,6 +57,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
@@ -65,30 +70,30 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
  * to the account root first.
  */
 @Composable
-internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? = null) {
+internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? = null, library: LibrarySession? = null) {
     val actions = LocalAccountActions.current ?: return
     var section by rememberSaveable { mutableStateOf("root") }
     BackHandler(enabled = section != "root") { section = "root" }
     val joining = LocalJoining.current
     val link = joining?.link?.collectAsStateWithLifecycle()?.value
-    LaunchedEffect(link) { if (link is JoinLink.NewDevice) section = "add" }
+    LaunchedEffect(link, actions.isDemoGuest) { if (!actions.isDemoGuest && link is JoinLink.NewDevice) section = "add" }
     when (section) {
-        "add" -> if (joining != null) AddDevicePage(joining, back = { section = "root" })
-        "devices" -> DevicesPage(onSignOut = { section = "root"; actions.requestSignOut() }, back = { section = "root" })
+        "add" -> if (!actions.isDemoGuest && joining != null) AddDevicePage(joining, back = { section = "root" })
+        "devices" -> if (!actions.isDemoGuest) DevicesPage(onSignOut = { section = "root"; actions.requestSignOut() }, back = { section = "root" })
         "playback" -> PlaybackSettingsPage(back = { section = "root" })
-        "connections" -> ConnectionSettingsPage(back = { section = "root" })
+        "connections" -> if (!actions.isDemoGuest) ConnectionSettingsPage(back = { section = "root" })
         "storage" -> DownloadsStoragePage(back = { section = "root" })
-        "streaming" -> if (services != null) StreamingServicesPage(services, back = { section = "root" })
-        else -> AccountHome(actions, back, services, openStreaming = { section = "streaming" },
-            openAdd = if (joining != null && joinWorks) ({ section = "add" }) else null, openDevices = { section = "devices" },
+        "streaming" -> if (!actions.isDemoGuest && services != null) StreamingServicesPage(services, back = { section = "root" })
+        else -> AccountHome(actions, back, services, library, openStreaming = { section = "streaming" },
+            openAdd = if (!actions.isDemoGuest && joining != null && joinWorks) ({ section = "add" }) else null, openDevices = { section = "devices" },
             openConnections = { section = "connections" }, openPlayback = { section = "playback" }, openStorage = { section = "storage" })
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AccountHome(actions: AccountActions, back: () -> Unit, services: StreamingServicesSession?, openStreaming: () -> Unit,
-                        openConnections: () -> Unit, openPlayback: () -> Unit, openStorage: () -> Unit,
+private fun AccountHome(actions: AccountActions, back: () -> Unit, services: StreamingServicesSession?, library: LibrarySession?,
+                        openStreaming: () -> Unit, openConnections: () -> Unit, openPlayback: () -> Unit, openStorage: () -> Unit,
                         openAdd: (() -> Unit)?, openDevices: () -> Unit) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
@@ -112,6 +117,57 @@ private fun AccountHome(actions: AccountActions, back: () -> Unit, services: Str
                 .verticalScroll(rememberScrollState())
                 .testTag("account.list"),
         ) {
+            if (actions.isDemoGuest) {
+                val connection = library?.connection?.collectAsState()?.value
+                val unreachable = connection is LibraryConnectionState.Offline ||
+                    (connection is LibraryConnectionState.Failed && connection.readerOffline)
+                SettingRow(
+                    title = stringResource(SharedR.string.demo_name),
+                    leading = { Icon(DulcetIcons.MusicNote, null) },
+                    tag = "account.demo.title",
+                )
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.s),
+                    verticalArrangement = Arrangement.spacedBy(DulcetSpacing.s),
+                ) {
+                    if (unreachable) library?.let { session ->
+                        OutlinedButton(
+                            onClick = session::retry,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = DulcetSizes.touchTarget).testTag("account.demo.retry"),
+                        ) { Text(stringResource(SharedR.string.library_try_again)) }
+                    }
+                    actions.endDemo?.let { endDemo ->
+                        Button(
+                            onClick = endDemo,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = DulcetSizes.touchTarget).testTag("demo.end"),
+                        ) { Text(stringResource(SharedR.string.demo_end)) }
+                    }
+                    if (unreachable) {
+                        Text(
+                            stringResource(SharedR.string.demo_unreachable),
+                            Modifier.testTag("demo.note"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                AccountHeading(stringResource(R.string.settings_section))
+                SettingRow(
+                    title = stringResource(R.string.settings_playback),
+                    leading = { Icon(DulcetIcons.Tune, null) },
+                    trailingChevron = true,
+                    tag = "account.playback",
+                    onClick = openPlayback,
+                )
+                SettingRow(
+                    title = stringResource(R.string.settings_downloads_storage),
+                    leading = { Icon(DulcetIcons.Download, null) },
+                    trailingChevron = true,
+                    tag = "account.storage",
+                    onClick = openStorage,
+                )
+                return@Column
+            }
             SettingRow(
                 title = actions.username,
                 supporting = actions.serverName,

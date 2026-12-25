@@ -121,6 +121,7 @@ internal fun AccountConnectScreen(
     requests: PhonePlaybackRequests = PhonePlaybackRequests(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val demo by viewModel.demo.collectAsStateWithLifecycle()
     val signOut by viewModel.signOut.state.collectAsStateWithLifecycle()
     val adding by viewModel.adding.collectAsStateWithLifecycle()
     val replacement by viewModel.replacement.offer.collectAsStateWithLifecycle()
@@ -157,9 +158,10 @@ internal fun AccountConnectScreen(
         SigningOutSurface(signOut, signOutCallbacks)
         return
     }
-    if (joining != null) JoinLinked(joining, viewModel, storedAccount?.normalizedBaseUrl, adding)
+    if (joining != null) JoinLinked(joining, viewModel, storedAccount?.normalizedBaseUrl, adding, storedAccount?.isDemoGuest == true)
     if (storedAccount != null && !adding) {
         val actions = remember(storedAccount) {
+            val guest = storedAccount.isDemoGuest
             AccountActions(
                 serverName = runCatching { java.net.URI(storedAccount.normalizedBaseUrl).host }.getOrNull()
                     ?.takeIf { it.isNotBlank() } ?: storedAccount.normalizedBaseUrl,
@@ -168,6 +170,8 @@ internal fun AccountConnectScreen(
                 savedServers = viewModel.savedAccounts(), selectServer = viewModel::switchServer,
                 addServer = viewModel::addServer,
                 signInAgain = viewModel::signInAgain,
+                isDemoGuest = guest,
+                endDemo = if (guest) viewModel.signOut::signOutDiscardingChanges else null,
             )
         }
         CompositionLocalProvider(LocalAccountActions provides actions) {
@@ -204,18 +208,26 @@ internal fun AccountConnectScreen(
         onSignOutUnreadable = if (unreadable) signOutCallbacks.retry else null,
         onCancelAdding = if (adding) viewModel::cancelAdding else null,
         onJoin = if (joining != null && joinWorks) ({ joinOpen = true }) else null,
+        demoStatus = demo,
+        onTryDemo = if (!adding && !unreadable) viewModel::startDemo else null,
     )
 }
 
 /** What a link brought, as far as the account comes into it. [signedInAt] is the server that is open here. */
 @Composable
-private fun JoinLinked(joining: JoinViewModel, account: AccountConnectViewModel, signedInAt: String?, adding: Boolean) {
+private fun JoinLinked(
+    joining: JoinViewModel,
+    account: AccountConnectViewModel,
+    signedInAt: String?,
+    adding: Boolean,
+    isDemoGuest: Boolean = false,
+) {
     val link by joining.link.collectAsStateWithLifecycle()
     val done = { joining.link.value = null }
     val signInFirst = stringResource(SharedR.string.join_add_sign_in_first, joining.helping.me.kind.here(LocalContext.current))
     when (val now = link) {
-        is JoinLink.NewDevice -> LaunchedEffect(now, signedInAt) {
-            if (signedInAt == null) {
+        is JoinLink.NewDevice -> LaunchedEffect(now, signedInAt, isDemoGuest) {
+            if (signedInAt == null || isDemoGuest) {
                 joining.notice.value = signInFirst
                 done()
             } else if (adding) account.cancelAdding()
@@ -277,6 +289,8 @@ private fun AccountConnectContent(
     onSignOutUnreadable: (() -> Unit)? = null,
     onCancelAdding: (() -> Unit)? = null,
     onJoin: (() -> Unit)? = null,
+    demoStatus: DemoConnectStatus = DemoConnectStatus.Idle,
+    onTryDemo: (() -> Unit)? = null,
 ) {
     val connecting = state.status == AccountConnectStatus.Connecting
     val statusLocation = remember { BringIntoViewRequester() }
@@ -403,7 +417,48 @@ private fun AccountConnectContent(
             ) {
                 Text(stringResource(SharedR.string.account_signout_unreadable_action))
             }
+            if (onTryDemo != null) DemoTryEntry(
+                status = demoStatus,
+                enabled = !connecting && demoStatus != DemoConnectStatus.Running,
+                onClick = onTryDemo,
+            )
         }
+    }
+}
+
+@Composable
+private fun DemoTryEntry(status: DemoConnectStatus, enabled: Boolean, onClick: () -> Unit) {
+    val running = status == DemoConnectStatus.Running
+    val failed = status as? DemoConnectStatus.Failed
+    val note = when (failed?.refusal) {
+        DemoMusic.Refusal.Full -> stringResource(SharedR.string.demo_full)
+        DemoMusic.Refusal.Unreachable -> stringResource(SharedR.string.demo_unreachable)
+        null -> stringResource(SharedR.string.demo_note)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(DulcetSpacing.s)) {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().heightIn(min = DulcetSizes.touchTarget).testTag("demo.try"),
+        ) {
+            if (running) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(DulcetSizes.progressIndicator),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant,
+                    strokeWidth = 2.dp, // design-token: allow progress indicator stroke
+                )
+                Spacer(Modifier.width(DulcetSpacing.m))
+            }
+            Text(stringResource(SharedR.string.demo_try))
+        }
+        Text(
+            note,
+            modifier = Modifier.testTag("demo.note")
+                .let { if (failed != null) it.semantics { liveRegion = LiveRegionMode.Polite } else it },
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (failed != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

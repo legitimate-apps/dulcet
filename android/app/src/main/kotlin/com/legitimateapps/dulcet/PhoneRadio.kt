@@ -135,13 +135,13 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
                             resources.connectionLine(connection) ?: stringResource(SharedR.string.library_not_available_offline),
                             Modifier.testTag("radio.offline"),
                             actionLabel = stringResource(SharedR.string.library_try_again), onAction = session::retry,
-                            actionTag = "radio.retry", fillsPage = true)
+                            actionTag = "radio.retry", fillsPage = true, offerDemoEnd = true)
                     }
                     sections.isNullOrEmpty() && page.failed -> item("failed") {
                         EmptyState(DulcetIcons.Warning, resources.unavailableLine(page.error?.let(AndroidLibraryUnavailableReason::Failed)
                             ?: AndroidLibraryUnavailableReason.InternalFailure, LibrarySubject.List), Modifier.testTag("radio.failed"),
                             actionLabel = stringResource(SharedR.string.library_try_again), onAction = { radio.refresh(online = true) },
-                            actionTag = "radio.retry", fillsPage = true)
+                            actionTag = "radio.retry", fillsPage = true, offerDemoEnd = true)
                     }
                     sections == null -> items(2) { RowPlaceholder(Modifier.testTag("radio.loading"), cardWidth = railTileWidthDp()) }
                     sections.isEmpty() -> item("none") {

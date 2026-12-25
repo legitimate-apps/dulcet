@@ -17,6 +17,7 @@ import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.core.ListenNowShelf.*
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 import com.legitimateapps.dulcet.ui.androidTitle
@@ -52,7 +53,10 @@ internal fun LibraryShelf(account: SearchAccount, shelf: ListenNowShelf, publica
     val tag = "${page.tag}.${shelf.wireName}"
     val all = publication?.items.orEmpty()
     val title = shelf.seed(all)?.let { stringResource(R.string.shelf_because_you_play, it.name) }
-        ?: if (shelf == Newest) stringResource(R.string.new_just_added) else shelf.androidTitle()
+        ?: if (account.isDemoGuest && shelf == Random) stringResource(SharedR.string.demo_random)
+        else if (account.isDemoGuest && page == ShelfPage.Home && shelf == Newest) stringResource(SharedR.string.demo_newest)
+        else if (shelf == Newest) stringResource(R.string.new_just_added)
+        else shelf.androidTitle()
     val items = shelf.listed(all)
     Column(Modifier.fillMaxWidth().testTag(tag)) {
         val whole = shelf.wholeList?.takeIf { items.isNotEmpty() }

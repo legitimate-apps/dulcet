@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="demo_try">Try with demo music</string>
+    <string name="demo_note">14 free albums. No server needed.</string>
+    <string name="demo_name">Demo music</string>
+    <string name="demo_end">Connect your server</string>
+    <string name="demo_full">The demo is full right now. Try again later.</string>
+    <string name="demo_unreachable">Can’t reach the demo. Check your internet connection.</string>
+    <string name="demo_random">Explore</string>
+    <string name="demo_newest">New</string>
+</resources>
