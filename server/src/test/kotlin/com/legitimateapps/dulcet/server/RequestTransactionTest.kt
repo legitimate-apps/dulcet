@@ -365,7 +365,7 @@ class RequestTransactionTest {
         val old = token(listener)
         val art = ask("GET", "/dulcet/v1/albums/album", old).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
         val token = token(listener)
-        fun addresses() = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(16, 32).map { j("kind" to "artwork", "id" to art, "size" to it) })).also { assertEquals(200, it.status, it.text) }
+        fun addresses() = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(96, 256).map { j("kind" to "artwork", "id" to art, "size" to it) })).also { assertEquals(200, it.status, it.text) }
             .json["urls"]!!.jsonArray.map { it.jsonObject["url"]!!.jsonPrimitive.content to it.jsonObject["expiresAt"] }
         lateinit var first: List<Pair<String, JsonElement?>>
         whileWriting {
