@@ -191,10 +191,12 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             while (start <= encoded.length) {
                 val amp = encoded.indexOf('&', start).let { if (it < 0) encoded.length else it }
                 if (amp > start) {
-                    val eq = encoded.indexOf('=', start).takeIf { it in start until amp } ?: -1
-                    val key = decode(if (eq < 0) encoded.substring(start, amp) else encoded.substring(start, eq))
+                    // Looked for in this field only: over the whole body, fields without a = take quadratic time.
+                    val field = encoded.substring(start, amp)
+                    val eq = field.indexOf('=')
+                    val key = decode(if (eq < 0) field else field.substring(0, eq))
                     if (key !in merged && merged.size >= MAX_REST_FIELDS) return false
-                    merged.getOrPut(key) { ArrayList() }.add(if (eq < 0) "" else decode(encoded.substring(eq + 1, amp)))
+                    merged.getOrPut(key) { ArrayList() }.add(if (eq < 0) "" else decode(field.substring(eq + 1)))
                 }
                 start = amp + 1
             }

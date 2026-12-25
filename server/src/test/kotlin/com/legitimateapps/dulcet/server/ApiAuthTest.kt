@@ -197,14 +197,14 @@ class ApiAuthTest {
         val clients=ClientIdentities()
         java.net.ServerSocket(0,1,java.net.InetAddress.getByName("127.0.0.1")).use { listener ->
             listener.soTimeout=100
-            val identity=clients.get("https://127.0.0.1:${listener.localPort}/client.json")
+            val identity=clients.get("https://127.0.0.1:${listener.localPort}/client.json","test")
             assertFalse(identity.verified)
             assertFailsWith<java.net.SocketTimeoutException> { listener.accept() }
             clients.validateRedirect(identity,"com.example.player:/oauth/callback")
             clients.validateRedirect(identity,"http://127.0.0.1:54321/callback")
             assertFailsWith<OAuthFailure> { clients.validateRedirect(identity,"https://elsewhere.example/callback") }
             assertFailsWith<OAuthFailure> { clients.validateRedirect(identity,"javascript:alert(1)") }
-            assertFailsWith<OAuthFailure> { clients.get("https://user:password@example.org/client.json") }
+            assertFailsWith<OAuthFailure> { clients.get("https://user:password@example.org/client.json","test") }
         }
         val verified=ClientIdentity("https://player.example/client.json","Player",true,setOf("https://player.example/callback","http://127.0.0.1/callback"))
         clients.validateRedirect(verified,"https://player.example/callback")
