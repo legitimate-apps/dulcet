@@ -97,6 +97,9 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         private val token = Regex("(.*)~([0-9a-z]{1,12})\\.([0-9a-z]{1,13})", RegexOption.DOT_MATCHES_ALL)
     }
 
+    /** When each session began. An app that gets no answer asks for its first page again, and the same songs have to come. */
+    private val began = object : LinkedHashMap<String, Long>(32, 0.75f, true) { override fun removeEldestEntry(eldest: Map.Entry<String, Long>) = size > 200 }
+
     /** What the app's session string means. [similar] has a bit for each seed whose similar artists were known at the start. */
     private class Session(val random: String, val since: Long, val similar: Long?) {
         fun seed(station: String, part: Int): Long =
@@ -597,7 +600,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
 
     private fun station(library: RadioLibrary, user: String, id: String?, artistId: String?, session: String, offset: Int, size: Int, now: Long): Page? {
         val known = token.matchEntire(session)
-        val pinned = if (known == null) Session(session, now - CLOCK_SLACK, null)
+        val pinned = if (known == null) Session(session, synchronized(began) { began.getOrPut(user + session) { now - CLOCK_SLACK } }, null)
             else Session(known.groupValues[1], minOf(known.groupValues[2].toLong(36), now), known.groupValues[3].toLong(36))
         val wanted = artistId ?: id?.takeIf { it.startsWith("artist:") }?.removePrefix("artist:")
         val station = when {
