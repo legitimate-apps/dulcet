@@ -2183,19 +2183,40 @@ extension PlaybackResourceLoadingTests {
         let firstLength = Int(DulcetAVAssetResourceLoaderDelegate.initialChunkLength)
         ScriptedPlaybackURLProtocol.install { request in
             let number = log.record(request)
-            if number == 2 {
+            switch number {
+            case 1:
+                return .response(status: 206, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Range": "bytes 0-\(firstLength - 1)/900000",
+                    "Content-Length": "\(firstLength)", "ETag": "\"v1\"", "Accept-Ranges": "bytes"
+                ], body: Data(repeating: 0xAA, count: firstLength))
+            case 2:
                 #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v1\"")
                 return .failure(.networkConnectionLost)
-            }
-            if number >= 3 {
+            case 3:
                 #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v1\"")
+                return .response(status: 206, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Range": "bytes \(firstLength)-\(firstLength + 99)/900000",
+                    "Content-Length": "100", "ETag": "\"v1\"", "Accept-Ranges": "bytes"
+                ], body: Data(repeating: 0xAA, count: 100))
+            case 4:
+                #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v1\"")
+                return .response(status: 200, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "900000",
+                    "ETag": "\"v2\"", "Accept-Ranges": "bytes"
+                ], body: Data())
+            case 5:
+                #expect(request.value(forHTTPHeaderField: "If-Range") == nil)
+                return .response(status: 206, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Range": "bytes \(firstLength + 100)-\(firstLength + 199)/900000",
+                    "Content-Length": "100", "ETag": "\"v2\"", "Accept-Ranges": "bytes"
+                ], body: Data(repeating: 0xBB, count: 100))
+            default:
+                #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v2\"")
+                return .response(status: 200, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "910000",
+                    "ETag": "\"v3\"", "Accept-Ranges": "bytes"
+                ], body: Data())
             }
-            let count = number == 1 ? firstLength : 100
-            let start = number == 1 ? 0 : number <= 3 ? firstLength : firstLength + 100
-            return .response(status: 206, headers: [
-                "Content-Type": "audio/mpeg", "Content-Range": "bytes \(start)-\(start + count - 1)/900000",
-                "Content-Length": "\(count)", "ETag": number <= 3 ? "\"v1\"" : "\"v2\"", "Accept-Ranges": "bytes"
-            ], body: Data(repeating: 0xAA, count: count))
         }
         let resource = DulcetURLSessionPlaybackResource(
             expectedContainer: .mp3, authorizer: FixedPlaybackAuthorizer(url: URL(string: "https://source.invalid/stream")!),
@@ -2207,8 +2228,12 @@ extension PlaybackResourceLoadingTests {
         guard case .loaded = await resource.load(from: Int64(firstLength), to: Int64(firstLength + 99)) else {
             Issue.record("Second ranged chunk must ride out a mid-song transport drop"); return
         }
-        guard case .failed(.protocolViolation, _) = await resource.load(from: Int64(firstLength + 100), to: Int64(firstLength + 199)) else {
-            Issue.record("Changed ETag on a later range must be rejected"); return
+        guard case let .loaded(retagged, _) = await resource.load(from: Int64(firstLength + 100), to: Int64(firstLength + 199)) else {
+            Issue.record("Retagged file of the same length must retry without If-Range and continue"); return
+        }
+        #expect(retagged == Data(repeating: 0xBB, count: 100))
+        guard case .failed(.transport, nil) = await resource.load(from: Int64(firstLength + 200), to: Int64(firstLength + 299)) else {
+            Issue.record("Changed total length must fail as transport so route recovery reopens the song"); return
         }
     }
 }

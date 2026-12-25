@@ -366,7 +366,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private var playbackCancelled = false
     private var openingWindowPending = true
 
-    private struct RangeIdentity: Equatable {
+    private struct RangeIdentity: Equatable, Sendable {
         let tag: String
         let length: Int64
     }
@@ -933,6 +933,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         progressive: ProgressivePlaybackBuffer?,
         busy: (@Sendable (TimeInterval) -> Void)?,
         isRetryAttempt: Bool,
+        skipIfRange: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool,
         onProgress: (@Sendable () -> Void)?,
         waited: (@Sendable (TimeInterval) -> Void)?,
@@ -945,8 +946,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let cancellation: @Sendable () -> Void = { completion(.cancelled) }
         let again: @Sendable () -> Void = { [weak self, weak operation] in
             guard let self, let operation else { completion(.cancelled); return }
-            begin(request, progressive: progressive, busy: busy, isRetryAttempt: isRetryAttempt, isCurrent: isCurrent, onProgress: onProgress,
-                  waited: waited, networkLoss: networkLoss, operation: operation, retire: retire, settle: settle)
+            begin(request, progressive: progressive, busy: busy, isRetryAttempt: isRetryAttempt, skipIfRange: skipIfRange,
+                  isCurrent: isCurrent, onProgress: onProgress, waited: waited, networkLoss: networkLoss,
+                  operation: operation, retire: retire, settle: settle)
         }
         guard !holds(operation, waited: waited, cancellation: cancellation, start: again) else { return }
         guard !operation.isCancelled, !lock.withLock({ playbackCancelled }) else { completion(.cancelled); return }
@@ -1008,9 +1010,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 progressive?.setAuthority(admitted)
                 guard !self.lock.withLock({ self.playbackCancelled }) else { completion(.cancelled); return }
                 var mediaRequest = authorized.request
-                if let tag = self.lock.withLock({ self.rangeIdentity?.tag }) {
+                let sentRangeIdentity = skipIfRange ? nil : self.lock.withLock { self.rangeIdentity }
+                if let tag = sentRangeIdentity?.tag {
                     mediaRequest.setValue(tag, forHTTPHeaderField: "If-Range")
                 }
+                let abortWhole = !self.automaticMP3 && self.streamsWholeResponses && sentRangeIdentity != nil
                 let prefetch = self.lock.withLock { self.isPrefetch }
                 if prefetch { mediaRequest.setValue("prefetch", forHTTPHeaderField: "Purpose") }
                 if isRetryAttempt {
@@ -1022,7 +1026,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 let task = self.sessionForLoading().dataTask(with: mediaRequest)
                 if prefetch { task.priority = URLSessionTask.lowPriority }
                 let read = UUID()
-                self.setTaskCompletion(taskIdentifier: task.taskIdentifier, prefetch: prefetch, receive: progressive.map { buffer in
+                self.setTaskCompletion(taskIdentifier: task.taskIdentifier, prefetch: prefetch, abortWholeResponse: abortWhole, receive: progressive.map { buffer in
                     { @Sendable data, response in
                         // A busy reply is never part of the audio representation, and of two reads side by side
                         // only the one that goes on fills it.
@@ -1040,6 +1044,19 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     self.clearRedirectCount(taskIdentifier: operation.taskIdentifier)
                     guard !operation.isCancelled, !self.lock.withLock({ self.playbackCancelled }) else {
                         completion(.cancelled)
+                        return
+                    }
+                    // A retagged file makes If-Range return 200 instead of 206. If the length
+                    // matches, ask once without If-Range to adopt the new tag; if it changed, fail
+                    // as a connection loss so route recovery reopens the song at its place.
+                    if abortWhole, let http = response as? HTTPURLResponse, Self.isWholeAudioFallback(http), let sentRangeIdentity {
+                        if let total = Self.resourceTotalLength(in: http), total != sentRangeIdentity.length {
+                            completion(.failed(error: .transport, refreshReason: nil))
+                        } else {
+                            self.begin(request, progressive: progressive, busy: busy, isRetryAttempt: isRetryAttempt,
+                                       skipIfRange: true, isCurrent: isCurrent, onProgress: onProgress, waited: waited,
+                                       networkLoss: networkLoss, operation: operation, retire: retire, settle: settle)
+                        }
                         return
                     }
                     // A 200 body cut off by a lost connection after some of it arrived is handed to
@@ -1076,6 +1093,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     }
                     if http.statusCode == 429, let busy, !self.lock.withLock({ self.isPrefetch }) {
                         busy(TimeInterval.retryDelay(http.value(forHTTPHeaderField: "Retry-After"), now: Date(), fallback: 1))
+                        return
+                    }
+                    if skipIfRange, !self.automaticMP3, self.streamsWholeResponses,
+                       Self.isWholeAudioFallback(http), request.range.start > 0 {
+                        completion(.failed(error: .transport, refreshReason: nil))
                         return
                     }
                     guard http.statusCode != 206 || Self.resourceTotalLength(in: http) != nil else {
@@ -1117,13 +1139,17 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                                     contentInformation.contentLength == Self.resourceTotalLength(in: http)
                                     ? Self.strongTag(http).map { RangeIdentity(tag: $0, length: contentInformation.contentLength) }
                                     : nil
-                                let consistent = self.lock.withLock { () -> Bool in
-                                    if let previous = self.rangeIdentity { return currentIdentity == previous }
+                                let lengthMatches = self.lock.withLock { () -> Bool in
+                                    if let previous = self.rangeIdentity {
+                                        guard contentInformation.contentLength == previous.length else { return false }
+                                        self.rangeIdentity = currentIdentity
+                                        return true
+                                    }
                                     if let currentIdentity { self.rangeIdentity = currentIdentity }
                                     return true
                                 }
-                                guard consistent else {
-                                    completion(.failed(error: .protocolViolation, refreshReason: .validationFailed))
+                                guard lengthMatches else {
+                                    completion(.failed(error: .transport, refreshReason: nil))
                                     return
                                 }
                             }
@@ -1200,6 +1226,12 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         return !type.contains("json") && !type.contains("xml")
     }
 
+    private static func isWholeAudioFallback(_ response: HTTPURLResponse) -> Bool {
+        guard response.statusCode == 200 else { return false }
+        let type = response.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        return !type.contains("json") && !type.contains("xml") && !type.hasPrefix("text/")
+    }
+
     private static func strongTag(_ response: HTTPURLResponse) -> String? {
         guard let tag = response.value(forHTTPHeaderField: "ETag"), tag.utf8.count >= 2,
               tag.first == "\"", tag.last == "\"",
@@ -1236,6 +1268,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
 
     private func setTaskCompletion(
         taskIdentifier: Int, prefetch: Bool,
+        abortWholeResponse: Bool = false,
         receive: (@Sendable (Data, URLResponse?) -> Void)? = nil,
         bodySnapshot: (@Sendable () -> Data)? = nil,
         progress: (@Sendable () -> Void)? = nil,
@@ -1248,17 +1281,21 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             receive: receive, bodySnapshot: bodySnapshot, progress: progress, startedAt: now)
         transfersByTask[taskIdentifier]?.isPrefetch = prefetch
         transfersByTask[taskIdentifier]?.isTimed = !playbackPaused
+        transfersByTask[taskIdentifier]?.abortWholeResponse = abortWholeResponse
         lock.unlock()
     }
 
-    fileprivate func receive(_ response: URLResponse, taskIdentifier: Int) {
+    fileprivate func receive(_ response: URLResponse, taskIdentifier: Int) -> Bool {
         let now = monotonicNow()
         lock.lock()
         transfersByTask[taskIdentifier]?.response = response
         transfersByTask[taskIdentifier]?.answeredAt = now
         let progress = transfersByTask[taskIdentifier]?.progress
+        let abort = transfersByTask[taskIdentifier]?.abortWholeResponse == true &&
+            (response as? HTTPURLResponse).map(Self.isWholeAudioFallback) == true
         lock.unlock()
         progress?()
+        return !abort
     }
 
     fileprivate func append(_ data: Data, taskIdentifier: Int) {
@@ -1350,6 +1387,8 @@ struct PlaybackTransfer {
     /// False once a pause or another network fell into it, and when it began during a pause: the app can
     /// be asleep then.
     var isTimed = true
+    /// Cancel a whole 200 answer on its headers so a ranged retry can adopt a new tag without reading the full file.
+    var abortWholeResponse = false
 
     /// How long the whole range took, however small or quick it was.
     func took(until end: ContinuousClock.Instant) -> Took? {
@@ -1451,8 +1490,8 @@ private final class PlaybackSessionDelegate: NSObject, URLSessionDataDelegate, @
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
         guard let owner else { completionHandler(.cancel); return }
-        owner.receive(response, taskIdentifier: dataTask.taskIdentifier)
-        completionHandler(.allow)
+        let allow = owner.receive(response, taskIdentifier: dataTask.taskIdentifier)
+        completionHandler(allow ? .allow : .cancel)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
