@@ -584,7 +584,7 @@ internal fun RestOnTheBarUntilContent() {
 
 /**
  * The 10-foot top bar, on every screen of the signed-in app: the brand, the five roots as a
- * tv-material TabRow — Listen Now, Radio, Library, Browse and Search, the same set and order on every
+ * tv-material TabRow — Home, Radio, Library, Browse and Search, the same set and order on every
  * server — and at the far end Now Playing while something plays and the Account action. Sign out
  * is not here; it lives on the Account screen ([ROUTE_ACCOUNT]). Selection (the row's pill
  * indicator and selected content color) never uses the focused style, and on the Account page no
@@ -666,7 +666,7 @@ internal fun TvTopBar(
         }) {
             Tab(selected = selectedTab == 0, onFocus = { focusedTab = 0 }, colors = tabColors, onClick = onListenNow,
                 modifier = Modifier.tvBarTab("listenNow.open", focus.listenNow, focus)) {
-                TvTabLabel("Listen Now", selectedTab == 0)
+                TvTabLabel("Home", selectedTab == 0)
             }
             Tab(selected = selectedTab == 1, onFocus = { focusedTab = 1 }, colors = tabColors, onClick = onRadio,
                 modifier = Modifier.tvBarTab("radio.open", focus.radio, focus)) {

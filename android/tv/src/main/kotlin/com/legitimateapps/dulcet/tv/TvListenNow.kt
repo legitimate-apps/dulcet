@@ -43,7 +43,7 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
     val resumable = state.hasSession && !state.playWhenReady && playback != null && state.title.isNotEmpty()
     val firstShelf = ListenNowShelf.home.firstOrNull { publications[it]?.items?.isNotEmpty() == true }
     var menu by remember { mutableStateOf(false) }
-    if (menu) TvQueueMenu("listenNow.menu", "Listen Now",
+    if (menu) TvQueueMenu("listenNow.menu", "Home",
         listOf(TvQueueChoice("Refresh", "listenNow.refresh", session::refresh)), "Cancel") { menu = false }
     TvLibraryPageFrame(
         session, account,
@@ -52,7 +52,7 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
         LazyColumn(Modifier.fillMaxSize().testTag("listenNow.surface"), contentPadding = tvPagePadding()) {
             item {
                 Row(Modifier.fillMaxWidth().padding(bottom = TvSpacing.l).testTag("listenNow.titleRow"), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Listen Now", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
+                    Text("Home", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
                     IconButton(onClick = { menu = true }, modifier = Modifier.tvFocus("listenNow.more")) {
                         Icon(DulcetIcons.MoreVert, "More options")
                     }
