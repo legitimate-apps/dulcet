@@ -489,6 +489,9 @@ struct DulcetArtistHasNoPhoto: PreferenceKey {
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
+#endif
+
+#if os(iOS) || os(macOS) || os(tvOS)
 /// Loads the hero's picture: the artist's own, or, when the server has none (no reference, no
 /// answer, or its stock "no photo" picture), the newest album's cover.
 @MainActor
@@ -557,6 +560,77 @@ final class DulcetArtistHeroPicture {
             } else {
                 otherwise()
             }
+        }
+    }
+}
+#endif
+
+#if os(tvOS)
+/// The top of an artist's page on Apple TV: the photo at the right of the screen, running out into the
+/// page's own colours to the left and downwards, with the name and Play beside it.
+struct DulcetTVArtistHero<Actions: View>: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let title: String
+    let metadata: String?
+    let artwork: DulcetArtwork
+    @ViewBuilder let actions: () -> Actions
+    @State private var picture = DulcetArtistHeroPicture()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DulcetSpacing.md) {
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                Text(title)
+                    .font(.title.bold())
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("dulcet.artist.title")
+                if let metadata {
+                    Text(metadata).font(.caption).dulcetForeground(.secondaryTextOnWindow)
+                }
+            }
+            HStack(spacing: DulcetSpacing.sm, content: actions)
+                .buttonStyle(DulcetTVActionButtonStyle())
+        }
+        .frame(maxWidth: .infinity, minHeight: picture.hasNoPhoto ? DulcetTVDetailMetrics.plainHeroHeight : DulcetTVDetailMetrics.heroHeight,
+               alignment: .bottomLeading)
+        .padding(.bottom, DulcetSpacing.sm)
+        .background(alignment: .topTrailing) { photo }
+        .onAppear(perform: load)
+        .onChange(of: artwork) { _, _ in load() }
+        .onDisappear { picture.cancel() }
+    }
+
+    private func load() {
+        picture.load(artwork: artwork, fallback: nil, pixelHeight: DulcetTVDetailMetrics.heroPhotoWidth, store: store)
+    }
+
+    @ViewBuilder private var photo: some View {
+        let width = DulcetTVDetailMetrics.heroPhotoWidth, height = DulcetTVDetailMetrics.heroPhotoHeight
+        if let image = picture.image {
+            Color.clear
+                .frame(width: width, height: height)
+                .overlay(alignment: .top) {
+                    Image(decorative: image, scale: 1, orientation: .up)
+                        .resizable()
+                        .scaledToFill()
+                        // A face is above a photo's middle, so less is cut from its top than from its foot.
+                        .alignmentGuide(.top) { max(0, $0.height - height) * DulcetTVDetailMetrics.heroPhotoCutFromTop }
+                }
+                .clipped()
+                .mask {
+                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.5)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .clear, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .padding(.top, -DulcetTVDetailMetrics.heroPhotoRise)
+                .padding(.trailing, -DulcetTVDetailMetrics.heroPhotoOverhang)
+                .transition(reduceMotion ? .identity : .opacity)
+                .accessibilityHidden(true)
         }
     }
 }

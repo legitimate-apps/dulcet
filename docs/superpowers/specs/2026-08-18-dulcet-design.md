@@ -390,7 +390,8 @@ horizontal size class**, never by the device:
   persistent now-playing bar opens it; a request to show it from elsewhere (a menu command, a
   restored selection) opens the player over the place the person was, which stays as it was left.
   Starting playback leaves the person where they were (`DulcetPlaybackStartNavigation.platformDefault`);
-  tvOS alone moves to Now Playing, because it has no bar.
+  tvOS alone opens the player, because it has no now-playing bar: it lies over the page the song was started
+  from, and Back takes it away with focus where it was. Chosen on tvOS's section bar, the player is a section.
 - **Each destination keeps its own navigation stack.** Leaving a destination and coming back finds
   the page it was left on; choosing the destination that is already selected -- its tab or its
   sidebar row -- returns it to its root, as every tab bar does. The stack is held by the
@@ -8932,6 +8933,25 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — Apple TV's pages are laid out as in Apple Music there (§3.1, §16.15, §16.18, §18, §29.4.1).** The bar reads Home,
+Library, New, Radio, a glass for Search, Now Playing and the account's sign. Home and New are the iPhone's, shelf by shelf, and
+stand there at once on the next start; this ends the exception of 2026-12-19. **Library** is a narrow column of its pages, the rows
+the iPad's sidebar and the Mac's list, with the chosen one's covers beside it: a page opens when the remote has rested on its row
+for 0.22 s, a press goes on into it, and Back leads from the covers to the column and from there to the bar. **Search** is the
+system's own page: results follow each letter, the genres stand there before the first one, and a heading opens its whole group
+in place. **An album, a playlist and a genre** stand in two columns, cover and buttons at the left on the cover's own colours and
+the songs at the right; **an artist** has the wide photo behind the name, Top Songs in columns of four, and the albums on shelves
+to the side. The remote's Play on a cover plays that album or playlist, and pauses it again. **The playing song's bar** takes the
+remote: left and right step ten seconds and run on while held, and a finger along the pad carries the playhead; the song goes there
+0.4 s after the last move, or at once with a press, and a press with nothing moved pauses. The player of a started
+song lies over the page it was started from. Back closes lyrics or Up Next first, then the player, with focus where it was; as a
+section of the bar the player lost that place, and the focus engine put the remote on the page's first control. An album or artist
+opened from the player that was chosen on the bar lies on the player, in its own section, and Back leads to the player again. A page
+asks for the remote until it has it: asked for once, while a menu closes or the bar moves, it stays on the bar without a sign.
+**A new listener's Home** shows the server's music as on iPhone, with the remote on the first cover. **A page's status** (offline,
+a failed refresh) stands above the page and aside once it is scrolled: over the covers it cut a band out of them. The names Browse and
+Listen Now are gone from Apple TV.
 
 **2026-12-25 — A download that was cut off goes on where it stopped (§14.5).** OBSERVED on macOS with a server that hangs up
 after half of a file: without an `ETag` the download task ended without resume data and had to begin again, with one it went

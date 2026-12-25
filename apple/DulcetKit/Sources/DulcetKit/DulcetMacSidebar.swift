@@ -249,7 +249,7 @@ struct DulcetMacSidebarContent {
     }
 
     private static func page(_ route: DulcetReaderRoute, in section: DulcetMacSidebarSection.ID) -> DulcetMacSidebarEntry {
-        let name = name(of: route)
+        let name = route.libraryRowName
         return .init(id: .init(section: section, row: .page(route)), title: name.title, symbol: name.symbol, identifier: name.identifier)
     }
 
@@ -273,8 +273,23 @@ struct DulcetMacSidebarContent {
         return entry
     }
 
-    static func name(of route: DulcetReaderRoute) -> (title: String, symbol: String, identifier: String) {
-        switch route {
+    /// A pinned song has no page of its own, so its row opens its album.
+    private static func item(_ item: DulcetReaderItem, in section: DulcetMacSidebarSection.ID, named list: DulcetMacSidebarSection.ID? = nil) -> DulcetMacSidebarEntry? {
+        guard let route = item.route ?? item.albumID.map(DulcetReaderRoute.album) else { return nil }
+        let isFolder = item.kind == .playlistFolder
+        return .init(id: .init(section: section, row: .page(route)), title: item.displayTitle, symbol: isFolder ? "folder" : "music.note",
+                     identifier: isFolder ? "dulcet.sidebar.playlistFolder.\(item.id.rawID)"
+                         : "dulcet.sidebar.\((list ?? section).name).\(item.kind.rawValue).\(item.id.rawID)", item: item)
+    }
+}
+
+#endif
+
+#if os(macOS) || os(iOS) || os(tvOS)
+extension DulcetReaderRoute {
+    /// What a row that opens this page is called, in the sidebar and in Apple TV's column.
+    var libraryRowName: (title: String, symbol: String, identifier: String) {
+        switch self {
         case .myLibrarySection(.playlists):
             (DulcetStrings.readerPlaylists, "music.note.list", "dulcet.sidebar.myLibrary.playlists")
         case .serverSection(.playlists):
@@ -286,21 +301,13 @@ struct DulcetMacSidebarContent {
         case let .section(section):
             (section.title, section.symbolName, "dulcet.sidebar.section.\(section.rawValue)")
         case .downloaded: (DulcetStrings.libraryDownloaded, "arrow.down.circle", "dulcet.sidebar.downloaded")
+#if !os(tvOS)
         case .wishlist: (DulcetStrings.wishlist, "arrow.down.to.line", "wishlist.destination")
+#endif
         default: ("", "music.note", "")
         }
     }
-
-    /// A pinned song has no page of its own, so its row opens its album.
-    private static func item(_ item: DulcetReaderItem, in section: DulcetMacSidebarSection.ID, named list: DulcetMacSidebarSection.ID? = nil) -> DulcetMacSidebarEntry? {
-        guard let route = item.route ?? item.albumID.map(DulcetReaderRoute.album) else { return nil }
-        let isFolder = item.kind == .playlistFolder
-        return .init(id: .init(section: section, row: .page(route)), title: item.displayTitle, symbol: isFolder ? "folder" : "music.note",
-                     identifier: isFolder ? "dulcet.sidebar.playlistFolder.\(item.id.rawID)"
-                         : "dulcet.sidebar.\((list ?? section).name).\(item.kind.rawValue).\(item.id.rawID)", item: item)
-    }
 }
-
 #endif
 
 // MARK: - Its rows
