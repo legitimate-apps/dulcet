@@ -144,7 +144,9 @@ internal class NameFinder(private val ctx: ServerContext, private val userId: St
 
     private fun read(table: String, where: String, args: List<String>, literal: Boolean): List<Hit> = ctx.db.read {
         val seen = ctx.access.catalogPredicate(userId, table, "x")
-        val shown = listOfNotNull("x.album_count > 0".takeIf { table == "artist" }, seen.takeIf { it != "1=1" })
+        val hasAlbums = if (table != "artist") null else if (seen == "1=1") "x.album_count > 0" else
+            "EXISTS(SELECT 1 FROM album_artist aa JOIN track vt ON vt.album_id=aa.album_id WHERE aa.artist_id=x.id AND ${ctx.access.catalogPredicate(userId, "track", "vt")})"
+        val shown = listOfNotNull(hasAlbums, seen.takeIf { it != "1=1" })
         val join = if (shown.isEmpty()) "" else "JOIN $table x ON x.id=n.id AND ${shown.joinToString(" AND ")}"
         query("SELECT n.id,n.words FROM names_$table n $join WHERE $where", *args.toTypedArray()) { row ->
             val names = row.string("words")
@@ -166,8 +168,8 @@ internal class NameFinder(private val ctx: ServerContext, private val userId: St
             val tied = byRank.getValue(rank)
             val known = if (table == "track") standings(tied) else emptyMap()
             val listeners = when (table) {
-                "artist" -> artistListeners(ctx, tied.map(Hit::id))
-                "album" -> albumListeners(ctx, tied.map(Hit::id))
+                "artist" -> artistListeners(ctx, userId, tied.map(Hit::id))
+                "album" -> albumListeners(ctx, userId, tied.map(Hit::id))
                 else -> emptyMap()
             }
             val carried = NameRank.isCarried(rank)

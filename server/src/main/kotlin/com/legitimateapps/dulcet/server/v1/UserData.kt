@@ -377,7 +377,7 @@ class ApiUserData(private val ctx: ServerContext) {
             if(library) query("SELECT item_type,item_id,added AS at FROM library_item WHERE user_id=? ORDER BY added DESC,item_id",p.user.id) { Triple(apiType(it.string("item_type")),it.string("item_id"),it.long("at")) }
             else query("SELECT item_type,item_id,starred AS at FROM annotation WHERE user_id=? AND starred IS NOT NULL ORDER BY starred DESC,item_id",p.user.id) { Triple(apiType(it.string("item_type")),it.string("item_id"),it.long("at")) }
         }
-        val items=rows.filter { types==null || it.first in types }.mapNotNull { (type,id,at) ->
+        val visible=(if(library || types==null) rows else rows.filter { it.first in types }).mapNotNull { (type,id,at) ->
             val name=when {
                 type=="playlist" -> string("SELECT name FROM playlist p WHERE id=? AND ${ctx.access.playlists.readable(p.user.id,"p")}",id)
                 !ctx.access.canReadCatalog(p.user.id,type,id) -> null
@@ -385,10 +385,11 @@ class ApiUserData(private val ctx: ServerContext) {
                 type=="artist" || type=="album" -> string("SELECT name FROM $type WHERE id=?",id)
                 else -> null
             }
-            name?.let { j("item" to j("id" to id,"type" to type,"name" to it),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
+            name?.let { type to j("item" to j("id" to id,"type" to type,"name" to it),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
         }
+        val items=visible.filter { types==null || it.first in types }.map { it.second }
         val result=page(p,if(library) "library" else "favorites",items,params=params)
-        if(library) JsonObject(result+mapOf("counts" to j("artist" to rows.count { it.first=="artist" },"album" to rows.count { it.first=="album" },"track" to rows.count { it.first=="track" },"playlist" to rows.count { it.first=="playlist" }))) else result
+        if(library) JsonObject(result+mapOf("counts" to j("artist" to visible.count { it.first=="artist" },"album" to visible.count { it.first=="album" },"track" to visible.count { it.first=="track" },"playlist" to visible.count { it.first=="playlist" }))) else result
     }
 
     /** Sharing takes the owner's wish and their permission to, both as they are now. */
@@ -466,7 +467,7 @@ class ApiUserData(private val ctx: ServerContext) {
                 val counts=visible.groupingBy { it.first }.eachCount().entries.sortedWith(compareByDescending<Map.Entry<String,Int>> { it.value }.thenBy { it.key })
                 val topTracks=counts.take(top).mapNotNull { (id,count) -> trackOrNull(id)?.let { j("track" to it,"plays" to count) } }
                 val artists=visible.flatMap { (id,_) -> db.read { query("SELECT DISTINCT artist_id,name FROM track_artist WHERE track_id=? AND role='artist'",id) { it.string("artist_id") to it.string("name") } } }.groupingBy { it }.eachCount().entries.sortedWith(compareByDescending<Map.Entry<Pair<String,String>,Int>> { it.value }.thenBy { it.key.first }).take(top).map { j("id" to it.key.first,"name" to it.key.second,"plays" to it.value) }
-                j("period" to period,"from" to from?.let(::stamp),"plays" to rows.size,"listenedMs" to rows.sumOf { it.second["listenedMs"]?.jsonPrimitive?.longOrNull ?: 0 },"topTracks" to topTracks,"topArtists" to artists)
+                j("period" to period,"from" to from?.let(::stamp),"plays" to visible.size,"listenedMs" to visible.sumOf { it.second["listenedMs"]?.jsonPrimitive?.longOrNull ?: 0 },"topTracks" to topTracks,"topArtists" to artists)
             }
             "get_now_playing" -> {
                 requireScopes(p,"user:read")

@@ -242,7 +242,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
                 this["year"] = v["year"]
                 // The edition's own date (the scanner reads the `date` tag first), so never sent as originalReleaseDate.
                 released[id]?.let { date -> child("releaseDate") { this["year"] = date.year; this["month"] = date.monthValue; this["day"] = date.dayOfMonth } }
-                this["genre"] = v["genre"]
+                this["genre"] = if (unrestricted) v["genre"] else genres[id]?.let { visible -> (v["genre"] as String?)?.takeIf { it in visible } ?: visible.firstOrNull() }
                 (v["u_starred"] as Long?)?.let { this["starred"] = iso(it) }
                 (v["u_rating"] as Int?)?.takeIf { it > 0 }?.let { this["userRating"] = it }
                 genres[id].orEmpty().forEach { genre -> add("genres") { this["name"] = genre } }
