@@ -16,10 +16,6 @@ import io.ktor.http.URLBuilder
 import io.ktor.http.contentType
 import io.ktor.utils.io.readAvailable
 import io.ktor.util.AttributeKey
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 internal data class AuthenticatedEndpointCredentials(
     val normalizedBaseUrl: String,
@@ -120,40 +116,7 @@ internal class AuthenticatedEndpointClient(
     private val saltSource = saltSource ?: AccountConnectionContract.secureSaltSource()
     private val deviceKey = DeviceKey.of(credentials.password)
     private val localHttpPolicy = LocalHttpConnectionPolicy(hostResolver)
-    /**
-     * The client of the ordinary requests, a new one after every [ConnectionNetworkEvents] change of topology. An old one
-     * can't be told to leave its connections: over HTTP/2 every request shares a single one, and neither
-     * `URLSession.flush` nor `reset` gives it up (OBSERVED 2026-12-25), nor does OkHttp while a request is still on it.
-     */
-    private class Ordinary(val client: HttpClient, val topology: Long) { var requests = 0; var isRetired = false }
-    private val ordinaryLock = Mutex()
-    private var ordinary = Ordinary(endpointClient(strictMediaFraming = false), ConnectionNetworkEvents.generation())
-    private var isClosed = false
-
-    /** Runs [request] on the present client; a retired one closes after its last request. */
-    private suspend fun <T> onOrdinary(request: suspend (HttpClient) -> T): T {
-        val held = ordinaryLock.withLock {
-            val now = ConnectionNetworkEvents.generation()
-            if (ordinary.topology < now && !isClosed) {
-                val old = ordinary
-                ordinary = Ordinary(endpointClient(strictMediaFraming = false), now)
-                old.isRetired = true
-                if (old.requests == 0) old.client.close()
-            }
-            ordinary.also { it.requests += 1 }
-        }
-        try {
-            return request(held.client)
-        } finally {
-            withContext(NonCancellable) {
-                ordinaryLock.withLock {
-                    held.requests -= 1
-                    if (held.isRetired && held.requests == 0) held.client.close()
-                }
-            }
-        }
-    }
-
+    private val client = endpointClient(strictMediaFraming = false)
     private val mediaClient = lazy { endpointClient(strictMediaFraming = true) }
 
     private fun endpointClient(strictMediaFraming: Boolean): HttpClient =
@@ -244,21 +207,7 @@ internal class AuthenticatedEndpointClient(
         require(!formPost || jsonBody == null)
         // Native engines may specialize media framing; JVM and Android use the strict,
         // hostname-validating engine for every request. Redirects keep using this same client.
-        if (jsonBody == null && !formPost && endpoint in MEDIA_ENDPOINTS) {
-            return execute(mediaClient.value, endpoint, parameters, options, null, repeated, false)
-        }
-        return onOrdinary { execute(it, endpoint, parameters, options, jsonBody, repeated, formPost) }
-    }
-
-    private suspend fun execute(
-        client: HttpClient,
-        endpoint: String,
-        parameters: Map<String, String>,
-        options: AuthenticatedEndpointRequestOptions,
-        jsonBody: String?,
-        repeated: List<Pair<String, String>>,
-        formPost: Boolean,
-    ): AuthenticatedEndpointResponse {
+        val client = if (jsonBody == null && !formPost && endpoint in MEDIA_ENDPOINTS) mediaClient.value else client
         val common = authenticatedParameters(parameters)
         val scope = requestRouteScope()
         val routeBase = scope.baseUrl
@@ -488,8 +437,7 @@ internal class AuthenticatedEndpointClient(
     }
 
     fun close() {
-        isClosed = true
-        ordinary.client.close()
+        client.close()
         if (mediaClient.isInitialized()) mediaClient.value.close()
     }
 
