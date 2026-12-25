@@ -98,7 +98,7 @@ extension DulcetMetrics {
     static let serviceHintSmallCoverOverlap: CGFloat = 17
     static let serviceHintCoverRing: CGFloat = 2
     static let serviceHintCornerRadius: CGFloat = 22
-    static let serviceHintWordsWidth: CGFloat = 116
+    static let serviceHintWordsWidth: CGFloat = 108
     /// On a cover smaller than the first, the hint stands past its edges, as wide as the second.
     static let serviceHintSmallestCover: CGFloat = 240
     static let serviceHintWidthPastCover: CGFloat = 300

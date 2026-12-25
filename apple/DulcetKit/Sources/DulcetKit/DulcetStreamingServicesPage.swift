@@ -58,7 +58,7 @@ struct DulcetStreamingServicesPage: View {
             Text(DulcetStreamedSong.name(of: service)).dulcetForeground(.primaryTextOnWindow)
             if let account { Text(account).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
         }
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xxxLarge {
             // Large text: the name has the whole width, and what can be done stands under it.
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 HStack(spacing: DulcetSpacing.md) {
