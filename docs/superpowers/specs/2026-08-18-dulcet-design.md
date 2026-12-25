@@ -9120,7 +9120,9 @@ stay (§15). And an album's Download passed over songs that had come by themselv
 turned off; it now asks for every song, and what it names is the listener's own.
 
 **2026-12-25 — Siri plays music by name (§12.11, §22.3).** "Play Johnny Cash in Dulcet" starts the nearest match
-without asking back: My Library first, then the Server Library, and without the server what is on the device. Apple
+without asking back. A named artist must fit in My Library first or, failing that, on the server.
+Only if neither has a match does the same search run without the artist, in the same order.
+Without the server Dulcet searches what is on the device. Apple
 names two ways and asks for both (developer.apple.com/forums/thread/833920): the App Intents audio schemas for a Siri
 with Apple Intelligence (iOS 27, macOS 27), and SiriKit's `INPlayMediaIntent`, handled in the iOS app, for the others.
 SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported`, `INSupportedMediaCategories` and

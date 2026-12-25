@@ -69,6 +69,7 @@ public enum DulcetSpokenWish: Sendable, Equatable {
         // Whose music, and nothing about which.
         if let artist = part("(?:some |the |all )?(?:music|songs?|tracks?|something|anything|everything|hits|stuff) (?:by|from|of) (.+)", of: text)?.first {
             add(artist, kind: .artist)
+            return found
         }
         /// "the album X", "my X playlist", "X".
         func named(_ text: String, artist: String?) {
@@ -273,8 +274,10 @@ private extension DulcetSpokenMatch {
 
 /// One looking: asks several places at once and keeps the best answer so far.
 @MainActor
-private final class DulcetSpokenLooking {
+final class DulcetSpokenLooking {
     private let requests: [DulcetSpokenRequest]
+    private let withoutArtist: [DulcetSpokenRequest]
+    private(set) var fallback: DulcetSpokenMatch?
     private let session: DulcetLibrarySession
     private let generation: Int
     private let deadline: ContinuousClock.Instant
@@ -290,7 +293,11 @@ private final class DulcetSpokenLooking {
     private(set) var closeness = 0.0
 
     init(_ requests: [DulcetSpokenRequest], session: DulcetLibrarySession, deadline: ContinuousClock.Instant) {
-        (self.requests, self.session, self.deadline) = (requests, session, deadline)
+        let qualified = requests.filter { $0.artist != nil }
+        self.requests = qualified.isEmpty ? requests : qualified
+        withoutArtist = qualified.isEmpty ? [] : requests.map { .init(name: $0.name, kind: $0.kind) }
+        self.session = session
+        self.deadline = deadline
         generation = session.readerGeneration
     }
 
@@ -327,7 +334,15 @@ private final class DulcetSpokenLooking {
             }
             if !new.isEmpty {
                 let requests = requests, before = best.map { [$0] } ?? [], among = new
-                let nearest = await Task.detached(priority: .userInitiated) { DulcetSpokenMatching.best(for: requests, among: before + among) }.value
+                let alternatives = withoutArtist, previous = fallback
+                let (nearest, other) = await Task.detached(priority: .userInitiated) {
+                    let nearest = DulcetSpokenMatching.best(for: requests, among: before + among)
+                    // Keep title matches in reserve until every place has had a chance with the artist.
+                    guard nearest == nil, !alternatives.isEmpty, previous?.isOwn != true else { return (nearest, previous) }
+                    let other = DulcetSpokenMatching.best(for: alternatives, among: (previous.map { [$0] } ?? []) + among)
+                    return (nearest, other?.match)
+                }.value
+                fallback = other
                 (best, closeness) = (nearest?.match, nearest?.closeness ?? 0)
             }
             try Task.checkCancellation()
@@ -372,8 +387,12 @@ extension DulcetSystemActions {
         while session.myLibrary.availability == .unknown, ContinuousClock.now < deadline - .seconds(3.5) { try await Task.sleep(for: .milliseconds(25)) }
         let mine = session.myLibrary
         if mine.availability == .available, !session.isDeviceOffline, isConnecting || session.serverAnswers { looking.know((mine.artists + mine.albums + mine.songs).compactMap { .init($0, isOwn: true) }) }
-        looking.ask { [self] in ((try? await window(.playlists, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) } }
-        if let match = try await looking.answer(atLeast: DulcetSpokenMatching.certain, within: .seconds(1)) { return found(match) }
+        let qualified = requests.contains { $0.artist != nil }
+        if !qualified {
+            looking.ask { [self] in ((try? await window(.playlists, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) } }
+        }
+        let enough = qualified ? DulcetSpokenMatching.accepted : DulcetSpokenMatching.certain
+        if let match = try await looking.answer(atLeast: enough, within: .seconds(1)) { return found(match) }
 
         // Signed in is not yet connected: until the reader's first answer every search would say what the device alone knows.
         while isConnecting || session.isReconnecting, !session.isDeviceOffline, ContinuousClock.now < deadline - .seconds(2) { try await Task.sleep(for: .milliseconds(25)) }
@@ -381,7 +400,7 @@ extension DulcetSystemActions {
             for list in [DulcetLibraryQuery.downloadedArtists, .downloadedAlbums, .downloaded] {
                 looking.ask { [self] in ((try? await window(list, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: true) } }
             }
-            return found(try await looking.answer(atLeast: DulcetSpokenMatching.certain) ?? looking.best)
+            return found(try await looking.answer(atLeast: DulcetSpokenMatching.certain) ?? looking.best ?? looking.fallback)
         }
 
         // The likeliest words first. All are asked at once; an answer counts when those before it are in.
@@ -400,11 +419,14 @@ extension DulcetSystemActions {
         // Nothing is called that. Every artist's name is compared, and what single words of it find.
         let words = Set(requests.flatMap { DulcetSpokenMatching.plain($0.name).split(separator: " ").map(String.init) }.filter { $0.count > 3 })
         search(Array(words.sorted { ($0.count, $0) > ($1.count, $1) }.prefix(2)))
+        if qualified {
+            return found(try await looking.answer(atLeast: DulcetSpokenMatching.certain) ?? looking.best ?? looking.fallback)
+        }
         looking.ask { [self] in ((try? await window(.genres, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) } }
         looking.ask { [self] in
             ((try? await window(.artists, minimumCount: 5_000, patience: 100, in: session))?.items ?? []).compactMap { .init($0, isOwn: false) }
         }
-        return found(try await looking.answer(atLeast: DulcetSpokenMatching.certain) ?? looking.best)
+        return found(try await looking.answer(atLeast: DulcetSpokenMatching.certain) ?? looking.best ?? looking.fallback)
     }
 
     private var isConnecting: Bool { store?.snapshot.accountConnection == .connecting }

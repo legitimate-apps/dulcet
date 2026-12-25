@@ -68,9 +68,12 @@ final class DulcetSiriKitHandler: NSObject, @preconcurrency INPlayMediaIntentHan
             guard case let .music(readings) = DulcetSpokenWish(name) else {
                 return artist.map { .music([.init(name: $0, kind: .artist), .init(name: $0)]) } ?? DulcetSpokenWish(name)
             }
-            guard artist != nil || kind != nil else { return .music(readings) }
+            if let artist {
+                return .music(readings.map { .init(name: $0.name, artist: artist, kind: kind ?? $0.kind) })
+            }
+            guard kind != nil else { return .music(readings) }
             // Siri's guess at what kind of thing it is can be wrong, so the name counts without it too.
-            return .music([.init(name: name, artist: artist, kind: kind), .init(name: name, artist: artist)] + readings)
+            return .music([.init(name: name, kind: kind)] + readings)
         }
         if let album = DulcetSpokenWish.withoutAppName(search.albumName) { return .music([.init(name: album, artist: artist, kind: .album)]) }
         if let artist { return .music([.init(name: artist, kind: .artist), .init(name: artist)]) }
