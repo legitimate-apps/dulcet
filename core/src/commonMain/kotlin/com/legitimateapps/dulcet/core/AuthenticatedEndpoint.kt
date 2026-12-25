@@ -92,6 +92,8 @@ internal data class AuthenticatedEndpointPreparedRequest(
     val routeAttemptGeneration: Long? = null,
     /** The `Authorization` header of a device's own key. It goes to this address, never on to another host. */
     val authorization: String? = null,
+    /** The network on which the saved address said who it is; null where nobody had to ask. */
+    val askedOn: Long? = null,
 ) {
     override fun toString(): String = "AuthenticatedEndpointPreparedRequest(<redacted>)"
 }
@@ -106,7 +108,7 @@ internal class AuthenticatedEndpointClient(
     private val operationName: String,
     saltSource: SaltSource? = null,
     private val logSink: LogSink? = null,
-    hostResolver: HostResolver = systemHostResolver(),
+    private val hostResolver: HostResolver = systemHostResolver(),
     private val clientTransport: AccountClientTransport = AccountClientTransport.Default(),
     /** Explicit user-chosen enrollment bootstrap must not consult a previous route selection. */
     private val useEnrolledRoute: Boolean = true,
@@ -191,7 +193,7 @@ internal class AuthenticatedEndpointClient(
             common.forEach { (name, value) -> this.parameters.append(name, value) }
         }.buildString()
         requireCurrent(scope)
-        return AuthenticatedEndpointPreparedRequest(url, target.hostHeader, options.range, routeBase, scope.lease?.generation, scope.lease?.attemptGeneration, deviceKey?.authorization)
+        return AuthenticatedEndpointPreparedRequest(url, target.hostHeader, options.range, routeBase, scope.lease?.generation, scope.lease?.attemptGeneration, deviceKey?.authorization, scope.askedOn)
     }
 
     private suspend fun execute(
@@ -221,6 +223,7 @@ internal class AuthenticatedEndpointClient(
             val snapshot = try {
                 val statement = if (formPost) client.preparePost(target.url) {
                     attributes.put(ROUTE_SCOPE_ATTRIBUTE, scope)
+                    scope.askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                     target.hostHeader?.let { header(HttpHeaders.Host, it) }
                     deviceKey?.let { header(HttpHeaders.Authorization, it.authorization) }
                     setBody(FormDataContent(Parameters.build {
@@ -229,9 +232,11 @@ internal class AuthenticatedEndpointClient(
                     }))
                 } else if (jsonBody == null) client.prepareGet(target.url) {
                     attributes.put(ROUTE_SCOPE_ATTRIBUTE, scope)
+                    scope.askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                     applyRequestParts(target.hostHeader, common, options, repeated)
                 } else client.preparePost(target.url) {
                     attributes.put(ROUTE_SCOPE_ATTRIBUTE, scope)
+                    scope.askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                     applyRequestParts(target.hostHeader, common, options)
                     contentType(ContentType.Application.Json)
                     setBody(jsonBody)
@@ -311,21 +316,38 @@ internal class AuthenticatedEndpointClient(
                     },
                 )
             }
+            if (scope.lease == null) scope.askedOn = askSavedAddress()
             currentUrl = nextUrl.withoutQuery()
             redirects += 1
         }
     }
 
-    private inner class RequestRouteScope(val baseUrl: String, val lease: RouteLease?, val enrolled: Boolean) {
+    private inner class RequestRouteScope(val baseUrl: String, val lease: RouteLease?, val enrolled: Boolean, var askedOn: Long? = null) {
         // One request and its redirects. A client-wide recorder retains every send (even a
         // refused connection) and can return another concurrent request's trace.
         val traceRecorder = RequestTraceRecorder(logSink, operationName)
     }
 
+    /**
+     * The one saved address. Without encryption it says who it is before a sign-in goes there, and before each redirect is followed
+     * ([KnownServers]). Returns the network on which it said so, or null where nobody had to ask.
+     */
+    internal suspend fun askSavedAddress(): Long? {
+        val address = credentials.normalizedBaseUrl
+        val word = KnownServers.shared.check(address, credentials.username, deviceKey?.instanceId) {
+            AccountConnector(hostResolver = hostResolver, clientTransport = clientTransport).whoAnswers(address, credentials.allowLocalHttp)
+        }
+        word.error?.let { throw AuthenticatedEndpointFailure(it) }
+        return word.askedOn?.name
+    }
+
+    private suspend fun savedAddress() = RequestRouteScope(credentials.normalizedBaseUrl, null, false, askSavedAddress())
+
     private suspend fun requestRouteScope(): RequestRouteScope {
-        if (!useEnrolledRoute) return RequestRouteScope(credentials.normalizedBaseUrl, null, false)
+        if (!useEnrolledRoute) return savedAddress()
         val (enrolled, lease) = ConnectionRouteRegistry.acquireSelection(credentials.normalizedBaseUrl, credentials.username)
         if (lease == null && enrolled) throw AuthenticatedEndpointFailure(DomainError.Transport.Unreachable)
+        if (!enrolled) return savedAddress()
         return RequestRouteScope(lease?.baseUrl ?: credentials.normalizedBaseUrl, lease, enrolled)
     }
 

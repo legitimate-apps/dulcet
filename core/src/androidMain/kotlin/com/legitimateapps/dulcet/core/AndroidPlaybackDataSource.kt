@@ -334,6 +334,7 @@ internal class AndroidHttpPlaybackResource(
         // connection uses: judged by IP, a redirect to another name on the same address would keep
         // credentials, and one back to the account's own name would lose them.
         var logical = playbackLogicalUrl(url, hostHeader)
+        var askedOn = prepared.askedOn
         var redirects = 0
         while (true) {
             requireAuthorization()
@@ -349,6 +350,14 @@ internal class AndroidHttpPlaybackResource(
                 range?.let { connection.setRequestProperty("Range", it) }
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 fixtureRequestOrigin?.let { connection.setRequestProperty("X-Dulcet-Playback-Origin", it) }
+                if (askedOn != null) {
+                    // Android sends a request again by itself when a connection it used before has died, by then perhaps over another
+                    // network. So each one is new, and nothing is sent on it before it stands on the network the server was asked on.
+                    // (Not bound to that network: a server behind the phone's own hotspot can't be reached that way.)
+                    connection.setRequestProperty("Connection", "close")
+                    connection.connect()
+                    if (!ConnectionNetworkEvents.stillOn(askedOn)) throw IOException("The network changed")
+                }
                 val status = connection.responseCode
                 requireAuthorization()
                 if (status in listOf(301, 302, 303, 307, 308)) {
@@ -362,7 +371,8 @@ internal class AndroidHttpPlaybackResource(
                         throw AndroidPlaybackIOException(DomainError.Security.ResourceOutsideRoute)
                     }
                     when (val decision = AccountConnectionContract.redirectDecision(logical, proposed, redirects)) {
-                        RedirectPolicyDecision.PreserveCredentials -> Unit
+                        RedirectPolicyDecision.PreserveCredentials ->
+                            if (prepared.routeGeneration == null) askedOn = runBlocking { selectedAuthorizer.askSavedAddress() }
                         is RedirectPolicyDecision.Reject -> {
                             if (decision.reason != RedirectRejectionReason.CrossOrigin)
                                 throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)

@@ -9253,7 +9253,8 @@ change stays, and the library is read again in full, before any outbox is sent. 
 works the same way. A song the server no longer has goes the way of any deleted song: a chosen download stays on the
 device, an automatic one leaves after the next complete My Library read. Another library asks the person as before,
 and is asked about its songs once until they answer or the identity changes. A server that fails to answer
-decides nothing. A device with nothing to lose accepts without asking. Another server type always asks.
+decides nothing. At an address without encryption the songs are asked for only after the person has typed the
+password (2026-12-25). A device with nothing to lose accepts without asking. Another server type always asks.
 For an account with several addresses, an address set aside for its new instance answers only the identity and
 song lookups, over the HTTPS verified at enrollment, until the identity is accepted; such an account used to look
 unreachable with no question. The limits: songs added after the backup count as missing, so a device whose
@@ -11955,6 +11956,28 @@ is also removed but is not presented as downloads.
 Cancel leaves credentials, active account, player, files and bindings unchanged. Counts that cannot
 be read fail closed. Adding or selecting a saved server preserves data and requires no deletion
 consent.
+
+**2026-12-25 — An address without encryption says who it is before a sign-in goes there.**
+At a saved `http` address another network can hold somebody else's machine. For an account whose
+server has told an `instanceId`, the first signed request after a change of network, and the first
+one of a process, waits for one unsigned `GET /.well-known/dulcet` at that address, 10 seconds at most. Everything that
+asks meanwhile (pages, covers, the player, downloads) waits for the same answer, and connecting or
+validating lineage counts as that answer. Another `instanceId` is ServerIdentityChanged, and a
+machine that isn't a server which tells its id counts as Unreachable; neither gets a password, a
+token or a device key. What is on the device is shown without waiting. `https` addresses and
+servers without an `instanceId` are never asked, so nothing changes for them. A password the person
+has just typed goes where they say; the saved one that merely stands in the form does not, whatever
+else was changed there. So a restored server, which has another `instanceId`, gets no saved password
+over `http`: after the person has typed it, that server is asked about the songs known here, and
+everything stays as in the entry of 2026-12-24.
+Android goes by the number of the default network, read at the request, because the callback comes
+later than the first request, and under a VPN by the networks below it as well. Each redirect asks
+again, and the network is compared once more when the connection stands, before anything is sent.
+Platforms that can't name the network ask again after every reported change and after a return to the
+screen. The player and background downloads on Apple's systems use requests signed earlier, which
+this doesn't hold back. An id is public: this protects from a stranger's machine that happens to
+stand there, not from one that copies the id. Whoever does that gets a device's own key, good until
+it is removed, or the token of a password, which can be sent again. Only `https` prevents that.
 
 **2026-10-21 — Preserve media across authenticated saved-username confirmation.**
 A successful reconnect with the exact saved username and password may confirm a different username
