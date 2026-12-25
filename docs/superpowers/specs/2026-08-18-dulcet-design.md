@@ -1872,7 +1872,8 @@ default. The preference is:
   `dulcetMp3Ranges` version 1 (§29.4). Discovery runs in the background when Automatic
   is configured. A missing, pending or failed answer leaves Original in effect. Explicit
   choices keep their behavior on every server. On an advertising server, estimate payload speed inside the first 32 KiB of a media read, excluding
-  the wait for the first packet. Exclude low-priority and preload transfers. Drop interrupted
+  the wait for the first packet. Exclude low-priority transfers, and those of the song read ahead while the
+  playing one still has bytes to come. Drop interrupted
   windows on pause or path change and when elapsed wall time and uptime differ by at least
   250 ms. Keep measuring slow transfers. If the first original payload is still short of
   a window two seconds after bytes start arriving, use 131 kb/s as an upper bound for
@@ -8894,6 +8895,14 @@ iPhone simulator at 240 kbit/s with 0.8 s a round trip: after the sign-in, pages
 the reader's reconnect took, and the app made "Can’t reach your server" of it. While a reconnect is under way and nothing
 has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
 one.
+
+**2026-12-24 — A song read ahead tells how quick the link has become (§12.5).** OBSERVED on an iPhone simulator: after a
+song at 240 kbit/s the link went to 12 Mbit/s, and the next three songs, the last of them 50 s later, still came as MP3 at
+128 kb/s. A song that is here as a whole before its turn leaves nothing to measure in it, and what it read before wasn't
+counted. It counts now while the playing song asks for nothing, and in the same drive all three came as the original. The
+song already prepared stays what it is when the link gets better: it plays through the next dead spot. When the link gets
+worse, it is asked for once more as a lighter one, as long as less than half of it is here and more than 18 s of the
+playing song are left: from 780 to 240 kbit/s that took 8 s, from 256 to 128 kb/s.
 
 **2026-12-24 — Automatic goes below 256 kb/s where the link can't carry that (§12.5, §29.4).** On a line of 240 kbit/s,
 400 ms each way, a lossless song went on as MP3 at 256 kb/s and played 10 to 11 seconds of every 15.5. It now goes on at

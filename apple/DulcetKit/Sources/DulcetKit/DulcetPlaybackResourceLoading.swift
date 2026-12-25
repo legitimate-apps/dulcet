@@ -1151,8 +1151,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.lock()
         transfersByTask[taskIdentifier] = PlaybackTransfer(completion: completion, cancellation: cancellation,
             receive: receive, bodySnapshot: bodySnapshot, progress: progress, startedAt: now)
-        // A promoted item may still have a low-priority task in flight.
-        transfersByTask[taskIdentifier]?.measuresSpeed = !prefetch
+        transfersByTask[taskIdentifier]?.isPrefetch = prefetch
         transfersByTask[taskIdentifier]?.isTimed = !playbackPaused
         lock.unlock()
     }
@@ -1171,7 +1170,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.lock()
         if transfersByTask[taskIdentifier] != nil { receivedBytes &+= UInt64(data.count) }
         let http = transfersByTask[taskIdentifier]?.response as? HTTPURLResponse
+        // A song whose turn has come may still have a low-priority task in flight, which measures nothing for it.
         let measuring = throughputSample != nil && !playbackCancelled && transfersByTask[taskIdentifier]?.measuresSpeed == true &&
+            transfersByTask[taskIdentifier]?.isPrefetch == isPrefetch &&
             (http?.statusCode == 200 || http?.statusCode == 206)
         let sample = measuring ? transfersByTask[taskIdentifier]?.measure(data.count) : nil
         if measuring && openingWindowPending {
@@ -1295,6 +1296,7 @@ struct PlaybackTransfer {
     private var windowTarget = 32 * 1024
 
     var measuresSpeed = true
+    var isPrefetch = false
 
     mutating func measure(_ bytes: Int, now: Timestamp = .init()) -> Double? {
         guard measuresSpeed else { return nil }

@@ -703,12 +703,23 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         read.sample = { [weak self, weak read] kbps, total in
             let observed = ContinuousClock.now
             Task { @MainActor [weak self, weak read] in
-                guard let self, let read, currentRead === read, observed >= measurementStart,
+                guard let self, let read, observed >= measurementStart,
                       observed.duration(to: clock.now) < .seconds(2) else { return }
-                mediaSample(attempt, kbps: kbps, total: total, observed: observed)
+                if currentRead === read { return mediaSample(attempt, kbps: kbps, total: total, observed: observed) }
+                // A song read ahead tells of the link too, once the playing one leaves all of it. It may be here as a
+                // whole before its turn, and the one behind it would then go by a speed from minutes ago.
+                if preload?.qualityRead === read, engine.linkRoom == .all {
+                    noteSpeed(kbps, at: observed)
+                    reconsiderSuccessor(byItself: true)
+                }
             }
         }
         return read
+    }
+
+    private func noteSpeed(_ kbps: Double, at instant: ContinuousClock.Instant) {
+        guard kbps.isFinite, kbps > 0 else { return }
+        windows = Array((windows + [(instant, Self.wholeSpeed(kbps))]).suffix(3))
     }
 
     /// Every window until the song is ready can replace an opening item, and later ones a song that
@@ -716,20 +727,33 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     func mediaSample(_ attempt: String, kbps: Double, total: Int64, observed: ContinuousClock.Instant = .now) {
         guard hasIdentityAuthority, kbps.isFinite, kbps > 0,
               let read = currentRead, read.attempt == attempt else { return }
-        let speed = Self.wholeSpeed(kbps)
         if read.quality == .original, total > 0, let seconds = read.track.duration?.playbackTimeInterval, seconds > 0 {
             sourceRates[read.track.id] = Int32(min(Double(Int32.max), (Double(total) * 0.008 / seconds).rounded()))
         }
-        windows = Array((windows + [(observed, speed)]).suffix(3))
+        noteSpeed(kbps, at: observed)
         if !read.committed {
             if continueLighter(read, speed: Self.wholeSpeed(read.openingSpeed(adding: kbps))) { return }
         } else if continueLighter(read, speed: steadySpeed) {
             return
         }
+        reconsiderSuccessor(byItself: false)
+    }
+
+    /// The last three windows all say that the next song was asked for as the wrong thing. If they are its own
+    /// (`byItself`), it has the whole link: a lighter one is then worth it while there is time to open that, and as long
+    /// as less than half of the song is here. A better one is not: what is here plays through the next dead spot.
+    private func reconsiderSuccessor(byItself: Bool) {
         guard let next = preload, !next.endHeld, next.qualityRead != nil,
               nextStreamingQuality == .automatic, sourceRates[next.track.id] != nil,
               let choice = successorChoice, choice.id == next.track.id, !choice.replaced else { return }
-        if choice.quality == .original, let here = next.resource?.receivedPlaybackBytes {
+        if byItself {
+            // Covers beside it make a few windows slow, too; a whole piece says it of the link.
+            guard engine.isLinkSlow, let session = queueClient.snapshot().snapshot?.currentSession,
+                  session.durationMilliseconds - session.positionMilliseconds > Self.preloadWindowMilliseconds,
+                  let here = next.resource?.receivedPlaybackBytes, let seconds = next.track.duration?.playbackTimeInterval,
+                  Double(here) * 0.008 < seconds / 2 * Double(min(sourceRates[next.track.id] ?? 0, Self.kbps(choice.quality)))
+            else { return }
+        } else if choice.quality == .original, let here = next.resource?.receivedPlaybackBytes {
             // It starts at once with ten seconds of it here. While its beginning comes, the playing song has
             // only a part of the link, which says nothing against the original.
             if here >= UInt64(max(0, sourceRates[next.track.id] ?? 0)) * 1_250 { return }
@@ -741,7 +765,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         let evidence = freshWindows
         guard evidence.count == 3, evidence.allSatisfy({
-            $0.instant > choiceStart && measuredQuality(next.track, speed: $0.speed) != choice.quality
+            let fitting = measuredQuality(next.track, speed: $0.speed)
+            return $0.instant > choiceStart &&
+                (byItself ? Self.kbps(fitting) < Self.kbps(choice.quality) : fitting != choice.quality)
         }) else { return }
         successorChoice = (choice.session, choice.id, measuredQuality(next.track), true)
         discardPreload(next, reason: "quality")
