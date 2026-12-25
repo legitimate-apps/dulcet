@@ -21,7 +21,7 @@ struct DulcetServiceSignIn {
     let finished: @MainActor ([String: String]) -> Void
 
     @MainActor
-    final class Coordinator: NSObject, WKUIDelegate, WKHTTPCookieStoreObserver {
+    final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate, WKHTTPCookieStoreObserver {
 #if os(iOS)
         private static let browser = "Mobile/15E148 Safari/604.1"
 #else
@@ -45,6 +45,9 @@ struct DulcetServiceSignIn {
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
             let view = WKWebView(frame: .zero, configuration: configuration)
             view.uiDelegate = self
+            view.navigationDelegate = self
+            // Nothing to see before its first page has come, but that it is on its way.
+            fade(view, to: 0)
             self.view = view
             watch(view)
             page.back.action = { [weak self] in self?.goBack() }
@@ -84,6 +87,12 @@ struct DulcetServiceSignIn {
         }
 
         private var site: String { (page.url.host() ?? "").split(separator: ".").suffix(2).joined(separator: ".") }
+
+        func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
+            if covering == nil { fade(view, to: 1) }
+        }
+
+        func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { fade(view, to: 1) }
 
         private func placeChanged() { page.back.isPossible = !popups.isEmpty || view?.canGoBack == true }
 
