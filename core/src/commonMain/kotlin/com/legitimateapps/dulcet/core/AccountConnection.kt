@@ -696,7 +696,7 @@ public class AccountConnector private constructor(
                     retryAfter = ping.retryAfter).okPayload()
             } catch (failure: LibraryRequestFailure) {
                 return AccountConnectionResult.Failed(
-                    if (deviceKey != null && failure.reason == DEVICE_REMOVED) DomainError.Auth.DeviceRemoved else failure.error)
+                    if (deviceKey.wasRemoved(baseUrl, failure.reason)) DomainError.Auth.DeviceRemoved else failure.error)
             }
         }
         val pingEnvelope = parseEnvelope(ping.body)
@@ -1048,7 +1048,7 @@ public class AccountConnector private constructor(
         val error = envelope.payload["error"] as? JsonObject
         val code = error?.int("code") ?: -1
         val message = error?.string("message").orEmpty()
-        if (deviceKey != null && code == 44 && error?.string("reason") == DEVICE_REMOVED) return DomainError.Auth.DeviceRemoved
+        if (code == 44 && deviceKey.wasRemoved(requestUrl, error?.string("reason"))) return DomainError.Auth.DeviceRemoved
         return when (code) {
             30 -> DomainError.Protocol.Incompatible(
                 clientVersion = AccountConnectionContract.protocolVersionLevel,
@@ -1073,7 +1073,6 @@ public class AccountConnector private constructor(
 
     private companion object {
         const val CLIENT_NAME = "Dulcet"
-        const val DEVICE_REMOVED = "device-removed"
         const val ACCOUNT_REQUEST_TIMEOUT_MILLIS = 30_000L
         val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         val SALT_PATTERN = Regex("[0-9a-f]{32}")

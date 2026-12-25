@@ -24,3 +24,11 @@ internal class DeviceKey private constructor(val key: String, val instanceId: St
         fun isKey(password: String): Boolean = password.startsWith(PREFIX)
     }
 }
+
+/**
+ * Whether [reason], from the server at [url], means that somebody took this device off the list. An app deletes what it holds for that
+ * alone, so it counts only over https: on plain http anybody on the network can answer in the server's place. There a device that was
+ * removed is told to sign in again, and keeps its music.
+ */
+internal fun DeviceKey?.wasRemoved(url: String, reason: String?): Boolean =
+    this != null && reason == "device-removed" && url.startsWith("https://", ignoreCase = true)

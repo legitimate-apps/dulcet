@@ -5,10 +5,13 @@ import com.legitimateapps.dulcet.core.ServerAdministration.Companion.text
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -93,7 +96,7 @@ internal class NewDeviceAccess(
         val asked = secret ?: throw DeviceAccessFailure(DeviceAccessFailureKind.Gone)
         var unanswered = 0
         while (true) {
-            val answer = try { exchange.ask(ServerAdminRequest(HttpMethod.Post, "$API/device-requests/claim", json = buildJsonObject { put("secret", asked) })) }
+            val answer = try { claim(asked) }
             // An answer that got lost: the server ends the key nobody received and gives another.
             catch (lost: DeviceAccessFailure) { if (++unanswered > 3) throw lost else null }
             when (answer?.status) {
@@ -102,6 +105,19 @@ internal class NewDeviceAccess(
                 else -> throw refusal(answer.status)
             }
         }
+    }
+
+    /** Whoever gives up meanwhile still hears the answer: a key in it ends, or it would stand in the list with nobody holding it. */
+    private suspend fun claim(asked: String): ServerAdminAnswer? {
+        var answer: ServerAdminAnswer? = null
+        withContext(NonCancellable) {
+            answer = exchange.ask(ServerAdminRequest(HttpMethod.Post, "$API/device-requests/claim", json = buildJsonObject { put("secret", asked) }))
+        }
+        try { currentCoroutineContext().ensureActive() } catch (cancelled: CancellationException) {
+            answer?.takeIf { it.status == 200 }?.body?.let { end(it.text("key").orEmpty(), it.text("id")) }
+            throw cancelled
+        }
+        return answer
     }
 
     private suspend fun enter(body: JsonObject, username: String): NewDeviceAccount {
@@ -180,10 +196,13 @@ internal class DeviceAccess(
     }
 
     /** The session ends with it. Not before the new device has its key: the yes counts only as long as who gave it is signed in. */
-    suspend fun close() {
-        val token = signingIn.withLock { session.also { session = null } }
-        if (token != null) try { exchange.send(ServerAdminRequest(HttpMethod.Post, "/oauth/revoke", form = mapOf("token" to token, "client_id" to ServerAdministration.CLIENT_ID))) }
-            catch (_: ServerAdminFailure) {}
+    suspend fun close() = withContext(NonCancellable) {
+        // Also when the page that asked is gone: the session would go on for an hour.
+        withTimeoutOrNull(5_000) {
+            val token = signingIn.withLock { session.also { session = null } }
+            if (token != null) try { exchange.send(ServerAdminRequest(HttpMethod.Post, "/oauth/revoke", form = mapOf("token" to token, "client_id" to ServerAdministration.CLIENT_ID))) }
+                catch (_: ServerAdminFailure) {}
+        }
         exchange.close()
     }
 
