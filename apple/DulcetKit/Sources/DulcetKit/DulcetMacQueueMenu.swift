@@ -47,9 +47,13 @@ struct DulcetMacQueueMenu: View {
 struct DulcetMacSongsPlaylistMenuItem: View {
     @Environment(DulcetPresentationStore.self) private var store
     let tracks: [DulcetTrack]
+    /// A queue shared by somebody else names a service's songs by their id only.
+    private var areTheServers: Bool {
+        tracks.allSatisfy { $0.streamed == nil && !$0.id.rawID.hasPrefix("svc-") && store.isSessionItem($0.id) }
+    }
 
     var body: some View {
-        if let editor = store.playlistEditor, tracks.allSatisfy({ $0.streamed == nil && store.isSessionItem($0.id) }) {
+        if let editor = store.playlistEditor, areTheServers {
             Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
                 editor.addition = .songs(tracks.map(\.id.rawID), title: DulcetStrings.trackCount(tracks.count))
             }
