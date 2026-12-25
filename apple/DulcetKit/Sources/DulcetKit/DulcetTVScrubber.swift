@@ -9,6 +9,8 @@ struct DulcetTVScrubber: View {
     /// Where the song is, or where the hand has carried it.
     @Binding var value: Double
     let duration: Double
+    /// Whose bar this is. The bar stays when the song changes, and what the hand was doing ends there.
+    let song: AnyHashable
     /// A song that is still opening keeps its bar, and the remote its place on it.
     let isSeekable: Bool
     let onEditingChanged: (Bool) -> Void
@@ -35,7 +37,7 @@ struct DulcetTVScrubber: View {
         .animation(.easeOut(duration: 0.16), value: isFocused)
         .accessibilityHidden(true)
         .overlay {
-            Remote(value: $value, duration: duration, isSeekable: isSeekable, isFocused: $isFocused,
+            Remote(value: $value, duration: duration, song: song, isSeekable: isSeekable, isFocused: $isFocused,
                    onEditingChanged: onEditingChanged, onPress: onPress)
         }
         .frame(height: Self.knob)
@@ -47,6 +49,7 @@ struct DulcetTVScrubber: View {
     private struct Remote: UIViewRepresentable {
         @Binding var value: Double
         let duration: Double
+        let song: AnyHashable
         let isSeekable: Bool
         @Binding var isFocused: Bool
         let onEditingChanged: (Bool) -> Void
@@ -59,6 +62,7 @@ struct DulcetTVScrubber: View {
     private final class Bar: UIView {
         var remote: Remote {
             didSet {
+                if remote.song != oldValue.song { forget() }
                 accessibilityLabel = DulcetStrings.nowPlaying
                 accessibilityValue = DulcetStrings.playbackProgress(
                     elapsed: Duration.seconds(remote.value).dulcetDuration, duration: Duration.seconds(remote.duration).dulcetDuration)
@@ -68,6 +72,7 @@ struct DulcetTVScrubber: View {
         private var aim: Double?
         private var held: Task<Void, Never>?
         private var resting: Task<Void, Never>?
+        private let pan = UIPanGestureRecognizer()
 
         init(_ remote: Remote) {
             self.remote = remote
@@ -75,7 +80,7 @@ struct DulcetTVScrubber: View {
             isAccessibilityElement = true
             accessibilityTraits = .adjustable
             accessibilityIdentifier = "dulcet.now-playing.scrubber"
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(panned))
+            pan.addTarget(self, action: #selector(panned))
             pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
             addGestureRecognizer(pan)
         }
@@ -89,6 +94,12 @@ struct DulcetTVScrubber: View {
             let focused = context.nextFocusedView === self
             if !focused { go() }
             if remote.isFocused != focused { remote.isFocused = focused }
+        }
+
+        /// No release comes any more once the bar has left the screen.
+        override func willMove(toWindow window: UIWindow?) {
+            super.willMove(toWindow: window)
+            if window == nil { forget() }
         }
 
         /// Left and right belong to the song while the remote is on its bar, whatever stands beside it.
@@ -118,6 +129,7 @@ struct DulcetTVScrubber: View {
         override func accessibilityDecrement() { move(by: -10); rest() }
 
         private func hold(_ direction: Double) {
+            held?.cancel()
             move(by: 10 * direction)
             held = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(450))
@@ -179,6 +191,15 @@ struct DulcetTVScrubber: View {
             guard aim != nil else { return }
             aim = nil
             remote.onEditingChanged(false)
+        }
+
+        /// What the hand was doing goes nowhere: a key still held or a stroke still going on begins again with the next one.
+        private func forget() {
+            held?.cancel(); held = nil
+            resting?.cancel(); resting = nil
+            aim = nil
+            pan.isEnabled = false
+            pan.isEnabled = true
         }
     }
 }

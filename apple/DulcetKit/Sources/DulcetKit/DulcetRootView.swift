@@ -379,9 +379,10 @@ final class DulcetArrivalFocus {
 /// Asked for while a page is still arriving or a menu closes, focus is lost without a sign, and the engine
 /// leaves it on the section bar or on the page's first control. This asks until it has held for a moment, and
 /// leaves off as soon as the person moves it or it is no longer `wanted`.
-@MainActor func dulcetHoldFocus(_ focused: FocusState<Bool>.Binding, unlessMoved arrivalFocus: DulcetArrivalFocus?,
-                                while wanted: () -> Bool) async {
+@MainActor func dulcetHoldFocus(_ focused: FocusState<Bool>.Binding, after wait: Duration = .zero,
+                                unlessMoved arrivalFocus: DulcetArrivalFocus?, while wanted: () -> Bool) async {
     let moves = arrivalFocus?.moves
+    if wait > .zero { try? await Task.sleep(for: wait) }
     var held = 0
     for _ in 0..<20 where held < 3 {
         guard !Task.isCancelled, wanted(), arrivalFocus?.moves == moves else { return }
@@ -529,6 +530,8 @@ private struct DulcetTVPlayerCover: View {
                 DulcetPlaybackPreparingView()
             case .nowPlayingFailed:
                 DulcetPlaybackFailedView(failure: store.snapshot.playbackFailure, onControl: store.sendPlaybackControl)
+            case .nowPlayingUnavailable:
+                DulcetNothingPlayingView(store: store)
             default:
                 // Also while it leaves, when the page behind is the one showing again.
                 if let player = store.snapshot.nowPlaying {
@@ -1884,6 +1887,24 @@ struct DulcetSidebarServerStatus: View {
 }
 #endif
 
+/// The player while nothing is loaded.
+private struct DulcetNothingPlayingView: View {
+    let store: DulcetPresentationStore
+
+    var body: some View {
+        DulcetStateMessage(
+            symbol: "music.note",
+            title: DulcetStrings.nowPlayingUnavailableTitle,
+            message: DulcetStrings.nowPlayingUnavailableBody,
+            action: DulcetStateAction(
+                DulcetStrings.goToLibrary,
+                isDefaultAction: false,
+                accessibilityIdentifier: "dulcet.now-playing.empty.library"
+            ) { store.navigate(to: .library) }
+        )
+    }
+}
+
 private struct DulcetStateSurface: View {
     @Bindable var store: DulcetPresentationStore
 #if os(macOS)
@@ -1957,17 +1978,8 @@ private struct DulcetStateSurface: View {
                 )
                 .dulcetNavigationTitle(DulcetSidebarDestination.nowPlaying.windowTitle)
             } else {
-                DulcetStateMessage(
-                    symbol: "music.note",
-                    title: DulcetStrings.nowPlayingUnavailableTitle,
-                    message: DulcetStrings.nowPlayingUnavailableBody,
-                    action: DulcetStateAction(
-                        DulcetStrings.goToLibrary,
-                        isDefaultAction: false,
-                        accessibilityIdentifier: "dulcet.now-playing.empty.library"
-                    ) { store.navigate(to: .library) }
-                )
-                .dulcetNavigationTitle(DulcetSidebarDestination.nowPlaying.windowTitle)
+                DulcetNothingPlayingView(store: store)
+                    .dulcetNavigationTitle(DulcetSidebarDestination.nowPlaying.windowTitle)
             }
         }
     }

@@ -155,7 +155,7 @@ private struct DulcetListenNowPickCard: View {
         .dulcetMediaButtonStyle()
         .contextMenu { menuItems }
         .modifier(DulcetTVPlayKey(target: playTarget, play: togglePlay))
-        .dulcetTakesFocusOnReturn(to: pick.route)
+        .dulcetTakesFocusOnReturn(to: pick.route, tile: zoomID)
         .accessibilityLabel(DulcetStrings.homePickOpen(pick.reason.text, pick.title, pick.subtitle))
         .accessibilityIdentifier("dulcet.listenNow.hero.card.\(index)")
 #else

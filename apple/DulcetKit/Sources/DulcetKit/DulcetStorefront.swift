@@ -381,7 +381,7 @@ private struct DulcetStorefrontCardView: View {
         }
         .dulcetMediaButtonStyle(hover: .lift)
         .dulcetTVPlaysOnPlayPause(card.item)
-        .dulcetTakesFocusOnReturn(to: card.item.route)
+        .dulcetTakesFocusOnReturn(to: card.item.route, tile: zoomID)
         .accessibilityLabel(spoken)
         .accessibilityIdentifier("dulcet.new.card.\(index)")
         .dulcetReaderItemContextMenu(card.item)

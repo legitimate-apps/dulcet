@@ -1109,9 +1109,9 @@ extension View {
 
     /// On a remote, this control takes focus when Back returns to its page from the page it
     /// opened (``DulcetPresentationStore/readerReturn``). Elsewhere it does nothing.
-    func dulcetTakesFocusOnReturn(to route: DulcetReaderRoute?) -> some View {
+    func dulcetTakesFocusOnReturn(to route: DulcetReaderRoute?, tile: UUID? = nil) -> some View {
 #if os(tvOS)
-        modifier(DulcetReturnFocus(route: route))
+        modifier(DulcetReturnFocus(route: route, tile: tile))
 #else
         self
 #endif
@@ -1171,6 +1171,7 @@ private struct DulcetReturnFocus: ViewModifier {
     @Environment(\.dulcetReaderPage) private var page
     @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
     let route: DulcetReaderRoute?
+    let tile: UUID?
     @FocusState private var focused: Bool
 
     func body(content: Content) -> some View {
@@ -1178,7 +1179,11 @@ private struct DulcetReturnFocus: ViewModifier {
             .focused($focused)
             .task(id: isReturnTarget) {
                 guard isReturnTarget else { return }
-                await dulcetHoldFocus($focused, unlessMoved: arrivalFocus) { isReturnTarget }
+                // An album in Top Picks can stand on a shelf below as well. The tile that was pressed goes first,
+                // and another only asks when that one is no longer there.
+                let pressed = store.readerReturn?.tile
+                await dulcetHoldFocus($focused, after: pressed == nil || pressed == tile ? .zero : .seconds(1.2),
+                                      unlessMoved: arrivalFocus) { isReturnTarget }
                 if !Task.isCancelled, isReturnTarget { store.readerReturnFocused() }
             }
     }
@@ -1297,7 +1302,7 @@ struct DulcetReaderTile: View {
         tileButton
             .dulcetMediaButtonStyle(hover: .lift, circular: item.kind == .artist)
             .dulcetTVPlaysOnPlayPause(item)
-            .dulcetTakesFocusOnReturn(to: destination)
+            .dulcetTakesFocusOnReturn(to: destination, tile: zoomID)
             .dulcetTakesFocusOnArrival(isEnabled: takesFocusOnArrival)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityLabel)

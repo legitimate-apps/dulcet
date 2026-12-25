@@ -130,6 +130,8 @@ public enum DulcetLibrarySection: String, CaseIterable, Identifiable, Sendable {
 public struct DulcetReaderReturn: Equatable, Sendable {
     public let page: DulcetReaderRoute?
     public let opened: DulcetReaderRoute
+    /// The tile it was opened from, when that is known: the same album can stand in several places.
+    var tile: UUID?
 }
 
 public enum DulcetReaderRoute: Hashable, Sendable {
@@ -372,6 +374,8 @@ public final class DulcetPresentationStore {
 
     /// The pages a section's stack shows on its first one.
     func pagesOnStack(of destination: DulcetSidebarDestination) -> [DulcetReaderRoute] {
+        // Without an account a section is the one page that asks for it.
+        guard readerOwnsLibrary else { return [] }
         guard destination == .library || destination == .nowPlaying else { return readerPath(for: destination) }
         let pages = readerPath(for: .library), under = pagesUnderPlayer ?? pages.count
         return destination == .nowPlaying ? Array(pages.dropFirst(under))
@@ -1261,8 +1265,12 @@ public final class DulcetPresentationStore {
         zoomOrigin = isReaderDestination ? readerPath.last.map { ($0, tile) } : nil
     }
 
+    /// The tile each page was opened from, for the remote on the way back.
+    @ObservationIgnored private var tilesPressed: [DulcetReaderRoute: UUID] = [:]
+
     func pushReaderPage(_ route: DulcetReaderRoute, from tile: UUID?) {
         zoomOrigin = isReaderDestination ? tile.map { (route, $0) } : nil
+        tilesPressed[route] = tile
         let previousWriter = navigationWriter
         navigationWriter = "pushReaderPage"
         defer { navigationWriter = previousWriter }
@@ -1314,7 +1322,8 @@ public final class DulcetPresentationStore {
             openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
             return
         }
-        readerReturn = DulcetReaderReturn(page: path.last, opened: readerPath[path.count])
+        let opened = readerPath[path.count]
+        readerReturn = DulcetReaderReturn(page: path.last, opened: opened, tile: tilesPressed[opened])
         readerArrival = nil
         readerPath = path
         if path.count == pagesUnderPlayer {

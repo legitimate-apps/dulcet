@@ -1352,9 +1352,10 @@ struct DulcetNowPlayingView: View {
     private func playbackProgressIndicator(seconds: Double) -> some View {
 #if os(tvOS)
         DulcetTVScrubber(value: scrubValue(player.duration == nil ? 0 : seconds), duration: durationSeconds,
-                         isSeekable: canScrub, onEditingChanged: scrubEditingChanged) {
+                         song: ScrubSelection(player), isSeekable: canScrub, onEditingChanged: scrubEditingChanged) {
             onControl(player.isPlaying ? .pause : .play)
         }
+        .onDisappear { scrubPreview = nil }
 #else
         if player.seekability == .seekable, player.duration != nil {
 #if os(macOS)

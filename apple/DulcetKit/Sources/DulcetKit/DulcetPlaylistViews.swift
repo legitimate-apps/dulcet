@@ -184,6 +184,9 @@ private struct DulcetPlaylistsListPage: View {
         }
         .modifier(DulcetFindInPlaylists(typed: $typed, library: library, isShown: folder == nil))
         .dulcetReadsPlaylistIdeas(store, in: library)
+#else
+        // What was typed while this page still had a field would go on hiding playlists.
+        .onAppear { store.showAllPlaylists(in: library) }
 #endif
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
             store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server, folder: folder?.rawID)
@@ -229,14 +232,19 @@ private struct DulcetFindInPlaylists: ViewModifier {
                 }
         } else {
             // The iPad's sidebar opens a folder over the page of all of them, with what was typed there still set.
-            content.onAppear {
-                guard let session = store.librarySession, session.libraryDepth.filters[library.playlistsCategory] ?? "all" != "all" else { return }
-                session.setLibraryCategory(library.playlistsCategory, filter: "all")
-            }
+            content.onAppear { store.showAllPlaylists(in: library) }
         }
     }
 }
 #endif
+
+private extension DulcetPresentationStore {
+    /// Takes back what a field once filtered a library's playlists by.
+    func showAllPlaylists(in library: DulcetLibraryPlace) {
+        guard let session = librarySession, session.libraryDepth.filters[library.playlistsCategory] ?? "all" != "all" else { return }
+        session.setLibraryCategory(library.playlistsCategory, filter: "all")
+    }
+}
 #endif
 
 // MARK: - A playlist's page
