@@ -810,7 +810,31 @@ public class AndroidDownloadController internal constructor(
         try {
             // The same DownloadId can be re-delivered by the OS while an older controller is
             // closing. A bounded process-wide stripe keeps one writer across both controllers.
-            return AndroidDownloadWriters.forId(downloadId).withLock { runTaskCounted(downloadId) }
+            return AndroidDownloadWriters.forId(downloadId).withLock {
+                val server = account.providerInstanceId
+                val epoch = AndroidServerIdentity.authorizationEpoch(server)
+                    ?: return@withLock AndroidDownloadRunOutcome.NotRunnable
+                val outcome = try {
+                    runTaskCounted(downloadId)
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (AndroidServerIdentity.authorizationEpoch(server) == epoch) throw cancelled
+                    AndroidDownloadRunOutcome.NotRunnable
+                }
+                // A fresh sign-in can retire the writer during metadata, transfer or promotion.
+                // Release only its unfinished slot. The next worker reloads and validates the account.
+                if (outcome != AndroidDownloadRunOutcome.NotRunnable) return@withLock outcome
+                val id = DownloadId(downloadId)
+                val queued = whileBound {
+                    val current = AndroidServerIdentity.authorizationEpoch(server)
+                    if (current == null || current == epoch || engine.record(id)?.state != DownloadState.Downloading) false
+                    else engine.pauseForUnmeteredNetwork(id, null, wall())?.state == DownloadState.Queued
+                }
+                if (queued == true) {
+                    publish()
+                    AndroidDownloadRunOutcome.WillRetry
+                } else outcome
+            }
         } finally {
             runningTasks.update { it - 1 }
         }
