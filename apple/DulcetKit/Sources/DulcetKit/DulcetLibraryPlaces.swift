@@ -58,8 +58,17 @@ extension DulcetPresentationStore {
 #endif
         default: return nil
         }
-        guard let kind, let count = libraryCount(of: route) else { return place.title }
+        guard let kind, !isFiltered(route), let count = libraryCount(of: route) else { return place.title }
         return DulcetStrings.libraryLine(place.title, DulcetStrings.readerCount(kind, count))
+    }
+
+    /// The library's own number would be wrong above a list that shows a part of it.
+    private func isFiltered(_ route: DulcetReaderRoute) -> Bool {
+        switch route {
+        case .serverSection(let section): librarySession?.filter(ofCategory: section.rawValue) != nil
+        case .myLibrarySection(let section): librarySession?.filter(ofCategory: "myLibrary.\(section.rawValue)") != nil
+        default: false
+        }
     }
 
     /// What Up Next says music from one of the server's lists plays from: the library, or the list itself

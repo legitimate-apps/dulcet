@@ -802,6 +802,33 @@ extension DulcetPresentationStore {
         }
     }
 
+    /// Shuffle over a list of songs or albums: the whole server, or what its filter leaves.
+    func shuffleList(_ model: DulcetLibraryWindowModel, sourceName: String) {
+        guard let session = librarySession, let window = model.window else { return }
+        guard session.filter(ofCategory: model.query.category) != nil else { return session.shuffleLibrarySongs(using: self) }
+        let list = model.query
+        readTop(of: list, shown: window, count: 500) { [weak self] top in
+            guard let self else { return }
+            let albums = top.items.shuffled().prefix(Self.playedAlbumsLimit).compactMap(\.trackListQuery)
+            if albums.isEmpty {
+                let tracks = top.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
+                self.playReaderTracks(tracks, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+                guard !tracks.isEmpty else { return }
+                self.queueFeeder.begin(.songs(list), named: sourceName, queued: tracks,
+                                       endingAt: .init(passed: top.passed, offset: top.nextOffset, of: list, in: session), in: session)
+                return
+            }
+            var read: [Int: [DulcetTrack]] = [:]
+            for (position, album) in albums.enumerated() {
+                session.resolveTracks(of: album) { [weak self] tracks, _ in
+                    read[position] = tracks
+                    guard read.count == albums.count else { return }
+                    self?.playReaderTracks(read.values.flatMap { $0 }, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+                }
+            }
+        }
+    }
+
     /// The first rows of a list whose page may show another stretch of it, which stays as it is.
     /// Offline that stretch may be all there is.
     func readTop(of list: DulcetLibraryQuery, shown window: DulcetLibraryWindow, count: Int,
@@ -2905,7 +2932,7 @@ struct DulcetReaderAlbumGridView: View {
                     DulcetListPlayActions(identifier: "dulcet.albums") {
                         store.playAlbums(from: model, sourceName: store.serverSourceName(orList: title))
                     } shuffle: {
-                        store.librarySession?.shuffleLibrarySongs(using: store)
+                        store.shuffleList(model, sourceName: store.serverSourceName(orList: title))
                     }
                     .padding(.bottom, DulcetSpacing.xs)
                 }
