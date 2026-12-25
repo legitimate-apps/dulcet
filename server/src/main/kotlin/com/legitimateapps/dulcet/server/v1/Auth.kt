@@ -77,6 +77,19 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         if (g.kind == "device" && (g.lastUsed ?: g.created) + DEVICE_UNUSED <= clock()) return false
         return g.parent?.let { parent -> grant(s,parent)?.let { it.scopes.containsAll(g.scopes) && active(s,it,seen) } ?: false } ?: true
     }
+    private fun effectiveDeadline(s: Db.Session, g: Grant): Long? {
+        var best: Long? = null; val seen = mutableSetOf<String>(); var cur: Grant? = g
+        while (cur != null && seen.add(cur.id)) {
+            val end = listOfNotNull(
+                cur.expires,
+                if (cur.kind == "oauth" && "offline_access" in cur.scopes) (cur.lastUsed ?: cur.created) + REFRESH_TTL else null,
+                if (cur.kind == "device") (cur.lastUsed ?: cur.created) + DEVICE_UNUSED else null,
+            ).minOrNull()
+            if (end != null) best = if (best == null) end else minOf(best, end)
+            cur = cur.parent?.let { grant(s, it) }
+        }
+        return best
+    }
     fun isActive(tokenId: String): Boolean = db.read { grant(this,tokenId)?.let { active(this,it) } ?: false }
     /** An open stream must obey the presented credential's expiry as well as grant revocation. */
     fun isActive(p: Principal): Boolean = db.read {
@@ -316,8 +329,20 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             db.write {
                 live(p,"account")
                 if(ctx.users.stillProven(proven)?.id!=p.user.id) refused()
+                val kept=if(!keep) emptyList() else query("SELECT id FROM api_grant WHERE user_id=? AND kind='personal' AND revoked=0",p.user.id) { grant(this,it.string("id"))!! }
+                    .mapNotNull { g ->
+                        if(!active(this,g)) { execute("UPDATE api_grant SET revoked=1 WHERE id=?",g.id); null }
+                        else g.id to effectiveDeadline(this,g)
+                    }
                 execute("UPDATE user SET password_enc=?,password_hash=? WHERE id=?",vault.seal(next),stamp,p.user.id)
                 execute("UPDATE api_grant SET revoked=1 WHERE user_id=? AND NOT(id=? AND kind='oauth') AND NOT(kind IN ('personal','device') AND ?)",p.user.id,p.tokenId,keep)
+                for((gid,deadline) in kept) {
+                    val parent=string("SELECT parent_id FROM api_grant WHERE id=?",gid)
+                    if(parent!=null && long("SELECT revoked FROM api_grant WHERE id=?",parent)!=0L) {
+                        execute("UPDATE api_grant SET parent_id=NULL,expires=CASE WHEN ? IS NULL THEN expires WHEN expires IS NULL THEN ? ELSE MIN(expires,?) END WHERE id=?",deadline,deadline,deadline,gid)
+                        if(deadline!=null) execute("UPDATE api_credential SET expires=MIN(expires,?) WHERE grant_id=?",deadline,gid)
+                    }
+                }
                 execute("UPDATE api_grant SET password_stamp=? WHERE user_id=? AND revoked=0",stamp,p.user.id)
                 execute("UPDATE api_grant SET auth_time=? WHERE id=? AND revoked=0",clock(),p.tokenId)
                 execute("DELETE FROM api_authorization WHERE user_id=?",p.user.id)
