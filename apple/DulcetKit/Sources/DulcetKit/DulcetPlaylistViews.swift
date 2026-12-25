@@ -1062,6 +1062,11 @@ struct DulcetPlaylistDownloadMenuItem: View {
                         store.downloadPlaylistNow(item.id)
                     }
                     .accessibilityIdentifier("dulcet.playlist.downloadNow")
+                } else if download.isWaitingForSpace, download.automatic {
+                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                        store.setPlaylistDownload(item.id, wanted: true)
+                    }
+                    .accessibilityIdentifier("dulcet.playlist.download")
                 }
                 Button(DulcetStrings.removeDownload, systemImage: "minus.circle") {
                     store.setPlaylistDownload(item.id, wanted: false)
@@ -1088,7 +1093,9 @@ struct DulcetPlaylistDownloadStatus: View {
             Group {
 #if os(iOS)
                 // The circle after Play says the rest.
-                if download.isWaitingForWiFi {
+                if download.isWaitingForSpace {
+                    Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
+                } else if download.isWaitingForWiFi {
                     Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
                 } else if !download.isComplete, !download.isDownloading {
                     Label(DulcetStrings.playlistDownloadWaiting, systemImage: "arrow.down.circle.dotted")
@@ -1096,6 +1103,8 @@ struct DulcetPlaylistDownloadStatus: View {
 #else
                 if download.isComplete {
                     Label(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
+                } else if download.isWaitingForSpace {
+                    Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
                 } else if download.isWaitingForWiFi {
                     Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
                 } else if download.pendingCount > 0 || !download.songsKnown {
