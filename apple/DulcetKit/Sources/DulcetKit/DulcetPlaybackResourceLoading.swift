@@ -780,22 +780,27 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         activeRetries[retryID] = retrying
         lock.unlock()
         attempt(request, progressive: progressive, retrying: retrying)
-        if progressive == nil, let silence = transportRetry.silence { watch(request, retrying: retrying, silence: silence, after: silence) }
+        if progressive == nil || automaticMP3, let silence = transportRetry.silence {
+            watch(request, progressive: progressive, retrying: retrying, silence: silence, after: silence)
+        }
         return retrying
     }
 
     /// Has a read that brings nothing asked for once more beside it (``DulcetPlaybackTransportRetryPolicy/silence``).
-    private func watch(_ request: DulcetPlaybackResourceLoadRequest, retrying: RetryingPlaybackLoadOperation,
+    /// The beginning of a light version goes to the player as it arrives, so it is asked for again only while
+    /// nothing of it has come.
+    private func watch(_ request: DulcetPlaybackResourceLoadRequest, progressive: ProgressivePlaybackBuffer?,
+                       retrying: RetryingPlaybackLoadOperation,
                        silence: TimeInterval, after wait: TimeInterval) {
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self, weak retrying] in
             guard let self, let retrying else { return }
             let asks = lock.withLock { !holdsTransfers && !playbackPaused }
-            guard let look = retrying.look(for: silence, asks: asks) else { return }
+            guard let look = retrying.look(for: silence, asks: asks, onlyBeforeProgress: progressive != nil) else { return }
             if let beside = look.beside {
                 Self.rangeGuardLogger.notice("Playback byte-range read is silent; asking beside it")
-                ask(request, progressive: nil, retrying: retrying, generation: beside, isRetryAttempt: true)
+                ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true)
             }
-            watch(request, retrying: retrying, silence: silence, after: look.wait)
+            watch(request, progressive: progressive, retrying: retrying, silence: silence, after: look.wait)
         }
     }
 
@@ -963,7 +968,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             case let .success(authorized):
                 let failTransport: @Sendable (DulcetPlaybackFailure, Error?) -> Void = { [weak self, weak operation] failure, error in
                     guard let operation, !operation.isCancelled else { completion(.cancelled); return }
-                    progressive?.retire()
+                    if isCurrent() { progressive?.retire() }
                     // A network loss of a resource already playing is asked again by its owner
                     // (``DulcetPlaybackTransportRetryPolicy``) once the route has heard of it, and
                     // nothing is retired: the same bytes are read again, from whichever admitted
@@ -1019,8 +1024,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 if prefetch { task.priority = URLSessionTask.lowPriority }
                 self.setTaskCompletion(taskIdentifier: task.taskIdentifier, prefetch: prefetch, receive: progressive.map { buffer in
                     { @Sendable data, response in
-                        // A busy reply is never part of the audio representation.
-                        if (response as? HTTPURLResponse)?.statusCode != 429 { buffer.append(data, response: response) }
+                        // A busy reply is never part of the audio representation, and of two reads side by side
+                        // only the one that goes on fills it.
+                        if (response as? HTTPURLResponse)?.statusCode != 429, isCurrent() { buffer.append(data, response: response) }
                     }
                 }, bodySnapshot: progressive.map { buffer in
                     { @Sendable in buffer.snapshot() }
@@ -1686,9 +1692,9 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
 
     /// When to look again, and the number of an attempt to be made beside the current one if that has brought nothing
     /// for `silence`. Nil once the read is over.
-    func look(for silence: TimeInterval, asks: Bool) -> (wait: TimeInterval, beside: UInt64?)? {
+    func look(for silence: TimeInterval, asks: Bool, onlyBeforeProgress: Bool = false) -> (wait: TimeInterval, beside: UInt64?)? {
         lock.lock()
-        guard !cancelled, completion != nil else { lock.unlock(); return nil }
+        guard !cancelled, completion != nil, !(onlyBeforeProgress && receivedProgress) else { lock.unlock(); return nil }
         let left = lastSign + silence - ProcessInfo.processInfo.systemUptime
         guard asks, inner != nil, busyDeadline == nil, left <= 0 else {
             lock.unlock()

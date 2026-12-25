@@ -2295,6 +2295,38 @@ extension PlaybackResourceLoadingTests {
 }
 
 extension PlaybackResourceLoadingTests {
+    /// A song that starts again while its server is away: the read the dead line swallowed must not be waited out.
+    @Test
+    func aSilentBeginningOfALightVersionIsAskedForAgainAndComesOnce() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
+        let log = ScriptedRequestLog()
+        ScriptedPlaybackURLProtocol.install { request in
+            guard log.record(request) > 1 else { return .held({}) }
+            return .response(status: 206, headers: [
+                "Content-Type": "audio/mpeg", "Content-Length": "32768", "ETag": "\"same\"",
+                "Content-Range": "bytes 0-32767/900000"
+            ], body: Data(repeating: 31, count: 32_768))
+        }
+        let resource = DulcetURLSessionPlaybackResource(
+            expectedContainer: .mp3, authorizer: FixedPlaybackAuthorizer(url: URL(string: "https://source.invalid/stream")!),
+            validator: AutomaticRangeValidator(), redirectEvaluator: CredentialStrippingRedirectEvaluator(),
+            sessionConfiguration: configuration, streamsWholeResponses: true, automaticMP3: true,
+            transportRetry: .init(delays: [0.01], budget: 5, silence: 0.05))
+        let holder = PlaybackOperationHolder()
+        let capture = ProgressiveCapture()
+        let outcome: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { continuation in
+            holder.operation = resource.loadProgressively(.init(
+                range: .init(start: 0, endInclusive: 262_143), requiresAudioSignature: true
+            ), receive: { data, _ in capture.receive(data) }, completion: { outcome in
+                withExtendedLifetime(holder) { continuation.resume(returning: outcome) }
+            })
+        }
+        guard case .loaded = outcome else { Issue.record("the beginning stayed with its silent connection: \(outcome)"); return }
+        #expect(capture.byteCount == 32_768)
+        #expect(log.observed == ["bytes=0-32767", "bytes=0-32767"])
+    }
+
     /// A wrong byte here is a jump or a crackle at the place where a song goes on in its lighter version.
     @Test
     func automaticMP3HandsOutWhatItReadAheadByteForByte() async {
