@@ -399,11 +399,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pauseDownloadForWiFi(identifier: identifier)
     }
 
-    private func pauseDownloadForWiFi(identifier: String) {
+    private func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil) {
         guard let client else { return }
         let outcome = client.pauseForUnmeteredNetwork(
             downloadIdentifier: identifier,
-            resumeData: nil,
+            resumeData: resumeData,
             wallClockMilliseconds: Date().downloadWallClockMilliseconds
         )
         if outcome.state == "queued",
@@ -2165,10 +2165,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         request.allowsCellularAccess = !wifiOnly
         request.allowsExpensiveNetworkAccess = !wifiOnly
         request.allowsConstrainedNetworkAccess = !wifiOnly
-        // Resume blobs can embed an older request with different network permissions, and a
-        // transcoded download restarts from byte zero unless the server serves MP3 byte ranges.
+        // A transcoded download restarts from byte zero unless the server serves MP3 byte ranges.
         let allowsResume = prepared.allowsResume
-        let resume = (wifiOnly || !allowsResume) ? nil : client.resumeData(
+        let resume = !allowsResume ? nil : client.resumeData(
             downloadIdentifier: prepared.downloadIdentifier,
             wallClockMilliseconds: Date().downloadWallClockMilliseconds
         )
@@ -2177,6 +2176,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         var resumableTask: URLSessionDownloadTask?
         if let resume, resume.errorKind == nil, let data = resume.data as Data? {
+            // It keeps the network limits of the request it was cut from, which the setting may have changed since.
             let candidate = session.downloadTask(withResumeData: data)
             if taskMatchesNetworkPolicy(candidate, wifiOnly: wifiOnly) {
                 resumableTask = candidate
@@ -2602,12 +2602,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             providerInstanceID: account.providerInstanceID,
             rawID: rawID
         )
-        let rejectedResumeData = resumedTaskIdentifiers.remove(task.taskIdentifier) != nil
+        // What was loaded so far. A resumed download that is cut again brings its data again; one that ends without any
+        // had its data refused, and starts anew.
+        let loaded = (error as NSError?)?.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        let resumeData = canResume && !client.connectionsEnrolled && loaded?.isEmpty == false ? loaded : nil
+        let rejectedResumeData = resumedTaskIdentifiers.remove(task.taskIdentifier) != nil && resumeData == nil
         if let urlError = error as? URLError,
            let reason = urlError.networkUnavailableReason,
            reason == .cellular || reason == .expensive || reason == .constrained,
            requiresWiFi(downloadIdentifier) {
-            pauseDownloadForWiFi(identifier: downloadIdentifier)
+            pauseDownloadForWiFi(identifier: downloadIdentifier, resumeData: resumeData)
             refreshDownloadNetworkPath?()
             // A task can be refused while the monitor still reports usable Wi-Fi. Retry after
             // a delay in that case so a stale reading cannot spin or permanently hold the row.
@@ -2626,9 +2630,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 publish(.queued, for: itemID)
                 scheduleNextDownload()
             }
-        } else if canResume, !requiresWiFi(downloadIdentifier), !client.connectionsEnrolled,
-           let resumeData = (error as NSError?)?.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
-           !resumeData.isEmpty {
+        } else if let resumeData {
             let outcome = client.recordResumeData(
                 downloadIdentifier: downloadIdentifier,
                 data: resumeData,
