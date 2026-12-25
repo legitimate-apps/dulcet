@@ -220,7 +220,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
                         body = read.text; true
                     }
                     BodyRead.TooLarge -> { call.respond(HttpStatusCode.PayloadTooLarge); false }
-                    BodyRead.TimedOut -> { call.respond(HttpStatusCode.RequestTimeout); false }
+                    BodyRead.TimedOut -> { call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, "5"); call.respondText("Request body timed out", ContentType.Text.Plain, HttpStatusCode.TooManyRequests); false }
                     BodyRead.Busy -> { call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, "5"); call.respondText("Too many large requests", ContentType.Text.Plain, HttpStatusCode.TooManyRequests); false }
                 }
             }

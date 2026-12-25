@@ -220,8 +220,8 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         val body = when (val read = call.readBodyLimited(200_000) { true }) {
             is BodyRead.Ok -> read.text
             BodyRead.TooLarge -> return call.respondText("", status = HttpStatusCode.PayloadTooLarge)
-            BodyRead.TimedOut -> return call.respondText("", status = HttpStatusCode.RequestTimeout)
-            BodyRead.Busy -> return call.respondText("", status = HttpStatusCode.TooManyRequests)
+            BodyRead.TimedOut -> { call.response.header("Retry-After", "5"); return call.respondText("", status = HttpStatusCode.TooManyRequests) }
+            BodyRead.Busy -> { call.response.header("Retry-After", "5"); return call.respondText("", status = HttpStatusCode.TooManyRequests) }
         }
         val given = element.findAll(body).associate { it.groupValues[1] to unescape(it.groupValues[2]) }
         val answer: List<Pair<String, Any>> = when (name) {

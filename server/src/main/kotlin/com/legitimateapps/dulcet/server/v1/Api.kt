@@ -133,7 +133,7 @@ internal suspend fun ApplicationCall.readBodyLimited(maxBytes: Int, authenticate
 private fun ApplicationCall.requireBody(read: BodyRead, tooLargeDetail: String): String = when (read) {
     is BodyRead.Ok -> read.text
     BodyRead.TooLarge -> throw ApiProblem(413, "invalid-request", tooLargeDetail)
-    BodyRead.TimedOut -> throw ApiProblem(408, "request-timeout", "Request body timed out")
+    BodyRead.TimedOut -> { response.headers.append(HttpHeaders.RetryAfter, "5"); throw ApiProblem(429, "rate-limited", "Request body timed out") }
     BodyRead.Busy -> { response.headers.append(HttpHeaders.RetryAfter, "5"); throw ApiProblem(429, "rate-limited", "Too many large requests") }
 }
 internal suspend fun ApplicationCall.readFormLimited(maxBytes: Int): Parameters {
