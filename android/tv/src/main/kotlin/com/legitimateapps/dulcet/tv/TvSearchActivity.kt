@@ -121,7 +121,7 @@ class TvSearchActivity : ComponentActivity() {
                     if (current == null || adding || signingInAgain) {
                         val context = LocalContext.current
                         val connector = remember { AccountConnector() }
-                        TvConnectScreen(connector::connect, remember { AndroidAccountCredentialStore(context) },
+                        TvConnectScreen({ connector.connect(it, typed = true) }, remember { AndroidAccountCredentialStore(context) },
                             onCancelAdding = if (adding || signingInAgain) ({
                                 adding = false
                                 signingInAgain = false

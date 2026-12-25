@@ -168,6 +168,8 @@ class JoinSessionTest {
             helper.meet()
             helper.answer(Way(Role.JOINER, Secret.QR))
             helper.askForCode()
+            val asTheFirstVersionShowsIt = ticket.text.replace("https://getdulcet.com/join/#", "dulcet-join:")
+            assertEquals(ticket, JoinTicket.parse(asTheFirstVersionShowsIt))
             assertEquals(Answer.PROVEN, helper.enter(JoinTicket.parse(ticket.text)!!.secret))
             helper.joinerName()
             helper.handOver(server) { true }

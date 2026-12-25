@@ -709,8 +709,8 @@ public class LibrarySession internal constructor(
     /** The default network last reported, so registering (which replays it) is not a change. */
     private var defaultNetwork: Network? = null
 
-    private var routeCapabilities: Pair<Network, NetworkCapabilities>? = null
-    private var routeLink: Pair<Network, LinkProperties>? = null
+    private var routeCapabilities: Pair<Network, List<Boolean>>? = null
+    private var routeLink: Pair<Network, List<Any?>>? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -738,7 +738,7 @@ public class LibrarySession internal constructor(
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            val next = network to NetworkCapabilities(capabilities)
+            val next = network to capabilities.way()
             if (routeCapabilities != next) {
                 routeCapabilities = next
                 ConnectionNetworkEvents.topologyChanged()
@@ -747,7 +747,7 @@ public class LibrarySession internal constructor(
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            val next = network to linkProperties
+            val next = network to linkProperties.way()
             if (routeLink != next) {
                 routeLink = next
                 ConnectionNetworkEvents.topologyChanged()
@@ -971,11 +971,16 @@ public class LibrarySession internal constructor(
             //   it, with the flush and the epoch read a fresh reader has not had; after the reader's
             //   own retry that is one sequence more than needed (the epoch read, and the visible
             //   screen if it is due), because the facade cannot tell the two apart.
+            // - Failed with the reader still reading: one question went wrong, and the content says the
+            //   server answers again. A refused sign-in stands: an answer already under way doesn't end it.
             // In the background nothing is read (§16.11), and start() reconnects on return.
             if (started && publication.freshness == AndroidLibraryFreshness.Live) {
                 when (val state = connectionState.value) {
                     is LibraryConnectionState.Offline -> setConnection(LibraryConnectionState.Online(serverReportsNoEpoch))
-                    is LibraryConnectionState.Failed -> if (state.readerOffline) reconnect()
+                    is LibraryConnectionState.Failed -> when {
+                        state.readerOffline -> reconnect()
+                        state.isReading -> setConnection(LibraryConnectionState.Online(serverReportsNoEpoch))
+                    }
                     else -> Unit
                 }
             }
@@ -1095,6 +1100,11 @@ public sealed interface LibraryConnectionState {
      */
     public data object Closed : LibraryConnectionState
 }
+
+/** Whether the server is asked now: also after a reconnect that went wrong in one question only, never after a refused sign-in. */
+public val LibraryConnectionState.isReading: Boolean
+    get() = this is LibraryConnectionState.Online ||
+        this is LibraryConnectionState.Failed && !readerOffline && error !is DomainError.Auth
 
 /** Whether the reader reads nothing now, and only a reconnect changes that. */
 internal fun LibraryConnectionState.readerOffline(): Boolean =

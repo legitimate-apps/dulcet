@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import com.legitimateapps.dulcet.join.JoinLink
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -65,6 +66,7 @@ import com.legitimateapps.dulcet.library.queuePlaylistTrack
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
 import com.legitimateapps.dulcet.library.MyLibraryAvailability
@@ -176,6 +178,13 @@ internal fun PhoneApp(
     }
     val showRequests by requests.show.collectAsState()
     LaunchedEffect(showRequests) { if (showRequests > 0) playerOpen = true }
+    // Another device's code, read by the phone's own camera: Add a device is on the account's page.
+    val link = LocalJoining.current?.link?.collectAsState()?.value
+    LaunchedEffect(link) {
+        if (link !is JoinLink.NewDevice) return@LaunchedEffect
+        playerOpen = false
+        if (routes.lastOrNull() != "account") routes += "account"
+    }
 
     val provider = account.providerInstanceId
     val libraryName = stringResource(R.string.tab_library)
@@ -286,7 +295,7 @@ internal fun PhoneApp(
     // A station is made on the server as it plays: without one there is nothing to start.
     val createStation = StationMaker(provider) { artist, title, first ->
         startStation(context, library.radio, AndroidRadioStation.ofArtist(artist, title), plays, first)
-    }.takeIf { connected is LibraryConnectionState.Online }
+    }.takeIf { connected.isReading }
     val goTo: (String) -> Unit = { page -> playerOpen = false; if (routes.lastOrNull() != page) routes += page }
     PhoneFrame(account, playbackState, playback, playerOpen, { playerOpen = it },
         places = PlayerPlaces({ goTo("album:$it") }, { goTo("artist:$it") }, createStation),

@@ -24,10 +24,12 @@ extensions.configure<ApplicationExtension> {
         create("dev") {
             dimension = "channel"
             applicationIdSuffix = ".dev"
+            manifestPlaceholders["linkScheme"] = "dulcet-dev"
             versionNameSuffix = "-dev"
         }
         create("prod") {
             dimension = "channel"
+            manifestPlaceholders["linkScheme"] = "dulcet"
         }
     }
 

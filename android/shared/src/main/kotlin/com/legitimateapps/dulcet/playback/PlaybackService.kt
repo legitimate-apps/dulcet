@@ -26,6 +26,7 @@ import com.legitimateapps.dulcet.CredentialStoreException
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.library.SavedAccountConnection
+import com.legitimateapps.dulcet.library.way
 import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,8 +59,8 @@ class PlaybackService : MediaLibraryService() {
      * read: a default network's arrival always reports them, and a change of metering does too.
      */
     private var activeNetwork: Network? = null
-    private var routeCapabilities: Pair<Network, NetworkCapabilities>? = null
-    private var routeLink: Pair<Network, LinkProperties>? = null
+    private var routeCapabilities: Pair<Network, List<Boolean>>? = null
+    private var routeLink: Pair<Network, List<Any?>>? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -87,20 +88,21 @@ class PlaybackService : MediaLibraryService() {
             if (changed) libraryCallback?.notifyNetworkChanged(available = next, changed = true)
         }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            val next = network to NetworkCapabilities(capabilities)
+            val next = network to capabilities.way()
             if (routeCapabilities != next) {
                 routeCapabilities = next
                 ConnectionNetworkEvents.topologyChanged()
-                val switched = activeNetwork != null && activeNetwork != network
-                activeNetwork = network
-                playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
             }
+            val switched = activeNetwork != null && activeNetwork != network
+            activeNetwork = network
+            // A better signal alone is reason enough to try again what waits.
+            playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
             val cost = capabilities.costClass()
             networkCost = cost
             playback?.setNetworkCostClass(cost)
         }
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            val next = network to linkProperties
+            val next = network to linkProperties.way()
             if (routeLink != next) {
                 routeLink = next
                 ConnectionNetworkEvents.topologyChanged()
@@ -233,7 +235,7 @@ class PlaybackService : MediaLibraryService() {
         playbackAccountId = account.id
         playbackEndpointAccount = endpoint
         lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
-        val surface = SessionSurfacePlayer(applicationContext, controller).also { surfacePlayer = it }
+        val surface = SessionSurfacePlayer(applicationContext, controller, ::openConnectionForSystemPlay).also { surfacePlayer = it }
         widgetMetadataListener = object : Player.Listener {
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 val bytes = mediaMetadata.artworkData
@@ -367,11 +369,37 @@ class PlaybackService : MediaLibraryService() {
         teardownPlayback(stopController = true)
     }
 
+    private var rejectMediaButtonSession = false
+
+    private fun openConnectionForSystemPlay() {
+        val controller = playback ?: return
+        libraryCallback?.openConnectionForPlayback { error -> controller.abortHeldContact(error) }
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            val controller = ensurePlayback()
+            val accountId = playbackAccountId
+            val blockedBySignIn = accountId != null && accountId in SavedAccountConnection.waitingForReconnect.value
+            val canStart = controller != null && controller.canStartFromMediaButton() &&
+                (!blockedBySignIn || controller.state.value.playingDownload)
+            if (!canStart && !isPlaybackOngoing) {
+                if (session != null) teardownPlayback(stopController = false)
+                rejectMediaButtonSession = true
+                try { return super.onStartCommand(intent, flags, startId) }
+                finally { rejectMediaButtonSession = false }
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == LOCAL_BIND) LocalBinder() else super.onBind(intent)
 
     @OptIn(UnstableApi::class)
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        if (rejectMediaButtonSession) return null
         ensurePlayback()
         return session ?: createSession(
             object : SimpleBasePlayer(Looper.getMainLooper()) { override fun getState(): State = State.Builder().build() },
