@@ -241,7 +241,7 @@ class ApiUserData(private val ctx: ServerContext) {
         val legacy=legacyType(type)
         val annotation=single("SELECT starred,rating,play_count,played FROM annotation WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,legacy,id) { r ->
             val rating=r.int("rating"); val exact=single("SELECT value FROM api_rating WHERE user_id=? AND item_id=? AND legacy_value=?",p.user.id,id,rating) { it.int("value") }
-            j("favoritedAt" to r.longOrNull("starred")?.let(::stamp),"rating" to (exact ?: (rating*2).takeIf { it>0 }),"playCount" to r.long("play_count"),"lastPlayedAt" to r.longOrNull("played")?.let(::stamp))
+            j("favoritedAt" to r.longOrNull("starred")?.let(::stamp),"rating" to (exact ?: (rating*2).takeIf { it>0 }),"playCount" to r.long("play_count"),"lastPlayedAt" to r.longOrNull("played")?.takeIf { it>0 }?.let(::stamp))
         } ?: j("favoritedAt" to null,"rating" to null,"playCount" to 0,"lastPlayedAt" to null)
         val added=single("SELECT added FROM library_item WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,legacy,id) { it.long("added") }
         JsonObject(annotation+j("itemId" to id,"itemType" to type,"libraryAddedAt" to added?.let(::stamp),"revision" to ctx.journal.revision("itemState",id,p.user.id)))

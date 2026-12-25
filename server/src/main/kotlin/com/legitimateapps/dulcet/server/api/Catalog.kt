@@ -130,7 +130,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         this["artistId"] = r["artist_id"]
         this["type"] = "music"
         this["isVideo"] = false
-        (r["u_played"] as Long?)?.let { this["played"] = iso(it) }
+        (r["u_played"] as Long?)?.takeIf { it > 0 }?.let { this["played"] = iso(it) }
         this["bpm"] = r["bpm"] ?: 0
         this["comment"] = r["comment"] ?: ""
         this["sortName"] = r["sort_title"] ?: ""
@@ -237,7 +237,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
                 this["songCount"] = v["song_count"]
                 this["duration"] = (v["duration"] as Double).toInt()
                 this["playCount"] = (v["u_play_count"] as Int?) ?: 0
-                (v["u_played"] as Long?)?.let { this["played"] = iso(it) }
+                (v["u_played"] as Long?)?.takeIf { it > 0 }?.let { this["played"] = iso(it) }
                 this["created"] = iso(v["created"] as Long)
                 this["year"] = v["year"]
                 // The edition's own date (the scanner reads the `date` tag first), so never sent as originalReleaseDate.
