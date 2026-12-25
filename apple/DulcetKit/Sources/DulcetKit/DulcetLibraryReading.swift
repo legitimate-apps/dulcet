@@ -311,6 +311,7 @@ public final class DulcetLibrarySession {
     /// Observed: the connection's message reads it.
     private var reconnectInFlightGeneration: Int?
     @ObservationIgnored private var reconnectFollowUp = false
+    @ObservationIgnored private var reconnectTriggerCount = 0
     @ObservationIgnored private var requestedInitialMyLibraryRefresh = false
     @ObservationIgnored private var serverAnswerRevision = 0
     @ObservationIgnored private var surfaceFailureRevision = 0
@@ -624,6 +625,7 @@ public final class DulcetLibrarySession {
     /// editing are wired to it exactly as after a first setup.
     private func retrySetup() {
         guard readerSetupFailed, let factory, let reader, let account else { return }
+        reconnectTriggerCount += 1
         readerSetupFailed = false
         replaceReader(reader, with: OpenRequest(account: account, mode: mode), factory: factory)
     }
@@ -893,9 +895,12 @@ public final class DulcetLibrarySession {
         reader?.setForeground(foreground)
         onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
         if foreground {
+            let triggersBefore = reconnectTriggerCount
             reachability?.refreshCurrentPath()
             forgetSurfaceFailures()
-            reconnect()
+            if reconnectTriggerCount == triggersBefore {
+                reconnect()
+            }
         } else if !canRetryConnection() {
             endRecoveryRetries()
         }
@@ -906,6 +911,7 @@ public final class DulcetLibrarySession {
     /// negotiation first; a running negotiation is joined. A reader whose
     /// setup failed has nothing to reconnect: it is replaced by a new one, which connects.
     public func reconnect() {
+        reconnectTriggerCount += 1
         failedWindowReconnectRearms = 0
         forgetSurfaceFailures()
         if reconnectInFlightGeneration == readerGeneration {
@@ -1000,7 +1006,10 @@ public final class DulcetLibrarySession {
             }
             onConnectionEnvironmentChanged?(isForeground, true)
             if mode == .deviceOnly {
-                if recovers { onSavedReconnectRequested?() }
+                if recovers {
+                    reconnectTriggerCount += 1
+                    onSavedReconnectRequested?()
+                }
             } else {
                 if recovers, !serverIdentityRejected {
                     beginRecoveryGrace()
