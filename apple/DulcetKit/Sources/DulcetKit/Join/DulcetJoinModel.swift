@@ -19,6 +19,8 @@ public final class DulcetJoinModel {
     /// What a link brought, until the page that wants it is there.
     var linkedCode: String?
     var linkedServer: String?
+    /// Another device said yes, and the sign-in with what it gave is on its way.
+    var wasLetIn = false
     /// A server to sign in to with a password, if the person says that it is theirs.
     var offered: DulcetJoinedAccount?
 
@@ -47,6 +49,7 @@ public final class DulcetJoinModel {
 
     /// Somebody is signed in at `address` now.
     func signedIn(at address: String) {
+        wasLetIn = false
         guard let staysAt else { return }
         self.staysAt = nil
 #if !os(tvOS)

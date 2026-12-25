@@ -24,6 +24,9 @@ struct DulcetAccountJoining: ViewModifier {
 #else
     private let isHere = true
 #endif
+#if os(iOS)
+    @Environment(\.dulcetCloseAccount) private var closeAccount
+#endif
 
     private var account: String? {
         if case let .connected(account) = store.snapshot.accountConnection { account.normalizedServerURL + "\n" + (account.canonicalUsername ?? "") } else { nil }
@@ -37,7 +40,13 @@ struct DulcetAccountJoining: ViewModifier {
         @Bindable var model = model
         return pages(content, model)
             .task(id: account) {
-                if case let .connected(account) = store.snapshot.accountConnection { model.signedIn(at: account.normalizedServerURL) }
+                if case let .connected(account) = store.snapshot.accountConnection {
+#if os(iOS)
+                    // Let in by another device: nothing is left to do here, the music is behind this sheet.
+                    if model.wasLetIn { closeAccount?() }
+#endif
+                    model.signedIn(at: account.normalizedServerURL)
+                }
                 await model.look()
             }
             .onAppear {
@@ -53,6 +62,7 @@ struct DulcetAccountJoining: ViewModifier {
                         // Somebody just said yes to this device; whatever else is being tried here comes second.
                         store.cancelAccountConnection()
                         model.staysAt = account.staysAt
+                        model.wasLetIn = true
                         store.signIn(account)
                     case .password(let account): if !isIn { model.offered = account }
                     }
