@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import com.legitimateapps.dulcet.join.JoinLink
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -175,6 +176,13 @@ internal fun PhoneApp(
     }
     val showRequests by requests.show.collectAsState()
     LaunchedEffect(showRequests) { if (showRequests > 0) playerOpen = true }
+    // Another device's code, read by the phone's own camera: Add a device is on the account's page.
+    val link = LocalJoining.current?.link?.collectAsState()?.value
+    LaunchedEffect(link) {
+        if (link !is JoinLink.NewDevice) return@LaunchedEffect
+        playerOpen = false
+        if (routes.lastOrNull() != "account") routes += "account"
+    }
 
     val provider = account.providerInstanceId
     val libraryName = stringResource(R.string.tab_library)
