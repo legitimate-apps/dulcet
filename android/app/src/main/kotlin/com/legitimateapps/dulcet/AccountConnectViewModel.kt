@@ -16,6 +16,9 @@ import kotlinx.coroutines.launch
 
 internal fun interface AccountConnectionGateway {
     suspend fun connect(request: AccountConnectionRequest): AccountConnectionResult
+
+    /** With the password that was saved, not typed: an address without encryption first says that it is still the server of [savedIdentity]. */
+    suspend fun connectAgain(request: AccountConnectionRequest, savedIdentity: String): AccountConnectionResult = connect(request)
 }
 
 private class CoreAccountConnectionGateway(
@@ -23,6 +26,9 @@ private class CoreAccountConnectionGateway(
 ) : AccountConnectionGateway {
     override suspend fun connect(request: AccountConnectionRequest): AccountConnectionResult =
         connector.connect(request)
+
+    override suspend fun connectAgain(request: AccountConnectionRequest, savedIdentity: String): AccountConnectionResult =
+        connector.connect(request, savedIdentity)
 }
 
 internal sealed interface AccountConnectStatus {
@@ -78,6 +84,8 @@ internal class AccountConnectViewModel internal constructor(
     val musicStaysAt = MutableStateFlow<String?>(null)
     private var staysAt: String? = null
     private var joined: AccountConnectionRequest? = null
+    /** The account whose saved password stands in the form, until somebody types one. */
+    private var restored: StoredAccount? = null
     fun savedAccounts(): List<StoredAccount> = runCatching { credentialStore.savedAccounts() }.getOrDefault(emptyList())
     fun addServer() {
         mutableAdding.value = true
@@ -139,7 +147,10 @@ internal class AccountConnectViewModel internal constructor(
 
     fun updateServerUrl(value: String) = updateFields { copy(serverUrl = value) }
     fun updateUsername(value: String) = updateFields { copy(username = value) }
-    fun updatePassword(value: String) = updateFields { copy(password = value) }
+    fun updatePassword(value: String) = updateFields {
+        restored = null
+        copy(password = value)
+    }
     fun updateAllowLocalHttp(value: Boolean) = updateFields { copy(allowLocalHttp = value) }
 
     fun submitOrCancel() {
@@ -152,6 +163,7 @@ internal class AccountConnectViewModel internal constructor(
             return
         }
         val submitted = mutableState.value
+        val untouched = restored?.takeIf { it.serverUrl == submitted.serverUrl && it.username == submitted.username && it.password == submitted.password }
         connectionGeneration += 1
         val submittedGeneration = connectionGeneration
         mutableState.update { it.copy(status = AccountConnectStatus.Connecting) }
@@ -163,7 +175,10 @@ internal class AccountConnectViewModel internal constructor(
                     password = submitted.password,
                     allowLocalHttp = submitted.allowLocalHttp,
                 ),
-                gateway::connect,
+                { request ->
+                    if (untouched == null) gateway.connect(request)
+                    else gateway.connectAgain(request, runCatching { credentialStore.acceptedServerIdentity(untouched) }.getOrDefault(untouched.serverIdentity))
+                },
                 credentialStore,
                 stillWanted = { submittedGeneration == connectionGeneration },
                 replacement = replacement,
@@ -193,9 +208,11 @@ internal class AccountConnectViewModel internal constructor(
                     is AccountConnectOutcome.Failed -> {
                         // This device's own key: nobody can correct it, so the field is left for a password, unless the server was just out of reach.
                         val hadKey = isDeviceKey(submitted.password)
+                        // Another server at the saved address: whoever wants to go there types the password for it.
+                        val elsewhere = outcome.error == DomainError.Protocol.ServerIdentityChanged
                         current.copy(
-                            password = if (hadKey && outcome.error !is DomainError.Transport) "" else current.password,
-                            status = AccountConnectStatus.Failed(outcome.error.accountFailurePresentation(hadKey)),
+                            password = if (elsewhere || (hadKey && outcome.error !is DomainError.Transport)) "" else current.password,
+                            status = AccountConnectStatus.Failed(outcome.error.signInFailurePresentation(hadKey)),
                         )
                     }
                     AccountConnectOutcome.Superseded -> current
@@ -208,6 +225,7 @@ internal class AccountConnectViewModel internal constructor(
     private fun restoreSavedAccount() {
         try {
             val saved = credentialStore.load() ?: return
+            restored = saved.takeUnless { it.holdsDeviceKey }
             mutableState.value = AccountConnectUiState(
                 serverUrl = saved.serverUrl,
                 username = saved.username,

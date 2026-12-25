@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet.core
 
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -10,12 +12,13 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Who answers at an address without encryption. On another network the same address can be somebody else's machine, so after a change of
- * network, and when the app comes back to the screen, the address says first which server it is; only then a sign-in goes there. Everyone
+ * network, and after a return to the screen where the app can't tell that by itself, the address says first which server it is; only then a sign-in goes there. Everyone
  * who asks meanwhile waits for that one answer. Connecting asks the same, and counts ([saw]).
  *
  * An https address is never asked, its certificate says who it is, and neither is a server that never told its id. An id can be copied:
  * this keeps a sign-in from a stranger's machine that happens to stand at the address, not from one that pretends.
  */
+@OptIn(ExperimentalAtomicApi::class)
 internal class KnownServers(private val now: () -> Moment = { currentMoment() }) {
     /** Between two changes of network. */
     internal data class Moment(val network: Long, val recheck: Long)
@@ -24,7 +27,7 @@ internal class KnownServers(private val now: () -> Moment = { currentMoment() })
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
-    private val ids = mutableMapOf<String, String>()
+    private val ids = AtomicReference<Map<String, String>>(emptyMap())
     private val seen = mutableMapOf<Pair<String, String>, Moment>()
     private val open = mutableMapOf<Pair<String, String>, Question>()
 
@@ -32,10 +35,14 @@ internal class KnownServers(private val now: () -> Moment = { currentMoment() })
     fun moment(): Moment = now()
 
     /** The saved [identity] of the account at [address]: what a password can't say, and a device's own key can. */
-    suspend fun know(address: String, identity: String) {
+    fun know(address: String, identity: String) {
         if (!isPlain(address)) return
         val id = ConnectionEnrollmentStore.lineage(identity)
-        lock.withLock { if (id.isBlank()) ids.remove(key(address)) else ids[key(address)] = id }
+        while (true) {
+            val before = ids.load()
+            val after = if (id.isBlank()) before - key(address) else before + (key(address) to id)
+            if (after == before || ids.compareAndSet(before, after)) return
+        }
     }
 
     /** [address] has just answered as [instanceId], asked at [at]. */
@@ -48,7 +55,7 @@ internal class KnownServers(private val now: () -> Moment = { currentMoment() })
         if (!isPlain(address)) return null
         while (true) {
             val question = lock.withLock {
-                val id = instanceId ?: ids[key(address)] ?: return null
+                val id = instanceId ?: ids.load()[key(address)] ?: return null
                 val server = key(address) to id
                 val at = now()
                 if (seen[server] == at) return null
@@ -81,7 +88,9 @@ internal class KnownServers(private val now: () -> Moment = { currentMoment() })
     companion object {
         fun isPlain(address: String) = address.startsWith("http://", ignoreCase = true)
         val shared = KnownServers()
-        private fun currentMoment() = Moment(ConnectionNetworkEvents.generation(), ConnectionNetworkEvents.recheckGeneration())
+        // Where the network itself can be named, coming back to the screen on the same one is no reason to ask again.
+        private fun currentMoment() = ConnectionNetworkEvents.whichNetwork.load()?.let { Moment(it(), 0) }
+            ?: Moment(ConnectionNetworkEvents.generation(), ConnectionNetworkEvents.recheckGeneration())
     }
 }
 

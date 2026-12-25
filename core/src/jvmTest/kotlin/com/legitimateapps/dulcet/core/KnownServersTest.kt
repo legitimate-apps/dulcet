@@ -16,6 +16,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
 /** After a change of network, an address without encryption says who it is before a sign-in goes there. */
 class KnownServersTest {
     private val address = "http://192.0.2.7:4533"
@@ -86,6 +87,23 @@ class KnownServersTest {
         servers.saw(address, "home", before)
         assertNull(check())
         assertEquals(1, asked.get(), "it was asked on the network before")
+    }
+
+    @Test fun whereTheNetworkHasANameOnlyAnotherOneIsAReasonToAsk() = runBlocking {
+        var number = 7L
+        ConnectionNetworkEvents.whichNetwork.store { number }
+        try {
+            val here = KnownServers()
+            suspend fun ask() = here.check(address, "home") { asked.incrementAndGet(); ServerAnswer.Named("home") }
+            ask()
+            ConnectionNetworkEvents.topologyChanged()
+            ConnectionNetworkEvents.recheckRequested()
+            ask()
+            assertEquals(1, asked.get())
+            number = 8
+            ask()
+            assertEquals(2, asked.get(), "before any callback has said so")
+        } finally { ConnectionNetworkEvents.whichNetwork.store(null) }
     }
 
     /** The whole way: a password and a device's key, a server of the same id and then another one at the same address. */

@@ -11948,6 +11948,21 @@ Cancel leaves credentials, active account, player, files and bindings unchanged.
 be read fail closed. Adding or selecting a saved server preserves data and requires no deletion
 consent.
 
+**2026-12-25 — An address without encryption says who it is before a sign-in goes there.**
+At a saved `http` address another network can hold somebody else's machine. For an account whose
+server has told an `instanceId`, the first signed request after a change of network, and the first
+one of a process, waits for one unsigned `GET /.well-known/dulcet` at that address. Everything that
+asks meanwhile (pages, covers, the player, downloads) waits for the same answer, and connecting or
+validating lineage counts as that answer. Another `instanceId` is ServerIdentityChanged, and a
+machine that isn't a server which tells its id counts as Unreachable; neither gets a password, a
+token or a device key. What is on the device is shown without waiting. `https` addresses and
+servers without an `instanceId` are never asked, so nothing changes for them. A password the person
+has just typed goes where they say; the saved one that merely stands in the form does not.
+Android goes by the number of the default network, read at the request, because the callback comes
+later than the first request; platforms that can't name the network ask again after every reported
+change and after a return to the screen. An id is public: this protects from a stranger's machine
+that happens to stand there, not from one that copies the id. Only `https` does that.
+
 **2026-10-21 — Preserve media across authenticated saved-username confirmation.**
 A successful reconnect with the exact saved username and password may confirm a different username
 spelling through authenticated `getUser`. When the stable provider instance, submitted endpoint

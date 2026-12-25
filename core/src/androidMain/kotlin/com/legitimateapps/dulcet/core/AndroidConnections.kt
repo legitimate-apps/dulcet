@@ -1,6 +1,8 @@
 package com.legitimateapps.dulcet.core
 
 import android.content.Context
+import android.net.ConnectivityManager
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -8,8 +10,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runBlocking
 
 /** Additive route storage under the saved account; no account/media rebind is exposed here. */
+@OptIn(ExperimentalAtomicApi::class)
 public class AndroidConnections(context: Context) {
     private val context = context.applicationContext
+
+    init {
+        // Every connection of its own number, also when the phone comes back to a Wi-Fi it knows. 0: none, and then nothing gets out.
+        val connectivity = this.context.getSystemService(ConnectivityManager::class.java)
+        if (connectivity != null) ConnectionNetworkEvents.whichNetwork.store { connectivity.activeNetwork?.networkHandle ?: 0L }
+    }
 
     /** Called only while saving a newly allocated UUID account, before consumers start. */
     public fun initializeFreshOwnership(anchor: OwnershipAnchor): Boolean = runBlocking(AndroidDownloadController.databaseDispatcher) {

@@ -13,6 +13,7 @@
     <string name="library_reason_internal">something went wrong on this device</string>
 
     <string name="library_error_unreachable">couldn’t reach your server</string>
+    <string name="library_error_other_server">a different server answers at your server’s address</string>
     <string name="library_error_timeout">your server didn\'t answer in time</string>
     <string name="library_error_credentials">your server didn\'t accept your sign-in</string>
     <string name="library_error_forbidden">your account isn\'t allowed to see this</string>
@@ -280,6 +281,9 @@
     <string name="error_proxy_title">Another sign-in is in the way</string>
     <string name="error_proxy_message">Something in front of the server asks for a sign-in of its own, which Dulcet can’t give.</string>
     <string name="error_proxy_recovery">Ask whoever runs the server for an address without it.</string>
+    <string name="error_other_server_title">A different server answered</string>
+    <string name="error_other_server_message">This address leads to another server now, so Dulcet didn’t sign in.</string>
+    <string name="error_other_server_recovery">On another network, go back to yours. If you changed servers, enter your password to connect to the new one.</string>
     <string name="error_cross_origin_title">Sign-in goes through another site</string>
     <string name="error_cross_origin_message">The server sends you to %1$s first.</string>
     <string name="error_cross_origin_recovery">Enter an address that leads straight to the music server, or let /rest/ through without that site’s SSO.</string>
@@ -362,8 +366,8 @@
     <string name="account_replacement_title">Replace this server?</string>
     <string name="account_replacement_body">The server at this address has changed. Replacing it removes %1$d downloads from this device, along with its saved library and queue. Cancel keeps your account unchanged.</string>
     <string name="account_replacement_confirm">Replace server</string>
-    <string name="account_identity_changed_message">This address now belongs to a different server. Your saved content is kept offline.</string>
-    <string name="account_identity_changed_recovery">Open Account, choose Add server, and connect again to review the replacement.</string>
+    <string name="account_identity_changed_message">A different server answers at your server’s address. What is on this device stays here.</string>
+    <string name="account_identity_changed_recovery">On another network, this ends when you’re back on yours. If you changed servers, open Account, choose Add server and connect again.</string>
     <string name="offline_cache_clear_failed">Could not clear streaming cache. Try again.</string>
     <string name="offline_cache_cleared">Cache cleared, except songs playing or up next</string>
     <string name="library_downloads_heading">Downloads</string>

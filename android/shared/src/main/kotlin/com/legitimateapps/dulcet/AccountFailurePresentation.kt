@@ -40,6 +40,14 @@ public fun DomainError.accountFailurePresentation(hasOwnKey: Boolean): AccountFa
     else -> presentation()
 }
 
+/** In a sign-in form, where another server at the address hasn't been given anything yet. */
+public fun DomainError.signInFailurePresentation(hasOwnKey: Boolean): AccountFailurePresentation =
+    if (this == DomainError.Protocol.ServerIdentityChanged) AccountFailurePresentation(
+        R.string.error_other_server_title,
+        R.string.error_other_server_message,
+        R.string.error_other_server_recovery,
+    ) else accountFailurePresentation(hasOwnKey)
+
 private fun DomainError.presentation(): AccountFailurePresentation = when (this) {
     is DomainError.Input.InvalidServerUrl -> if (
         reason == InvalidServerUrlReason.UnsupportedInternationalizedHost
@@ -87,7 +95,7 @@ private fun DomainError.presentation(): AccountFailurePresentation = when (this)
         R.string.error_security_recovery,
     )
     DomainError.Protocol.ServerIdentityChanged -> AccountFailurePresentation(
-        R.string.account_replacement_title, R.string.account_identity_changed_message, R.string.account_identity_changed_recovery)
+        R.string.error_other_server_title, R.string.account_identity_changed_message, R.string.account_identity_changed_recovery)
     DomainError.Protocol.MalformedEnvelope,
     is DomainError.Protocol.UnexpectedContentType,
     DomainError.Protocol.UnexpectedBinary,
