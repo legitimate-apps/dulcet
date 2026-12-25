@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
 parser.add_argument('--source-ref')
-CONTROLS = ['superseded', 'cancelled', 'timeout-reconnect', 'keep-account', 'success', 'reader-closes-first']
+CONTROLS = ['superseded', 'cancelled', 'timeout-reconnect', 'keep-account', 'success', 'reader-closes-first', 'offline-saved-recovery']
 parser.add_argument('--control', choices=CONTROLS)
 args = parser.parse_args()
 
@@ -113,6 +113,7 @@ struct Outcome { var errorKind: String? = nil }
         framingVerificationSessions["resource"] = FramingTransfer(session: FramingSession())
     }
     func cancelRetry() {}
+    func clearStoredFramingCutOffCounts() {}
     func finishBackgroundEventsIfReady() {}
     func removeSecuredDownloadInbox() { inboxRemovals += 1 }
     func notifyDownloadStateChanged() { stateRefreshHandler?() }
@@ -154,12 +155,18 @@ __FRAMING__
     var deletes = 0
     func delete() throws { deletes += 1 }
 }
-enum Connection {
-    case connected(String), disconnected
-    var accountPresentationState: State { .accountConnected }
+enum Connection: Equatable {
+    case connected(String), connecting, saved(serverName: String), disconnected
+    var accountPresentationState: State {
+        switch self {
+        case .connected: .accountConnected
+        case .saved, .connecting, .disconnected: .accountSavedDisconnected
+        }
+    }
 }
+typealias DulcetAccountConnectionStatus = Connection
 enum Removal { case idle, removing, failed }
-enum State { case accountConnected, accountRemoving, accountRemovalError }
+enum State { case accountConnected, accountSavedDisconnected, accountRemoving, accountRemovalError }
 struct Snapshot {
     var accountConnection: Connection = .connected("kept")
     var accountForm = "saved-form"
@@ -176,8 +183,12 @@ struct Snapshot {
     var onAccountEnding: (() -> Void)?
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"
+    var savedServerName: String? = "kept"
+    var savedReconnectEnabled = false
+    var reconnectRequests = 0
+    func requestSavedReconnect() { reconnectRequests += 1 }
     var activeAccountIsRefused = false
-    func reopenOffline() {}
+    func reopenOffline() { downloadController?.configure(account: "kept") }
     var artworkFetcher: AnyObject?
     var downloadController: (any DulcetDownloadControlling)?
     var credentialStore: Credentials? = Credentials()
@@ -200,7 +211,7 @@ struct Snapshot {
     func endProtectedDataWait() {}
     var hasRemovableAccount: Bool {
         if case .connected = currentSnapshot.accountConnection { return true }
-        return false
+        return savedServerName != nil
     }
     func publishAccountRemovalState(state: State, status: Connection) {
         currentSnapshot.state = state
@@ -301,6 +312,40 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                                 downloads.deliveryAuthorities[42] == downloads.reconciliationGeneration &&
                                 downloads.latestDeliveryTokens["resource"] != nil,
                             "timed-out cleanup cleared reconnected playback cache state")
+            } else if name == "offline-saved-recovery" {
+                let presentation = Presentation()
+                let artwork = Artwork()
+                downloads.shouldSuspend = false
+                artwork.shouldSuspend = true
+                presentation.downloadController = downloads
+                presentation.artworkFetcher = artwork
+                presentation.currentSnapshot.accountConnection = .connecting
+                presentation.currentSnapshot.state = .accountSavedDisconnected
+                presentation.savedReconnectEnabled = false
+                presentation.removeAccount()
+                let firstWorker = presentation.accountRemovalTask!
+                try await until { artwork.continuation != nil }
+                try await until { presentation.accountRemovalStatus == .failed }
+                presentation.dismissAccountRemovalFailure()
+                artwork.resume()
+                await firstWorker.value
+                try require(presentation.accountRemovalStatus == .idle &&
+                            presentation.currentSnapshot.state == .accountSavedDisconnected &&
+                            presentation.currentSnapshot.accountConnection == .saved(serverName: "kept") &&
+                            presentation.savedReconnectEnabled && presentation.reconnectRequests == 1,
+                            "Keep Account on an offline saved account must return to saved and resume reconnect")
+                presentation.removeAccount()
+                let secondWorker = presentation.accountRemovalTask!
+                try await until { artwork.continuation != nil }
+                try await until { presentation.accountRemovalStatus == .failed }
+                artwork.shouldSuspend = false
+                artwork.resume()
+                await secondWorker.value
+                presentation.removeAccount()
+                let retryWorker = presentation.accountRemovalTask!
+                await retryWorker.value
+                try require(presentation.finished && presentation.credentialStore?.deletes == 1,
+                            "Try Again after a failed offline sign-out must complete removal")
             } else {
                 let presentation = Presentation()
                 let artwork = Artwork()
