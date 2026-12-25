@@ -26,6 +26,10 @@ internal class AndroidCachingPlaybackResource(
     private var total: Long? = null
     private var begun = false
     private var terminal = false
+    /** Bytes read and not yet given to [writer], which records every piece: the player reads a few hundred at a time. */
+    private var gathered = ByteArray(0)
+    private var gatheredCount = 0
+    private var gatheredFrom = 0L
 
     override fun open(position: Long, length: Long): AndroidPlaybackResponse {
         val response = upstream.open(position, length)
@@ -76,8 +80,8 @@ internal class AndroidCachingPlaybackResource(
                         readBytes += count
                         if (bodyLength != null && readBytes > bodyLength) abortLocked()
                         else try {
-                            writer?.appendAt(buffer, offset, count, resourceOffset)
-                            if (writer?.isComplete() == true) finishLocked()
+                            gatherLocked(buffer, offset, count, resourceOffset)
+                            if (bodyLength != null && readBytes == bodyLength) writeLocked()
                         } catch (_: Exception) { abortLocked() }
                     } else if (count < 0) {
                         if (bodyLength != null && readBytes != bodyLength) abortLocked()
@@ -90,6 +94,7 @@ internal class AndroidCachingPlaybackResource(
         }
         return AndroidPlaybackResponse(response.status, response.headers, input, response.authorizeRead) {
             synchronized(lock) {
+                try { writeLocked() } catch (_: Exception) { abortLocked() }
                 // Legacy sequential sinks need no extra EOF read after an exact complete200.
                 if (response.status == 200 && bodyLength != null && readBytes == bodyLength) finishLocked()
                 else if (bodyLength != null && readBytes < bodyLength && response.status == 200) abortLocked()
@@ -98,7 +103,30 @@ internal class AndroidCachingPlaybackResource(
         }
     }
 
+    private fun gatherLocked(bytes: ByteArray, offset: Int, count: Int, resourceOffset: Long) {
+        if (writer == null) return
+        if (gatheredCount > 0 && (gatheredFrom + gatheredCount != resourceOffset || gatheredCount + count > PIECE)) writeLocked()
+        if (count >= PIECE) return appendLocked(bytes, offset, count, resourceOffset)
+        if (gathered.isEmpty()) gathered = ByteArray(PIECE)
+        if (gatheredCount == 0) gatheredFrom = resourceOffset
+        bytes.copyInto(gathered, gatheredCount, offset, offset + count)
+        gatheredCount += count
+    }
+
+    private fun writeLocked() {
+        val count = gatheredCount
+        gatheredCount = 0
+        if (count > 0) appendLocked(gathered, 0, count, gatheredFrom)
+    }
+
+    private fun appendLocked(bytes: ByteArray, offset: Int, count: Int, resourceOffset: Long) {
+        writer?.appendAt(bytes, offset, count, resourceOffset)
+        if (writer?.isComplete() == true) finishLocked()
+    }
+
     private fun finishLocked() {
+        if (terminal) return
+        try { writeLocked() } catch (_: Exception) { return abortLocked() }
         if (terminal) return
         terminal = true
         val held = writer; writer = null
@@ -106,8 +134,14 @@ internal class AndroidCachingPlaybackResource(
     }
     private fun abortLocked() {
         terminal = true
+        gatheredCount = 0
         val held = writer; writer = null
         try { held?.abort() } catch (_: Exception) {}
     }
     override fun close() { synchronized(lock) { if (!terminal) abortLocked() } }
+
+    private companion object {
+        /** A few seconds of music. */
+        const val PIECE = 64 * 1024
+    }
 }
