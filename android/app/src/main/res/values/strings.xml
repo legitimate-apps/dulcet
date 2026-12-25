@@ -38,6 +38,7 @@
     <string name="streaming_not_connected">Not connected</string>
     <string name="streaming_refused">Didn\'t work</string>
     <string name="streaming_disconnect">Disconnect</string>
+    <string name="streaming_disconnect_ask">Disconnect %1$s?</string>
     <string name="streaming_sign_in">Sign in</string>
     <string name="streaming_more">More</string>
     <string name="streaming_untested">Untested</string>
