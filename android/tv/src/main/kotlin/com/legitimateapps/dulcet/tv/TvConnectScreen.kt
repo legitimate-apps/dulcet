@@ -237,13 +237,13 @@ internal fun TvConnectScreen(
     plainOffer?.let { address ->
         TvMessageDialog("tv.connect.plainOffer", stringResource(SharedR.string.plain_offer_title),
             stringResource(SharedR.string.plain_offer_body, address.removePrefix("http://")), { plainOffer = null }, width = TvDialogWidth.List) {
+            TvDialogButton(stringResource(R.string.tv_cancel), "tv.connect.plainOffer.cancel", { plainOffer = null }, initialFocus = true)
             TvDialogButton(stringResource(SharedR.string.plain_offer_confirm), "tv.connect.plainOffer.connect", {
                 plainOffer = null
                 server = address
                 allowLocalHttp = true
                 submit()
-            }, initialFocus = true)
-            TvDialogButton(stringResource(R.string.tv_cancel), "tv.connect.plainOffer.cancel", { plainOffer = null })
+            })
         }
     }
 
