@@ -65,7 +65,7 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
         state.value?.let { resources.listenNowFailure(it) }
     }
     // Somebody who hasn't played anything begins with the server's music, until they have shelves of their own.
-    val start = if (home && blank && failure == null) {
+    val start = if (home && blank && failure == null && !connection.hasConnectionNotice()) {
         listOf(ListenNowShelf.Random, ListenNowShelf.Newest).associateWith { shelf ->
             rememberSurface(session, "start:${shelf.wireName}") { openListenNow(shelf) }.state.collectAsState().value
         }.filterValues { it == null || it.freshness == AndroidLibraryFreshness.Loading || it.items.isNotEmpty() }
