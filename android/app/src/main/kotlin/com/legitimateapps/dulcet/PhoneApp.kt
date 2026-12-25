@@ -286,7 +286,7 @@ internal fun PhoneApp(
     }.takeIf { connected is LibraryConnectionState.Online }
     val goTo: (String) -> Unit = { page -> playerOpen = false; if (routes.lastOrNull() != page) routes += page }
     val hint = remember(library) { ServiceHint(library.streamingServices, preferences, account.providerInstanceId) }
-    ServiceHintWatch(hint, library.streamingServices, playbackState, foreground, playback)
+    ServiceHintWatch(hint, library.streamingServices, playbackState, foreground, connected is LibraryConnectionState.Online, playback)
     PhoneFrame(account, playbackState, playback, playerOpen, { playerOpen = it },
         places = PlayerPlaces({ goTo("album:$it") }, { goTo("artist:$it") }, createStation),
         back = if (routes.isNotEmpty()) { { routes.removeAt(routes.lastIndex) } } else null, library = library, hint = hint, hideBottomBar = playlistEditing || routes.lastOrNull() == "account", tabs = {

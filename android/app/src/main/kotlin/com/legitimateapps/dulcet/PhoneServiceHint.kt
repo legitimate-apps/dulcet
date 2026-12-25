@@ -196,19 +196,20 @@ internal val LocalServiceHint = compositionLocalOf<ServiceHint?> { null }
 
 /** Watches what plays, for the hint. */
 @Composable
-internal fun ServiceHintWatch(hint: ServiceHint, services: StreamingServicesSession, state: AndroidPlaybackState, foreground: Boolean, playback: AndroidPlaybackController?) {
+internal fun ServiceHintWatch(hint: ServiceHint, services: StreamingServicesSession, state: AndroidPlaybackState, foreground: Boolean, online: Boolean, playback: AndroidPlaybackController?) {
     val scope = rememberCoroutineScope()
     hint.scope = scope
     hint.renew = { playback?.renewStation() }
     val playing = state.station?.key?.takeIf { state.hasSession }
     LaunchedEffect(hint, playing, state.queueEntryId) { hint.follow(playing, state.queueEntryId) }
     LaunchedEffect(hint, foreground) { hint.inFront = foreground; if (foreground) hint.cameToFront() else hint.wentAway() }
-    val working = services.state.collectAsState().value.connections.filter { it.working }.map { it.id }.toSet()
-    val before = remember(hint) { arrayOf(working) }
-    LaunchedEffect(hint, working) {
-        if ((working - before[0]).isNotEmpty()) hint.connected()
-        before[0] = working
+    val arrivals = services.state.collectAsState().value.arrivals
+    val before = remember(hint) { intArrayOf(arrivals) }
+    LaunchedEffect(hint, arrivals) {
+        if (arrivals > before[0]) hint.connected()
+        before[0] = arrivals
     }
+    LaunchedEffect(services, foreground, online) { if (foreground && online) services.cameBack() }
 }
 
 /** Streaming services over everything, with the way back to what was there. */

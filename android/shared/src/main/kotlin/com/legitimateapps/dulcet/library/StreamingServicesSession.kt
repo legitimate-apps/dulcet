@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.library
 
+import android.os.SystemClock
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidStreamingServices
 import com.legitimateapps.dulcet.core.AndroidStreamingStepOutcome
@@ -34,6 +35,7 @@ public class StreamingServicesSession internal constructor(
     private var watching: Job? = null
     private var arriving: Job? = null
     private var hasRead = false
+    private var readAt = 0L
     private val mutableState = MutableStateFlow(State())
     public val state: StateFlow<State> = mutableState.asStateFlow()
 
@@ -50,6 +52,8 @@ public class StreamingServicesSession internal constructor(
         val connecting: String? = null,
         /** A service was connected within the last minutes, here or elsewhere, and its first songs may still be looked for. */
         val arriving: Boolean = false,
+        /** How many services began to work while this was watching: those of the first answer were there before. */
+        val arrivals: Int = 0,
         val step: StreamingStep? = null,
         /** An answer is awaited. */
         val sending: Boolean = false,
@@ -67,6 +71,9 @@ public class StreamingServicesSession internal constructor(
     public fun refresh() {
         scope.launch { for (wait in listOf(0L, 2_000L, 6_000L)) { delay(wait); if (refreshed()) return@launch } }
     }
+
+    /** The network or the app came back: a service may have been connected or given up on another device meanwhile. */
+    public fun cameBack() { if (readAt == 0L || SystemClock.elapsedRealtime() - readAt > 30_000) refresh() }
 
     /** Reads them, and is back once that is done; false where it wasn't answered. */
     public suspend fun refreshed(): Boolean = suspendCancellableCoroutine { waiting ->
@@ -120,8 +127,8 @@ public class StreamingServicesSession internal constructor(
         rememberStreamingServiceNames(page.about.associate { it.service to it.name })
         val before = mutableState.value.connections.map { it.id }
         val came = hasRead && page.service.any { it.working && it.id !in before }
-        hasRead = true
-        mutableState.value = mutableState.value.copy(connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
+        hasRead = true; readAt = SystemClock.elapsedRealtime()
+        mutableState.value = mutableState.value.copy(arrivals = mutableState.value.arrivals + if (came) 1 else 0, connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
         if (page.service.isEmpty()) endArriving() else if (came) awaitNewSongs()
     }
 
