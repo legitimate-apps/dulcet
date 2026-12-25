@@ -121,7 +121,7 @@ extension DulcetLibrarySession {
 
 // MARK: - Starting a station
 
-/// Starts stations for the Radio page, one at a time: a second tap
+/// Starts stations for the Radio page and Create Station, one at a time: a second tap
 /// takes over from a first that has not answered.
 @MainActor @Observable
 final class DulcetStationStarter {
@@ -133,7 +133,8 @@ final class DulcetStationStarter {
     /// The songs a station opens with; the queue asks for more with ten left.
     static let firstPage = 25
 
-    func play(_ station: DulcetRadioStation, store: DulcetPresentationStore) {
+    /// [first] opens the station, for one made from a song.
+    func play(_ station: DulcetRadioStation, first: DulcetTrack? = nil, store: DulcetPresentationStore) {
         guard let session = store.librarySession, let radio = session.radio else { return }
         pending?.cancel()
         generation += 1
@@ -155,7 +156,7 @@ final class DulcetStationStarter {
             switch outcome {
             case let .answered(start) where !start.tracks.isEmpty:
                 store.playTracks(DulcetPlaybackQueueIntent(
-                    tracks: start.tracks, sourceKind: .library, sourceID: nil,
+                    tracks: first.map { song in [song] + start.tracks.filter { $0.id != song.id } } ?? start.tracks, sourceKind: .library, sourceID: nil,
                     sourceDisplayName: start.station.title, startIndex: 0, shuffle: false,
                     station: start.station))
             case .answered:

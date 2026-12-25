@@ -2353,7 +2353,7 @@ struct DulcetTrackMenuItems: View {
             if let onPlay, track.availability == .playable {
                 Button(DulcetStrings.play, systemImage: "play", action: onPlay)
             }
-            DulcetCreateStationMenuItem(seed: track.id, title: track.title, kind: .track)
+            DulcetCreateStationMenuItem(song: track)
             DulcetAddTrackToPlaylistMenuItem(track: track)
             Menu { supplementalMenuItems } label: { Label(DulcetStrings.more, systemImage: "ellipsis.circle") }
         } else {
@@ -2421,7 +2421,7 @@ struct DulcetTrackMenuItems: View {
             }
         }
         Section {
-            DulcetCreateStationMenuItem(seed: track.id, title: track.title, kind: .track)
+            DulcetCreateStationMenuItem(song: track)
         }
         Section {
             downloadMenuItem
