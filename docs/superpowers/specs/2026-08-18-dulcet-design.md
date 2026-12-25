@@ -8870,6 +8870,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — Genre stations look for new songs by the artists at home in the genre (§29.4.2).** The
+rule before asked that 0.4 of an artist's tags be the genre. Songs carry many tags, so OBSERVED on a copy of a 44,051-song
+library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new
+song. An artist is now measured against its own strongest other genre; 206 of the 263 have artists. The other 57, mostly
+small, stay with the library's songs.
+
 **2026-12-24 — After a dead spot the music goes on within seconds (§12.9, Dulcet API connections).** OBSERVED on an
 iPhone simulator with an HTTPS server at LTE speed and FLAC of 1.1 Mbit/s: a read that hung in a gap of 40 s was asked
 again only after its own limit of 60 s, and the song came back 22 s after the line. A read that brings nothing for 5 s now
@@ -18244,7 +18250,11 @@ each genre, compared as vectors, keeping the 20 most alike. The stored ListenBra
 names in proportion to how alike their genres are, because listeners of one well-known act play every other: its answer
 for Johnny Cash places Radiohead fourth (**OBSERVED**, stored answer of 2026-12-19). A missing answer is fetched in the
 background and the station is whole without it. On a genre station an artist's share grows with the square of how much of
-its genre tagging is that genre or a narrower kind of it, so a pop act whose songs also carry Rock plays seldom on Rock. A
+its genre tagging is that genre or a narrower kind of it, so a pop act whose songs also carry Rock plays seldom on Rock.
+The songs a streaming service brings to a genre station are looked for by the artists at home in that genre: those with at
+least four songs in it whose share of it, narrower kinds included, is at least 0.6 of their share of any other genre that
+is not a wider name for it. Where fewer than four are, the nearest above 0.3 fill up to four. An artist hardly anyone
+listens to is left out while a known one has four songs there. A
 decade goes by the year the song first came out: the MusicBrainz release group's first date for its album where known, no
 year from a compilation or from an album named as an anniversary, remastered or expanded edition with no known date, and
 otherwise the earliest tagged year among its copies; a year before 1900 is no year.
