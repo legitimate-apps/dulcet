@@ -356,7 +356,7 @@ internal class AndroidHttpPlaybackResource(
                     // (Not bound to that network: a server behind the phone's own hotspot can't be reached that way.)
                     connection.setRequestProperty("Connection", "close")
                     connection.connect()
-                    if (!ConnectionNetworkEvents.stillOn(askedOn)) throw IOException("The network changed")
+                    if (!ConnectionNetworkEvents.stillOn(askedOn)) throw NetworkChangedFailure()
                 }
                 val status = connection.responseCode
                 requireAuthorization()

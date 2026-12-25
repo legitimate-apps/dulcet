@@ -11952,11 +11952,14 @@ consent.
 **2026-12-25 — An address without encryption says who it is before a sign-in goes there.**
 At a saved `http` address another network can hold somebody else's machine. For an account whose
 server has told an `instanceId`, the first signed request after a change of network, and the first
-one of a process, waits for one unsigned `GET /.well-known/dulcet` at that address, 10 seconds at most. Everything that
-asks meanwhile (pages, covers, the player, downloads) waits for the same answer, and connecting or
+one of a process, waits for one unsigned `GET /.well-known/dulcet` at that address, 10 seconds at most and up to
+3 more to look up a name. Everything that
+asks meanwhile (pages, covers, the player, downloads, the list of devices) waits for the same answer, and connecting or
 validating lineage counts as that answer. Another `instanceId` is ServerIdentityChanged, and a
 machine that isn't a server which tells its id counts as Unreachable; neither gets a password, a
-token or a device key. What is on the device is shown without waiting. `https` addresses and
+token or a device key. A change that waits to be sent (a favourite, a rating, a playlist) stays
+waiting, counts no failure and goes out when the own server answers again. What is on the device is
+shown without waiting. `https` addresses and
 servers without an `instanceId` are never asked, so nothing changes for them. A password the person
 has just typed goes where they say; the saved one that merely stands in the form does not, whatever
 else was changed there. So a restored server, which has another `instanceId`, gets no saved password
