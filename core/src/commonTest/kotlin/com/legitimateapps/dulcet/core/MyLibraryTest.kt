@@ -1628,12 +1628,12 @@ class MyLibraryTest {
         advanceUntilIdle()
         assertEquals(0, server.count("getArtists"), "artist pictures wait for an unmetered network")
 
-        // Opening Songs with a non-title sort does not walk all songs on a metered network.
+        // A person who sorts Songs gets them all sorted, on a metered network too.
         val songsHandle = session.reader.open(LibraryQuery.Songs(sort = "artist"), Recorder(server.inner))
         advanceUntilIdle()
         assertTrue(
-            server.requests.none { it.endpoint == "search3" && it.parameters["songOffset"] == "${session.reader.config.wholeSongsLimit}" },
-            "whole-songs walk must wait for an unmetered network",
+            server.requests.any { it.endpoint == "search3" && it.parameters["songOffset"] == "${session.reader.config.wholeSongsLimit}" },
+            "a chosen order needs the whole list",
         )
         songsHandle.close()
 

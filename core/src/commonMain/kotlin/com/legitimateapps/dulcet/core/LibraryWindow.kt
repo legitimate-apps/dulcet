@@ -237,7 +237,16 @@ internal abstract class ReaderHandle(
      * Whether a reconnect's revalidation of this screen issues a read. Defaults to
      * [needsRevalidation].
      */
-    internal open fun readsOnReconnect(): Boolean = needsRevalidation()
+    protected open fun readsOnReconnect(): Boolean = needsRevalidation()
+
+    /** A screen whose stored state can't be read counts as read: the revalidation will run, and will say what failed. */
+    internal fun willReadOnReconnect(): Boolean = try {
+        readOwed || readsOnReconnect()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        true
+    }
 
     /**
      * The reader has just come back online and is about to revalidate every screen in turn
@@ -251,7 +260,7 @@ internal abstract class ReaderHandle(
     fun prepareForReconnect() {
         if (closed) return
         val coming = try {
-            readOwed || owesMore() || readsOnReconnect()
+            owesMore() || willReadOnReconnect()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
@@ -358,7 +367,8 @@ internal abstract class ReaderHandle(
      */
     override fun refresh() {
         reader.checkConfined()
-        if (reader.online) launchRead { performRevalidate(RevalidateCause.Refresh) }
+        // Asked for while the reader is still coming back: its reconnect owes the read, however new the list is.
+        if (reader.online) launchRead { performRevalidate(RevalidateCause.Refresh) } else readOwed = true
     }
 
     override fun close() {
@@ -1207,13 +1217,15 @@ internal class ListWindow(
      * server with no epoch has no current epoch, so nothing is ever read recently under it — two
      * no-epoch readings are never "unchanged". Songs held whole is the exception: it is twenty
      * requests, not one, so it is read again as often as the stamp is, and by its age alone where
-     * the server has no stamp. Plays and favorites from elsewhere still arrive that way.
+     * the server has no stamp. Plays and favorites from elsewhere still arrive that way. On mobile data
+     * an unchanged stamp is enough, whatever the age.
      */
     private fun readRecently(state: CachedListState, epoch: CatalogEpoch): Boolean {
         val readAt = reader.liveListReads[spec.listKey] ?: return false
         if (readAnew && ordersByPlays()) return false
         val whole = holdsAllSongs(state)
         if (epoch.key == null && !whole) return false
+        if (whole && reader.networkConstrained && epoch.key != null && state.windowEpoch == epoch.key) return true
         val within = if (whole) reader.config.epochIntervalMillis else reader.config.revalidateWithinMillis
         return state.windowEpoch == epoch.key && cache.now() - readAt < within
     }
