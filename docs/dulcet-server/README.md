@@ -25,6 +25,14 @@ docker run -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
   -e DULCET_ADMIN_USER=admin -e DULCET_ADMIN_PASSWORD=change-me dulcet-server
 ```
 
+Add more people while the server is running:
+
+```sh
+docker compose exec dulcet-server dulcet-server user add anna
+```
+
+It prompts for the password on a terminal, or reads `DULCET_USER_PASSWORD`.
+
 What changes daily on Home, New and Radio changes at midnight of the container's clock, which is UTC. Add `-e TZ=Europe/Berlin`, with your own zone, for midnight at home.
 
 ### Upgrading
@@ -183,14 +191,25 @@ artist's stand-in for five minutes and a connection's photo for a day, rather th
 ### Commands
 
 ```
-dulcet-server serve | scan | user add <name> <password> [--admin] | user list
-dulcet-server import navidrome --url=URL --user=NAME --password=PW --into=LOCAL_USER [--dry-run]
+dulcet-server serve | scan
+dulcet-server user add <name> [--admin] | user list | user token <name> [--scopes=...] | user library <name> [everything|added]
+dulcet-server import navidrome --url=URL --user=NAME --into=LOCAL_USER [--dry-run]
 ```
 
-The importer reads the remote server with an ordinary OpenSubsonic login (`DULCET_IMPORT_PASSWORD`
-also works). It copies that user's stars, ratings, play counts and playlists into the chosen local
-user. Use `--dry-run` first: it prints how many songs matched by path, by MusicBrainz id and by
-tags, and changes nothing.
+`user add`, `user list`, `user token` and `user library` work beside a running server of the same
+version on the same data folder (for example, `docker compose exec dulcet-server dulcet-server user add anna`).
+`user add <name>` prompts for a password on a terminal, or reads `DULCET_USER_PASSWORD` (a password
+argument after `<name>` is still accepted, though visible in process listings and shell history).
+Changing a person's password ends their active sessions, tokens and device keys in the running server.
+
+`scan` and `import` refuse to run while the server is running on the same data folder: trigger a
+scan from the app or API (`POST /dulcet/v1/admin/scans` or `/rest/startScan`), or stop the server
+first. `scan` belongs to a server of the same version (older servers take no lock).
+
+The importer reads the remote server with an ordinary OpenSubsonic login (`DULCET_IMPORT_PASSWORD`,
+or `--password=PW`). It copies that user's stars, ratings, play counts and playlists into the chosen
+local user. Use `--dry-run` first: it prints how many songs matched by path, by MusicBrainz id and
+by tags, and changes nothing.
 
 Put the listener behind a TLS reverse proxy before exposing it to a network: OpenSubsonic sends
 credentials in query parameters. Disable access logs containing query strings at the proxy too.
@@ -198,10 +217,6 @@ Failed authentication is limited to ten attempts per client IP per minute. Forwa
 ignored unless the socket peer matches an explicitly configured trusted proxy.
 
 The data folder must support POSIX owner-only file permissions for creating `secret.key`.
-
-`user add <name>` prompts for a password on a terminal, or reads `DULCET_USER_PASSWORD`.
-The import command reads `DULCET_IMPORT_PASSWORD`. Prefer those paths over password arguments,
-which appear in process listings and shell history.
 
 ### Behind a reverse proxy or tunnel
 

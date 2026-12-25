@@ -63,19 +63,16 @@ class Users(
     private val db: Db,
     internal val vault: PasswordVault,
     private val clock: () -> Long = System::currentTimeMillis,
-    prepare: Boolean = true,
 ) {
     init {
-        if (prepare) {
-            val needsWork = db.read {
-                query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" } ||
-                    long("SELECT EXISTS(SELECT 1 FROM user WHERE password_hash IS NULL)") != 0L
-            }
-            if (needsWork) db.write {
-                if (query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" }) execute("ALTER TABLE user ADD COLUMN password_hash TEXT")
-                query("SELECT id,password_enc FROM user WHERE password_hash IS NULL") { it.string("id") to it.bytes("password_enc")!! }.forEach { (id, sealed) ->
-                    execute("UPDATE user SET password_hash=? WHERE id=?", SlowHash.hash(vault.open(sealed)), id)
-                }
+        val needsWork = db.read {
+            query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" } ||
+                long("SELECT EXISTS(SELECT 1 FROM user WHERE password_hash IS NULL)") != 0L
+        }
+        if (needsWork) db.write {
+            if (query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" }) execute("ALTER TABLE user ADD COLUMN password_hash TEXT")
+            query("SELECT id,password_enc FROM user WHERE password_hash IS NULL") { it.string("id") to it.bytes("password_enc")!! }.forEach { (id, sealed) ->
+                execute("UPDATE user SET password_hash=? WHERE id=?", SlowHash.hash(vault.open(sealed)), id)
             }
         }
     }
@@ -128,15 +125,13 @@ class Users(
         changed > 0
     }
 
-    fun find(name: String): User? = db.read {
-        single("SELECT id, name, is_admin FROM user WHERE name = ?", name) { User(it.string("id"), it.string("name"), it.bool("is_admin")) }
-    }
+    fun find(name: String): User? = db.read { find(this, name) }
 
     fun byId(id: String): User? = db.read {
         single("SELECT id, name, is_admin FROM user WHERE id = ?", id) { User(it.string("id"), it.string("name"), it.bool("is_admin")) }
     }
 
-    fun all(): List<User> = db.read { query("SELECT id, name, is_admin FROM user ORDER BY name") { User(it.string("id"), it.string("name"), it.bool("is_admin")) } }
+    fun all(): List<User> = db.read { all(this) }
 
     fun count(): Long = db.read { long("SELECT COUNT(*) FROM user") }
 
@@ -166,6 +161,10 @@ class Users(
 
     companion object {
         private val DUMMY_HASH by lazy { SlowHash.hash("invalid-user-dummy-password") }
+        internal fun find(s: Db.Session, name: String): User? =
+            s.single("SELECT id, name, is_admin FROM user WHERE name = ?", name) { User(it.string("id"), it.string("name"), it.bool("is_admin")) }
+        internal fun all(s: Db.Session): List<User> =
+            s.query("SELECT id, name, is_admin FROM user ORDER BY name") { User(it.string("id"), it.string("name"), it.bool("is_admin")) }
         fun md5Hex(value: String): String =
             MessageDigest.getInstance("MD5").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 

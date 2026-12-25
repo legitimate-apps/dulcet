@@ -235,9 +235,11 @@ class Db private constructor(
     private fun <T> transaction(notify: Boolean, block: Session.() -> T): T {
         val observer = workObserver
         val started = System.nanoTime()
-        connection.autoCommit = false
-        observer?.let { synchronized(it) { it.transaction(notify) } }
+        var begun = false
         try {
+            connection.autoCommit = false
+            begun = true
+            observer?.let { synchronized(it) { it.transaction(notify) } }
             val session = Session(connection, workObserver)
             val initialChanges = session.long("SELECT total_changes()")
             val result = session.block()
@@ -246,22 +248,25 @@ class Db private constructor(
             // Some read helpers reconcile stored metadata. Those writes must commit through the
             // journal hook too; a pure read must not trigger retention or alter the timeline.
             if (notify || session.long("SELECT total_changes()") != initialChanges) beforeCommit.forEach { it(session) }
-            connection.commit()
-            connection.autoCommit = true
+            // Driver commit()/rollback() immediately start a new transaction, which can fail busy after the commit already succeeded.
+            connection.createStatement().use { it.execute("COMMIT") }
+            runCatching { connection.autoCommit = true }
             caughtUp.forEach { (key, write) -> postponed.remove(key, write) }
             if (notify || session.long("SELECT total_changes()") != initialChanges) afterCommit.forEach { listener -> runCatching { listener(session) } }
             return result
         } catch (error: Throwable) {
-            runCatching { connection.rollback() }.onFailure { error.addSuppressed(it) }
+            if (begun) runCatching { connection.createStatement().use { it.execute("ROLLBACK") } }.onFailure { error.addSuppressed(it) }
             throw error
         } finally {
             runCatching { connection.autoCommit = true }
-            val nanos = System.nanoTime() - started
-            observer?.let { synchronized(it) { it.transactionFinished(notify, nanos) } }
-            // Every other writer waited this long.
-            val millis = nanos / 1_000_000
-            if (millis >= SLOW_WRITE_MILLIS) log.info("slow database write: {} ms in {}", millis, writer())
-            else if (log.isDebugEnabled) log.debug("database write: {} ms in {}", millis, writer())
+            if (begun) {
+                val nanos = System.nanoTime() - started
+                observer?.let { synchronized(it) { it.transactionFinished(notify, nanos) } }
+                // Every other writer waited this long.
+                val millis = nanos / 1_000_000
+                if (millis >= SLOW_WRITE_MILLIS) log.info("slow database write: {} ms in {}", millis, writer())
+                else if (log.isDebugEnabled) log.debug("database write: {} ms in {}", millis, writer())
+            }
         }
     }
 

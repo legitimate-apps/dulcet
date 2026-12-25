@@ -13,7 +13,6 @@ import com.legitimateapps.dulcet.server.api.mediaHandlers
 import com.legitimateapps.dulcet.server.api.userDataHandlers
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.auth.SlowHash
-import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.auth.Users
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.db.Schema
@@ -47,9 +46,11 @@ import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.io.PrintStream
 import java.nio.channels.FileChannel
-import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
+import java.nio.file.AccessDeniedException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
@@ -346,56 +347,43 @@ private val log = LoggerFactory.getLogger("dulcet-server")
 
 private class CliException(val code: Int, override val message: String) : RuntimeException(message)
 
-/**
- * Process-level exclusive lock on `server.lock` in the data folder. Held by `serve`, `scan` and
- * `import` so nothing starts a second server or scanner on the same database; the kernel releases
- * it if the process dies. The file is kept in place so another process never locks a new inode.
- */
-internal class ServerLock private constructor(
-    private val file: Path,
-    private val channel: FileChannel,
-    private val lock: FileLock,
-) : AutoCloseable {
-    override fun close() {
-        try {
-            runCatching { lock.release() }
-            runCatching { channel.close() }
-        } finally {
-            held.remove(file)
-        }
-    }
+private val heldLocks = java.util.concurrent.ConcurrentHashMap.newKeySet<Path>()
 
-    companion object {
-        const val FILE = "server.lock"
-        // POSIX fcntl releases every lock a process holds on an inode when any descriptor to it closes;
-        // guard in-JVM re-entry so a second call never opens and closes a duplicate descriptor.
-        private val held = java.util.concurrent.ConcurrentHashMap.newKeySet<Path>()
+/** Process-level exclusive lock on `server.lock`. The file stays on disk so another process never locks a new inode. */
+internal fun tryServerLock(dataFolder: Path): AutoCloseable? {
+    Files.createDirectories(dataFolder)
+    val file = dataFolder.toAbsolutePath().normalize().resolve("server.lock")
+    // POSIX fcntl releases every lock a process holds on an inode when any descriptor to it closes.
+    if (!heldLocks.add(file)) return null
+    val channel = try { FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE) }
+        catch (error: Throwable) { heldLocks.remove(file); throw error }
+    val lock = try { channel.tryLock() } catch (_: OverlappingFileLockException) { null }
+        catch (error: Throwable) { runCatching { channel.close() }; heldLocks.remove(file); throw error }
+    if (lock == null) { runCatching { channel.close() }; heldLocks.remove(file); return null }
+    return AutoCloseable { try { runCatching { lock.release() }; runCatching { channel.close() } } finally { heldLocks.remove(file) } }
+}
 
-        fun tryAcquire(dataFolder: Path): ServerLock? {
-            Files.createDirectories(dataFolder)
-            val file = dataFolder.toAbsolutePath().normalize().resolve(FILE)
-            if (!held.add(file)) return null
-            var channel: FileChannel? = null
-            try {
-                channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-                val lock = try {
-                    channel.tryLock()
-                } catch (_: OverlappingFileLockException) {
-                    null
-                }
-                if (lock == null) {
-                    runCatching { channel.close() }
-                    held.remove(file)
-                    return null
-                }
-                return ServerLock(file, channel, lock)
-            } catch (error: Throwable) {
-                channel?.let { runCatching { it.close() }.onFailure { c -> error.addSuppressed(c) } }
-                held.remove(file)
-                throw error
-            }
-        }
+/** A lock file error never stops `serve`; a held lock is waited out briefly for a stopping server. */
+internal fun acquireServeLock(dataFolder: Path, err: PrintStream, waitMillis: Long = 60_000L): AutoCloseable {
+    fun attempt(): AutoCloseable? = try { tryServerLock(dataFolder) } catch (error: IOException) {
+        log.warn("could not lock {}/server.lock ({}); continuing anyway", dataFolder, describeIo(error))
+        AutoCloseable {}
     }
+    attempt()?.let { return it }
+    err.println("Waiting for another dulcet-server on $dataFolder to stop...")
+    val deadline = System.nanoTime() + waitMillis * 1_000_000L
+    while (System.nanoTime() < deadline) {
+        Thread.sleep(minOf(250L, ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)))
+        attempt()?.let { return it }
+    }
+    throw CliException(1, "Another dulcet-server is still running on $dataFolder; stop it before starting a new one.")
+}
+
+private fun describeIo(error: IOException): String = when (error) {
+    is AccessDeniedException -> "Permission denied: ${error.file}${error.reason?.let { " ($it)" } ?: ""}"
+    is NoSuchFileException -> "File not found: ${error.file}"
+    is FileSystemException -> listOfNotNull(error.reason, error.file).joinToString(": ").ifEmpty { error.toString() }
+    else -> error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
 }
 
 private val TOP_USAGE = """
@@ -429,6 +417,7 @@ internal fun runCli(
     err: PrintStream = System.err,
     promptPassword: (() -> String?)? = System.console()?.let { console -> { console.readPassword("Password: ")?.concatToString() } },
     busyTimeoutMillis: Int = Db.COMMAND_BUSY_TIMEOUT_MILLIS,
+    serveLockWaitMillis: Long = 60_000L,
 ): Int {
     val positional = argv.filterNot { it.startsWith("--") }
     val options = argv.filter { it.startsWith("--") }.associate { option ->
@@ -439,9 +428,7 @@ internal fun runCli(
         when (positional.firstOrNull() ?: "serve") {
             "serve" -> {
                 val config = Config.load(options, env)
-                val serverLock = ServerLock.tryAcquire(config.dataFolder)
-                    ?: throw CliException(1, "Dulcet Server is already running on ${config.dataFolder}.")
-                serverLock.use {
+                acquireServeLock(config.dataFolder, err, serveLockWaitMillis).use {
                     Db.open(config.dataFolder.resolve("dulcet.db")).use { db ->
                         ServerContext(config, db).use { ctx -> serve(ctx, env) }
                     }
@@ -449,9 +436,9 @@ internal fun runCli(
             }
             "scan" -> {
                 val config = Config.load(options, env)
-                val serverLock = ServerLock.tryAcquire(config.dataFolder)
+                val lock = tryServerLock(config.dataFolder)
                     ?: throw CliException(1, "Dulcet Server is running on ${config.dataFolder}; trigger a scan from the app or API (POST /dulcet/v1/admin/scans or /rest/startScan), or stop the server first.")
-                serverLock.use {
+                lock.use {
                     Db.open(config.dataFolder.resolve("dulcet.db")).use { db ->
                         ServerContext(config, db).use { ctx ->
                             val result = ctx.scanner.scan()
@@ -463,7 +450,7 @@ internal fun runCli(
                 }
             }
             "user" -> userCommand(dataFolder(options, env), positional.drop(1), options, env, out, promptPassword, busyTimeoutMillis)
-            "import" -> importCommand(dataFolder(options, env), positional.drop(1), options, env, out, busyTimeoutMillis)
+            "import" -> importCommand(positional.drop(1), options, env, out)
             else -> throw CliException(2, TOP_USAGE)
         }
         0
@@ -478,7 +465,7 @@ internal fun runCli(
         err.println(if (busy) "Database is busy after waiting ${busyTimeoutMillis / 1000} seconds; try again once the current server operation finishes." else "Database error: ${error.message}")
         1
     } catch (error: IOException) {
-        err.println(error.message ?: "I/O error.")
+        err.println(describeIo(error))
         1
     } catch (error: UnsupportedOperationException) {
         err.println(error.message ?: "Unsupported operation.")
@@ -489,37 +476,18 @@ internal fun runCli(
 private fun dataFolder(options: Map<String, String>, env: Map<String, String>): Path =
     Paths.get(options["data"] ?: env["DULCET_DATA"] ?: "./data").toAbsolutePath().normalize()
 
-private fun openExistingChecked(
-    dataFolder: Path,
-    busyTimeoutMillis: Int,
-    requirePasswordHash: Boolean = true,
-    requiredTables: List<String> = emptyList(),
-): Db {
+private fun openExisting(dataFolder: Path, busyTimeoutMillis: Int, vararg tables: String): Db {
     val file = dataFolder.resolve("dulcet.db")
-    if (!Files.isRegularFile(file)) {
-        throw CliException(1, "No database found in $dataFolder; start dulcet-server serve first, or pass --data=DIR.")
-    }
+    if (!Files.isRegularFile(file)) throw CliException(1, "No database found in $dataFolder; start dulcet-server serve first, or pass --data=DIR.")
     val db = Db.openExisting(file, busyTimeoutMillis)
     try {
         db.read {
             val version = long("PRAGMA user_version").toInt()
-            if (version < Schema.VERSION) {
-                throw CliException(1, "Database in $dataFolder uses schema version $version (this program expects ${Schema.VERSION}); start dulcet-server serve once to upgrade it.")
-            }
-            if (version > Schema.VERSION) {
-                throw CliException(1, "Database in $dataFolder uses newer schema version $version (this program expects ${Schema.VERSION}); use the matching version of dulcet-server.")
-            }
-            if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='user'") == 0L) {
-                throw CliException(1, "Database in $dataFolder is not a Dulcet Server database.")
-            }
-            if (requirePasswordHash && query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" }) {
-                throw CliException(1, "Database in $dataFolder is not ready for this command; start dulcet-server serve once first.")
-            }
-            for (table in requiredTables) {
-                if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", table) == 0L) {
-                    throw CliException(1, "Database in $dataFolder is not ready for this command; start dulcet-server serve once first.")
-                }
-            }
+            if (version < Schema.VERSION) throw CliException(1, "Database in $dataFolder uses schema version $version (expected ${Schema.VERSION}); start dulcet-server serve once to upgrade it.")
+            if (version > Schema.VERSION) throw CliException(1, "Database in $dataFolder uses newer schema version $version (expected ${Schema.VERSION}); use the matching version of dulcet-server.")
+            val missing = tables.any { long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", it) == 0L } ||
+                ("user" in tables && (query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" } || long("SELECT EXISTS(SELECT 1 FROM user WHERE password_hash IS NULL)") != 0L))
+            if (missing) throw CliException(1, "Database in $dataFolder is not ready for this command; start dulcet-server serve once first.")
         }
         return db
     } catch (error: Throwable) {
@@ -602,43 +570,32 @@ private fun userCommand(
             if (password.isEmpty()) throw CliException(2, "Password cannot be empty.")
             val dbFile = dataFolder.resolve("dulcet.db")
             if (!Files.exists(dbFile)) {
-                val initLock = ServerLock.tryAcquire(dataFolder)
-                if (initLock != null) {
-                    initLock.use {
-                        if (!Files.exists(dbFile)) {
-                            val vault = PasswordVault.fromDataFolder(dataFolder)
-                            Db.open(dbFile).use { db ->
-                                Users(db, vault).create(name, password, isAdmin)
-                            }
-                            out.println("user $name ready")
-                            return
-                        }
+                tryServerLock(dataFolder)?.use {
+                    if (!Files.exists(dbFile)) {
+                        val vault = PasswordVault.fromDataFolder(dataFolder)
+                        Db.open(dbFile).use { db -> Users(db, vault).create(name, password, isAdmin) }
+                        out.println("user $name ready")
+                        return
                     }
-                } else {
-                    val deadline = System.nanoTime() + minOf(busyTimeoutMillis.toLong(), 10_000L) * 1_000_000L
-                    while (!Files.isRegularFile(dbFile) && System.nanoTime() < deadline) Thread.sleep(50)
                 }
             }
-            openExistingChecked(dataFolder, busyTimeoutMillis).use { db ->
+            openExisting(dataFolder, busyTimeoutMillis, "user").use { db ->
                 val vault = PasswordVault.fromDataFolder(dataFolder)
-                val users = Users(db, vault, prepare = false)
+                val users = Users(db, vault)
                 val sealed = vault.seal(password)
                 val hash = SlowHash.hash(password)
-                Journal.withTimeline(db, dataFolder) {
-                    if (single("SELECT id FROM user WHERE name = ?", name) { it.string("id") } != null) {
-                        users.setPasswordSealed(this, name, sealed, hash)
-                    } else {
-                        users.createSealed(this, name, sealed, hash, isAdmin)
-                    }
+                db.write {
+                    Journal.rememberExternalWrite(this, dataFolder)
+                    if (Users.find(this, name) != null) users.setPasswordSealed(this, name, sealed, hash)
+                    else users.createSealed(this, name, sealed, hash, isAdmin)
                 }
             }
             out.println("user $name ready")
         }
         "list" -> {
             if (args.size != 1) throw CliException(2, "usage: dulcet-server user list")
-            openExistingChecked(dataFolder, busyTimeoutMillis, requirePasswordHash = false).use { db ->
-                val people = db.read { query("SELECT id, name, is_admin FROM user ORDER BY name") { User(it.string("id"), it.string("name"), it.bool("is_admin")) } }
-                people.forEach { out.println("${it.name}${if (it.isAdmin) " (admin)" else ""}") }
+            openExisting(dataFolder, busyTimeoutMillis, "user").use { db ->
+                db.read { Users.all(this) }.forEach { out.println("${it.name}${if (it.isAdmin) " (admin)" else ""}") }
             }
         }
         "token" -> {
@@ -651,9 +608,8 @@ private fun userCommand(
                 if (unknown.isNotEmpty()) throw CliException(2, "Unknown scope: ${unknown.joinToString(", ")}.")
                 parts.toSet()
             }
-            openExistingChecked(dataFolder, busyTimeoutMillis, requiredTables = listOf("api_grant", "api_credential")).use { db ->
-                val user = db.read { single("SELECT id, name, is_admin FROM user WHERE name = ?", name) { User(it.string("id"), it.string("name"), it.bool("is_admin")) } }
-                    ?: throw CliException(1, "Unknown user: $name")
+            openExisting(dataFolder, busyTimeoutMillis, "user", "api_grant", "api_credential").use { db ->
+                val user = db.read { Users.find(this, name) } ?: throw CliException(1, "Unknown user: $name")
                 val scopes = requested ?: ApiAuth.SCOPES.filter { it !in ApiAuth.ADMIN_SCOPES || user.isAdmin }.toSet()
                 val forbidden = scopes.filter { it in ApiAuth.ADMIN_SCOPES && !user.isAdmin }
                 if (forbidden.isNotEmpty()) throw CliException(1, "User ${user.name} is not an administrator and cannot hold scope: ${forbidden.joinToString(", ")}.")
@@ -667,16 +623,14 @@ private fun userCommand(
             val target = args.getOrNull(2)?.also { shows ->
                 if (shows !in LIBRARY_SHOWS_VALUES) throw CliException(2, "Expected `everything` or `added`, got: $shows.")
             }
-            openExistingChecked(
-                dataFolder,
-                busyTimeoutMillis,
-                requirePasswordHash = false,
-                requiredTables = if (target != null) listOf("api_profile") else emptyList(),
-            ).use { db ->
-                val user = db.read { single("SELECT id, name, is_admin FROM user WHERE name = ?", name) { User(it.string("id"), it.string("name"), it.bool("is_admin")) } }
-                    ?: throw CliException(1, "Unknown user: $name")
+            val tables = if (target != null) arrayOf("user", "api_profile") else arrayOf("user")
+            openExisting(dataFolder, busyTimeoutMillis, *tables).use { db ->
+                val user = db.read { Users.find(this, name) } ?: throw CliException(1, "Unknown user: $name")
                 val shows = if (target != null) {
-                    Journal.withTimeline(db, dataFolder) { setLibraryShows(user.id, target, System.currentTimeMillis()) }
+                    db.write {
+                        Journal.rememberExternalWrite(this, dataFolder)
+                        setLibraryShows(user.id, target, System.currentTimeMillis())
+                    }
                     target
                 } else {
                     db.read {
@@ -691,36 +645,29 @@ private fun userCommand(
     }
 }
 
-private fun importCommand(
-    dataFolder: Path,
-    args: List<String>,
-    options: Map<String, String>,
-    env: Map<String, String>,
-    out: PrintStream,
-    busyTimeoutMillis: Int,
-) {
+private fun importCommand(args: List<String>, options: Map<String, String>, env: Map<String, String>, out: PrintStream) {
     if (args.firstOrNull() != "navidrome") throw CliException(2, "usage: dulcet-server import navidrome --url=URL --user=NAME --into=LOCAL_USER [--password=PW] [--dry-run]")
     val intoName = options["into"]?.takeIf(String::isNotBlank) ?: throw CliException(2, "Missing --into=<dulcet user>.")
     val url = options["url"]?.takeIf(String::isNotBlank) ?: throw CliException(2, "Missing --url=<server url>.")
     val username = options["user"]?.takeIf(String::isNotBlank) ?: throw CliException(2, "Missing --user=<remote user>.")
     val password = options["password"] ?: env["DULCET_IMPORT_PASSWORD"]
         ?: throw CliException(2, "Set DULCET_IMPORT_PASSWORD or pass --password=<remote password>.")
-    val serverLock = ServerLock.tryAcquire(dataFolder)
-        ?: throw CliException(1, "Dulcet Server is running on $dataFolder; stop it before running import, then start it again.")
-    serverLock.use {
-        openExistingChecked(dataFolder, busyTimeoutMillis, requirePasswordHash = false).use { db ->
-            val into = db.read { single("SELECT id, name, is_admin FROM user WHERE name = ?", intoName) { User(it.string("id"), it.string("name"), it.bool("is_admin")) } }
-                ?: throw CliException(1, "Unknown Dulcet user: $intoName")
-            val report = NavidromeImporter(db, dataFolder).run(
-                ImportOptions(
-                    url = url,
-                    username = username,
-                    password = password,
-                    intoUserId = into.id,
-                    dryRun = options["dry-run"] == "true",
-                ),
-            )
-            out.println(report.summary())
+    val config = Config.load(options, env)
+    val lock = tryServerLock(config.dataFolder)
+        ?: throw CliException(1, "Dulcet Server is running on ${config.dataFolder}; stop it before running import, then start it again.")
+    lock.use {
+        Db.open(config.dataFolder.resolve("dulcet.db")).use { db ->
+            ServerContext(config, db).use { ctx ->
+                val into = ctx.users.find(intoName) ?: throw CliException(1, "Unknown Dulcet user: $intoName")
+                val report = try {
+                    NavidromeImporter(ctx).run(
+                        ImportOptions(url = url, username = username, password = password, intoUserId = into.id, dryRun = options["dry-run"] == "true"),
+                    )
+                } catch (error: IllegalStateException) {
+                    throw CliException(1, error.message ?: "Import failed.")
+                }
+                out.println(report.summary())
+            }
         }
     }
 }

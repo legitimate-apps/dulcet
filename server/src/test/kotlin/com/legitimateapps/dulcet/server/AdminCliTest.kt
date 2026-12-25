@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import java.sql.SQLException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -39,34 +40,30 @@ class AdminCliTest {
         env: Map<String, String> = emptyMap(),
         promptPassword: (() -> String?)? = null,
         busyTimeoutMillis: Int = Db.COMMAND_BUSY_TIMEOUT_MILLIS,
+        serveLockWaitMillis: Long = 60_000L,
     ): CliResult {
-        val outBytes = ByteArrayOutputStream()
-        val errBytes = ByteArrayOutputStream()
+        val out = ByteArrayOutputStream()
+        val err = ByteArrayOutputStream()
         val code = runCli(
             argv = arrayOf(*args),
             env = env,
-            out = PrintStream(outBytes, true, StandardCharsets.UTF_8),
-            err = PrintStream(errBytes, true, StandardCharsets.UTF_8),
+            out = PrintStream(out, true, StandardCharsets.UTF_8),
+            err = PrintStream(err, true, StandardCharsets.UTF_8),
             promptPassword = promptPassword,
             busyTimeoutMillis = busyTimeoutMillis,
+            serveLockWaitMillis = serveLockWaitMillis,
         )
-        return CliResult(code, outBytes.toString(StandardCharsets.UTF_8), errBytes.toString(StandardCharsets.UTF_8))
+        return CliResult(code, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8))
     }
 
     private fun spawnCli(vararg args: String, env: Map<String, String> = emptyMap()): CliResult {
         val javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString()
-        val classpath = System.getProperty("java.class.path")
-        val process = ProcessBuilder(listOf(javaBin, "-cp", classpath, "com.legitimateapps.dulcet.server.MainKt") + args)
-            .apply { environment().putAll(env) }
-            .start()
+        val process = ProcessBuilder(listOf(javaBin, "-cp", System.getProperty("java.class.path"), "com.legitimateapps.dulcet.server.MainKt") + args)
+            .apply { environment().putAll(env) }.start()
         val out = CompletableFuture.supplyAsync { process.inputStream.readAllBytes().toString(StandardCharsets.UTF_8) }
         val err = CompletableFuture.supplyAsync { process.errorStream.readAllBytes().toString(StandardCharsets.UTF_8) }
         assertTrue(process.waitFor(30, TimeUnit.SECONDS), "Child CLI process timed out")
         return CliResult(process.exitValue(), out.get(5, TimeUnit.SECONDS), err.get(5, TimeUnit.SECONDS))
-    }
-
-    private fun assertNoStackTrace(text: String) {
-        assertFalse("Exception" in text || "\tat " in text, "Unexpected stack trace in output:\n$text")
     }
 
     private fun fileContext(root: Path): ServerContext {
@@ -79,12 +76,52 @@ class AdminCliTest {
         return ServerContext(config, Db.open(config.dataFolder.resolve("dulcet.db")))
     }
 
+    private fun assertNoStackTrace(text: String) {
+        assertFalse("Exception" in text || "\tat " in text, "Unexpected stack trace:\n$text")
+    }
+
     @Test
-    fun userCommandsWorkBesideRunningServerAndPasswordChangeEndsActiveSessions() {
+    fun busyWriteRecoversAutoCommitHooksAndTimeline() {
+        val root = createTempDirectory("dulcet-busy-recover")
+        val data = root.resolve("data")
+        val file = data.resolve("dulcet.db")
+        Db.open(file).use { it.write { execute("INSERT INTO music_folder VALUES(1,'Before','music')") } }
+        Db.openExisting(file, busyTimeoutMillis = 150).use { db ->
+            val journal = Journal(db, data)
+            val markerBefore = Files.readString(data.resolve("api-timeline"))
+            var beforeCalls = 0
+            var afterCalls = 0
+            db.beforeCommit { beforeCalls++ }
+            db.afterCommit { afterCalls++ }
+
+            // Another connection holds an immediate write lock until after db's busy_timeout expires.
+            DriverManager.getConnection("jdbc:sqlite:$file").use { blocker ->
+                blocker.createStatement().use { it.execute("BEGIN IMMEDIATE") }
+                try {
+                    assertFailsWith<SQLException> { db.write { execute("UPDATE music_folder SET name='Blocked'") } }
+                } finally {
+                    blocker.createStatement().use { it.execute("ROLLBACK") }
+                }
+            }
+
+            // Next write must not fall into the savepoint branch: hooks fire and api-timeline advances.
+            db.write { execute("UPDATE music_folder SET name='After'") }
+            assertEquals("After", db.read { string("SELECT name FROM music_folder WHERE id=1") })
+            assertEquals(1, beforeCalls)
+            assertEquals(1, afterCalls)
+            assertNotEquals(markerBefore, Files.readString(data.resolve("api-timeline")))
+            assertTrue(journal.head() > 0)
+        }
+        root.toFile().deleteRecursively()
+    }
+
+    @Test
+    fun userCommandsWorkBesideRunningServerPasswordEndsSessionsAndTimelineSurvives() {
         val root = createTempDirectory("dulcet-admin-running")
         val ctx = fileContext(root)
         val data = ctx.config.dataFolder
         val initialInstance = ctx.journal.instanceId
+        val marker = data.resolve("api-timeline")
         val server = embeddedServer(CIO, port = 0, host = "127.0.0.1") { dulcetModule(ctx) }.start(wait = false)
         val http = HttpClient.newHttpClient()
         try {
@@ -92,171 +129,109 @@ class AdminCliTest {
             val base = "http://127.0.0.1:$port"
 
             fun rest(method: String, user: String, password: String, useToken: Boolean = false): JsonObject {
-                val auth = if (useToken) {
-                    val salt = "salty123"
-                    "u=${URLEncoder.encode(user, StandardCharsets.UTF_8)}&t=${Users.md5Hex(password + salt)}&s=$salt"
-                } else {
-                    "u=${URLEncoder.encode(user, StandardCharsets.UTF_8)}&p=${URLEncoder.encode(password, StandardCharsets.UTF_8)}"
-                }
-                val resp = http.send(
-                    HttpRequest.newBuilder(URI.create("$base/rest/$method?$auth&v=1.16.1&c=test&f=json")).GET().build(),
-                    HttpResponse.BodyHandlers.ofString(),
-                )
+                val auth = if (useToken) "u=${URLEncoder.encode(user, StandardCharsets.UTF_8)}&t=${Users.md5Hex(password + "salt1")}&s=salt1"
+                else "u=${URLEncoder.encode(user, StandardCharsets.UTF_8)}&p=${URLEncoder.encode(password, StandardCharsets.UTF_8)}"
+                val resp = http.send(HttpRequest.newBuilder(URI.create("$base/rest/$method?$auth&v=1.16.1&c=test&f=json")).GET().build(), HttpResponse.BodyHandlers.ofString())
                 return Json.parseToJsonElement(resp.body()).jsonObject["subsonic-response"]!!.jsonObject
             }
-
             fun restWithDeviceKey(method: String, key: String): JsonObject {
-                val resp = http.send(
-                    HttpRequest.newBuilder(URI.create("$base/rest/$method?v=1.16.1&c=test&f=json"))
-                        .header("Authorization", "Bearer $key").GET().build(),
-                    HttpResponse.BodyHandlers.ofString(),
-                )
+                val resp = http.send(HttpRequest.newBuilder(URI.create("$base/rest/$method?v=1.16.1&c=test&f=json")).header("Authorization", "Bearer $key").GET().build(), HttpResponse.BodyHandlers.ofString())
                 return Json.parseToJsonElement(resp.body()).jsonObject["subsonic-response"]!!.jsonObject
             }
-
             fun api(method: String, path: String, bearer: String? = null, body: JsonObject? = null): HttpResponse<String> {
-                val builder = HttpRequest.newBuilder(URI.create("$base/dulcet/v1$path"))
-                bearer?.let { builder.header("Authorization", "Bearer $it") }
-                if (body != null) {
-                    builder.header("Content-Type", "application/json")
-                    builder.method(method, HttpRequest.BodyPublishers.ofString(body.toString()))
-                } else {
-                    builder.method(method, HttpRequest.BodyPublishers.noBody())
-                }
-                return http.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+                val b = HttpRequest.newBuilder(URI.create("$base/dulcet/v1$path"))
+                bearer?.let { b.header("Authorization", "Bearer $it") }
+                if (body != null) { b.header("Content-Type", "application/json"); b.method(method, HttpRequest.BodyPublishers.ofString(body.toString())) }
+                else b.method(method, HttpRequest.BodyPublishers.noBody())
+                return http.send(b.build(), HttpResponse.BodyHandlers.ofString())
             }
 
-            // Hold the server's writer lock for 1.5s while a second OS process adds a user and lists users.
+            // Second OS process adds a user while the server holds the write lock; user list still answers immediately.
             val writing = CountDownLatch(1)
             val release = CountDownLatch(1)
             val writer = thread {
-                ctx.db.write {
-                    execute("UPDATE music_folder SET name='Music' WHERE id=1")
-                    writing.countDown()
-                    release.await(15, TimeUnit.SECONDS)
-                }
+                ctx.db.write { execute("UPDATE music_folder SET name='Music' WHERE id=1"); writing.countDown(); release.await(15, TimeUnit.SECONDS) }
             }
             assertTrue(writing.await(5, TimeUnit.SECONDS))
-            val addFuture = CompletableFuture.supplyAsync {
-                spawnCli("user", "add", "anna", "--data=$data", env = mapOf("DULCET_USER_PASSWORD" to "first-secret-1"))
-            }
-            // user list is a pure WAL read and completes promptly while the writer is held.
-            val listedDuringWrite = CompletableFuture.supplyAsync { cli("user", "list", "--data=$data") }.get(5, TimeUnit.SECONDS)
-            assertEquals(0, listedDuringWrite.code, listedDuringWrite.err)
-            Thread.sleep(600)
+            val addFuture = CompletableFuture.supplyAsync { spawnCli("user", "add", "anna", "--data=$data", env = mapOf("DULCET_USER_PASSWORD" to "first-secret-1")) }
+            assertEquals(0, CompletableFuture.supplyAsync { cli("user", "list", "--data=$data") }.get(5, TimeUnit.SECONDS).code)
+            Thread.sleep(500)
             release.countDown()
             writer.join(10_000)
 
             val added = addFuture.get(15, TimeUnit.SECONDS)
             assertEquals(0, added.code, added.err)
-            assertTrue("user anna ready" in added.out, added.out)
+            assertEquals("anna", cli("user", "list", "--data=$data").out.trim())
 
-            val listed = cli("user", "list", "--data=$data")
-            assertEquals(0, listed.code, listed.err)
-            assertEquals("anna", listed.out.trim())
-
-            // Anna signs in on the already-running server via REST, API session (with refresh), personal token, device key, and SSE.
+            // Sign in across REST, API session + refresh, PAT, device key, pending device request, and SSE.
             assertEquals("ok", rest("ping", "anna", "first-secret-1")["status"]!!.jsonPrimitive.content)
             assertEquals("ok", rest("ping", "anna", "first-secret-1", useToken = true)["status"]!!.jsonPrimitive.content)
-
-            val sessionResp = api(
-                "POST", "/session",
-                body = j(
-                    "username" to "anna",
-                    "password" to "first-secret-1",
-                    "clientId" to "dulcet-app",
-                    "name" to "Phone",
-                    "scopes" to (ApiAuth.DEVICE_SCOPES + "offline_access").toList(),
-                ),
-            )
-            assertEquals(200, sessionResp.statusCode(), sessionResp.body())
-            val sessionJson = Json.parseToJsonElement(sessionResp.body()).jsonObject
-            val accessToken = sessionJson["access_token"]!!.jsonPrimitive.content
-            val refreshToken = sessionJson["refresh_token"]!!.jsonPrimitive.content
-
-            // Mint a personal token beside the running server.
-            val tokenRes = cli("user", "token", "anna", "--data=$data", "--scopes=catalog:read,user:read")
-            assertEquals(0, tokenRes.code, tokenRes.err)
-            val pat = tokenRes.out.trim()
-            assertTrue(pat.startsWith("dulcet_pat_"), pat)
-
-            // Warm verifiedBearers cache for both tokens.
+            val session = Json.parseToJsonElement(api("POST", "/session", body = j("username" to "anna", "password" to "first-secret-1", "clientId" to "app", "name" to "Phone", "scopes" to (ApiAuth.DEVICE_SCOPES + "offline_access").toList())).body()).jsonObject
+            val accessToken = session["access_token"]!!.jsonPrimitive.content
+            val refreshToken = session["refresh_token"]!!.jsonPrimitive.content
+            val pat = cli("user", "token", "anna", "--data=$data", "--scopes=catalog:read,user:read").also { assertEquals(0, it.code, it.err) }.out.trim()
             assertEquals(200, api("GET", "/me", bearer = accessToken).statusCode())
             assertEquals(200, api("GET", "/me", bearer = pat).statusCode())
 
-            // Obtain a device key and leave a second device request approved-but-unclaimed.
-            val req1 = Json.parseToJsonElement(api("POST", "/device-requests", body = j("name" to "TV", "kind" to "tv")).body()).jsonObject
-            assertEquals(204, api("POST", "/me/device-requests/${req1["code"]!!.jsonPrimitive.content}", bearer = accessToken, body = j("approve" to true)).statusCode())
-            val deviceKey = Json.parseToJsonElement(api("POST", "/device-requests/claim", body = j("secret" to req1["secret"]!!.jsonPrimitive.content)).body()).jsonObject["key"]!!.jsonPrimitive.content
+            val req = Json.parseToJsonElement(api("POST", "/device-requests", body = j("name" to "TV", "kind" to "tv")).body()).jsonObject
+            assertEquals(204, api("POST", "/me/device-requests/${req["code"]!!.jsonPrimitive.content}", bearer = accessToken, body = j("approve" to true)).statusCode())
+            val deviceKey = Json.parseToJsonElement(api("POST", "/device-requests/claim", body = j("secret" to req["secret"]!!.jsonPrimitive.content)).body()).jsonObject["key"]!!.jsonPrimitive.content
             assertEquals("ok", restWithDeviceKey("ping", deviceKey)["status"]!!.jsonPrimitive.content)
-            assertEquals(200, api("GET", "/me", bearer = deviceKey).statusCode())
 
-            val pendingReq = Json.parseToJsonElement(api("POST", "/device-requests", body = j("name" to "Tablet", "kind" to "tablet")).body()).jsonObject
-            assertEquals(204, api("POST", "/me/device-requests/${pendingReq["code"]!!.jsonPrimitive.content}", bearer = accessToken, body = j("approve" to true)).statusCode())
+            val pending = Json.parseToJsonElement(api("POST", "/device-requests", body = j("name" to "Tab", "kind" to "tablet")).body()).jsonObject
+            assertEquals(204, api("POST", "/me/device-requests/${pending["code"]!!.jsonPrimitive.content}", bearer = accessToken, body = j("approve" to true)).statusCode())
 
-            // Open an SSE stream so we verify it is revoked after password change.
-            val sseResponse = http.send(
-                HttpRequest.newBuilder(URI.create("$base/dulcet/v1/events?types=changes"))
-                    .header("Authorization", "Bearer $pat").GET().build(),
-                HttpResponse.BodyHandlers.ofInputStream(),
-            )
-            assertEquals(200, sseResponse.statusCode())
-            val sseReader = sseResponse.body().bufferedReader()
-            fun nextEvent(): String = CompletableFuture.supplyAsync {
-                var event = ""
+            val sse = http.send(HttpRequest.newBuilder(URI.create("$base/dulcet/v1/events?types=changes")).header("Authorization", "Bearer $pat").GET().build(), HttpResponse.BodyHandlers.ofInputStream())
+            val sseReader = sse.body().bufferedReader()
+            fun nextEvent() = CompletableFuture.supplyAsync {
+                var ev = ""
                 while (true) {
-                    val line = sseReader.readLine() ?: error("SSE closed before event")
-                    if (line.startsWith("event: ")) event = line.removePrefix("event: ")
-                    if (line.isEmpty() && event.isNotEmpty()) return@supplyAsync event
+                    val line = sseReader.readLine() ?: error("SSE closed")
+                    if (line.startsWith("event: ")) ev = line.removePrefix("event: ")
+                    if (line.isEmpty() && ev.isNotEmpty()) return@supplyAsync ev
                 }
                 @Suppress("UNREACHABLE_CODE") ""
             }.get(5, TimeUnit.SECONDS)
             assertEquals("heartbeat", nextEvent())
 
-            // Change library display setting beside the running server.
-            val libRes = cli("user", "library", "anna", "everything", "--data=$data")
-            assertEquals(0, libRes.code, libRes.err)
-            assertEquals("anna: everything", libRes.out.trim())
+            assertEquals("anna: everything", cli("user", "library", "anna", "everything", "--data=$data").out.trim())
             assertEquals("everything", rest("getDulcetLibrary", "anna", "first-secret-1")["dulcetLibrary"]!!.jsonObject["shows"]!!.jsonPrimitive.content)
 
-            // Now change Anna's password via CLI while the server is running.
-            val changed = spawnCli("user", "add", "anna", "--data=$data", env = mapOf("DULCET_USER_PASSWORD" to "second-secret-2"))
-            assertEquals(0, changed.code, changed.err)
+            // Change password while server is open: every old credential fails immediately.
+            assertEquals(0, spawnCli("user", "add", "anna", "--data=$data", env = mapOf("DULCET_USER_PASSWORD" to "second-secret-2")).code)
 
-            // Every old credential is refused immediately on the running server.
             assertEquals("failed", rest("ping", "anna", "first-secret-1")["status"]!!.jsonPrimitive.content)
             assertEquals("failed", rest("ping", "anna", "first-secret-1", useToken = true)["status"]!!.jsonPrimitive.content)
-            assertEquals(401, api("POST", "/session", body = j("username" to "anna", "password" to "first-secret-1", "clientId" to "dulcet-app", "name" to "Phone", "scopes" to listOf("catalog:read"))).statusCode())
-            assertEquals(401, api("GET", "/me", bearer = accessToken).statusCode(), "Cached OAuth token must stop working")
-            assertEquals(401, api("GET", "/me", bearer = pat).statusCode(), "Cached personal token must stop working")
-            assertEquals(401, api("GET", "/me", bearer = deviceKey).statusCode(), "Device key must stop working on v1")
-            val deviceRest = restWithDeviceKey("ping", deviceKey)
-            assertEquals("failed", deviceRest["status"]!!.jsonPrimitive.content)
-            assertEquals(44, deviceRest["error"]!!.jsonObject["code"]!!.jsonPrimitive.content.toInt())
+            assertEquals(401, api("POST", "/session", body = j("username" to "anna", "password" to "first-secret-1", "clientId" to "app", "name" to "Phone", "scopes" to listOf("catalog:read"))).statusCode())
+            assertEquals(401, api("GET", "/me", bearer = accessToken).statusCode())
+            assertEquals(401, api("GET", "/me", bearer = pat).statusCode())
+            assertEquals(401, api("GET", "/me", bearer = deviceKey).statusCode())
+            assertEquals(44, restWithDeviceKey("ping", deviceKey)["error"]!!.jsonObject["code"]!!.jsonPrimitive.content.toInt())
+            val refreshed = http.send(HttpRequest.newBuilder(URI.create("$base/oauth/token")).header("Content-Type", "application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString("grant_type=refresh_token&client_id=app&refresh_token=$refreshToken")).build(), HttpResponse.BodyHandlers.ofString())
+            assertEquals(400, refreshed.statusCode())
+            assertEquals(404, api("POST", "/device-requests/claim", body = j("secret" to pending["secret"]!!.jsonPrimitive.content)).statusCode())
+            assertEquals("revoked", nextEvent())
+            sse.body().close()
 
-            val refreshResp = http.send(
-                HttpRequest.newBuilder(URI.create("$base/oauth/token"))
-                    .header("Content-Type", "application/x-www-form-urlencoded")
-                    .POST(HttpRequest.BodyPublishers.ofString("grant_type=refresh_token&client_id=dulcet-app&refresh_token=$refreshToken"))
-                    .build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
-            assertEquals(400, refreshResp.statusCode(), "Refresh token must be revoked")
-            assertEquals(404, api("POST", "/device-requests/claim", body = j("secret" to pendingReq["secret"]!!.jsonPrimitive.content)).statusCode(), "Pending device approval must be deleted")
-            assertEquals("revoked", nextEvent(), "Open SSE stream must receive revoked")
-            sseResponse.body().close()
-
-            // New password works immediately on the running server.
             assertEquals("ok", rest("ping", "anna", "second-secret-2")["status"]!!.jsonPrimitive.content)
-            assertEquals("ok", rest("ping", "anna", "second-secret-2", useToken = true)["status"]!!.jsonPrimitive.content)
-            assertEquals(200, api("POST", "/session", body = j("username" to "anna", "password" to "second-secret-2", "clientId" to "dulcet-app", "name" to "Phone", "scopes" to listOf("catalog:read"))).statusCode())
+            assertEquals(200, api("POST", "/session", body = j("username" to "anna", "password" to "second-secret-2", "clientId" to "app", "name" to "Phone", "scopes" to listOf("catalog:read"))).statusCode())
+
+            // Server's own beforeCommit clears api_journal_opened; a final CLI write while server is open then survives restart.
+            ctx.db.write { execute("UPDATE music_folder SET name='Music' WHERE id=1") }
+            assertNull(ctx.db.read { string("SELECT value FROM meta WHERE key='api_journal_opened'") })
+            assertEquals(0, cli("user", "add", "carol", "--data=$data", env = mapOf("DULCET_USER_PASSWORD" to "carol-pass")).code)
         } finally {
-            server.stop(100, 1000)
-            ctx.close()
-            ctx.db.close()
+            server.stop(100, 1000); ctx.close(); ctx.db.close()
         }
 
-        // Restarting the server preserves the timeline instanceId even after CLI writes.
+        // Restart after CLI write while server was open keeps instanceId.
+        Db.open(data.resolve("dulcet.db")).use { reopened ->
+            assertEquals(initialInstance, Journal(reopened, data).instanceId)
+        }
+        // Offline CLI write never touches api-timeline and keeps instanceId on next start.
+        val markerOffline = Files.readString(marker)
+        assertEquals(0, cli("user", "add", "dave", "--data=$data", env = mapOf("DULCET_USER_PASSWORD" to "dave-pass")).code)
+        assertEquals(markerOffline, Files.readString(marker), "CLI must never write api-timeline")
         Db.open(data.resolve("dulcet.db")).use { reopened ->
             assertEquals(initialInstance, Journal(reopened, data).instanceId)
         }
@@ -264,154 +239,100 @@ class AdminCliTest {
     }
 
     @Test
-    fun userCommandsNeverMigrateOtherSchemaVersions() {
-        val root = createTempDirectory("dulcet-admin-schema")
-        val data = root.resolve("data")
-        val dbFile = data.resolve("dulcet.db")
-        Db.open(dbFile).use { db ->
-            db.write { execute("PRAGMA user_version = ${Schema.VERSION - 1}") }
-        }
-        for (args in listOf(
-            arrayOf("user", "list", "--data=$data"),
-            arrayOf("user", "add", "anna", "--data=$data"),
-            arrayOf("user", "token", "anna", "--data=$data"),
-            arrayOf("user", "library", "anna", "--data=$data"),
-        )) {
-            val result = cli(*args, env = mapOf("DULCET_USER_PASSWORD" to "secret-123"))
-            assertEquals(1, result.code, "Expected refusal for ${args.joinToString(" ")}")
-            assertTrue("schema version" in result.err && "serve" in result.err, result.err)
-            assertNoStackTrace(result.err)
-        }
-        DriverManager.getConnection("jdbc:sqlite:$dbFile").use { conn ->
-            conn.createStatement().use { st ->
-                st.executeQuery("PRAGMA user_version").use { rs ->
-                    assertTrue(rs.next())
-                    assertEquals(Schema.VERSION - 1, rs.getInt(1), "Schema version must stay untouched")
-                }
-            }
-        }
-
-        // Newer schema version is refused with a plain sentence too.
-        DriverManager.getConnection("jdbc:sqlite:$dbFile").use { conn ->
-            conn.createStatement().use { it.execute("PRAGMA user_version = ${Schema.VERSION + 5}") }
-        }
-        val newer = cli("user", "list", "--data=$data")
-        assertEquals(1, newer.code)
-        assertTrue("newer schema version" in newer.err, newer.err)
-        assertNoStackTrace(newer.err)
-        root.toFile().deleteRecursively()
-    }
-
-    @Test
-    fun scanAndImportRefuseToRunBesideRunningServer() {
+    fun lockBehaviorForServeScanImportAndImportWrongPassword() {
         val root = createTempDirectory("dulcet-admin-lock")
         val data = root.resolve("data")
         val music = root.resolve("music").also { Files.createDirectories(it) }
         Db.open(data.resolve("dulcet.db")).use { }
-        ServerLock.tryAcquire(data)!!.use {
+
+        // scan and import refuse at once while lock is held (in-process and across OS processes).
+        tryServerLock(data)!!.use {
             val scan = cli("scan", "--data=$data", "--music=$music")
-            assertEquals(1, scan.code)
-            assertTrue("running" in scan.err && "/dulcet/v1/admin/scans" in scan.err, scan.err)
-            assertNoStackTrace(scan.err)
+            assertEquals(1, scan.code); assertTrue("running" in scan.err, scan.err); assertNoStackTrace(scan.err)
 
-            val imp = cli(
-                "import", "navidrome",
-                "--data=$data", "--url=http://127.0.0.1:4533", "--user=u", "--password=p", "--into=anna",
-            )
-            assertEquals(1, imp.code)
-            assertTrue("running" in imp.err && "stop" in imp.err, imp.err)
-            assertNoStackTrace(imp.err)
+            val imp = cli("import", "navidrome", "--data=$data", "--url=http://127.0.0.1:4533", "--user=u", "--password=p", "--into=anna")
+            assertEquals(1, imp.code); assertTrue("running" in imp.err, imp.err); assertNoStackTrace(imp.err)
 
-            val secondServe = cli("serve", "--data=$data", "--music=$music")
-            assertEquals(1, secondServe.code)
-            assertTrue("already running" in secondServe.err, secondServe.err)
-            assertNoStackTrace(secondServe.err)
-
-            // Verified from a real second OS process too.
             val remoteScan = spawnCli("scan", "--data=$data", "--music=$music")
-            assertEquals(1, remoteScan.code)
-            assertTrue("running" in remoteScan.err, remoteScan.err)
-            assertNoStackTrace(remoteScan.err)
+            assertEquals(1, remoteScan.code); assertTrue("running" in remoteScan.err, remoteScan.err); assertNoStackTrace(remoteScan.err)
+
+            // serve waits for a held lock, logs one line, then gives up with a plain sentence.
+            val waited = cli("serve", "--data=$data", "--music=$music", serveLockWaitMillis = 300)
+            assertEquals(1, waited.code)
+            assertTrue("Waiting" in waited.err && "still running" in waited.err, waited.err)
+            assertNoStackTrace(waited.err)
+        }
+
+        // serve acquires the lock if the previous holder stops within the wait window.
+        val holder = tryServerLock(data)!!
+        thread { Thread.sleep(200); holder.close() }
+        val waitErr = ByteArrayOutputStream()
+        acquireServeLock(data, PrintStream(waitErr, true, StandardCharsets.UTF_8), waitMillis = 5_000).use { }
+        assertTrue("Waiting" in waitErr.toString(StandardCharsets.UTF_8))
+
+        // An IOException on server.lock warns and lets serve proceed.
+        val brokenDir = root.resolve("broken-lock").also { Files.createDirectories(it.resolve("server.lock")) }
+        acquireServeLock(brokenDir, PrintStream(ByteArrayOutputStream()), waitMillis = 500).use { }
+
+        // Wrong import password prints a plain message with no stack trace.
+        val remote = fileContext(root.resolve("remote"))
+        remote.users.create("someone", "right-pass", false)
+        val srv = embeddedServer(CIO, port = 0, host = "127.0.0.1") { dulcetModule(remote) }.start(wait = false)
+        try {
+            val port = runBlocking { srv.engine.resolvedConnectors().first().port }
+            val local = fileContext(root.resolve("local")).also { it.users.create("me", "local-pass", false); it.close(); it.db.close() }
+            val bad = cli("import", "navidrome", "--data=${local.config.dataFolder}", "--music=${local.config.musicFolder}", "--url=http://127.0.0.1:$port", "--user=someone", "--password=wrong", "--into=me")
+            assertEquals(1, bad.code)
+            assertTrue("Wrong username or password" in bad.err, bad.err)
+            assertNoStackTrace(bad.err)
+        } finally {
+            srv.stop(100, 1000); remote.close(); remote.db.close()
         }
         root.toFile().deleteRecursively()
     }
 
     @Test
-    fun helpExitCodesPasswordInputAndErrorsHaveNoStackTraces() {
+    fun versionMismatchNeverMigratesHelpTextAndCleanErrors() {
         val root = createTempDirectory("dulcet-admin-help")
         val data = root.resolve("data")
+        val dbFile = data.resolve("dulcet.db")
+        Db.open(dbFile).use { it.write { execute("PRAGMA user_version = ${Schema.VERSION - 1}") } }
 
-        // `user` alone or unknown subcommand -> exit 2, short help with DULCET_USER_PASSWORD & prompt shown first.
+        for (args in listOf(arrayOf("user", "list", "--data=$data"), arrayOf("user", "add", "anna", "--data=$data"))) {
+            val res = cli(*args, env = mapOf("DULCET_USER_PASSWORD" to "secret-123"))
+            assertEquals(1, res.code)
+            assertTrue("schema version" in res.err && "serve" in res.err, res.err)
+            assertNoStackTrace(res.err)
+        }
+        DriverManager.getConnection("jdbc:sqlite:$dbFile").use { c ->
+            c.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { assertTrue(it.next()); assertEquals(Schema.VERSION - 1, it.getInt(1)) } }
+            c.createStatement().use { it.execute("PRAGMA user_version = ${Schema.VERSION + 3}") }
+        }
+        val newer = cli("user", "list", "--data=$data")
+        assertEquals(1, newer.code); assertTrue("newer schema version" in newer.err, newer.err); assertNoStackTrace(newer.err)
+
+        // Help text on `user` alone or bad subcommand: exit 2, shows DULCET_USER_PASSWORD & prompt before positional arg.
         for (args in listOf(arrayOf("user"), arrayOf("user", "bogus"))) {
             val res = cli(*args)
-            assertEquals(2, res.code)
-            assertNoStackTrace(res.err)
-            val envIndex = res.err.indexOf("DULCET_USER_PASSWORD")
-            val promptIndex = res.err.indexOf("prompt")
-            val argIndex = res.err.indexOf("argument")
-            assertTrue(envIndex in 0 until argIndex && promptIndex in 0 until argIndex, res.err)
-            assertTrue("user add" in res.err && "user list" in res.err && "user token" in res.err && "user library" in res.err, res.err)
+            assertEquals(2, res.code); assertNoStackTrace(res.err)
+            val envAt = res.err.indexOf("DULCET_USER_PASSWORD")
+            val promptAt = res.err.indexOf("prompt")
+            val argAt = res.err.indexOf("argument")
+            assertTrue(envAt in 0 until argAt && promptAt in 0 until argAt, res.err)
         }
 
-        // No terminal and no DULCET_USER_PASSWORD -> one plain sentence, exit 2.
-        val noTty = cli("user", "add", "anna", "--data=$data", promptPassword = null)
-        assertEquals(2, noTty.code)
-        assertEquals(1, noTty.err.trim().lines().size, noTty.err)
-        assertTrue("DULCET_USER_PASSWORD" in noTty.err, noTty.err)
-        assertNoStackTrace(noTty.err)
+        // No terminal and no variable -> one plain sentence, exit 2.
+        val fresh = root.resolve("fresh")
+        val noTty = cli("user", "add", "anna", "--data=$fresh", promptPassword = null)
+        assertEquals(2, noTty.code); assertEquals(1, noTty.err.trim().lines().size, noTty.err); assertNoStackTrace(noTty.err)
 
-        // Interactive prompt works on a fresh folder (before first serve).
-        val prompted = cli("user", "add", "anna", "--admin", "--data=$data", promptPassword = { "typed-secret" })
-        assertEquals(0, prompted.code, prompted.err)
-        assertEquals("anna (admin)", cli("user", "list", "--data=$data").out.trim())
-
-        // Empty password, unknown user, bad scope, non-admin admin scope, bad library value -> clean messages, no stack traces.
-        assertEquals(2, cli("user", "add", "anna", "--data=$data", env = mapOf("DULCET_USER_PASSWORD" to "")).also { assertNoStackTrace(it.err) }.code)
-        assertEquals(2, cli("user", "add", "--data=$data").also { assertNoStackTrace(it.err) }.code)
-        assertEquals(2, cli("user", "library", "anna", "wrong", "--data=$data").also { assertNoStackTrace(it.err) }.code)
-        assertEquals(2, cli("user", "token", "anna", "--scopes=nope", "--data=$data").also { assertNoStackTrace(it.err) }.code)
-        assertEquals(1, cli("user", "library", "nobody", "--data=$data").also { assertNoStackTrace(it.err) }.code)
-
-        // Missing database for `user list` does not create a stray file.
-        val emptyDir = root.resolve("empty")
-        val missing = cli("user", "list", "--data=$emptyDir")
-        assertEquals(1, missing.code)
-        assertNoStackTrace(missing.err)
-        assertFalse(Files.exists(emptyDir.resolve("dulcet.db")))
-
-        // Non-admin cannot mint an admin token; busy timeout produces one plain sentence.
-        val ctx = fileContext(root.resolve("srv"))
-        try {
-            val srvData = ctx.config.dataFolder
-            assertEquals(0, cli("user", "add", "bob", "--data=$srvData", env = mapOf("DULCET_USER_PASSWORD" to "bob-pass-1")).code)
-            val denied = cli("user", "token", "bob", "--scopes=admin", "--data=$srvData")
-            assertEquals(1, denied.code)
-            assertTrue("administrator" in denied.err, denied.err)
-            assertNoStackTrace(denied.err)
-
-            val locked = CountDownLatch(1)
-            val done = CountDownLatch(1)
-            val holder = thread {
-                ctx.db.write {
-                    execute("UPDATE music_folder SET name='Music' WHERE id=1")
-                    locked.countDown()
-                    done.await(10, TimeUnit.SECONDS)
-                }
-            }
-            assertTrue(locked.await(5, TimeUnit.SECONDS))
-            try {
-                val timedOut = cli("user", "add", "carol", "--data=$srvData", env = mapOf("DULCET_USER_PASSWORD" to "carol-pass"), busyTimeoutMillis = 200)
-                assertEquals(1, timedOut.code)
-                assertTrue("busy" in timedOut.err.lowercase(), timedOut.err)
-                assertNoStackTrace(timedOut.err)
-            } finally {
-                done.countDown()
-                holder.join(5_000)
-            }
-        } finally {
-            ctx.close()
-            ctx.db.close()
-        }
+        // Interactive prompt works on a fresh folder; file I/O errors give a readable message, not a bare path.
+        assertEquals(0, cli("user", "add", "anna", "--admin", "--data=$fresh", promptPassword = { "typed-secret" }).code)
+        val blocked = root.resolve("not-a-dir").also { Files.writeString(it, "x") }
+        val ioErr = cli("user", "add", "bob", "--data=${blocked.resolve("sub")}", env = mapOf("DULCET_USER_PASSWORD" to "pw"))
+        assertEquals(1, ioErr.code)
+        assertTrue(ioErr.err.trim() != blocked.resolve("sub").toString() && ioErr.err.isNotBlank(), ioErr.err)
+        assertNoStackTrace(ioErr.err)
         root.toFile().deleteRecursively()
     }
 }

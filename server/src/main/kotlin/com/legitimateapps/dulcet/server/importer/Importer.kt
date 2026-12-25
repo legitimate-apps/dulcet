@@ -5,9 +5,7 @@ import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.USER_AGENT
 import com.legitimateapps.dulcet.server.api.ensureAnnotation
 import com.legitimateapps.dulcet.server.auth.Users
-import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.fold
-import com.legitimateapps.dulcet.server.v1.Journal
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -22,7 +20,6 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
-import java.nio.file.Path
 import java.security.SecureRandom
 import java.time.Duration
 import java.time.Instant
@@ -158,13 +155,12 @@ class OpenSubsonicSource(private val baseUrl: String, private val username: Stri
  * matched songs, then MusicBrainz id, then folded names. Re-running is safe: stars keep the earlier
  * timestamp, play counts take the larger value, playlists replace an earlier import of the same name.
  */
-class Importer(private val db: Db, private val dataFolder: Path? = null) {
-    constructor(ctx: ServerContext) : this(ctx.db)
+class Importer(private val ctx: ServerContext) {
     private data class LocalSong(val id: String, val path: String, val mbz: String?, val title: String, val artist: String, val album: String, val track: Int?, val duration: Double, val albumId: String, val artistIds: List<String>)
 
     fun run(source: ImportSource, options: ImportOptions): ImportReport {
         val report = ImportReport()
-        val local = db.read {
+        val local = ctx.db.read {
             val artists = HashMap<String, MutableList<String>>()
             query("SELECT track_id, artist_id FROM track_artist WHERE role IN ('artist','albumartist')") { artists.getOrPut(it.string("track_id")) { ArrayList() }.add(it.string("artist_id")) }
             query("SELECT id, path, mbz_recording_id, title, artist, album, track_no, duration, album_id FROM track") {
@@ -204,8 +200,8 @@ class Importer(private val db: Db, private val dataFolder: Path? = null) {
             val match = songMatch[remote.id] ?: continue
             remote.albumId?.let { albumVotes.putIfAbsent(it, match.albumId) }
         }
-        val localAlbums = db.read { query("SELECT id, name, album_artist, mbz_album_id FROM album") { listOf(it.string("id"), it.string("name"), it.string("album_artist"), it.stringOrNull("mbz_album_id")) } }
-        val localArtists = db.read { query("SELECT id, search, mbz_artist_id FROM artist") { Triple(it.string("id"), it.string("search"), it.stringOrNull("mbz_artist_id")) } }
+        val localAlbums = ctx.db.read { query("SELECT id, name, album_artist, mbz_album_id FROM album") { listOf(it.string("id"), it.string("name"), it.string("album_artist"), it.stringOrNull("mbz_album_id")) } }
+        val localArtists = ctx.db.read { query("SELECT id, search, mbz_artist_id FROM artist") { Triple(it.string("id"), it.string("search"), it.stringOrNull("mbz_artist_id")) } }
         val albums = source.albums().mapNotNull { remote ->
             val id = albumVotes[remote.id]
                 ?: localAlbums.firstOrNull { remote.mbzId != null && it[3] == remote.mbzId }?.get(0)
@@ -228,7 +224,7 @@ class Importer(private val db: Db, private val dataFolder: Path? = null) {
             return report
         }
         val user = options.intoUserId
-        val applyChanges: Db.Session.() -> Unit = {
+        ctx.db.write {
             fun apply(type: String, id: String, starred: Long?, rating: Int, playCount: Int, played: Long?) {
                 ensureAnnotation(user, type, id)
                 if (starred != null) { execute("UPDATE annotation SET starred = COALESCE(starred, ?) WHERE user_id = ? AND item_type = ? AND item_id = ?", starred, user, type, id); report.stars++ }
@@ -264,7 +260,6 @@ class Importer(private val db: Db, private val dataFolder: Path? = null) {
                 report.playlists++
             }
         }
-        if (dataFolder != null) Journal.withTimeline(db, dataFolder, applyChanges) else db.write(applyChanges)
         return report
     }
 
@@ -275,10 +270,9 @@ class Importer(private val db: Db, private val dataFolder: Path? = null) {
     }
 }
 
-class NavidromeImporter(private val db: Db, private val dataFolder: Path? = null) {
-    constructor(ctx: ServerContext) : this(ctx.db)
+class NavidromeImporter(private val ctx: ServerContext) {
     fun run(options: ImportOptions): ImportReport =
-        Importer(db, dataFolder).run(OpenSubsonicSource(options.url, options.username, options.password), options)
+        Importer(ctx).run(OpenSubsonicSource(options.url, options.username, options.password), options)
 }
 
 private fun JsonArray?.orEmpty(): List<kotlinx.serialization.json.JsonElement> = this ?: emptyList()
