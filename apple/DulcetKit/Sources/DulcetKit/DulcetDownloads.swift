@@ -4,6 +4,8 @@ public enum DulcetDownloadState: String, Sendable, Hashable {
     case notDownloaded
     case queued
     case waitingForWiFi
+    /// This device is full; it goes on by itself when there is room.
+    case waitingForSpace
     case downloading
     case interrupted
     case missingFile
@@ -118,6 +120,8 @@ public protocol DulcetDownloadControlling: AnyObject {
     func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool
     func refreshWaitingAlbums()
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState
+    /// `status(for:)` of many songs, read together away from the main thread.
+    func readStatuses(for ids: [DulcetProviderItemID]) async -> [DulcetProviderItemID: DulcetDownloadState]
     /// Stored container, codec and bitrate for a completed download without opening its file.
     func downloadedAudioFormat(for id: DulcetProviderItemID) -> DulcetDownloadedAudioFormat?
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset?
@@ -148,6 +152,10 @@ public protocol DulcetDownloadControlling: AnyObject {
 }
 
 public extension DulcetDownloadControlling {
+    func readStatuses(for ids: [DulcetProviderItemID]) async -> [DulcetProviderItemID: DulcetDownloadState] { statuses(for: ids) }
+    func statuses(for ids: [DulcetProviderItemID]) -> [DulcetProviderItemID: DulcetDownloadState] {
+        Dictionary(ids.map { ($0, status(for: $0)) }, uniquingKeysWith: { first, _ in first })
+    }
     func downloadNow(_ track: DulcetTrack) { requestDownload(track) }
     func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool { false }
     func refreshWaitingAlbums() {}

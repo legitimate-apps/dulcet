@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Observation
 
 /// Which credential-store operation a ``DulcetAccountFailureKind/credentialPersistenceFailed``
 /// failure came from. The kind and its state are the same either way; the copy is not, because a
@@ -796,9 +797,18 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var libraryAlbums: [DulcetAlbum] = []
     private var downloadStateChangeHandler: (@MainActor () -> Void)?
     /// What the controller last said for each track a row asked about, so drawing a list does not
-    /// read the download database once per row per frame. Emptied whenever the controller says
-    /// its answers may have changed.
-    private var downloadStateCache: [DulcetProviderItemID: DulcetDownloadState] = [:]
+    /// read the download database once per row per frame. When the controller says its answers may
+    /// have changed they are all read again at once, and only a row whose own answer differs is
+    /// drawn again; until then it shows what it showed.
+    private var downloadMarks: [DulcetProviderItemID: DownloadMark] = [:]
+    private var downloadMarksRevision = 0
+    private var downloadMarksRead: Task<Void, Never>?
+
+    @MainActor @Observable
+    final class DownloadMark {
+        fileprivate(set) var state: DulcetDownloadState
+        init(_ state: DulcetDownloadState) { self.state = state }
+    }
     private var activeAlbumTracksOperation: (any DulcetLibraryBrowseOperation)?
     private var albumTracksGeneration = 0
     /// Play All's reads of the albums whose track lists nobody has read yet.
@@ -1013,10 +1023,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             self?.receiveDownloadState(state, for: id)
         }
         downloadController?.setStateRefreshHandler { [weak self] in
-            self?.downloadStateCache = [:]
             self?.librarySession?.reader?.downloadsChanged()
             self?.playbackController?.localMediaChanged()
-            self?.downloadStateChangeHandler?()
+            self?.readDownloadMarksAgain()
         }
         downloadController?.setMissingFilesHandler { [weak self] count in
             guard count > 0 else { return }
@@ -1483,7 +1492,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             savedReconnectEnabled = true
             savedServerName = Self.savedServerName(for: saved.serverURL)
             restorationTrackIDs = []
-            downloadStateCache = [:]
+            forgetDownloadMarks()
             libraryAlbums = []
             let account = DulcetPlaybackAccount(providerInstanceID: id, normalizedServerURL: saved.serverURL,
                 username: saved.username, password: saved.password, allowLocalHTTP: saved.allowLocalHTTP,
@@ -1612,7 +1621,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     self.addingServer = false
                     self.switchingToServerID = nil
                     self.restorationTrackIDs = []
-                    self.downloadStateCache = [:]
+                    self.forgetDownloadMarks()
                     self.libraryAlbums = []
                     if self.credentialStore != nil { self.savedServerName = account.serverName }
                     guard self.acceptServerIdentity(instanceID, account.serverIdentity) else { throw SavedAuthenticationFailure.superseded }
@@ -3210,7 +3219,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         _ state: DulcetDownloadState,
         for id: DulcetProviderItemID
     ) {
-        downloadStateCache[id] = state
+        downloadMarksRevision &+= 1
+        setDownloadMark(state, for: id)
         librarySession?.reader?.downloadsChanged()
         downloadStateChangeHandler?()
         libraryAlbums = libraryAlbums.map { album in
@@ -3270,11 +3280,41 @@ extension DulcetAccountDataSource: DulcetDownloadStateReading {
     }
 
     public func downloadState(for id: DulcetProviderItemID) -> DulcetDownloadState {
-        if let cached = downloadStateCache[id] { return cached }
+        if let mark = downloadMarks[id] { return mark.state }
         guard let downloadController else { return .notDownloaded }
-        let state = downloadController.status(for: id)
-        downloadStateCache[id] = state
-        return state
+        let mark = DownloadMark(downloadController.status(for: id))
+        downloadMarks[id] = mark
+        return mark.state
+    }
+
+    private func setDownloadMark(_ state: DulcetDownloadState, for id: DulcetProviderItemID) {
+        guard let mark = downloadMarks[id] else { downloadMarks[id] = DownloadMark(state); return }
+        if mark.state != state { mark.state = state }
+    }
+
+    private func readDownloadMarksAgain() {
+        downloadMarksRevision &+= 1
+        guard downloadMarksRead == nil, let downloadController else { return }
+        downloadMarksRead = Task { @MainActor [weak self] in
+            while let self {
+                let revision = downloadMarksRevision
+                let states = await downloadController.readStatuses(for: Array(downloadMarks.keys))
+                // Changed meanwhile: these answers may be from before.
+                guard revision == downloadMarksRevision else { continue }
+                for (id, state) in states where downloadMarks[id] != nil { setDownloadMark(state, for: id) }
+                downloadMarksRead = nil
+                downloadStateChangeHandler?()
+                return
+            }
+        }
+    }
+
+    /// Another account: whatever is still on screen asks again.
+    private func forgetDownloadMarks() {
+        downloadMarksRevision &+= 1
+        let old = downloadMarks
+        downloadMarks = [:]
+        for mark in old.values where mark.state != .notDownloaded { mark.state = .notDownloaded }
     }
 
     public func setDownloadStateChangeHandler(_ handler: @escaping @MainActor () -> Void) {

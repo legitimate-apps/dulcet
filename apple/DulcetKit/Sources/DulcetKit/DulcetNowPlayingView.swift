@@ -1775,6 +1775,10 @@ struct DulcetNowPlayingSheet: View {
                     )
                 }
             }
+            // The page in a navigation stack has a safe area of its own. Opened after a search on an
+            // iPad since turned, it kept the upright keyboard's room at its bottom, 340 points on an
+            // iPad mini, though the window and the player's host had let go of it (OBSERVED on iPadOS 27.0).
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

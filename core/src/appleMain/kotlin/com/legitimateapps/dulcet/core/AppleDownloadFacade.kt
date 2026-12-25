@@ -185,6 +185,8 @@ public class AppleOfflineLibraryStorageDto internal constructor(
     public val completedAutomaticCount: Int,
     public val errorKind: String?,
     public val waitingForWiFiAutomaticCount: Int = 0,
+    public val automaticOnlyCount: Int = 0,
+    public val automaticOnlyBytes: Long = 0,
 )
 
 /** One playlist's download for its page (spec §14.5.2). */
@@ -731,6 +733,21 @@ public class AppleDownloadClient(
         requireMeteredOverride: Boolean,
         prioritizeMeteredOverride: Boolean,
         completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
+    ): AppleDownloadOperation = prepareNextDownload(wallClockMilliseconds, diskBudgetBytes,
+        unknownLengthReservationBytes, allowAutomaticDownloads, requireMeteredOverride,
+        prioritizeMeteredOverride, Long.MAX_VALUE, Long.MAX_VALUE, completion)
+
+    /** [automaticFreeBytes], [requestedFreeBytes]: [DownloadFreeSpace], as the system just answered. */
+    public fun prepareNextDownload(
+        wallClockMilliseconds: Long,
+        diskBudgetBytes: Long,
+        unknownLengthReservationBytes: Long,
+        allowAutomaticDownloads: Boolean,
+        requireMeteredOverride: Boolean,
+        prioritizeMeteredOverride: Boolean,
+        automaticFreeBytes: Long,
+        requestedFreeBytes: Long,
+        completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
     ): AppleDownloadOperation = AppleDownloadOperationImpl(scope) {
         val outcome = try {
             requireReconciled()
@@ -740,7 +757,7 @@ public class AppleDownloadClient(
                 diskBudgetBytes,
                 unknownLengthReservationBytes,
                 allowAutomaticDownloads = allowAutomaticDownloads,
-            )
+            ).copy(freeSpace = DownloadFreeSpace(automaticFreeBytes, requestedFreeBytes))
             val overrides = if (requireMeteredOverride || prioritizeMeteredOverride) {
                 meteredDownloadIdentifiers().toHashSet()
             } else {
@@ -992,19 +1009,61 @@ public class AppleDownloadClient(
     public fun status(rawId: String, allowAutomaticDownloads: Boolean): AppleDownloadStatusOutcomeDto = try {
         requireReconciled()
         val policy = requireNotNull(engine)
-        val record = policy.record(originalIdentity(rawId))
-        val originalCacheOnly = record != null && policy.isCacheOnly(record.identity)
+        status(policy.recordsForItem(account.providerInstanceId, rawId), allowAutomaticDownloads, policy::isCacheOnly,
+            { policy.destinationMatchesMetadata(it.downloadId) }, ::hasMeteredOverride)
+    } catch (_: Throwable) {
+        AppleDownloadStatusOutcomeDto("notDownloaded", "persistence", null)
+    }
+
+    /**
+     * [status] for many songs, in the order of [rawIds], read in one go on [plannerLane].
+     * [completion] runs once, on the main thread, unless the operation is cancelled; null when the
+     * downloads could not be read. As with [planMyLibraryReconcile], the answer can be stale by the
+     * time it arrives: ask again after every change.
+     */
+    public fun readStatuses(
+        rawIds: List<String>,
+        allowAutomaticDownloads: Boolean,
+        completion: (List<AppleDownloadStatusOutcomeDto>?) -> Unit,
+    ): AppleDownloadOperation {
+        val held = if (reconciled && !closed && !initializationFailed) engine?.heldMediaBinding(account.providerInstanceId) else null
+        val serverId = account.providerInstanceId
+        return AppleDownloadOperationImpl(scope) {
+            val statuses = if (held == null) null else try {
+                withContext(plannerLane) {
+                    openPlanner()?.downloads(serverId, held.epoch)?.let { read ->
+                        val files = DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM)
+                        rawIds.map { rawId ->
+                            status(read.rowsByItem[rawId].orEmpty(), allowAutomaticDownloads, read.cacheOnly::contains,
+                                files::destinationMatchesMetadata, read.meteredOverrides::contains)
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) { null }
+            try { completion(statuses) } catch (_: Throwable) { }
+        }
+    }
+
+    /** What a song shows, from its own [rows]. */
+    private fun status(
+        rows: List<DownloadRecord>,
+        allowAutomaticDownloads: Boolean,
+        isCacheOnly: (DownloadIdentity) -> Boolean,
+        fileMatches: (DownloadRecord) -> Boolean,
+        hasMeteredOverride: (String) -> Boolean,
+    ): AppleDownloadStatusOutcomeDto {
+        val record = rows.firstOrNull { it.identity.transcodeProfile == DownloadIdentity.ORIGINAL_PROFILE }
+        val originalCacheOnly = record != null && isCacheOnly(record.identity)
         if (record != null && !originalCacheOnly && (record.state == DownloadState.Complete || record.state == DownloadState.Stale)) {
-            if (!policy.destinationMatchesMetadata(record.downloadId)) {
-                return AppleDownloadStatusOutcomeDto("missingFile", null, null)
-            }
+            if (!fileMatches(record)) return AppleDownloadStatusOutcomeDto("missingFile", null, null)
             return AppleDownloadStatusOutcomeDto(record.state.appleState(), null, record.retryNotBeforeWallClock)
         }
-        val validCached = policy.recordsForItem(account.providerInstanceId, rawId).firstOrNull { row ->
-            (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
-                policy.destinationMatchesMetadata(row.downloadId)
+        val validCached = rows.firstOrNull { row ->
+            (row.state == DownloadState.Complete || row.state == DownloadState.Stale) && fileMatches(row)
         }
-        val exhausted = record != null && !originalCacheOnly && policy.isRetryExhausted(record)
+        val exhausted = record != null && !originalCacheOnly && record.isRetryExhausted
         val waitingForWiFi = record != null && !allowAutomaticDownloads && !originalCacheOnly && !exhausted &&
             record.state in setOf(DownloadState.Queued, DownloadState.Interrupted, DownloadState.Downloading) &&
             !hasMeteredOverride(record.downloadId.value)
@@ -1019,9 +1078,7 @@ public class AppleDownloadClient(
         } else {
             record?.state.appleState()
         }
-        AppleDownloadStatusOutcomeDto(state, null, record?.retryNotBeforeWallClock, retryExhausted = exhausted)
-    } catch (_: Throwable) {
-        AppleDownloadStatusOutcomeDto("notDownloaded", "persistence", null)
+        return AppleDownloadStatusOutcomeDto(state, null, record?.retryNotBeforeWallClock, retryExhausted = exhausted)
     }
 
     public fun fileTarget(downloadIdentifier: String): AppleDownloadFileTargetOutcomeDto = try {
@@ -1211,7 +1268,8 @@ public class AppleDownloadClient(
             stats.downloadBytes + requireNotNull(engine).let { policy ->
                 policy.records(account.providerInstanceId).sumOf { policy.files.mixBytes(it) }
             }, stats.cacheBytes, stats.artworkBytes, stats.queuedAutomaticCount,
-            stats.completedAutomaticCount, null, stats.waitingForWiFiAutomaticCount)
+            stats.completedAutomaticCount, null, stats.waitingForWiFiAutomaticCount,
+            stats.automaticOnlyCount, stats.automaticOnlyBytes)
     } catch (_: Throwable) { AppleOfflineLibraryStorageDto(false, 0, 0, 0, 0, 0, 0, "persistence") }
 
     public fun protectedDownloadedAssets(): List<AppleDownloadedTrackAssetDto> = try {
@@ -1699,6 +1757,8 @@ public class AppleDownloadClient(
         )
         DownloadScheduleResult.DiskBudgetExceeded ->
             AppleDownloadPreparationOutcomeDto(null, null, "diskBudgetExceeded", null)
+        DownloadScheduleResult.NotEnoughSpace ->
+            AppleDownloadPreparationOutcomeDto(null, "waitingForSpace", null, null)
         DownloadScheduleResult.TranscodeBudgetReservedForPlayback ->
             AppleDownloadPreparationOutcomeDto(null, "queued", null, null)
     }
@@ -1806,7 +1866,6 @@ private fun ByteArray.toNSData(): NSData = usePinned { pinned ->
     data
 }
 
-private const val METERED_DOWNLOAD_CATEGORY = "download.meteredOverride"
 
 
 public class AppleMixCandidate internal constructor(
