@@ -109,7 +109,7 @@ class TvSearchActivity : ComponentActivity() {
                 var adding by remember { mutableStateOf(false) }
                 var signingInAgain by remember { mutableStateOf(false) }
                 val libraryState = rememberSaveableStateHolder()
-                BackHandler(enabled = signingInAgain) { signingInAgain = false }
+                BackHandler(enabled = signingInAgain || adding && account != null) { signingInAgain = false; adding = false }
                 TvJoinNotice(accountModel)
                 CompositionLocalProvider(LocalTvHelping provides accountModel.helping) {
                 TvAccountHost(accountModel.signOut, account, accountModel.savedAccounts(),

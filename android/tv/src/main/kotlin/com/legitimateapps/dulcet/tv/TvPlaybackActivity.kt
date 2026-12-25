@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalContext
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
@@ -125,9 +126,12 @@ class TvPlaybackActivity : ComponentActivity() {
                     pending.value = null
                     owner.playSong(next.provider, next.rawId, next.title)
                 }
-                val state by remember(playback) { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
-                    .collectAsStateWithLifecycle()
-                TvNowPlaying(account, state, playback)
+                val state by key(playback) { remember { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
+                    .collectAsStateWithLifecycle() }
+                // Whether anything plays is known once playback answers; until then the page says nothing.
+                var asking by remember(playback) { mutableStateOf(account != null && playback == null) }
+                LaunchedEffect(playback) { delay(PLAYBACK_ANSWER_MILLISECONDS); asking = false }
+                if (asking) Surface(Modifier.fillMaxSize()) {} else TvNowPlaying(account, state, playback)
                 DroppedAdditionsNotice(playback, state.droppedAdditions, state.queueConfirmation)
             }
         }
@@ -155,6 +159,9 @@ class TvPlaybackActivity : ComponentActivity() {
         return true
     }
 }
+
+/** How long the player waits for playback to answer before it says that nothing plays. */
+private const val PLAYBACK_ANSWER_MILLISECONDS = 5_000L
 
 /** What the player's controls do: the service's controller in the app, a recording in a test. */
 internal interface TvPlayerActions {
