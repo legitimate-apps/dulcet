@@ -692,7 +692,10 @@ class AndroidPlaybackControllerTest {
             override suspend fun awaitOpen() { AndroidServerIdentity.verified.first { owner in it } }
         }
         val limit = AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
-        fun pass(milliseconds: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(milliseconds))
+        fun pass(milliseconds: Long) {
+            mainScheduler.advanceTimeBy(milliseconds)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(milliseconds))
+        }
         try {
             Fixture(savedOwner = owner, accountOwner = owner, serverContact = contact, localPlans = { null }).use { f ->
                 assertEquals(listOf("saved-song"), f.controller.state.value.queue.map { it.track.rawId },
