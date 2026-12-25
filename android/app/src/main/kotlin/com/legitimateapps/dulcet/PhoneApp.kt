@@ -64,6 +64,7 @@ import com.legitimateapps.dulcet.library.queuePlaylistTrack
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
 import com.legitimateapps.dulcet.library.MyLibraryAvailability
 import com.legitimateapps.dulcet.library.MyLibrarySession
@@ -353,7 +354,9 @@ internal fun PhoneApp(
                     (connection as? LibraryConnectionState.Failed)?.error.refusesSignIn
                 PhoneDiscoverPlaylist(discoverSession, route.removePrefix("discoverPlaylist:"), actions, discoverMemory,
                     downloadedOnly = restricted,
-                    isDownloaded = { ref -> ref.providerInstanceId == provider && downloads[ref.id]?.playsOffline == true },
+                    isDownloaded = { ref -> ref.providerInstanceId == provider && (downloads[ref.id]?.playsOffline == true ||
+                        // Kept by streaming: it plays here as well.
+                        AndroidDownloads.existingController(provider)?.isLocallyPlayable(ref.id) == true) },
                     playMatches = { title, items, shuffle ->
                         val tracks = items.mapNotNull { item ->
                             shelfLibraryRoute(item, provider)?.takeIf { it.type == "song" }?.let { ref ->
