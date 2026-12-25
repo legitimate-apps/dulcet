@@ -49,6 +49,7 @@ struct DulcetNowPlayingView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #if os(iOS)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dulcetPlayerTransition) private var playerTransition
     /// The cover is on its way between its place on the player and the small one over lyrics and Up Next.
     @State private var coverTravels = false
@@ -500,11 +501,9 @@ struct DulcetNowPlayingView: View {
     }
 
     /// A phone held sideways: too short for a cover, a name and controls under one another.
-    static let sidewaysMaximumHeight: CGFloat = 500
-
     private func liesOnItsSide(_ size: CGSize) -> Bool {
 #if os(iOS)
-        presentation != .destination && size.width > size.height && size.height < Self.sidewaysMaximumHeight
+        presentation != .destination && verticalSizeClass == .compact && size.width > size.height
 #else
         false
 #endif
