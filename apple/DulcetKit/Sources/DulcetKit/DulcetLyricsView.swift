@@ -9,6 +9,27 @@ import SwiftUI
 // lyrics scroll calmly; a track the server has no lyrics for says so; a failure says why and
 // offers Try Again when trying again can help.
 
+/// Keeps an iPhone's or iPad's screen on while lyrics follow a playing song: nobody touches it to read along.
+/// A pause, another page or leaving the app gives the screen back to the system's own time.
+private struct DulcetScreenStaysOn: ViewModifier {
+    /// Whether lyrics keep the screen on at all.
+    static let isUsed = true
+    let isWanted: Bool
+#if os(iOS)
+    /// The system goes by it only for the app in front. The player's own hosting controller knows no scene phase.
+    private var staysOn: Bool { Self.isUsed && isWanted }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { UIApplication.shared.isIdleTimerDisabled = staysOn }
+            .onChange(of: staysOn) { _, staysOn in UIApplication.shared.isIdleTimerDisabled = staysOn }
+            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+#else
+    func body(content: Content) -> some View { content }
+#endif
+}
+
 /// Lyrics for the current track. `elapsed` is the player's media time; between its updates the
 /// panel moves on by the clock while playing, so the lit line does not lag a whole tick behind.
 struct DulcetLyricsPanel: View {
@@ -46,6 +67,7 @@ struct DulcetLyricsPanel: View {
             .onChange(of: presentationState ?? model.state, initial: true) { _, state in
                 onAvailabilityChanged(state == .none)
             }
+            .modifier(DulcetScreenStaysOn(isWanted: isPlaying && followsSong))
             .onAppear {
                 anchor = DulcetLyricsClockAnchor(elapsed: elapsed, at: .now)
                 model.load(DulcetLyricsRequest(track: track), from: reader)
@@ -60,6 +82,11 @@ struct DulcetLyricsPanel: View {
                 guard online, !wasOnline, model.publication?.freshness != .live else { return }
                 model.reload(from: reader)
             }
+    }
+
+    /// Lines that move with the song. Whoever scrolls plain lyrics touches the screen anyway.
+    private var followsSong: Bool {
+        if case .synced = presentationState ?? model.state { true } else { false }
     }
 
     @ViewBuilder

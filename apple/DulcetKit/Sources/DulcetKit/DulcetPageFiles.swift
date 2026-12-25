@@ -44,7 +44,7 @@ public final class DulcetPageFiles: Sendable {
     }
 
     struct Page: Codable, Equatable, Sendable {
-        /// Raised with every change to what is written here. A page of another form is not read.
+        /// Raised with every change that an older page can't be read with. A page of another form is not read.
         static let currentForm = 3
         var form = Page.currentForm
         let owner: String
@@ -57,6 +57,8 @@ public final class DulcetPageFiles: Sendable {
         let coverless: [Coverless]
         /// How many songs of an album on Hear the Rest are in the Library, by the album's id.
         let savedSongs: [String: Int]
+        /// What of this page is in My Library, so + and the check come with the covers. Nil without a My Library.
+        var inLibrary: [String]? = nil
     }
 
     private let folder: URL
@@ -100,6 +102,7 @@ public final class DulcetPageFiles: Sendable {
                 DulcetArtworkReference(serverID: server, artworkKey: $0.artworkKey, albumID: $0.albumID, artistID: $0.artistID, isSong: true)
             })
             pages.savedSongs = page.savedSongs
+            pages.inLibrary = page.inLibrary.map(Set.init)
             let found = DulcetStoredArtwork(count: page.pictures.count)
             DispatchQueue.concurrentPerform(iterations: page.pictures.count) { index in
                 let picture = page.pictures[index]

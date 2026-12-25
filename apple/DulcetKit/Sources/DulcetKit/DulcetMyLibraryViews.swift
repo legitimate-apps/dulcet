@@ -116,6 +116,11 @@ struct DulcetMyLibraryButton: View {
                     session.setMyLibraryMembership(target, added: false)
                 }
             }
+        } else if let style, let session = store.librarySession, session.myLibrary.availability == .unknown,
+                  store.isSessionItem(target.id), let left = session.libraryAsLeft {
+            // The covers of a saved page are there before the library has answered.
+            let isOn = left.contains(target.id.rawID)
+            if !(offersOnlyAdding && isOn) { DulcetLibraryMark(style: style, isOn: isOn).accessibilityHidden(true) }
         }
     }
 }

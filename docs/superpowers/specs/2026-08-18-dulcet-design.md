@@ -4810,7 +4810,8 @@ So neither code 70 nor `getSong` is a presence test, and `songCount` is not a me
    exactly how a fully removed album answers.
 4. **`getSong` returning `ok` is never evidence of presence**, and a failed `stream` is a playback
    failure (§12.4), never a deletion signal: under the default setting both describe a file that no
-   longer exists as if it did, or as a generic server error.
+   longer exists as if it did, or as a generic server error. A page from outside the library that
+   asks for a `gone` song by its id therefore reads the song's album too, and rule 1 decides.
 5. A `gone` entity is kept while pinned (§16.13). A `gone` track with a download or a queue entry
    produces the §16.5 rule 4 reconciliation, whose rename caveat now has a second case: under
    `PurgeMissing = "always"`, removing and restoring the same files changes the **track** ids while
