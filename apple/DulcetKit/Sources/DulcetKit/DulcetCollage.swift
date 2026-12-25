@@ -1,4 +1,3 @@
-#if !os(tvOS)
 import CoreGraphics
 import SwiftUI
 
@@ -205,4 +204,3 @@ private final class DulcetCollageRequest {
         waiting = nil
     }
 }
-#endif

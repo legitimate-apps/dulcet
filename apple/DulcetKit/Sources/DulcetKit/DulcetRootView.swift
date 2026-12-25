@@ -20,15 +20,11 @@ public struct DulcetRootView: View {
     ) {
         self.store = store
         self.variant = variant
-#if os(macOS)
-        // One window shows one place at a time, and its sidebar lists Library's pages.
-        if !store.sidebarListsLibrary {
-            store.sidebarListsLibrary = true
-            store.searchKeepsPages = true
-        }
-#elseif os(iOS)
-        // A search result opens inside Search at every width, so a resized window keeps it.
+        // A search result opens inside Search, at every width of a window.
         if !store.searchKeepsPages { store.searchKeepsPages = true }
+#if !os(iOS)
+        // One place at a time, and Library's pages listed beside them: in the Mac's sidebar, in a column on Apple TV.
+        if !store.sidebarListsLibrary { store.sidebarListsLibrary = true }
 #endif
     }
 
@@ -155,11 +151,13 @@ public struct DulcetRootView: View {
                 // Up Next on tvOS edits the queue too; a refusal there is said, as on the others.
                 // There is no now-playing bar on tvOS, so the root draws the notices itself,
                 // along the bottom edge, clear of the section bar at the top.
-                .dulcetPlaybackFeedback(store: store, drawsNotices: true)
+                .dulcetPlaybackFeedback(store: store, isActive: !store.playerCoversPage, drawsNotices: true)
             }
         }
-        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase))
-        .modifier(DulcetJoinNotice(model: store.joining))
+        // The player shows them itself while it covers the page.
+        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase,
+                                             showsLibraryPresentations: !store.playerCoversPage))
+        .modifier(DulcetJoinNotice(model: store.joining, shows: !store.playerCoversPage))
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
@@ -295,6 +293,8 @@ final class DulcetArrivalFocus {
     /// When focus last landed in the section, on the monotonic clock: a duration is all it is
     /// ever used for.
     @ObservationIgnored private var claimLandedAt: ContinuousClock.Instant?
+    /// How often the person has moved focus by direction.
+    @ObservationIgnored private(set) var moves = 0
     @ObservationIgnored private let clock: @MainActor () -> ContinuousClock.Instant
     /// How long a landed claim must have held focus before focus reaching the bar is the
     /// person's own (the exit button), not native tab restoration following the claim.
@@ -329,7 +329,10 @@ final class DulcetArrivalFocus {
     /// Native tab restoration may follow a content control's initial claim. An automatic
     /// update is not a remote move; keep accepting arrival until the person navigates.
     func nativeFocusChanged(isOnBar: Bool, directional: Bool) {
-        if directional { acceptsAutomaticArrival = false }
+        if directional {
+            acceptsAutomaticArrival = false
+            moves += 1
+        }
         // The exit button carries no direction. Focus reaching the bar long after a claim landed
         // is that press, not restoration, and the claim must not pull it back to the content
         // (run 41905413098: six Menu presses, focus bouncing on Listen Now's first tile).
@@ -373,21 +376,43 @@ final class DulcetArrivalFocus {
 }
 
 #if os(tvOS)
+/// Asked for while a page is still arriving or a menu closes, focus is lost without a sign, and the engine
+/// leaves it on the section bar or on the page's first control. This asks until it has held for a moment, and
+/// leaves off as soon as the person moves it or it is no longer `wanted`.
+@MainActor func dulcetHoldFocus(_ focused: FocusState<Bool>.Binding, unlessMoved arrivalFocus: DulcetArrivalFocus?,
+                                while wanted: () -> Bool) async {
+    let moves = arrivalFocus?.moves
+    var held = 0
+    for _ in 0..<20 where held < 3 {
+        guard !Task.isCancelled, wanted(), arrivalFocus?.moves == moves else { return }
+        focused.wrappedValue = true
+        try? await Task.sleep(for: .milliseconds(150))
+        held = focused.wrappedValue ? held + 1 : 0
+    }
+}
+
 /// The platform tab bar owns section appearance and remote navigation.
 private struct DulcetTVSectionNavigation: View {
     @Bindable var store: DulcetPresentationStore
     @State private var arrivalFocus = DulcetArrivalFocus()
+    /// The section whose page is drawn. Where the app goes by itself, the page follows once the bar has had
+    /// focus: with focus passed from page to page, the bar goes on marking the section left.
+    @State private var drawn: DulcetSidebarDestination?
+    /// Until the player over a page is really gone, the bar can't have focus.
+    @State private var coverIsUp = false
     @Namespace private var arrivalScope
     @Environment(\.resetFocus) private var resetFocus
 
     var body: some View {
-        TabView(selection: Binding(get: { store.selectedDestination }, set: {
+        TabView(selection: Binding(get: { store.sectionOnBar }, set: {
 #if DEBUG
             DulcetNativeTrace.arrival("selection request=\($0) from=\(store.selectedDestination)")
 #endif
+            // The player lies over the bar too, and nobody chooses anything on it there.
+            if store.playerCoversPage { return }
             // Starting a search result takes its tile away, focus falls to the bar's old section,
             // and that would carry the player straight back (OBSERVED in CI run 42168030221).
-            if arrivalFocus.isFocusRestoration(requesting: $0, showing: store.selectedDestination) { return }
+            if arrivalFocus.isFocusRestoration(requesting: $0, showing: store.sectionOnBar) { return }
             if arrivalFocus.barHoldsFocus {
                 arrivalFocus.sectionChosenOnBar($0)
                 // Listen Now has no Refresh control on Apple TV: choosing it refreshes it.
@@ -398,20 +423,18 @@ private struct DulcetTVSectionNavigation: View {
             store.navigate(to: $0)
         })) {
             ForEach(store.destinations(DulcetSidebarDestination.allCases)) { destination in
+                // The page of the row chosen in Library's column is the stack's root, not a page pushed on one.
                 NavigationStack(path: Binding(
-                    get: { store.readerPath(for: destination) },
-                    set: { path in
-                        if store.selectedDestination == destination, [.listenNow, .library, .browse].contains(destination) {
-                            store.receiveReaderPathFromStack(to: path)
-                        }
-                    }
+                    get: { store.pagesOnStack(of: destination) },
+                    set: { store.stackShows($0, in: destination) }
                 )) {
                     Group {
-                        if store.selectedDestination == destination { DulcetStateSurface(store: store) }
-                        else { Color.clear }
+                        if store.sectionOnBar == destination, drawn == nil || drawn == destination {
+                            DulcetStateSurface(store: store, section: destination)
+                        } else { Color.clear }
                     }
                     .background {
-                        if store.selectedDestination == .library, store.readerPath.isEmpty,
+                        if store.selectedDestination == .library, !store.canGoBackInLibrary,
                            let library = store.librarySession?.myLibrary,
                            library.availability == .available, library.albums.isEmpty,
                            library.artists.isEmpty, library.songs.isEmpty {
@@ -460,11 +483,18 @@ private struct DulcetTVSectionNavigation: View {
 #endif
             }
         }
-        .onChange(of: store.selectedDestination) { _, destination in
+        .onChange(of: store.sectionOnBar) { _, destination in
 #if DEBUG
             DulcetNativeTrace.arrival("destination=\(destination)")
 #endif
             arrivalFocus.sectionChanged(to: destination)
+        }
+        .task(id: store.sectionOnBar) {
+            for _ in 0..<100 where coverIsUp { try? await Task.sleep(for: .milliseconds(20)) }
+            for _ in 0..<20 where drawn != nil && !arrivalFocus.barHoldsFocus {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            if !Task.isCancelled { drawn = store.sectionOnBar }
         }
         .onChange(of: arrivalFocus.wantsSectionFocus) { _, wants in
             // This scope's default belongs to Listen Now's first tile. Other sections own
@@ -473,10 +503,48 @@ private struct DulcetTVSectionNavigation: View {
         }
         // Foreground remote commands must work while a footer control or lyric has focus,
         // including when the paused audio session no longer receives the system media key.
-        .onPlayPauseCommand(perform: store.snapshot.nowPlaying == nil ? nil : {
-            guard let player = store.snapshot.nowPlaying else { return }
-            store.sendPlaybackControl(player.isPlaying ? .pause : .play)
-        })
+        .onPlayPauseCommand { store.remotePlayPressed() }
+        .environment(arrivalFocus)
+        .fullScreenCover(isPresented: playerCovers, onDismiss: { coverIsUp = false }) {
+            DulcetTVPlayerCover(store: store).onAppear { coverIsUp = true }
+        }
+    }
+
+    private var playerCovers: Binding<Bool> {
+        Binding(get: { store.playerCoversPage }, set: { if !$0 { store.leavePlayer() } })
+    }
+}
+
+/// The player over the page a song was started from, as in Music on Apple TV. The remote's Back takes it
+/// away, and the system gives focus back to what had it there.
+private struct DulcetTVPlayerCover: View {
+    let store: DulcetPresentationStore
+    @State private var arrivalFocus = DulcetArrivalFocus()
+
+    var body: some View {
+        ZStack {
+            Color.dulcetWindow.ignoresSafeArea()
+            switch store.snapshot.state {
+            case .nowPlayingPreparing:
+                DulcetPlaybackPreparingView()
+            case .nowPlayingFailed:
+                DulcetPlaybackFailedView(failure: store.snapshot.playbackFailure, onControl: store.sendPlaybackControl)
+            default:
+                // Also while it leaves, when the page behind is the one showing again.
+                if let player = store.snapshot.nowPlaying {
+                    DulcetNowPlayingView(player: player, onControl: store.sendPlaybackControl, onEdit: store.editQueue)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dulcet.now-playing.cover")
+        .dulcetForeground(.primaryTextOnWindow)
+        .onPlayPauseCommand { store.remotePlayPressed() }
+        // What the root draws and asks lies under this.
+        .dulcetPlaybackFeedback(store: store, drawsNotices: true)
+        .dulcetLibraryNotices(store: store)
+        .dulcetPlaylistSheets(store: store)
+        .modifier(DulcetJoinNotice(model: store.joining))
         .environment(arrivalFocus)
     }
 }
@@ -1827,11 +1895,16 @@ private struct DulcetStateSurface: View {
     var libraryAsStackRoot = false
     /// Draws this snapshot instead of the store's: a hidden tab keeping what it last showed.
     var snapshotOverride: DulcetSnapshot?
+    /// Draws this section whatever shows: on Apple TV the page behind the player.
+    var section: DulcetSidebarDestination?
 
     private var snapshot: DulcetSnapshot { snapshotOverride ?? store.snapshot }
+    private var shown: DulcetSidebarDestination {
+        section ?? (snapshotOverride == nil ? store.selectedDestination : snapshot.selectedDestination)
+    }
 
     var body: some View {
-        switch snapshotOverride == nil ? store.selectedDestination : snapshot.selectedDestination {
+        switch shown {
         case .settings:
             DulcetAccountConnectionView(
                 store: store,
@@ -1843,7 +1916,7 @@ private struct DulcetStateSurface: View {
             if store.readerOwnsLibrary { DulcetRadioView() } else { librarySurface }
         case .library, .browse:
             if store.readerOwnsLibrary {
-                DulcetReaderCollectionRoot(destination: store.selectedDestination)
+                DulcetReaderCollectionRoot(destination: shown)
             } else {
                 librarySurface
             }
@@ -1863,7 +1936,8 @@ private struct DulcetStateSurface: View {
             .modifier(DulcetMacSearchField(text: $store.searchQuery) {})
 #endif
         case .nowPlaying:
-            if snapshot.state == .nowPlaying, let player = snapshot.nowPlaying {
+            // Also under a page opened in it, when the state is that page's.
+            if let player = snapshot.nowPlaying, snapshot.state != .nowPlayingPreparing, snapshot.state != .nowPlayingFailed {
                 DulcetNowPlayingView(
                     player: player,
                     onControl: store.sendPlaybackControl,
@@ -2015,15 +2089,9 @@ extension DulcetSidebarDestination {
 
     var symbolName: String {
         switch self {
-#if os(tvOS)
-        case .listenNow: "play.circle"
-        case .library: "rectangle.grid.2x2"
-        case .browse: "globe"
-#else
         case .listenNow: "house"
         case .library: Self.musicStackSymbol
         case .browse: "square.grid.2x2"
-#endif
         case .radio: "dot.radiowaves.left.and.right"
         case .search: "magnifyingglass"
         case .nowPlaying: "waveform"
@@ -2033,13 +2101,8 @@ extension DulcetSidebarDestination {
 
     var windowTitle: String {
         switch self {
-#if os(tvOS)
-        case .listenNow: DulcetStrings.listenNow
-        case .browse: DulcetStrings.browseSection
-#else
         case .listenNow: DulcetStrings.homeTab
         case .browse: DulcetStrings.newTab
-#endif
         case .radio: DulcetStrings.radioTab
         case .library: DulcetStrings.library
         case .search: DulcetStrings.search

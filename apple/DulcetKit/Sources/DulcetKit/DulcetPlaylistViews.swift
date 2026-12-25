@@ -27,16 +27,10 @@ struct DulcetReaderItemArtwork: View {
     var body: some View {
         if item.kind == .playlistFolder {
             DulcetPlaylistFolderArtwork(covers: item.covers, size: size)
+        } else if item.kind == .playlist, !item.covers.isEmpty {
+            DulcetCollectionArtwork(covers: item.covers, fallback: item.artwork, size: size)
         } else {
-#if os(tvOS)
             DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
-#else
-            if item.kind == .playlist, !item.covers.isEmpty {
-                DulcetCollectionArtwork(covers: item.covers, fallback: item.artwork, size: size)
-            } else {
-                DulcetArtworkView(artwork: item.artwork, size: size, role: item.kind == .artist ? .artist : .cover)
-            }
-#endif
         }
     }
 }
@@ -131,21 +125,15 @@ private struct DulcetPlaylistsListPage: View {
     @State private var typed = ""
 #endif
 
-    private var query: DulcetLibraryQuery {
-#if os(tvOS)
-        .playlistsPage
-#else
-        // What is typed on the page of all of them filters that page alone.
-        .playlistsIn(library, isPage: folder == nil)
-#endif
-    }
+    // What is typed on the page of all of them filters that page alone.
+    private var query: DulcetLibraryQuery { .playlistsIn(library, isPage: folder == nil) }
 
     /// Something is typed, and the page lists what matches out of every folder.
     private var isSearching: Bool {
 #if os(iOS)
         !typed.isEmpty
 #else
-        store.librarySession?.libraryDepth.filters["playlists"].map { $0 != "all" } ?? false
+        false
 #endif
     }
 
@@ -153,26 +141,27 @@ private struct DulcetPlaylistsListPage: View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             // Its filter is what is typed, which must not take the field away.
             DulcetReaderPage(title: folder.map { model.window?.playlistFolders?.folder($0.rawID)?.name ?? "" } ?? DulcetStrings.readerPlaylists,
-                             order: store.librarySession?.libraryDepth.sorts[library.playlistsCategory] ?? "title") { width in
-#if os(tvOS)
-                if folder == nil, !isEmptyAndUnfiltered(model.window) {
-                    DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
-                }
-#elseif os(iOS)
+                             order: store.librarySession?.libraryDepth.sorts[library.playlistsCategory] ?? "title",
+                             tvControls: tvControls(model)) { width in
+#if os(iOS)
                 if folder == nil, library == .myLibrary, typed.isEmpty { DulcetPlaylistIdeasShelf(width: width) }
 #endif
                 DulcetReaderListBody(model: model, emptyState: playlistsEmptyState) { window in
                     let rows = DulcetPlaylistsPageItem.all(in: window, folder: folder, found: folder == nil && isSearching ? window.items : nil, store: store)
                     if rows.isEmpty, folder != nil { DulcetEmptyPlaylistFolder(newPlaylist: store.offersNewPlaylist(in: library) ? { naming = true } : nil) }
+#if os(tvOS)
+                    DulcetArtworkGrid(items: rows, width: width) { row, index, size in
+                        DulcetReaderTile(item: row.item, width: size, subtitle: row.coverLine(in: library), takesFocusOnArrival: index == 0)
+                            .dulcetReaderRow(row.place, in: model)
+                    }
+#else
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(rows) { row in
                             DulcetReaderListRow(item: row.item, library: library, isSeparated: true, takesFocusOnArrival: row.id == rows.first?.id)
                                 .dulcetReaderRow(row.place, in: model)
-#if !os(iOS)
-                            DulcetTrackListSeparator()
-#endif
                         }
                     }
+#endif
                 }
             }
             .dulcetLeavesDeletedFolder(folder, in: model.window, store: store)
@@ -201,20 +190,17 @@ private struct DulcetPlaylistsListPage: View {
         }
     }
 
-    /// With no playlists at all there is nothing to sort or filter. A filter that matched nothing
-    /// keeps its controls, or there would be no way back.
-    private func isEmptyAndUnfiltered(_ window: DulcetLibraryWindow?) -> Bool {
+    private func tvControls(_ model: DulcetLibraryWindowModel) -> AnyView? {
 #if os(tvOS)
-        guard let window, window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading else { return false }
-        return (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all"
+        guard folder == nil, model.window?.items.isEmpty == false else { return nil }
+        return AnyView(DulcetLibraryCategoryControls(category: library.playlistsCategory, offersArtist: false, offersFilter: false))
 #else
-        false
+        nil
 #endif
     }
 
     private var playlistsEmptyState: DulcetReaderEmptyState? {
 #if os(tvOS)
-        guard (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all" else { return nil }
         return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: nil,
                                       systemImage: "music.note.list")
 #else
@@ -331,7 +317,7 @@ private struct DulcetPlaylistPageContent: View {
 #if os(tvOS)
         if !dynamicTypeSize.isAccessibilitySize, let window = model.window,
            window.header != nil || !window.items.isEmpty || !Self.isUnavailable(window) {
-            DulcetTVDetailColumns(title: window.header?.displayTitle ?? "") {
+            DulcetTVDetailColumns(title: window.header?.displayTitle ?? "", ground: window.header?.artwork) {
                 tvHeader(window)
             } content: { _ in
                 awaitingChoiceBanner
@@ -360,7 +346,7 @@ private struct DulcetPlaylistPageContent: View {
         } detail: {
             if let detail = detailLine(item, window: window) {
                 Text(detail)
-                    .font(.subheadline)
+                    .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(nil)
             }
