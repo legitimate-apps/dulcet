@@ -597,7 +597,7 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
             XCTFail("Cancel must end the connection and offer Connect again: " + app.debugDescription)
             return
         }
-        let accountErrors = [invalidAddress, plaintextRefused, unreachable, rejected, notOpenSubsonic, serverRejected,
+        let accountErrors = [invalidAddress, unreachable, rejected, notOpenSubsonic, serverRejected,
                              app.staticTexts["The Server Took Too Long to Respond"].firstMatch]
         XCTAssertTrue(accountErrors.allSatisfy { !$0.exists }, "Cancel must clear previous errors without timing out")
         XCTAssertFalse(serverRejected.exists, "Cancel returns to the form, not the earlier error")

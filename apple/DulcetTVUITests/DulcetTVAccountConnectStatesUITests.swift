@@ -228,7 +228,8 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
             XCTFail("Offline Home must reach Library through the section bar: " + app.debugDescription)
             return
         }
-        guard awaitSection(app, among: ["Library"]) != nil else { return }
+        // Library names itself by the chosen row of its column.
+        guard awaitSection(app, among: ["Recently Added"]) != nil else { return }
         let reconnect = app.buttons["dulcet.reader.reconnect"].firstMatch
         XCTAssertTrue(reconnect.waitForExistence(timeout: 20), "Offline Library remains usable with Reconnect")
         let observations = proxy.control("GET", "", path: "/__dulcet/outage")

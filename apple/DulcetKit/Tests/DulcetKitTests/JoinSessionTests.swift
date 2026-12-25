@@ -189,6 +189,38 @@ struct JoinSessionTests {
         #expect(DulcetNewDevices.new(in: all, known: nil).isEmpty, "The first look: nobody is asked about what was there already")
         #expect(DulcetNewDevices.new(in: all, known: ["a"]).map(\.id) == ["b", "c"], "The oldest first, never this one")
     }
+
+    @MainActor private final class Home: DulcetJoinServing, DulcetDeviceAccess {
+        var list: [DulcetOwnDevice]?
+        var hasAccount: Bool { true }
+        func newDevice(serverURL: String, instanceID: String) -> any DulcetNewDeviceAsking { fatalError("nobody joins") }
+        func account() -> (username: String, addresses: [String], access: any DulcetDeviceAccess)? { ("sam", ["http://172.16.0.5:4533"], self) }
+        func end(_ request: DulcetAccountConnectRequest) {}
+        func offeredBy() async throws -> String { "server" }
+        func check() async throws {}
+        func asking(code: String) async throws -> (name: String, kind: String) { ("", "") }
+        func answer(code: String, letIn: Bool) async throws {}
+        func devices() async throws -> [DulcetOwnDevice] { try #require(list) }
+        func remove(_ id: String) async throws { list?.removeAll { $0.id == id } }
+        func close() {}
+        func leave() {}
+    }
+
+    @MainActor @Test func aDeviceLetInHereIsNotAskedAboutEvenAfterTheAppWasClosed() async throws {
+        func device(_ id: String) -> DulcetOwnDevice { .init(id: id, name: "Mac", kind: .computer, letInBy: nil, added: nil, lastUsed: nil, isThisOne: false) }
+        let kept = try #require(UserDefaults(suiteName: "new-devices-\(UUID())")), home = Home()
+        home.list = []
+        await DulcetNewDevices(serving: home, kept: kept).look()
+        home.list = nil
+        DulcetNewDevices(serving: home, kept: kept).letIn("Mac") // closed before the server answered
+        home.list = [device("a")]
+        await DulcetNewDevices(serving: home, kept: kept).look()
+        let opened = DulcetNewDevices(serving: home, kept: kept)
+        home.list = [device("a"), device("b")]
+        await opened.look()
+        #expect(opened.asking?.id == "b", "The one let in here is known, the next Mac isn't")
+        #expect(await opened.answered(remove: true) && home.list?.map(\.id) == ["a"])
+    }
 #endif
 
     @Test func aFoundNameLeadsOnlyToDevicesAtHome() throws {

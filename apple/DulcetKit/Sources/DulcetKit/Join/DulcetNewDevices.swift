@@ -12,29 +12,40 @@ final class DulcetNewDevices {
     @ObservationIgnored private let kept: UserDefaults
     @ObservationIgnored private var place = ""
     @ObservationIgnored private var waiting: [DulcetOwnDevice] = []
-    /// Let in from this device, with a yes given here.
-    @ObservationIgnored private var letInHere: [String] = []
+    /// Let in from this device, with a yes given here. Kept: the app may be closed before the next look.
+    private var letInHere: [String] {
+        get { kept.stringArray(forKey: "dulcet.devices.letInHere") ?? [] }
+        set { kept.set(newValue, forKey: "dulcet.devices.letInHere") }
+    }
     @ObservationIgnored private var looked: ContinuousClock.Instant?
 
     init(serving: any DulcetJoinServing, kept: UserDefaults = .standard) { self.serving = serving; self.kept = kept }
 
-    func letIn(_ name: String) { letInHere.append(name); looked = nil }
+    func letIn(_ name: String) {
+        letInHere.append(name)
+        looked = nil
+        Task { await look() }
+    }
 
     /// Once an hour is enough, and never while somebody is being asked.
     func look() async {
         guard asking == nil, looked.map({ $0.duration(to: .now) > .seconds(3600) }) ?? true, let account = serving.account() else { return }
         defer { account.access.close() }
+        let before = letInHere
         guard let server = try? await account.access.offeredBy(), let devices = try? await account.access.devices(), asking == nil else { return }
         looked = .now
         username = account.username
         // Whose list it is says nothing to whoever reads these settings.
         place = "dulcet.devices.known." + SHA256.hash(data: Data("\(server)\n\(username)".utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         var new = Self.new(in: devices, known: kept.stringArray(forKey: place))
+        var mine = letInHere
         new.removeAll { one in
-            guard let mine = letInHere.firstIndex(of: one.name) else { return false }
-            letInHere.remove(at: mine)
+            guard let at = mine.firstIndex(of: one.name) else { return false }
+            mine.remove(at: at)
             return true
         }
+        // Whoever was let in before this look and isn't on the list has gone again.
+        letInHere = mine.filter { !before.contains($0) }
         kept.set(devices.map(\.id).filter { id in !new.contains { $0.id == id } }, forKey: place)
         waiting = new
         next()
