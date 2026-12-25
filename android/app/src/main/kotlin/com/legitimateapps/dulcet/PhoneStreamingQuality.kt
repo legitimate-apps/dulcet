@@ -10,6 +10,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -26,6 +27,7 @@ import com.legitimateapps.dulcet.core.DownloadQuality
 import com.legitimateapps.dulcet.core.StreamingQuality
 import com.legitimateapps.dulcet.downloads.DownloadSettings
 import com.legitimateapps.dulcet.downloads.label
+import com.legitimateapps.dulcet.playback.SoundCheckSettings
 import com.legitimateapps.dulcet.playback.StreamingQualitySettings
 import com.legitimateapps.dulcet.playback.label
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -41,9 +43,11 @@ internal fun PlaybackSettingsPage(
     back: () -> Unit,
     settings: StreamingQualitySettings = StreamingQualitySettings.get(LocalContext.current),
     downloadSettings: DownloadSettings = DownloadSettings.get(LocalContext.current),
+    soundCheckSettings: SoundCheckSettings = SoundCheckSettings.get(LocalContext.current),
 ) {
     val preference by settings.preference.collectAsStateWithLifecycle()
     val downloadQuality by downloadSettings.quality.collectAsStateWithLifecycle()
+    val soundCheckEnabled by soundCheckSettings.enabled.collectAsStateWithLifecycle()
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -83,6 +87,19 @@ internal fun PlaybackSettingsPage(
                 wireName = DownloadQuality::wireName,
                 label = { it.label(this) },
                 choose = downloadSettings::setQuality,
+            )
+            SettingRow(
+                title = stringResource(SharedR.string.playback_sound_check),
+                supporting = stringResource(SharedR.string.playback_sound_check_description),
+                trailing = {
+                    Switch(
+                        checked = soundCheckEnabled,
+                        onCheckedChange = soundCheckSettings::setEnabled,
+                        modifier = Modifier.testTag("playback.sound_check.switch"),
+                    )
+                },
+                tag = "playback.sound_check",
+                onClick = { soundCheckSettings.setEnabled(!soundCheckEnabled) },
             )
         }
     }

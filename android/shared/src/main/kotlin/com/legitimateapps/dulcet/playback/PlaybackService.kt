@@ -117,7 +117,9 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val settings = StreamingQualitySettings.get(this)
+        val soundCheck = SoundCheckSettings.get(this)
         serviceScope.launch { settings.preference.collect { playback?.setStreamingQuality(it) } }
+        serviceScope.launch { soundCheck.enabled.collect { playback?.setSoundCheck(it) } }
         val connectivity = getSystemService(ConnectivityManager::class.java)
         // Read now, not only when the callback first reports: the callback is posted to the main
         // looper, so without this the first song resolves before any network is classified.
@@ -226,6 +228,7 @@ class PlaybackService : MediaLibraryService() {
             SavedAccountConnection.contact(account.id))
         // The quality for the next item: the person's choice for the network last reported.
         controller.setStreamingQuality(StreamingQualitySettings.get(this).preference.value)
+        controller.setSoundCheck(SoundCheckSettings.get(this).enabled.value)
         controller.setNetworkAvailable(networkAvailable)
         networkCost?.let(controller::setNetworkCostClass)
         playback = controller
@@ -370,7 +373,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun openConnectionForSystemPlay() {
         val controller = playback ?: return
-        libraryCallback?.openConnectionForPlayback { error -> controller.abortHeldContact(error) }
+        libraryCallback?.openConnectionForPlayback(controller)
     }
 
     @OptIn(UnstableApi::class)

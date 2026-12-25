@@ -86,6 +86,8 @@ import com.legitimateapps.dulcet.search.SearchPresenter
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencyOwner
+import com.legitimateapps.dulcet.search.highlightedLyricLine
+import com.legitimateapps.dulcet.search.spokenSearchSubtitle
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.rememberTypedText
 import com.legitimateapps.dulcet.ui.ArtworkEntity
@@ -479,6 +481,8 @@ internal fun TvSearchScreen(
                                     }
                                 }
                             }) else null,
+                            lyricLine = row.lyricLine,
+                            query = state.answered.ifBlank { state.query },
                             onActivate = { presenter.commitQuery(); onActivate(result) },
                         )
                     }
@@ -502,16 +506,21 @@ internal fun TvSearchResult(
     queryFocusRequester: FocusRequester?,
     /** A collapsed group's first row exposes its See all control above it. */
     onMoveUp: (() -> Unit)? = null,
+    lyricLine: String? = null,
+    query: String = "",
     onActivate: () -> Unit,
 ) {
     var adding by remember { mutableStateOf(false) }
     if (addition != null) TvAddToUpNext(if (adding) addition else null, library = library) { adding = false }
     else if (library != null && adding) TvQueueMenu("search.library", result.title,
         listOf(library.choice(LocalContext.current.resources, "search.library.toggle")), stringResource(SharedR.string.queue_cancel)) { adding = false }
+    val supporting = listOfNotNull(stringResource(result.type.label()), note).joinToString(" · ")
     TvTrackRow(
         title = libraryResources().trackDisplayTitle(result.title),
         titleMaxLines = 2,
-        supporting = listOfNotNull(stringResource(result.type.label()), note).joinToString(" · "),
+        supporting = supporting,
+        lyricLine = lyricLine?.let { highlightedLyricLine(stringResource(SharedR.string.lyrics_title), it, query) },
+        spokenSupporting = lyricLine?.let { spokenSearchSubtitle(supporting, it) },
         onClick = onActivate,
         onLongClick = if (addition != null || library != null) ({ adding = true }) else null,
         trailing = if (library?.added == true) ({ Icon(DulcetIcons.Check, stringResource(SharedR.string.search_my_library)) }) else null,

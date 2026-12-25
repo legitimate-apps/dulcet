@@ -56,28 +56,43 @@ internal class SystemMediaLibrary(
     private var watchedReader: AndroidLibraryReader? = null
     private var reconnectLoop: Job? = null
     private var lastReachable: Boolean? = null
+    /** A song that Play asked for without the app's screen, waiting for the server's first answer. */
+    private var waitingPlayer: AndroidPlaybackController? = null
 
     fun attach(mediaSession: MediaLibrarySession) { session = mediaSession }
     fun close() {
         stopReconnectLoop()
-        reconnectWatch?.close(); reconnectWatch = null; watchedReader = null; lastReachable = null; session = null
+        reconnectWatch?.close(); reconnectWatch = null; watchedReader = null; lastReachable = null; session = null; waitingPlayer = null
     }
 
     fun notifyNetworkChanged(available: Boolean, changed: Boolean) {
         lastSearch = null
         if (!available) lastReachable = false
         if (changed) notifyOpenLists()
-        if (available) (watchedReader ?: accountId?.let(AndroidLibraryReader::currentFor))?.takeIf { !it.isServerReachable }?.reconnect()
+        if (songWaits()) stopReconnectLoop()
+        // A reader that was never asked counts as reachable: the song waiting for it says otherwise.
+        if (available) (watchedReader ?: accountId?.let(AndroidLibraryReader::currentFor))?.takeIf { !it.isServerReachable || songWaits() }?.reconnect()
     }
 
     private fun stopReconnectLoop() { reconnectLoop?.cancel(); reconnectLoop = null }
 
+    private fun songWaits(): Boolean = waitingPlayer?.state?.value?.let { it.needsReconnect && it.playWhenReady } == true
+    private fun somebodyWaits(): Boolean = openParents.isNotEmpty() || songWaits()
+
+    /** A line that isn't there is tried again for as long as the song waits (the player ends that after half an hour); any other answer ends it. */
+    private fun songHeard(error: DomainError?) {
+        if (error is DomainError.Transport) { lastReachable = false; ensureReconnectLoop() }
+        else waitingPlayer?.abortHeldContact(error)
+    }
+
     private fun ensureReconnectLoop() {
-        if (reconnectLoop?.isActive == true || lastReachable != false || openParents.isEmpty()) return
+        if (reconnectLoop?.isActive == true || lastReachable != false || !somebodyWaits()) return
         reconnectLoop = scope.launch {
-            while (lastReachable == false && openParents.isNotEmpty()) {
-                delay(RECONNECT_RETRY_MS)
-                if (lastReachable != false || openParents.isEmpty()) break
+            var pause = SONG_RETRY_MS
+            while (lastReachable == false && somebodyWaits()) {
+                delay(if (songWaits()) pause else RECONNECT_RETRY_MS)
+                pause = (pause * 2).coerceAtMost(RECONNECT_RETRY_MS)
+                if (lastReachable != false || !somebodyWaits()) break
                 if (isNetworkAvailable()) watchedReader?.reconnect()
             }
         }
@@ -168,7 +183,7 @@ internal class SystemMediaLibrary(
             .setMediaMetadata(meta.build())
             .build()
         if (isForPlayback) {
-            openConnectionForPlayback { error -> player.abortHeldContact(error) }
+            openConnectionForPlayback(player)
         }
         return Futures.immediateFuture(
             MediaSession.MediaItemsWithStartPosition(
@@ -586,16 +601,16 @@ internal class SystemMediaLibrary(
     private fun verifiedAccountId(): String = accountId?.takeIf { AndroidAccountCredentialStore(context).activeAccountId() == it } ?: throw CarError(signInError())
     private fun isOnline(reader: AndroidLibraryReader): Boolean = isNetworkAvailable() && reader.isServerReachable
 
-    internal fun openConnectionForPlayback(onFailed: (DomainError?) -> Unit): Boolean {
+    /** Asks the server for a song that Play wants while no screen of the app is open. */
+    internal fun openConnectionForPlayback(player: AndroidPlaybackController): Boolean {
         if (accountId?.let(SavedAccountConnection::isConnected) == true) return true
         val account = try { AndroidAccountCredentialStore(context).load() } catch (_: CredentialStoreException) { return false } ?: return false
         if (account.id in SavedAccountConnection.waitingForReconnect.value) return false
         if (SavedAccountConnection.isConnected(account.id)) return true
+        waitingPlayer = player
         val active = reader() ?: return false
         if (isNetworkAvailable()) {
-            active.reconnect { outcome ->
-                if (!outcome.epochRead) onFailed(outcome.error)
-            }
+            active.reconnect { outcome -> if (!outcome.epochRead) songHeard(outcome.error) }
         }
         return true
     }
@@ -624,6 +639,7 @@ internal class SystemMediaLibrary(
                     if (notify) notifyOpenLists()
                     ensureReconnectLoop()
                 }
+                if (!conn.epochRead && songWaits()) songHeard(conn.error)
             }
             SavedAccountConnection.reconnectChosen(reader)
         }
@@ -686,6 +702,7 @@ internal class SystemMediaLibrary(
         SearchResultType.Track -> AndroidLibraryItem.Track(
             item.id.rawId, item.title, item.albumRawId, item.albumTitle, item.credits.firstOrNull()?.name, null, null, null,
             item.duration?.inWholeMilliseconds, null, item.artworkKey, favourite, rating, null, playability ?: AndroidLibraryPlayability.Streamable, false,
+            item.trackGainDb, item.trackPeak,
         )
         SearchResultType.Album -> AndroidLibraryItem.Album(
             item.id.rawId, item.title, item.credits.firstOrNull()?.name, null, null, null,
@@ -872,6 +889,7 @@ internal class SystemMediaLibrary(
         private const val BEFORE = 50; private const val AFTER = 450; private const val MAX_ARTIST_ALBUMS = 50; private const val MAX_ARTIST_TRACKS = 500
         private const val MAX_OPEN_PARENTS = 16; private const val READ_TIMEOUT_MS = 10_000L
         private const val SEARCH_TIMEOUT_MS = 10_000L; private const val RECONNECT_RETRY_MS = 30_000L
+        private const val SONG_RETRY_MS = 3_000L
         private const val STYLE_LIST = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
         private const val STYLE_GRID = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
         private const val EXTRA_SEARCH_SUPPORTED = "android.media.browse.SEARCH_SUPPORTED"

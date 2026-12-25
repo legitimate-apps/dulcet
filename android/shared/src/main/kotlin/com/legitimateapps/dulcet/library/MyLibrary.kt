@@ -76,6 +76,8 @@ public data class MyLibrarySong(
     val artworkKey: String?,
     val pending: Boolean,
     val playability: AndroidLibraryPlayability = AndroidLibraryPlayability.Streamable,
+    val trackGainDb: Double? = null,
+    val trackPeak: Double? = null,
 )
 
 public data class MyLibraryPublication(
@@ -273,6 +275,8 @@ public fun MyLibrarySong.toTrack(): AndroidLibraryItem.Track = AndroidLibraryIte
     playCount = null,
     playability = playability,
     metadataMissing = false,
+    trackGainDb = trackGainDb,
+    trackPeak = trackPeak,
 )
 
 /** A My Library album as the card row the library grids already draw. */
@@ -340,7 +344,7 @@ internal fun AndroidMyLibraryPublication.toShell(): MyLibraryPublication = MyLib
     },
     songs = songs.map {
         MyLibrarySong(it.rawId, it.title, it.albumRawId, it.albumTitle, it.artistName,
-            it.durationMilliseconds ?: -1, it.artworkKey, it.pending, it.playability)
+            it.durationMilliseconds ?: -1, it.artworkKey, it.pending, it.playability, it.trackGainDb, it.trackPeak)
     },
     server = serverTotals,
     publishesPlaylists = publishesPlaylists,

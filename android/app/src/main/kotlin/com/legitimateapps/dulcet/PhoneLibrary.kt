@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.legitimateapps.dulcet.core.AndroidAlbumListType
+import com.legitimateapps.dulcet.library.CatalogIndex
 import com.legitimateapps.dulcet.library.rememberLibraryCategory
 import com.legitimateapps.dulcet.library.AlbumSort
 import com.legitimateapps.dulcet.library.rememberAlbumSort
@@ -234,33 +235,41 @@ internal fun AlbumsGrid(account: SearchAccount, session: LibrarySession, actions
     }
     val current = publication
     ReportViewport(surface, grid, current)
-    LazyVerticalGrid(if (isLargeText()) GridCells.Fixed(1) else GridCells.Adaptive(DulcetSizes.gridMinCell), Modifier.fillMaxSize().testTag("library.albums"), state = grid,
-        // The foot pads a grid of covers. Over an empty list it would only make the page scroll, and hop the chip row.
-        // No top padding: the chip row starts right under the bar, as on Artists and Songs.
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = if (current?.items.isNullOrEmpty()) 0.dp else 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(Modifier.bleedKeyline()) {
-                ConnectionNotices(session, accountNotices = false)
-                LibraryFilterChips(
-                    filters.filter, filters::filterChoice, "albums",
-                    sorts = AlbumSort.CHOICES.map { AlbumSort.tag(it) to stringResource(AlbumSort.titleResource(it)) },
-                    selectedSort = AlbumSort.tag(order),
-                    onSort = { key -> sort.choose(AlbumSort.CHOICES.first { AlbumSort.tag(it) == key }) },
-                )
-                if (current != null) {
-                    LibraryListStatus(current, "library.albums", session::retry, filters, showFailure = !hasLibraryConnectionFailure(session))
-                    if (current.growsAtEnd()) TextButton(onClick = surface::loadMore, modifier = Modifier.padding(start = 4.dp).testTag("library.albums.loadMore")) {
-                        Text(stringResource(SharedR.string.library_load_more))
+    val items = current?.items.orEmpty()
+    val byArtist = order == AndroidAlbumListType.AlphabeticalByArtist
+    val names = remember(items, byArtist) {
+        items.map { (it as? AndroidLibraryItem.Album)?.let { a -> if (byArtist) a.artistName.orEmpty() else a.title } ?: it.displayTitle() }
+    }
+    IndexedGridFrame(grid, names, CatalogIndex.isAvailableForAlbums(order), skipsArticle = !byArtist, publication = current, onJump = surface::jumpToLetter) { listModifier ->
+        LazyVerticalGrid(if (isLargeText()) GridCells.Fixed(1) else GridCells.Adaptive(DulcetSizes.gridMinCell),
+            listModifier.testTag("library.albums"), state = grid,
+            // The foot pads a grid of covers. Over an empty list it would only make the page scroll, and hop the chip row.
+            // No top padding: the chip row starts right under the bar, as on Artists and Songs.
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = if (items.isEmpty()) 0.dp else 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.bleedKeyline()) {
+                    ConnectionNotices(session, accountNotices = false)
+                    LibraryFilterChips(
+                        filters.filter, filters::filterChoice, "albums",
+                        sorts = AlbumSort.CHOICES.map { AlbumSort.tag(it) to stringResource(AlbumSort.titleResource(it)) },
+                        selectedSort = AlbumSort.tag(order),
+                        onSort = { key -> sort.choose(AlbumSort.CHOICES.first { AlbumSort.tag(it) == key }) },
+                    )
+                    if (current != null) {
+                        LibraryListStatus(current, "library.albums", session::retry, filters, showFailure = !hasLibraryConnectionFailure(session))
+                        if (current.growsAtEnd()) TextButton(onClick = surface::loadMore, modifier = Modifier.padding(start = 4.dp).testTag("library.albums.loadMore")) {
+                            Text(stringResource(SharedR.string.library_load_more))
+                        }
                     }
                 }
             }
-        }
-        itemsIndexed(current?.items.orEmpty(), key = { _, item -> item.rawId }) { position, item ->
-            val tag = "library.albums.item.$position"
-            if (isLargeText() && item is AndroidLibraryItem.Album) {
-                RankedAlbumRow(account, item, null, Modifier.bleedKeyline().testTag(tag)) { actions.openAlbum(item.rawId) }
-            } else AlbumCard(account, item, Modifier.testTag(tag), library = libraryAction(myLibrary, item, tag)) { actions.openAlbum(item.rawId) }
+            itemsIndexed(items, key = { _, item -> item.rawId }) { position, item ->
+                val tag = "library.albums.item.$position"
+                if (isLargeText() && item is AndroidLibraryItem.Album) {
+                    RankedAlbumRow(account, item, null, Modifier.bleedKeyline().testTag(tag)) { actions.openAlbum(item.rawId) }
+                } else AlbumCard(account, item, Modifier.testTag(tag), library = libraryAction(myLibrary, item, tag)) { actions.openAlbum(item.rawId) }
+            }
         }
     }
 }
@@ -318,21 +327,25 @@ internal fun ArtistsList(account: SearchAccount, session: LibrarySession, action
     val surface = rememberSurface(session, "artists") { openArtists() }
     val publication by surface.state.collectAsState()
     val current = publication
-    LazyColumn(Modifier.fillMaxSize().testTag("library.artists")) {
-        item {
-            ConnectionNotices(session, accountNotices = false)
-            LibraryFilterChips(
-                controls.filter, controls::filterChoice, "artists",
-                sorts = listOf(
-                    "title" to stringResource(R.string.library_sort_name_az, stringResource(R.string.library_sort_name)),
-                    "titleDescending" to stringResource(R.string.library_sort_name_za, stringResource(R.string.library_sort_name)),
-                ),
-                selectedSort = controls.sort, onSort = controls::choose,
-            )
-        }
-        if (current != null) item { LibraryListStatus(current, "library.artists", session::retry, controls, showFailure = !hasLibraryConnectionFailure(session)) }
-        itemsIndexed(current?.items.orEmpty(), key = { _, item -> item.rawId }) { position, item ->
-            if (item is AndroidLibraryItem.Artist) {
+    val artists = current?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Artist>()
+    val names = remember(artists) { artists.map { it.name } }
+    val list = rememberLazyListState()
+    val headerCount = if (current != null) 2 else 1
+    IndexedListFrame(list, names, CatalogIndex.isAvailableForArtists(controls.sort), skipsArticle = true, headerCount = headerCount) { listModifier ->
+        LazyColumn(listModifier.testTag("library.artists"), state = list) {
+            item {
+                ConnectionNotices(session, accountNotices = false)
+                LibraryFilterChips(
+                    controls.filter, controls::filterChoice, "artists",
+                    sorts = listOf(
+                        "title" to stringResource(R.string.library_sort_name_az, stringResource(R.string.library_sort_name)),
+                        "titleDescending" to stringResource(R.string.library_sort_name_za, stringResource(R.string.library_sort_name)),
+                    ),
+                    selectedSort = controls.sort, onSort = controls::choose,
+                )
+            }
+            if (current != null) item { LibraryListStatus(current, "library.artists", session::retry, controls, showFailure = !hasLibraryConnectionFailure(session)) }
+            itemsIndexed(artists, key = { _, item -> item.rawId }) { position, item ->
                 val tag = "library.artists.item.$position"
                 ArtistRow(account, item, Modifier.testTag(tag), library = libraryAction(myLibrary, item, tag),
                     onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Artist, item.rawId)) },
@@ -699,8 +712,13 @@ internal fun AlbumScreen(
     actions: PhoneActions,
     downloadRequests: DownloadRequests? = null,
     myLibrary: MyLibrarySession? = null,
+    downloadedOnly: Boolean = false,
 ) {
-    val surface = rememberSurface(session, "album:$rawId") { openAlbum(rawId) }
+    var showComplete by rememberSaveable(rawId, downloadedOnly) { mutableStateOf(false) }
+    val onlyDownloaded = downloadedOnly && !showComplete
+    val surface = rememberSurface(session, if (onlyDownloaded) "downloadedAlbum:$rawId" else "album:$rawId") {
+        openAlbum(rawId, downloadedOnly = onlyDownloaded)
+    }
     val context = LocalContext.current
     val requests = downloadRequests ?: remember(context) { AccountDownloadRequests.of(context) }
     val downloads = rememberDownloadStatuses(requests)
@@ -795,7 +813,9 @@ internal fun AlbumScreen(
                         onClick = { myLibrary.toggleMembership(AndroidLibraryEntity(AndroidLibraryEntityKind.Album, album.rawId), membership) },
                         modifier = Modifier.testTag("album.library").semantics { selected = membership == MyLibraryMembership.Added })
                     album.artistRawId?.let { id -> PhoneMenuItem(text = { Text(stringResource(R.string.library_go_to_artist)) },
-                        leadingIcon = { Icon(DulcetIcons.Person, null) }, onClick = { open = false; actions.openArtist(id) }, modifier = Modifier.testTag("album.artist")) }
+                        leadingIcon = { Icon(DulcetIcons.Person, null) },
+                        onClick = { open = false; if (onlyDownloaded) actions.openDownloadedArtist(id) else actions.openArtist(id) },
+                        modifier = Modifier.testTag("album.artist")) }
                     PhoneMenuItem(text = { Text(stringResource(R.string.library_refresh)) }, leadingIcon = { Icon(DulcetIcons.Refresh, null) },
                         onClick = { open = false; refreshAsked = true; session.refresh() }, modifier = Modifier.testTag("album.refresh"))
                     // The one action that takes something away comes last in its own group, as on every other menu.
@@ -844,9 +864,16 @@ internal fun AlbumScreen(
                         StatementText(resources.unavailableLine(unavailable.reason, LibrarySubject.Album), "album.unavailable")
                     }
                     if (album != null) {
-                        val songs = album.songCount ?: tracks.size.takeIf { current.itemsState == AndroidLibraryItemsState.Present }
+                        val albumSongCount = album.songCount
+                        val songs = if (onlyDownloaded) tracks.size.takeIf { current.itemsState == AndroidLibraryItemsState.Present } ?: albumSongCount
+                            else albumSongCount ?: tracks.size.takeIf { current.itemsState == AndroidLibraryItemsState.Present }
                         val albumDownloads = AlbumDownloads.of(tracks, downloads)
-                        val downloadStatus = resources.albumDownloadLine(albumDownloads)
+                        val partialDownloaded = onlyDownloaded && albumSongCount != null && tracks.size < albumSongCount
+                        val downloadStatus = when {
+                            onlyDownloaded && tracks.isEmpty() -> null
+                            partialDownloaded -> stringResource(SharedR.string.download_album_progress, tracks.size, albumSongCount!!)
+                            else -> resources.albumDownloadLine(albumDownloads)
+                        }
                         // The header's actions keep the page's 16 dp keyline; this column's inset is for statements.
                         LibraryDetailHeader(
                             title = album.title,
@@ -859,7 +886,7 @@ internal fun AlbumScreen(
                             artworkSpacing = DulcetSpacing.l,
                             heroTitle = heroTitle,
                             subtitle = album.artistName,
-                            onSubtitle = album.artistRawId?.let { id -> { actions.openArtist(id) } },
+                            onSubtitle = album.artistRawId?.let { id -> { if (onlyDownloaded) actions.openDownloadedArtist(id) else actions.openArtist(id) } },
                             metadata = listOfNotNull(displayReleaseYear(album.year, album.originalReleaseDate, preferOriginalDate = false),
                                 songs?.let { pluralStringResource(R.plurals.album_song_count, it, it) },
                                 album.durationMilliseconds?.takeIf { it > 0 }?.let { longDuration(it) }).metadataLine(),
@@ -884,19 +911,39 @@ internal fun AlbumScreen(
                     }
                 }
             }
-            when (current.itemsState) {
-                AndroidLibraryItemsState.Loading -> item { RowPlaceholder(Modifier.testTag("album.tracks.loading")) }
+            when {
+                current.itemsState == AndroidLibraryItemsState.Loading -> item { RowPlaceholder(Modifier.testTag("album.tracks.loading")) }
+                onlyDownloaded && tracks.isEmpty() -> item("downloaded.empty") {
+                    EmptyState(
+                        DulcetIcons.Download,
+                        stringResource(R.string.album_downloaded_empty),
+                        actionLabel = stringResource(R.string.album_show_complete),
+                        onAction = { showComplete = true },
+                        actionTag = "album.showComplete",
+                        modifier = Modifier.testTag("album.downloaded.empty"),
+                    )
+                }
                 // The header is known and the track list cannot be shown: the core says why (§16.14).
-                AndroidLibraryItemsState.Unavailable -> if (album != null) item {
+                current.itemsState == AndroidLibraryItemsState.Unavailable -> if (album != null) item {
                     StatementText(resources.unavailableLine(
                         current.itemsUnavailableReason ?: AndroidLibraryUnavailableReason.InternalFailure,
                         LibrarySubject.Album,
                     ), "album.tracks.unavailable")
                 }
-                AndroidLibraryItemsState.Present -> itemsIndexed(current.items, key = { position, item -> item.rawId + "#" + position }) { position, item ->
-                    if (item is AndroidLibraryItem.Track) {
-                        AlbumTrackRow(session, current, position, item, playingRawId, actions, downloads, requests, myLibrary,
-                            onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) }) { note = null }
+                else -> {
+                    itemsIndexed(current.items, key = { position, item -> item.rawId + "#" + position }) { position, item ->
+                        if (item is AndroidLibraryItem.Track) {
+                            AlbumTrackRow(session, current, position, item, playingRawId, actions, downloads, requests, myLibrary,
+                                onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) }) { note = null }
+                        }
+                    }
+                    if (onlyDownloaded) item("show.complete") {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.s),
+                            contentAlignment = Alignment.Center) {
+                            TextButton(onClick = { showComplete = true }, modifier = Modifier.testTag("album.showComplete")) {
+                                Text(stringResource(R.string.album_show_complete))
+                            }
+                        }
                     }
                 }
             }
@@ -937,15 +984,41 @@ internal fun OutcomeLines(lines: List<Pair<AndroidLibraryEntity, String>>, prima
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId: String, actions: PhoneActions,
-                          myLibrary: MyLibrarySession? = null) {
-    val surface = rememberSurface(session, "artist:$rawId") { openArtist(rawId) }
+                          myLibrary: MyLibrarySession? = null, playingRawId: String? = null, downloadedOnly: Boolean = false) {
+    var showFull by rememberSaveable(rawId, downloadedOnly) { mutableStateOf(false) }
+    val onlyDownloaded = downloadedOnly && !showFull
+    val surface = rememberSurface(session, if (onlyDownloaded) "downloadedArtists" else "artist:$rawId") {
+        if (onlyDownloaded) openDownloadedArtists() else openArtist(rawId)
+    }
+    val secondarySurface = rememberSurface(session, if (onlyDownloaded) "downloadedAlbums" else "artistTopSongs:$rawId") {
+        if (onlyDownloaded) openDownloadedAlbums() else openArtistTopSongs(rawId)
+    }
+    val downloadedSongsSurface = if (onlyDownloaded) rememberSurface(session, "downloaded") { openDownloaded() } else null
     val publication by surface.state.collectAsState()
-    val topSurface = rememberSurface(session, "artistTopSongs:$rawId") { openArtistTopSongs(rawId) }
-    val topSongs by topSurface.state.collectAsState()
+    val secondary by secondarySurface.state.collectAsState()
+    val downloadedSongsPub = downloadedSongsSurface?.state?.collectAsState()?.value
     val current = publication
-    val artist = current?.header as? AndroidLibraryItem.Artist
-    val albums = current?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Album>()
-    val listed = current?.itemsState == AndroidLibraryItemsState.Present
+    var keptArtist by remember(rawId) { mutableStateOf<AndroidLibraryItem.Artist?>(null) }
+    val liveArtist = if (onlyDownloaded) current?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Artist>().firstOrNull { it.rawId == rawId }
+        else current?.header as? AndroidLibraryItem.Artist
+    if (liveArtist != null) keptArtist = liveArtist
+    val artist = liveArtist ?: keptArtist
+    val downloadedTracks = if (onlyDownloaded) {
+        val byAlbum = secondary?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Album>().associateBy { it.rawId }
+        downloadedSongsPub?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Track>()
+            .filter { (it.albumRawId?.let { id -> byAlbum[id]?.artistRawId } ?: it.artistRawId) == rawId }
+    } else emptyList()
+    val albums = if (onlyDownloaded) {
+        val albumIds = downloadedTracks.mapNotNullTo(mutableSetOf()) { it.albumRawId }
+        secondary?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Album>().filter { it.rawId in albumIds || it.artistRawId == rawId }
+    } else current?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Album>()
+    val looseTracks = if (onlyDownloaded) {
+        val listed = albums.mapTo(mutableSetOf()) { it.rawId }
+        downloadedTracks.filter { it.albumRawId == null || it.albumRawId !in listed }
+    } else emptyList()
+    val topSongs = if (onlyDownloaded) null else secondary
+    val loaded = if (onlyDownloaded) current != null && secondary != null && downloadedSongsPub != null else current != null
+    val listed = if (onlyDownloaded) loaded else current?.itemsState == AndroidLibraryItemsState.Present
     val grid = rememberLazyGridState()
     val heroTitle = remember { DetailHeroTitle() }
     val collapsed = detailHeaderCollapsed(grid, hero = heroTitle)
@@ -974,28 +1047,25 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
         }
         if (!finished) collecting = handle
     }
-    val albumCount = if (listed) resources.artistAlbumCount(albums.map { it.discographyGroup }) else null
+    val albumCount = if (listed && (!onlyDownloaded || albums.isNotEmpty())) resources.artistAlbumCount(albums.map { it.discographyGroup }) else null
+    val artistName = artist?.name ?: downloadedTracks.firstNotNullOfOrNull { it.artistName }.orEmpty()
     Column(Modifier.fillMaxSize().testTag("artist.surface")) {
-        TopAppBar(title = { DetailAppBarTitle(artist?.name,
+        TopAppBar(title = { DetailAppBarTitle(artistName.ifBlank { null },
             albumCount,
-            collapsed, "artist") }, expandedHeight = detailAppBarHeight(collapsed, artist?.name,
+            collapsed, "artist") }, expandedHeight = detailAppBarHeight(collapsed, artistName.ifBlank { null },
                 albumCount),
             modifier = Modifier.testTag("artist.bar").topBarTint(barBehavior), scrollBehavior = barBehavior,
             colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer),
             navigationIcon = {
-                IconButton(onClick = actions.back) { Icon(DulcetIcons.ArrowBack, stringResource(R.string.action_back)) }
+                IconButton(onClick = actions.back, modifier = Modifier.testTag("artist.back")) { Icon(DulcetIcons.ArrowBack, stringResource(R.string.action_back)) }
             }, actions = {
-                if (artist != null) {
+                if (artist != null && !onlyDownloaded) {
                     val membership = membershipOf(myLibrary, target)
                     // The + / checkmark of the artist's membership, beside its heart as Apple Music has it.
                     if (membership != null && myLibrary != null) MembershipButton(membership, "artist.library") {
                         myLibrary.toggleMembership(target, membership)
                     }
-                }
-                if (artist != null) FavouriteButton(artist.favourite == true, "artist.favourite") {
-                    session.toggleFavourite(target)
-                }
-                if (artist != null) {
+                    FavouriteButton(artist.favourite == true, "artist.favourite") { session.toggleFavourite(target) }
                     var more by remember { mutableStateOf(false) }
                     Box {
                         IconButton(onClick = { more = true }, modifier = Modifier.testTag("artist.menu")) { Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu)) }
@@ -1007,65 +1077,108 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
                     }
                 }
             })
-        if (current == null) { LinearProgressIndicator(Modifier.fillMaxWidth()); return@Column }
-        LazyVerticalGrid(GridCells.Adaptive(DulcetSizes.gridMinCell), Modifier.fillMaxSize().testTag("artist.albums"),
+        if (!loaded) { LinearProgressIndicator(Modifier.fillMaxWidth()); return@Column }
+        LazyVerticalGrid(if (onlyDownloaded && isLargeText()) GridCells.Fixed(1) else GridCells.Adaptive(DulcetSizes.gridMinCell), Modifier.fillMaxSize().testTag("artist.albums"),
             state = grid,
             contentPadding = PaddingValues(DulcetSpacing.pageGutter),
             horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.bleedKeyline().fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    ConnectionNotices(session, accountNotices = false, bottomGap = DulcetSpacing.sectionGap)
-                    ListStatus(current, "artist", session::retry, showFailure = !hasLibraryConnectionFailure(session),
+                    ConnectionNotices(session, accountNotices = false, local = onlyDownloaded, bottomGap = DulcetSpacing.sectionGap)
+                    if (!onlyDownloaded && current != null) ListStatus(current, "artist", session::retry, showFailure = !hasLibraryConnectionFailure(session),
                         noticeBottomGap = DulcetSpacing.sectionGap)
-                    if (artist != null) {
+                    if (artistName.isNotBlank()) {
                         LibraryDetailHeader(
-                            title = artist.name,
+                            title = artistName,
                             titleTag = "artist.title",
                             heroTitle = heroTitle,
-                            artwork = { ArtistPicture(account, artist.artworkKey, artist.name, modifier = Modifier.detailHeroArt()) },
+                            artwork = { ArtistPicture(account, artist?.artworkKey, artistName, modifier = Modifier.detailHeroArt()) },
                             metadata = albumCount,
                             artworkSpacing = DulcetSpacing.l,
                         ) {
                             // Whether anything can play is the tracks' playability, known once each album is
                             // open; if nothing can, the tap says so.
-                            PlayShuffleButtons(onPlay = { if (albums.isNotEmpty()) play(current, false) else actions.playTracksFrom(topSongs?.items.orEmpty(), null, artist.name, false) }, onShuffle = { if (albums.isNotEmpty()) play(current, true) else actions.playTracksFrom(topSongs?.items.orEmpty(), null, artist.name, true) },
-                                enabled = collecting == null && (albums.isNotEmpty() || topSongs?.items.orEmpty().any { it is AndroidLibraryItem.Track && it.canBeQueued() }), tagPrefix = "artist",
-                                page = AndroidPlayingSource(AndroidQueueSource.Artist, artist.rawId))
+                            PlayShuffleButtons(
+                                onPlay = {
+                                    if (onlyDownloaded) actions.playTracksFrom(downloadedTracks, null, artistName, false)
+                                    else if (albums.isNotEmpty() && current != null) play(current, false)
+                                    else actions.playTracksFrom(topSongs?.items.orEmpty(), null, artistName, false)
+                                },
+                                onShuffle = {
+                                    if (onlyDownloaded) actions.playTracksFrom(downloadedTracks, null, artistName, true)
+                                    else if (albums.isNotEmpty() && current != null) play(current, true)
+                                    else actions.playTracksFrom(topSongs?.items.orEmpty(), null, artistName, true)
+                                },
+                                enabled = if (onlyDownloaded) downloadedTracks.any { it.canBeQueued() }
+                                    else collecting == null && (albums.isNotEmpty() || topSongs?.items.orEmpty().any { it is AndroidLibraryItem.Track && it.canBeQueued() }),
+                                tagPrefix = "artist",
+                                page = AndroidPlayingSource(AndroidQueueSource.Artist, rawId),
+                            )
                         }
                         note?.let { StatementText(it, "artist.note") }
-                        OutcomeLines(outcomeLines, target, "artist.outcome")
+                        if (!onlyDownloaded) OutcomeLines(outcomeLines, target, "artist.outcome")
                     }
                 }
             }
-            val top = topSongs?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Track>()
-            if (top.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(Modifier.bleedKeyline()) {
-                    DulcetSectionHeader(stringResource(SharedR.string.library_top_songs), role = SectionRole.Detail,
-                        topGap = DulcetSpacing.sectionGap - DulcetSpacing.cardGap,
-                        followingRowTopInset = DulcetSpacing.s)
-                    top.take(5).forEachIndexed { index, track ->
-                        TrackRow(track, index + 1, false, Modifier.fillMaxWidth().testTag("artist.topSongs.$index"), artwork = { Artwork(account, track.artworkKey, track.title.orEmpty(), DulcetSizes.rowArt, entity = ArtworkEntity.Song) }, onUnavailable = {}, rank = index + 1,
-                            onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, track.rawId)) },
-                            favouriteTag = "artist.topSongs.$index.favourite",
-                            albumArtist = artist?.name,
-                            onAddToPlaylist = { actions.addToPlaylist(PlaylistAddition.Songs(listOf(track.rawId), track.title.orEmpty())) },
-                            queue = actions.trackQueue(track, null),
-                            onOpenAlbum = track.albumRawId?.let { id -> { actions.openAlbum(id) } },
-                            onOpenArtist = track.artistRawId?.let { id -> { actions.openArtist(id) } },
-                            onClick = { actions.playTracks(top, track.rawId, artist?.name.orEmpty()) })
+            if (onlyDownloaded && albums.isEmpty() && downloadedTracks.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    EmptyState(DulcetIcons.Download, stringResource(R.string.album_downloaded_empty),
+                        actionLabel = stringResource(R.string.artist_show_all), onAction = { showFull = true },
+                        actionTag = "artist.showAll", modifier = Modifier.bleedKeyline().testTag("artist.downloaded.empty"))
+                }
+            } else {
+                val top = topSongs?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Track>()
+                if (top.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(Modifier.bleedKeyline()) {
+                        DulcetSectionHeader(stringResource(SharedR.string.library_top_songs), role = SectionRole.Detail,
+                            topGap = DulcetSpacing.sectionGap - DulcetSpacing.cardGap,
+                            followingRowTopInset = DulcetSpacing.s)
+                        top.take(5).forEachIndexed { index, track ->
+                            TrackRow(track, index + 1, false, Modifier.fillMaxWidth().testTag("artist.topSongs.$index"), artwork = { Artwork(account, track.artworkKey, track.title.orEmpty(), DulcetSizes.rowArt, entity = ArtworkEntity.Song) }, onUnavailable = {}, rank = index + 1,
+                                onFavourite = { session.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, track.rawId)) },
+                                favouriteTag = "artist.topSongs.$index.favourite",
+                                albumArtist = artist?.name,
+                                onAddToPlaylist = { actions.addToPlaylist(PlaylistAddition.Songs(listOf(track.rawId), track.title.orEmpty())) },
+                                queue = actions.trackQueue(track, null),
+                                onOpenAlbum = track.albumRawId?.let { id -> { actions.openAlbum(id) } },
+                                onOpenArtist = track.artistRawId?.let { id -> { actions.openArtist(id) } },
+                                onClick = { actions.playTracks(top, track.rawId, artistName) })
+                        }
                     }
                 }
-            }
-            for (group in listOf("albums", "epsSingles", "compilations", "appearsOn")) {
-                val grouped = albums.withIndex().filter { it.value.discographyGroup == group }
-                if (grouped.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                    DulcetSectionHeader(stringResource(releaseGroupTitle(group)),
-                        Modifier.bleedKeyline().testTag("artist.group.$group"), role = SectionRole.Detail,
-                        topGap = DulcetSpacing.sectionGap - DulcetSpacing.cardGap, followingRowTopInset = DulcetSpacing.cardGap)
+                if (looseTracks.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(Modifier.bleedKeyline()) {
+                        DulcetSectionHeader(stringResource(SharedR.string.search_group_songs), role = SectionRole.Detail,
+                            topGap = DulcetSpacing.sectionGap - DulcetSpacing.cardGap, followingRowTopInset = DulcetSpacing.s)
+                        looseTracks.forEachIndexed { index, track ->
+                            TrackRow(track, index + 1, track.rawId == playingRawId, Modifier.fillMaxWidth().testTag("artist.downloaded.track.$index"),
+                                artwork = { Artwork(account, track.artworkKey, track.title.orEmpty(), DulcetSizes.rowArt, entity = ArtworkEntity.Song) },
+                                onUnavailable = {}, albumArtist = artistName,
+                                onClick = { actions.playTracksFrom(downloadedTracks, track.rawId, artistName, false) })
+                        }
+                    }
                 }
-                itemsIndexed(grouped, key = { _, album -> album.value.rawId }) { _, indexed ->
-                    val album = indexed.value
-                    AlbumCard(account, album, Modifier.testTag("artist.album.${indexed.index}"), library = libraryAction(myLibrary, album, "artist.album.${indexed.index}"), omitArtist = true) { actions.openAlbum(album.rawId) }
+                for (group in listOf("albums", "epsSingles", "compilations", "appearsOn")) {
+                    val grouped = albums.withIndex().filter { it.value.discographyGroup == group }
+                    if (grouped.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                        DulcetSectionHeader(stringResource(releaseGroupTitle(group)),
+                            Modifier.bleedKeyline().testTag("artist.group.$group"), role = SectionRole.Detail,
+                            topGap = DulcetSpacing.sectionGap - DulcetSpacing.cardGap, followingRowTopInset = DulcetSpacing.cardGap)
+                    }
+                    itemsIndexed(grouped, key = { _, album -> album.value.rawId }) { _, indexed ->
+                        val album = indexed.value
+                        val open: () -> Unit = { if (onlyDownloaded) actions.openDownloadedAlbum(album.rawId) else actions.openAlbum(album.rawId) }
+                        if (onlyDownloaded && isLargeText()) RankedAlbumRow(account, album, null, Modifier.bleedKeyline().testTag("artist.album.${indexed.index}"), onClick = open)
+                        else AlbumCard(account, album, Modifier.testTag("artist.album.${indexed.index}"),
+                            library = if (onlyDownloaded) null else libraryAction(myLibrary, album, "artist.album.${indexed.index}"), omitArtist = true, onClick = open)
+                    }
+                }
+                if (onlyDownloaded) item(span = { GridItemSpan(maxLineSpan) }) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = DulcetSpacing.s), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = { showFull = true }, modifier = Modifier.testTag("artist.showAll")) {
+                            Text(stringResource(R.string.artist_show_all))
+                        }
+                    }
                 }
             }
         }

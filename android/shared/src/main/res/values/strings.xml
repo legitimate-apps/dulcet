@@ -415,4 +415,6 @@
     <string name="car_error_nothing_downloaded">Nothing downloaded matches “%1$s”</string>
     <string name="car_error_nothing_playable">Nothing playable here</string>
     <string name="car_error_unavailable">Not available</string>
+    <string name="playback_sound_check">Sound Check</string>
+    <string name="playback_sound_check_description">Evens out volume between songs.</string>
 </resources>
