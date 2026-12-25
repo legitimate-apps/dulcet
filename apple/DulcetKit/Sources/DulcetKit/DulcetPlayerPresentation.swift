@@ -88,6 +88,8 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
     }
 
     private func dismiss(_ player: DulcetPlayerHost, velocity: CGFloat) {
+        // It can close under the finger, too, when the queue is over.
+        isPulling = false
         beginTransition(presenting: false, interactive: false)
         transition?.pulled = pulled
         transition?.pullVelocity = velocity
