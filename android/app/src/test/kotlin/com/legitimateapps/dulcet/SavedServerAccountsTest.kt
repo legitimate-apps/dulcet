@@ -90,7 +90,7 @@ class SavedServerAccountsTest {
         val accepted = connected("alice", connectedType, "2").let { it.copy(account = it.account.copy(serverIdentity = connectedIdentity)) }
         val pending = async { connectAndSaveAccount(AccountConnectionRequest(original.serverUrl, "alice", original.password, false),
             { accepted }, store, replacement = replacement,
-            checkLibrary = { _, _ -> com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged }) }
+            checkLibrary = { _, _, _ -> com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged }) }
         yield()
         assertEquals(8, replacement.offer.value?.downloadCount, "Accepted database lineage must survive stale credentials")
         assertEquals(original, store.load(), "Identity lookup must not rewrite the credential or selection")

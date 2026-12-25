@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -331,6 +332,18 @@ private fun MyLibraryAlbumCard(account: SearchAccount, myLibrary: MyLibrarySessi
     AlbumCard(account, album.toLibraryItem(), modifier.testTag(tag), library = MembershipAction(membership == MyLibraryMembership.Added, tag) {
         myLibrary.toggleMembership(target, membership)
     }, onClick = onClick)
+}
+
+/** The same on a cover, where the disc keeps it legible on any picture. */
+@Composable
+internal fun CoverMembershipButton(library: MembershipAction) {
+    IconButton(library.toggle, Modifier.testTag(library.tag + ".cover").semantics { selected = library.added }) {
+        CoverDisc {
+            Icon(if (library.added) DulcetIcons.Check else DulcetIcons.Add,
+                stringResource(if (library.added) SharedR.string.library_remove_from_library else SharedR.string.library_add_to_library),
+                Modifier.size(DulcetSizes.coverMark), tint = if (library.added) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        }
+    }
 }
 
 /**

@@ -14,6 +14,7 @@ public class TypedText internal constructor(value: String) {
         private set
     /** Handed up and not seen coming back yet. */
     private val underway = ArrayDeque<String>()
+    private var outside = value
     internal var send: (String) -> Unit = {}
 
     public fun type(next: String) {
@@ -24,6 +25,9 @@ public class TypedText internal constructor(value: String) {
     }
 
     internal fun arrived(value: String) {
+        // The text the field began with arrives as well, and on a slow phone only after the first letters.
+        if (value == outside) return
+        outside = value
         val own = underway.lastIndexOf(value)
         if (own >= 0) repeat(own + 1) { underway.removeFirst() }
         else { underway.clear(); text = value }

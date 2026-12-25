@@ -129,21 +129,13 @@ class DownloadedTitleScenario(
 
     /** Runs the main looper, where the controller's work completes, until [done]. */
     private fun awaitMain(failure: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
-        while (true) {
-            shadowOf(Looper.getMainLooper()).idle()
-            if (done()) return
-            check(System.nanoTime() < deadline) { failure }
-            Thread.sleep(10)
-        }
+        waitOnMain(failure, timeoutMillis = 15_000, condition = done)
     }
 
     private fun awaitDownloaded(controller: AndroidDownloadController) {
-        // Counted: under Robolectric the clock stands still while this thread waits.
-        var looks = 0
-        while (controller.statuses.value[RAW_ID]?.state != AndroidDownloadState.Downloaded) {
-            check(looks++ < 300) { "Not downloaded: ${controller.statuses.value}" }
-            Thread.sleep(50)
+        waitOnMain("track to finish downloading", timeoutMillis = 15_000, pollMillis = 50,
+            detail = { "statuses=${controller.statuses.value}" }) {
+            controller.statuses.value[RAW_ID]?.state == AndroidDownloadState.Downloaded
         }
     }
 

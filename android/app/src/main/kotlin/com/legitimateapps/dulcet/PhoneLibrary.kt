@@ -1154,7 +1154,8 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
                         val album = indexed.value
                         val open: () -> Unit = { if (onlyDownloaded) actions.openDownloadedAlbum(album.rawId) else actions.openAlbum(album.rawId) }
                         if (onlyDownloaded && isLargeText()) RankedAlbumRow(account, album, null, Modifier.bleedKeyline().testTag("artist.album.${indexed.index}"), onClick = open)
-                        else AlbumCard(account, album, Modifier.testTag("artist.album.${indexed.index}"), omitArtist = true, onClick = open)
+                        else AlbumCard(account, album, Modifier.testTag("artist.album.${indexed.index}"),
+                            library = if (onlyDownloaded) null else libraryAction(myLibrary, album, "artist.album.${indexed.index}"), omitArtist = true, onClick = open)
                     }
                 }
                 if (onlyDownloaded) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1273,8 +1274,9 @@ internal fun StatementText(text: String, tag: String) {
  * An Add to Library / Remove from Library offered on a card or row (My Library, spec §29.4): [added]
  * draws the check and offers Remove, anything else the + and Add; [tag] is the element's own tag, so
  * the menu item is `$tag.library`. Only ever non-null where the server advertises `dulcetLibrary`.
+ * [onCover]: the mark stands on the picture too, wherever the server's music is shown.
  */
-internal class MembershipAction(val added: Boolean, val tag: String, val toggle: () -> Unit)
+internal class MembershipAction(val added: Boolean, val tag: String, val onCover: Boolean = false, val toggle: () -> Unit)
 
 /** A track row's Add to Library / Remove from Library: the membership it shows, and the toggle. */
 internal class TrackLibrary(val membership: com.legitimateapps.dulcet.library.MyLibraryMembership, val toggle: () -> Unit)
@@ -1328,6 +1330,7 @@ internal fun AlbumCard(
             }
         }),
         moreTag = favourite?.let { it.tag + ".menu" },
+        corner = library?.takeIf { it.onCover }?.let { { CoverMembershipButton(it) } },
         onClick = onClick,
     )
 }
@@ -1494,7 +1497,7 @@ internal fun libraryAction(myLibrary: MyLibrarySession?, item: AndroidLibraryIte
     if (myLibrary == null) return null
     val target = item.favouriteTarget() ?: return null
     val membership = membershipOf(myLibrary, target) ?: return null
-    return MembershipAction(membership == MyLibraryMembership.Added, tag) { myLibrary.toggleMembership(target, membership) }
+    return MembershipAction(membership == MyLibraryMembership.Added, tag, onCover = true) { myLibrary.toggleMembership(target, membership) }
 }
 
 /** A track row's Add/Remove in its menu, or null where the control hides (see [libraryAction]). */

@@ -6,8 +6,9 @@ import android.os.Looper
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AccountConnectionResult
 import com.legitimateapps.dulcet.core.AndroidAccountData
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.DomainError
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.runner.RunWith
@@ -36,8 +37,7 @@ class AccountSignOutCanaryTest {
     private val cipher = PlaintextCipher()
 
     @After fun clean() {
-        AndroidLibraryReader.closeCurrent()
-        shadowOf(Looper.getMainLooper()).idle()
+        closeLibraryReader()
         application.getSharedPreferences(AndroidAccountCredentialStore.PREFERENCES_NAME, 0).edit().clear().commit()
         application.getSharedPreferences(AccountRemovalJournal.PREFERENCES_NAME, 0).edit().clear().commit()
     }
@@ -57,7 +57,7 @@ class AccountSignOutCanaryTest {
                 AccountConnectionResult.Failed(DomainError.Transport.Unreachable)
         }, store, object : ChannelDefaults { override val preconfiguredServerUrl: String? = null },
             playbackRelease = FakePlayback(mutableListOf()))
-        settle { viewModel.signOut.state.value == SignOutState.Idle }
+        settle("sign-out idle before request") { viewModel.signOut.state.value == SignOutState.Idle }
 
         // Positive controls: every store holds its canary, and the scan finds each where it was put.
         val before = found()
@@ -70,9 +70,9 @@ class AccountSignOutCanaryTest {
         assertTrue(account.id in cipher.keys)
 
         viewModel.signOut.request()
-        settle { viewModel.signOut.state.value is SignOutState.Confirm }
+        settle("sign-out confirmation") { viewModel.signOut.state.value is SignOutState.Confirm }
         viewModel.signOut.signOut()
-        settle { viewModel.signOut.state.value == SignOutState.Idle }
+        settle("sign-out completion") { viewModel.signOut.state.value == SignOutState.Idle }
 
         assertEquals(emptyMap(), found().filterValues { it.isNotEmpty() }, "A canary of the signed-out account survived")
         assertFalse(account.id in cipher.keys, "The account's encryption key must be deleted")
@@ -104,13 +104,8 @@ class AccountSignOutCanaryTest {
     }
 
     /** Runs the main looper, which the sign-out's coroutines and the reader's completions use, until [done]. */
-    private fun settle(done: () -> Boolean) {
-        val deadline = System.nanoTime() + 60_000_000_000L
-        while (!done()) {
-            shadowOf(Looper.getMainLooper()).idle()
-            check(System.nanoTime() < deadline) { "never settled" }
-            Thread.sleep(10)
-        }
+    private fun settle(what: String, done: () -> Boolean) {
+        waitOnMain(what, timeoutMillis = 60_000, condition = done)
         shadowOf(Looper.getMainLooper()).idle()
     }
 

@@ -2068,11 +2068,13 @@ class LibraryReaderScenarios<A : ComponentActivity>(
     }
 
     private fun await(what: String, condition: () -> Boolean) {
-        try {
-            compose.waitUntil(WAIT_MILLIS) { runCatching(condition).getOrDefault(false) }
-        } catch (timeout: Throwable) {
-            throw AssertionError("Timed out waiting for $what; requests=${proxy.log().map { it.endpoint }}", timeout)
-        }
+        waitOnMain(
+            what,
+            timeoutMillis = WAIT_MILLIS,
+            compose = compose,
+            detail = { "requests=${proxy.log().map { it.endpoint }}" },
+            condition = condition,
+        )
     }
 
     private fun awaitHomeLive() = await("every home row live") {
