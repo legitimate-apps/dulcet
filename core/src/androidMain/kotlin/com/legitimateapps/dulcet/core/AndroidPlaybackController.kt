@@ -193,6 +193,8 @@ public data class AndroidTrack(
     val isrc: String? = null,
     /** The first credited artist, where the song's own metadata names one by id. */
     val artistRawId: String? = null,
+    val trackGainDb: Double? = null,
+    val trackPeak: Double? = null,
 ) {
     init {
         require(providerInstanceId.isNotBlank())
@@ -235,7 +237,13 @@ public class AndroidPlaybackController internal constructor(
     ) : this(context, account, boundaries = null, localPlans = localPlans, serverContact = serverContact)
     private val untitledTitle = context.getString(R.string.playback_untitled)
     private val preferences = context.applicationContext.getSharedPreferences("listening-session", Context.MODE_PRIVATE)
+    private val soundCheckPreferences = context.applicationContext.getSharedPreferences(SoundCheck.PREFERENCES_NAME, Context.MODE_PRIVATE)
     private var crossfadeSeconds = PlaybackCrossfade.decodeSeconds(preferences.getInt("crossfade-seconds", 0))
+    private var soundCheckEnabled = soundCheckPreferences.getBoolean(SoundCheck.ENABLED_KEY, false)
+    private var currentSoundCheck: Pair<PlaybackSessionId, Float?>? = null
+    private var preloadedSoundCheck: Pair<PlaybackSessionId, Float?>? = null
+    private val attemptGains = java.util.concurrent.ConcurrentHashMap<String, Float>()
+    private val recentAttemptGainKeys = ArrayDeque<String>()
     private val sleepCountdown = SleepTimerCountdown()
     private var sleepTimer: SleepTimerChoice? = null
     private val timerHandler = Handler(Looper.getMainLooper())
@@ -391,12 +399,13 @@ public class AndroidPlaybackController internal constructor(
     private fun Player.asRealExoPlayer(): ExoPlayer? =
         (this as? ExoPlayer)?.takeUnless { java.lang.reflect.Proxy.isProxyClass(it.javaClass) }
     private val supportsGapless: Boolean = boundaries?.player == null || initialPlayer.asRealExoPlayer() != null
-    private fun newPlayer(handleFocus: Boolean = true): Player = ExoPlayer.Builder(playbackContext).build().apply {
-        setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), handleFocus)
-        setHandleAudioBecomingNoisy(true)
-        repeatMode = Player.REPEAT_MODE_OFF
-    }
+    private fun newPlayer(handleFocus: Boolean = true): Player =
+        ExoPlayer.Builder(playbackContext, SoundCheckRenderersFactory(playbackContext, ::attemptGain)).build().apply {
+            setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), handleFocus)
+            setHandleAudioBecomingNoisy(true)
+            repeatMode = Player.REPEAT_MODE_OFF
+        }
     private val sessionBridge = if (boundaries?.player == null) AndroidSwitchingSessionPlayer(initialPlayer) else null
     private val exo: Player get() = engine.player
     private fun activeReadAheadBytes(): Long = when {
@@ -405,6 +414,8 @@ public class AndroidPlaybackController internal constructor(
         else -> MAX_WHOLE_PREFETCH_BYTES
     }
     private fun promotePreloadPlan(plan: PlaybackPlan) {
+        if (preloadedSoundCheck?.first == plan.androidSessionId) currentSoundCheck = preloadedSoundCheck
+        preloadedSoundCheck = null
         activePlan = plan
         consumed = preloadConsumed ?: AtomicLong()
         preloadConsumed = null; preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false
@@ -443,7 +454,8 @@ public class AndroidPlaybackController internal constructor(
             replaceCurrentMediaItem(plan)
             sessionBridge?.refresh()
         },
-        onPlaybackActivityChanged = { if (!closed) settlePreload() })
+        onPlaybackActivityChanged = { if (!closed) settlePreload() },
+        soundCheckGain = if (boundaries?.player == null) null else { id -> attemptGain(id.value) })
 
     private val streamResources = mutableMapOf<AttemptId, AndroidCachingPlaybackResource>()
     private val prefetchResources = mutableMapOf<AttemptId, AndroidPrefetchPlaybackResource>()
@@ -702,7 +714,9 @@ public class AndroidPlaybackController internal constructor(
         for (track in tracks) {
             if (track.providerInstanceId != account.providerInstanceId) continue
             val known = metadata[ProviderItemId(track.providerInstanceId, track.rawId)]
-            if (known == null || known.title.isBlank() || (known.title == untitledTitle && track.title.isNotBlank())) {
+            if (known == null || known.title.isBlank() || (known.title == untitledTitle && track.title.isNotBlank()) ||
+                (known.trackGainDb == null && track.trackGainDb != null) ||
+                (known.trackPeak == null && track.trackPeak != null)) {
                 remember(track); added = true
             }
         }
@@ -732,6 +746,18 @@ public class AndroidPlaybackController internal constructor(
 
     /** The quality the next item is resolved at: the choice for the network last reported. */
     public val nextStreamingQuality: StreamingQuality get() = streamingQuality.currentQuality
+
+    /** Applies from the next song, including one already prepared; the playing song stays as it is (spec §12.14). */
+    public fun setSoundCheck(enabled: Boolean) {
+        val apply = {
+            if (!closed && soundCheckEnabled != enabled) {
+                soundCheckEnabled = enabled
+                preloadTriedBoundary = null
+                preloadAttempt?.let(::discardPreload) ?: settlePreload()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply() else scope.launch { apply() }
+    }
 
     /** Platform reachability for the shared queue's offline continuation policy. */
     public fun setNetworkAvailable(available: Boolean) {
@@ -1410,8 +1436,10 @@ public class AndroidPlaybackController internal constructor(
     private fun addAutoplayFromDevice(): Boolean {
         val answer = queue.answerAutoplayFromDevice { localPlans?.isLocallyPlayable(it.rawId) == true } ?: return false
         answer.songs.forEach {
+            val cached = store.database.seenCacheQueries.selectTrack(account.providerInstanceId, it.rawId).executeAsOneOrNull()
             remember(AndroidTrack(account.providerInstanceId, it.rawId, it.title, it.artistName, it.albumTitle,
-                it.durationMilliseconds, it.artworkKey, it.albumRawId))
+                it.durationMilliseconds, it.artworkKey, it.albumRawId,
+                trackGainDb = cached?.track_gain_db, trackPeak = cached?.track_peak))
         }
         captureEdit(answer.transition)
         publish()
@@ -1577,7 +1605,8 @@ public class AndroidPlaybackController internal constructor(
             duration?.inWholeMilliseconds ?: known?.durationMilliseconds,
             field("coverArt")?.takeIf { it.isNotBlank() } ?: known?.artworkKey,
             field("albumId") ?: known?.albumRawId,
-            field("dulcetService"), song.streamedIsrc(), field("artistId")?.takeIf { it.isNotBlank() } ?: known?.artistRawId)
+            field("dulcetService"), song.streamedIsrc(), field("artistId")?.takeIf { it.isNotBlank() } ?: known?.artistRawId,
+            song.songGainDb() ?: known?.trackGainDb, song.songPeak() ?: known?.trackPeak)
         if (authorizesRemoteReply(authorization)) remember(track)
         return Song(container, duration, track)
     }
@@ -1596,7 +1625,43 @@ public class AndroidPlaybackController internal constructor(
         metadata[id] = if (known == null) titled else AndroidTrack(track.providerInstanceId, track.rawId,
             titled.title, track.artist ?: known.artist, track.album ?: known.album,
             track.durationMilliseconds ?: known.durationMilliseconds, track.artworkKey ?: known.artworkKey,
-            track.albumRawId ?: known.albumRawId, track.service ?: known.service, track.isrc ?: known.isrc, track.artistRawId ?: known.artistRawId)
+            track.albumRawId ?: known.albumRawId, track.service ?: known.service, track.isrc ?: known.isrc,
+            track.artistRawId ?: known.artistRawId, track.trackGainDb ?: known.trackGainDb, track.trackPeak ?: known.trackPeak)
+    }
+
+    private fun recordAttemptGain(attemptId: AttemptId, gain: Float?) {
+        val key = attemptId.value
+        attemptGains[key] = gain ?: 1f
+        recentAttemptGainKeys.remove(key)
+        recentAttemptGainKeys.addLast(key)
+        while (recentAttemptGainKeys.size > 16) attemptGains.remove(recentAttemptGainKeys.removeFirst())
+    }
+
+    private fun attemptGain(mediaId: String): Float = attemptGains[mediaId] ?: 1f
+
+    private fun sessionSoundCheckGain(session: PlaybackSessionId, itemId: ProviderItemId): Float? {
+        currentSoundCheck?.takeIf { it.first == session }?.let { return it.second }
+        val track = metadata[itemId]
+        return SoundCheck.gain(soundCheckEnabled, track?.trackGainDb, track?.trackPeak).also {
+            currentSoundCheck = session to it
+        }
+    }
+
+    private suspend fun ensureTrackLoudness(itemId: ProviderItemId) {
+        if (metadata[itemId]?.trackGainDb != null) return
+        localTrack(itemId.rawId)?.let(::remember)
+        if (closed || metadata[itemId]?.trackGainDb != null) return
+        val cached = store.database.seenCacheQueries.selectTrack(itemId.providerInstanceId, itemId.rawId).executeAsOneOrNull()
+            ?: return
+        if (cached.track_gain_db == null && cached.track_peak == null) return
+        val current = metadata[itemId]
+        remember(AndroidTrack(itemId.providerInstanceId, itemId.rawId,
+            current?.title?.takeIf { it.isNotBlank() } ?: cached.title.orEmpty(),
+            current?.artist ?: cached.artist_name, current?.album ?: cached.album_title,
+            current?.durationMilliseconds ?: cached.duration_milliseconds,
+            current?.artworkKey ?: cached.artwork_key, current?.albumRawId ?: cached.album_raw_id,
+            current?.service, current?.isrc, current?.artistRawId ?: cached.artist_raw_id,
+            cached.track_gain_db, cached.track_peak))
     }
 
     private fun withKnownDuration(track: AndroidTrack): AndroidTrack =
@@ -1755,8 +1820,8 @@ public class AndroidPlaybackController internal constructor(
                     lease.close()
                     return false
                 }
-                if (metadata[directive.itemId]?.title.isNullOrBlank()) {
-                    localTrack(directive.itemId.rawId)?.let(::remember)
+                if (metadata[directive.itemId]?.title.isNullOrBlank() || metadata[directive.itemId]?.trackGainDb == null) {
+                    ensureTrackLoudness(directive.itemId)
                     if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) {
                         lease.close()
                         return false
@@ -1770,6 +1835,7 @@ public class AndroidPlaybackController internal constructor(
                 localLeases.put(directive.attemptId, lease)?.close()
                 if (pendingLease === lease) pendingLease = null
                 pendingResume = directive.resumePosition?.inWholeMilliseconds
+                recordAttemptGain(plan.attemptId, sessionSoundCheckGain(session, directive.itemId))
                 command(PlaybackCommand.Prepare(id(), plan.attemptId, plan))
                 command(if (wantsPlay) PlaybackCommand.Play(id()) else PlaybackCommand.Pause(id()))
                 loadArtwork(plan)
@@ -1827,11 +1893,14 @@ public class AndroidPlaybackController internal constructor(
                 when (result) {
                     is PlaybackResolutionResult.Failed -> if (!tryOfflineCacheFallback(result.error)) failBeforeStart(directive, result.error)
                     is PlaybackResolutionResult.Resolved -> {
+                        ensureTrackLoudness(directive.itemId)
+                        if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
                         command(PlaybackCommand.Stop(id()))
                         activePlan = result.plan
                         pendingResume = if (result.plan.resolutionRequest.legacyTimeOffset != null) null
                             else directive.resumePosition?.inWholeMilliseconds
                         android.util.Log.d("DulcetPlayQueue", "prepared remote generation=$generation")
+                        recordAttemptGain(result.plan.attemptId, sessionSoundCheckGain(session, directive.itemId))
                         command(PlaybackCommand.Prepare(id(), result.plan.attemptId, result.plan))
                         command(if (wantsPlay) PlaybackCommand.Play(id()) else PlaybackCommand.Pause(id()))
                         loadArtwork(result.plan)
@@ -1964,7 +2033,7 @@ public class AndroidPlaybackController internal constructor(
             activePumpJob?.cancel(); activePumpJob = null
             prefetchResources.values.forEach { it.close() }; prefetchResources.clear()
             preloadAttempt?.let { queue.discardPreload(it) }
-            preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false; preloadConsumed = null
+            preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false; preloadConsumed = null; preloadedSoundCheck = null
             activePlan = null; pendingResume = null
         }
         val outcome = engine.executeOnPlayerThread(command)
@@ -2085,7 +2154,7 @@ public class AndroidPlaybackController internal constructor(
         preparedRawIds.remove(attempt)
         if (preloadAttempt == attempt) {
             preloadJob?.cancel(); preloadJob = null; preloadPumpJob?.cancel(); preloadPumpJob = null
-            preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false; preloadConsumed = null
+            preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false; preloadConsumed = null; preloadedSoundCheck = null
         }
         engine.executeOnPlayerThread(PlaybackCommand.DiscardPreloaded(id(), attempt))
         val result = queue.discardPreload(attempt)
@@ -2161,7 +2230,7 @@ public class AndroidPlaybackController internal constructor(
             (realExo.playbackState == Player.STATE_READY && realExo.duration != C.TIME_UNSET && realExo.duration > 0 &&
                 (realExo.duration - realExo.currentPosition) <= PRELOAD_LATE_WINDOW_MS)
         if (localPlans?.isLocallyPlayable(next.itemId.rawId) != true && !canBeginRemote) return
-        val boundary = "${session.currentAttempt.attemptId}:${next.queueEntryId}:$overlapMs:${streamingQuality.currentQuality}"
+        val boundary = "${session.currentAttempt.attemptId}:${next.queueEntryId}:$overlapMs:${streamingQuality.currentQuality}:$soundCheckEnabled"
         if (preloadTriedBoundary == boundary) return
         val directive = queue.preloadNext(session.playbackSessionId).preloadDirective ?: return
         preloadTriedBoundary = boundary
@@ -2236,7 +2305,12 @@ public class AndroidPlaybackController internal constructor(
                         discardPreload(directive.attemptId); return@launch
                     }
                 }
+                ensureTrackLoudness(directive.itemId)
+                if (closed || preloadAttempt != directive.attemptId) return@launch
                 preloadPlan = plan; preloadRetryAttempts = 0; preloadRetryRawId = null; preloadRetryAtMillis = 0L
+                val preloadGain = SoundCheck.gain(soundCheckEnabled, metadata[directive.itemId]?.trackGainDb, metadata[directive.itemId]?.trackPeak)
+                preloadedSoundCheck = directive.playbackSessionId to preloadGain
+                recordAttemptGain(directive.attemptId, preloadGain)
                 pendingLease?.let { localLeases.put(directive.attemptId, it)?.close(); pendingLease = null }
                 val outcome = engine.executeOnPlayerThread(PlaybackCommand.PreloadNext(id(), directive.attemptId, plan))
                 if (outcome is PlaybackCommandOutcome.CommandRejected) discardPreload(directive.attemptId) else settlePreload()
@@ -2305,6 +2379,7 @@ public class AndroidPlaybackController internal constructor(
         timerHandler.removeCallbacks(autoplayRetry)
         timerHandler.removeCallbacks(settlePreloadRunnable)
         streamResources.values.forEach { it.close() }; streamResources.clear()
+        attemptGains.clear(); recentAttemptGainKeys.clear(); currentSoundCheck = null; preloadedSoundCheck = null
         autoplayJob?.cancel(); autoplayJob = null
         deliveries.close(); scope.cancel()
         autoplayTransport?.close()
