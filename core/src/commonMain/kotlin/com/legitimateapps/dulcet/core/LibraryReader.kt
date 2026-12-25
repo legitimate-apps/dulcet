@@ -1470,7 +1470,7 @@ internal class LibraryReader(
             is LibraryQuery.Album -> AlbumDetailWindow(this, query, listener, forCar)
             is LibraryQuery.Artist -> CollectionDetailWindow(this, query, listener, forCar)
             is LibraryQuery.Playlist -> CollectionDetailWindow(this, query, listener, forCar)
-            else -> ListWindow(this, query, ListRequestSpec.of(query), listener, forCar)
+            else -> ListWindow(this, query, ListRequestSpec.of(query), forCar, listener)
         }
         handles += handle
         handle.start()

@@ -634,8 +634,8 @@ internal class ListWindow(
     reader: LibraryReader,
     query: LibraryQuery,
     private val listed: ListRequestSpec,
-    listener: (LibraryPublication) -> Unit,
     forCar: Boolean = false,
+    listener: (LibraryPublication) -> Unit,
 ) : ReaderHandle(reader, query, listener, forCar) {
     private val pageSize = reader.config.pageSize
 
