@@ -1059,4 +1059,8 @@
 "devices.letInBy" = "Let in by %1$@ on %2$@";
 "devices.letIn" = "Let in on %@";
 "devices.lastUsed" = "Last used %@";
+"devices.new.title" = "New Device: %@";
+"devices.new.keep" = "It’s Mine";
+"devices.new.body.by" = "%1$@ let it in on %2$@. It’s signed in as %3$@. If you don’t know it, remove it.";
+"devices.new.body" = "It was let in on %1$@ and is signed in as %2$@. If you don’t know it, remove it.";
 "devices.remove.question" = "Remove %@?";

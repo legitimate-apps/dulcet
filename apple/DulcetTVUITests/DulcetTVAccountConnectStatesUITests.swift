@@ -114,22 +114,24 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         }
         print("DULCET TV ACCOUNT STATE reached=error-input title=\(invalidAddress.label.debugDescription)")
 
-        // 3. Security error: plain HTTP to the server with the local-HTTP consent off.
+        // 3. Plain HTTP to the server with the local-HTTP consent off: a question, and Cancel goes back to the form.
         guard typeByRemote(server.url, into: addressField, in: app),
               setLocalHTTPByRemote(app, on: false),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let plaintextRefused = element(labelPrefix: "This Address Isn’t Encrypted", in: app)
-        guard plaintextRefused.waitForExistence(timeout: 15) else {
-            XCTFail("Plain HTTP without the consent must show the security error: " + app.debugDescription)
+        let question = app.alerts["Connect Without Encryption?"].firstMatch
+        guard question.waitForExistence(timeout: 15) else {
+            XCTFail("Plain HTTP without the consent must be asked about: " + app.debugDescription)
             return
         }
-        XCTAssertFalse(invalidAddress.exists, "The input error must be replaced, not joined")
-        print("DULCET TV ACCOUNT STATE reached=error-security title=\(plaintextRefused.label.debugDescription)")
+        print("DULCET TV ACCOUNT STATE reached=plain-http-question")
+        guard pressByRemote(question.buttons["Cancel"].firstMatch, in: app, name: "Cancel") else { return }
+        XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(invalidAddress.exists, "The input error is over")
 
         // 4. Transport error: the consent on, by remote, and the system refuses the connection.
         guard setLocalHTTPByRemote(app, on: true),
               typeByRemote(refusedURL, into: addressField, in: app),
-              pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
+              pressByRemote(primary, in: app, name: "Connect") else { return }
         let unreachable = element(labelPrefix: "Can’t Reach the Server", in: app)
         guard unreachable.waitForExistence(timeout: 45), tryAgain.waitForExistence(timeout: 5) else {
             XCTFail("A refused connection must show the transport error: " + app.debugDescription)

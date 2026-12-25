@@ -1329,6 +1329,13 @@ extension DulcetStrings {
     static func deviceLetInBy(_ device: String, on date: String) -> String { formatted("devices.letInBy", "Let in by %1$@ on %2$@", device, date) }
     static func deviceLetIn(_ date: String) -> String { formatted("devices.letIn", "Let in on %@", date) }
     static func deviceLastUsed(_ when: String) -> String { formatted("devices.lastUsed", "Last used %@", when) }
+    static let newDeviceKeep = text("devices.new.keep", "It’s Mine")
+    static func newDevice(_ name: String?) -> String { formatted("devices.new.title", "New Device: %@", name ?? "") }
+    static func newDeviceBody(_ device: DulcetOwnDevice, as username: String) -> String {
+        let on = device.added?.formatted(date: .abbreviated, time: .omitted) ?? ""
+        return if let by = device.letInBy { formatted("devices.new.body.by", "%1$@ let it in on %2$@. It’s signed in as %3$@. If you don’t know it, remove it.", by, on, username) } else {
+            formatted("devices.new.body", "It was let in on %1$@ and is signed in as %2$@. If you don’t know it, remove it.", on, username) }
+    }
     static func removeDeviceQuestion(_ device: String?) -> String { formatted("devices.remove.question", "Remove %@?", device ?? "") }
     static func removeDeviceSpoken(_ device: String) -> String { "\(removeDevice), \(device)" }
     static var addDeviceMenu: String { "\(addDevice)…" }

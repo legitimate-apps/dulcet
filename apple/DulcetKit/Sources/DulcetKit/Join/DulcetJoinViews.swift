@@ -377,6 +377,9 @@ struct DulcetAddDevicePage: View {
             .navigationBarBackButtonHidden(helping.handingOver)
             .onAppear {
                 helping.tell = { model.notice = $0 }
+#if !os(tvOS)
+                helping.saidYes = model.newDevices.letIn
+#endif
                 helping.start()
             }
             .onChange(of: model.linkedCode, initial: true) { _, code in

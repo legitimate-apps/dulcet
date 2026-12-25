@@ -983,16 +983,17 @@ final class DulcetTVDesignTourUITests: XCTestCase {
                 && self.pressByRemote(primary, in: app, name: "Connect")
                 && self.element(labelPrefix: "Check the Server Address", in: app).waitForExistence(timeout: 15)
         }
-        step("connection-error-security", app) {
+        step("connection-plain-http-question", app) {
             self.typeByRemote(server.url, into: address, in: app)
                 && self.setLocalHTTPByRemote(app, on: false)
                 && self.pressByRemote(retry, in: app, name: "Try Again")
-                && self.element(labelPrefix: "This Address Isn’t Encrypted", in: app).waitForExistence(timeout: 15)
+                && app.alerts["Connect Without Encryption?"].firstMatch.waitForExistence(timeout: 15)
         }
+        _ = pressByRemote(app.alerts.buttons["Cancel"].firstMatch, in: app, name: "Cancel")
         step("connection-error-transport", app) {
             self.setLocalHTTPByRemote(app, on: true)
                 && self.typeByRemote("http://127.0.0.1:\(refused.port)", into: address, in: app)
-                && self.pressByRemote(retry, in: app, name: "Try Again")
+                && self.pressByRemote(primary, in: app, name: "Connect")
                 && self.element(labelPrefix: "Can’t Reach the Server", in: app).waitForExistence(timeout: 45)
         }
         step("connection-error-authentication", app) {

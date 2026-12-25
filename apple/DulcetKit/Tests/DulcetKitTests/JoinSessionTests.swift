@@ -180,6 +180,17 @@ struct JoinSessionTests {
         screen.typing(false)
     }
 
+#if os(macOS) || os(iOS)
+    @Test func onlyADeviceThatCameSinceIsAskedAbout() {
+        func device(_ id: String, _ day: Double, mine: Bool = false) -> DulcetOwnDevice {
+            .init(id: id, name: "iPhone", kind: .phone, letInBy: nil, added: Date(timeIntervalSince1970: day), lastUsed: nil, isThisOne: mine)
+        }
+        let all = [device("c", 3), device("me", 4, mine: true), device("b", 2), device("a", 1)]
+        #expect(DulcetNewDevices.new(in: all, known: nil).isEmpty, "The first look: nobody is asked about what was there already")
+        #expect(DulcetNewDevices.new(in: all, known: ["a"]).map(\.id) == ["b", "c"], "The oldest first, never this one")
+    }
+#endif
+
     @Test func aFoundNameLeadsOnlyToDevicesAtHome() throws {
         func found(_ address: String, port: UInt16 = 50_123) -> JoinFinder.Found? {
             JoinBeacon.name(.tablet, port: port, random: Data([1, 2, 3, 4]), address: address).flatMap(JoinFinder.Found.init(name:))

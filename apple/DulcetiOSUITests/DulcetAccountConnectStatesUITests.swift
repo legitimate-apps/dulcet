@@ -496,17 +496,19 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
         print("DULCET ACCOUNT STATE reached=error-input title=\(invalidAddress.label.debugDescription)")
         tourPhotograph("connection-error-input")
 
-        // 3. A security error: plain HTTP to the server with the local-HTTP consent off.
+        // 3. Plain HTTP to the server with the local-HTTP consent off: a question, and Cancel goes back to the form.
         guard fill(app, serverURL: server.url, username: server.username, password: server.password, allowLocalHTTP: false),
               tap(tryAgain, in: app, name: "Try Again") else { return }
-        let plaintextRefused = app.staticTexts["This Address Isn’t Encrypted"].firstMatch
-        guard plaintextRefused.waitForExistence(timeout: 15) else {
-            XCTFail("Plain HTTP without the consent must show the security error: " + app.debugDescription)
+        let question = app.alerts["Connect Without Encryption?"].firstMatch
+        guard question.waitForExistence(timeout: 15) else {
+            XCTFail("Plain HTTP without the consent must be asked about: " + app.debugDescription)
             return
         }
-        XCTAssertFalse(invalidAddress.exists, "The input error must be replaced, not joined")
-        print("DULCET ACCOUNT STATE reached=error-security title=\(plaintextRefused.label.debugDescription)")
-        tourPhotograph("connection-error-security")
+        print("DULCET ACCOUNT STATE reached=plain-http-question")
+        tourPhotograph("connection-plain-http-question")
+        question.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(invalidAddress.exists, "The input error is over")
 
         // 4. A transport error: the system refuses the connection.
         guard fill(app, serverURL: refusedURL, username: server.username, password: server.password),

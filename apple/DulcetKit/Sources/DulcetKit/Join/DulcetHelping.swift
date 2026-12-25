@@ -34,6 +34,8 @@ final class DulcetHelping {
     private(set) var username = ""
     /// How it ended, when the page is gone by then.
     @ObservationIgnored var tell: (String) -> Void = { _ in }
+    /// Somebody here said yes to this one.
+    @ObservationIgnored var saidYes: (String) -> Void = { _ in }
 
     @ObservationIgnored private let serving: any DulcetJoinServing
     @ObservationIgnored private var addresses: [String] = []
@@ -307,6 +309,7 @@ final class DulcetHelping {
         } else {
             step = .asking(self.name, device.kind)
             guard await withCheckedContinuation({ answer = $0 }), current === session else { return false }
+            saidYes(name)
         }
         step = .working; handingOver = true
 #if os(iOS)
