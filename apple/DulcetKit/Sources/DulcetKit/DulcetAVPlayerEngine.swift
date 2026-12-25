@@ -1800,6 +1800,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             promotePreparedIncoming(outgoing: context, incoming: incoming, retainingTail: false)
         }
         if current === context, preloaded == nil {
+            if overlap != nil { endOverlap() }
             scheduleAudioSessionDeactivationAfterGrace()
         }
     }
@@ -2079,13 +2080,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                     (finiteSeconds(outgoing.item.duration) ?? outgoing.lastSampledPosition)
             ))
         }
+        crossfadeDuration = 0
+        if !retainingTail {
+            if overlap != nil { endOverlap() }
+            removeCrossfadeTimeObserver()
+            outgoing.loader.drain()
+        }
+        outgoing.invalidate()
         emit(.advancedToPreloaded(
             oldAttemptID: outgoing.plan.attemptID, newAttemptID: incoming.plan.attemptID
         ))
-        if !retainingTail { outgoing.loader.drain() }
-        outgoing.invalidate()
-        crossfadeDuration = 0
-        if !retainingTail { removeCrossfadeTimeObserver() }
         incoming.isPreloaded = false
         // The listener asked for music, not for one item: the preloaded item inherits the
         // outgoing item's play request. Without this the sampler -- which only samples a context

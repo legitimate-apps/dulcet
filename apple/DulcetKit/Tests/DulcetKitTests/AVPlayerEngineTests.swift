@@ -1714,6 +1714,33 @@ struct AVPlayerCrossfadeTests {
         })
         if case let .endedNaturally(_, position) = ended { #expect(abs(position - 6) < 0.1) }
     }
+
+    @Test
+    func shortIncomingTrackEndsActiveCrossfadeOverlapAndRestoresFullVolume() async throws {
+        let engine = DulcetAVPlayerEngine(systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        let first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 5)), session: "a", attempt: "a")
+        let short = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 1.2)), session: "b", attempt: "b")
+        let third = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 2)), session: "c", attempt: "c")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .setCrossfade(commandID: .init("cf"), attemptID: first.attemptID, duration: 2.5))
+        _ = await execute(engine, .preloadNext(commandID: .init("preload-b"), plan: short))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("crossfade into short track never started", engine: engine, timeout: 20) {
+            events.containsAdvance(old: first.attemptID, new: short.attemptID)
+        }
+        #expect(engine.crossfadeStateForTesting() != nil)
+        _ = await execute(engine, .preloadNext(commandID: .init("preload-c"), plan: third))
+        try await waitUntil("short track never advanced to third track", engine: engine, timeout: 20) {
+            events.containsAdvance(old: short.attemptID, new: third.attemptID)
+        }
+        #expect(engine.crossfadeStateForTesting() == nil)
+        try await waitUntil("full volume never restored after overlap ended", engine: engine, timeout: 5) {
+            abs(engine.currentPlayerVolumeForTesting() - 1) < 0.01
+        }
+    }
 }
 
 /// Controls only the first preroll completion; the retry uses AVPlayer's actual preroll.

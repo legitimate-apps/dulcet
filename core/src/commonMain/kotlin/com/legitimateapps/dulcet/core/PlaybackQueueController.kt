@@ -1561,6 +1561,10 @@ internal class PlaybackQueueController(
         if (duration < crossfade * PlaybackCrossfade.MINIMUM_TRACK_MULTIPLE) {
             return Duration.ZERO
         }
+        val nextDuration = next.duration?.takeIf { it > Duration.ZERO }
+        if (nextDuration != null && nextDuration < crossfade * PlaybackCrossfade.MINIMUM_TRACK_MULTIPLE) {
+            return Duration.ZERO
+        }
         return crossfade
     }
 
