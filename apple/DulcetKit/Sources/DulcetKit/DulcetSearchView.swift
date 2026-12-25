@@ -1164,6 +1164,26 @@ private struct DulcetTouchSearchResultCell<Content: View>: View {
 }
 #endif
 
+/// Over the keyboard the iPhone's search field floats and takes no room from the page: what stands at its foot moves up.
+struct DulcetAboveSearchField: ViewModifier {
+#if os(iOS)
+    @State private var keyboardIsUp = false
+    @Environment(\.isSearching) private var isSearching
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
+
+    func body(content: Content) -> some View {
+#if os(iOS)
+        content
+            .padding(.bottom, keyboardIsUp && isSearching && horizontalSizeClass == .compact ? DulcetMetrics.minimumTouchTarget + DulcetSpacing.md : 0)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardIsUp = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardIsUp = false }
+#else
+        content
+#endif
+    }
+}
+
 #if os(iOS) || os(macOS)
 /// Tells when the person has scrolled to the end. A page that fits on the screen has no end to go to.
 /// Tells when a person has gone on to the end of the results, or has all of them in view after Search was pressed.
@@ -1252,26 +1272,6 @@ struct DulcetSearchFieldEdge: ViewModifier {
         } else {
             content
         }
-#else
-        content
-#endif
-    }
-}
-
-/// Over the keyboard the iPhone's search field floats and takes no room from the page: what stands at its foot moves up.
-struct DulcetAboveSearchField: ViewModifier {
-#if os(iOS)
-    @State private var keyboardIsUp = false
-    @Environment(\.isSearching) private var isSearching
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-#endif
-
-    func body(content: Content) -> some View {
-#if os(iOS)
-        content
-            .padding(.bottom, keyboardIsUp && isSearching && horizontalSizeClass == .compact ? DulcetMetrics.minimumTouchTarget + DulcetSpacing.md : 0)
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardIsUp = true }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardIsUp = false }
 #else
         content
 #endif
