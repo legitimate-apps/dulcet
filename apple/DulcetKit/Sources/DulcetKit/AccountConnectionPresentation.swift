@@ -1656,7 +1656,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             savedServerName = Self.savedServerName(for: saved.serverURL)
             restorationTrackIDs = []
             forgetDownloadMarks()
-            libraryAlbums = []
+            clearSwitchedAccountTransientState()
             let account = DulcetPlaybackAccount(providerInstanceID: id, normalizedServerURL: saved.serverURL,
                 username: saved.username, password: saved.password, allowLocalHTTP: saved.allowLocalHTTP,
                 credentialGeneration: multi.credentialGeneration)
@@ -1780,13 +1780,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                         try scoped.save(saved, providerInstanceID: instanceID)
                     } else { try self.credentialStore?.save(saved) }
                     failureKind = .localPersistenceFailed
-                    if originalID != instanceID { self.playbackController?.disconnect() }
+                    if originalID != instanceID {
+                        self.playbackController?.disconnect()
+                        self.clearSwitchedAccountTransientState()
+                    } else {
+                        self.libraryAlbums = []
+                    }
                     self.providerInstanceID = instanceID
                     self.addingServer = false
                     self.switchingToServerID = nil
                     self.restorationTrackIDs = []
                     self.forgetDownloadMarks()
-                    self.libraryAlbums = []
                     if self.credentialStore != nil { self.savedServerName = account.serverName }
                     guard self.acceptServerIdentity(instanceID, account.serverIdentity) else { throw SavedAuthenticationFailure.superseded }
                     // Playback can synchronously request system artwork here. Its authenticated
@@ -3325,6 +3329,22 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         downloadController?.configure(account: account)
         playbackController?.configureOffline(account: account)
         librarySession?.open(account: Self.readerAccount(request: saved, normalizedServerURL: saved.serverURL, providerInstanceID: providerInstanceID), mode: .deviceOnly)
+    }
+
+    private func clearSwitchedAccountTransientState() {
+        cancelLibraryBrowse()
+        cancelLibraryRefresh()
+        cancelSearchRequest()
+        libraryMusicFolders = []
+        libraryArtists = []
+        libraryAlbums = []
+        libraryReadCompleted = false
+        searchQuery = ""
+        searchResults = []
+        searchConsumedRows = [:]
+        searchHasMoreKinds = []
+        searchLoadingMoreKind = nil
+        searchFailure = nil
     }
 
     private func finishAccountRemoval() {

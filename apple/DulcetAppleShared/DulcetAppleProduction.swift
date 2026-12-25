@@ -174,7 +174,7 @@ enum DulcetAppleProduction {
         let dolbyAtmos = DulcetCoreDolbyAtmos()
         playbackController.dolbyAtmos = dolbyAtmos
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
-        _ = connections.restore()
+        connections.restoreAllSaved()
         let reachability = DulcetNetworkReachability()
         let librarySession = DulcetLibrarySession(
             factory: DulcetCoreLibraryReaderFactory(
@@ -1792,6 +1792,17 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
         guard let (id, request, identity) = saved() else { return nil }
         return state(client.restore(accountId: id, anchorUrl: request.serverURL, username: request.username,
             serverIdentity: identity), ownership: ownership((id, request, identity)), request: request)
+    }
+    func restoreAllSaved() {
+        _ = restore()
+        guard let multi = credentialStore as? any DulcetSavedServerCredentialStoring else { return }
+        let activeID = credentialStore.providerInstanceID
+        for id in multi.savedProviderInstanceIDs where id != activeID {
+            guard let request = try? multi.load(providerInstanceID: id) else { continue }
+            let identity = AppleMediaBindingClient.shared.acceptedServerIdentity(databaseName: databaseName, providerInstanceId: id)
+                ?? (try? multi.serverIdentity(providerInstanceID: id)) ?? ""
+            _ = client.restore(accountId: id, anchorUrl: request.serverURL, username: request.username, serverIdentity: identity)
+        }
     }
     func observeSelection(_ changed: @escaping @MainActor () -> Void) -> (any DulcetAccountConnectOperation)? {
         let id = UUID()

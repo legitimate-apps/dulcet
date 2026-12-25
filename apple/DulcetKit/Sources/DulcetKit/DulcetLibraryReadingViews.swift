@@ -4254,6 +4254,7 @@ struct DulcetReaderSearchScreen: View {
     @State private var showsServerInstead = false
     /// The words it does that for. While they stand it stays, so adding the first song doesn't take the others away.
     @State private var serverInsteadFor: String?
+    @State private var visible = false
 
 #if os(iOS) || os(macOS)
     private var offersScopes: Bool { store.myLibraryAvailable }
@@ -4276,8 +4277,8 @@ struct DulcetReaderSearchScreen: View {
 
     var body: some View {
         page
-            .onAppear(perform: open)
-            .onDisappear { server.close(); mine.close() }
+            .onAppear { visible = true; open() }
+            .onDisappear { visible = false; server.close(); mine.close() }
             .onChange(of: store.searchQuery) { _, query in
                 chosen.updateQuery(query)
                 if showsServerInstead { server.updateQuery(query) }
@@ -4298,9 +4299,15 @@ struct DulcetReaderSearchScreen: View {
                 showsServerInstead = false
                 serverInsteadFor = nil
                 (scope == .myLibrary ? server : mine).close()
-                open()
+                if visible { open() }
             }
-            .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
+            .onChange(of: store.librarySession?.readerGeneration) { _, _ in
+                showsServerInstead = false
+                serverInsteadFor = nil
+                server.close()
+                mine.close()
+                if visible { open() }
+            }
     }
 
     @ViewBuilder private var page: some View {
