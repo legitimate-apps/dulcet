@@ -19,7 +19,7 @@ internal const val MAX_WHOLE_PREFETCH_BYTES = 48L * 1024 * 1024
 internal const val BEGINNING_PREFETCH_BYTES = 4L * 1024 * 1024
 internal const val DATA_SAVER_BEGINNING_BYTES = 512L * 1024
 
-private val activePrefetchFiles = ConcurrentHashMap.newKeySet<File>()
+internal val activePrefetchFiles = ConcurrentHashMap.newKeySet<File>()
 private val CONTENT_RANGE_PATTERN = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
 
 internal fun pruneStalePrefetchFiles(dir: File) {
@@ -76,6 +76,7 @@ internal class AndroidPrefetchPlaybackResource(
 
     val isComplete: Boolean get() = lock.withLock { eofReached }
     val contiguousBytes: Long get() = lock.withLock { contiguousEnd }
+    val unreadContiguousBytes: Long get() = lock.withLock { (contiguousEnd - readerPosition).coerceAtLeast(0L) }
     override fun abortOpening() = upstream.abortOpening()
     fun setReadLimit(limitBytes: Long) { readLimitBytes = limitBytes; lock.withLock { changed.signalAll() } }
     fun markPromoted(limitBytes: Long) { promoted = true; readLimitBytes = limitBytes; lock.withLock { changed.signalAll() } }

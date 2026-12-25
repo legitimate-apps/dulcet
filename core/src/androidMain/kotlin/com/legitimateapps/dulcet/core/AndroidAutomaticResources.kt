@@ -152,6 +152,7 @@ internal class AndroidLighterAheadResource(
     private val acceptedContainers: List<AudioContainer>,
     private val targetAudioOffsetBytes: Long,
     private val prefetchDir: File,
+    private val readyAudioOffsetBytes: Long = targetAudioOffsetBytes + MIN_READY_BYTES,
 ) : AndroidPlaybackResource, AutoCloseable {
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
@@ -193,6 +194,7 @@ internal class AndroidLighterAheadResource(
     /** Runs on IO: reads the MP3 header (32 KiB) then 64 KiB body chunks from [targetAudioOffsetBytes]. */
     fun readAhead(onReadyForSwap: () -> Unit, onFailed: () -> Unit) {
         var signaledReady = false
+        var readyGoal = 0L
         try {
             val headerResp = upstream.open(0L, HEADER_CHUNK_BYTES)
             lock.withLock {
@@ -224,6 +226,7 @@ internal class AndroidLighterAheadResource(
                 val headerBytes = headerBuf.toByteArray()
                 val audioStart = id3v2TagSize(headerBytes)
                 val start = maxOf(headerBytes.size.toLong(), minOf(total, audioStart + targetAudioOffsetBytes.coerceAtLeast(0L)))
+                readyGoal = minOf(total, maxOf(start + MIN_READY_BYTES, audioStart + readyAudioOffsetBytes.coerceAtLeast(0L)))
                 lock.withLock {
                     if (closed) return
                     writeLocked(0L, headerBytes, 0, headerBytes.size)
@@ -242,22 +245,31 @@ internal class AndroidLighterAheadResource(
                 lock.withLock { if (activeBgResponse === headerResp) activeBgResponse = null }
                 runCatching { headerResp.close() }
             }
-
-            if (lock.withLock { aheadStart >= totalLength }) {
-                readyForSwap = true
-                onReadyForSwap()
-                return
+        } catch (_: Exception) {
+            val notify = lock.withLock {
+                if (closed || promoted) false else { failed = true; changed.signalAll(); true }
             }
+            if (notify) onFailed()
+            return
+        }
 
-            val buf = ByteArray(16_384)
-            while (true) {
-                val (cursor, total, tag) = lock.withLock {
-                    if (closed || promoted || aheadEnd >= totalLength || (aheadEnd - aheadStart) >= MAX_AHEAD_BYTES) {
-                        return
-                    }
-                    Triple(aheadEnd, totalLength, etag)
+        if (lock.withLock { aheadStart >= totalLength }) {
+            readyForSwap = true
+            onReadyForSwap()
+            return
+        }
+
+        val buf = ByteArray(16_384)
+        var retryDelayMs = 1_000L
+        while (true) {
+            val (cursor, total, tag) = lock.withLock {
+                if (closed || promoted || aheadEnd >= totalLength || (aheadEnd - aheadStart) >= MAX_AHEAD_BYTES) {
+                    return
                 }
-                val len = minOf(AHEAD_CHUNK_BYTES, total - cursor)
+                Triple(aheadEnd, totalLength, etag)
+            }
+            val len = minOf(AHEAD_CHUNK_BYTES, total - cursor)
+            try {
                 val resp = upstream.open(cursor, len, tag)
                 lock.withLock {
                     if (closed || promoted) { runCatching { resp.close() }; return }
@@ -274,14 +286,15 @@ internal class AndroidLighterAheadResource(
                         val n = resp.input.read(buf, 0, minOf(buf.size.toLong(), len - readThisChunk).toInt())
                         if (n < 0) break
                         if (n > 0) {
-                            lock.withLock {
+                            val reachedReady = lock.withLock {
                                 if (closed || promoted) return
                                 writeLocked(cursor + readThisChunk, buf, 0, n)
                                 readThisChunk += n
                                 aheadEnd = cursor + readThisChunk
                                 changed.signalAll()
+                                aheadEnd >= readyGoal || aheadEnd >= totalLength
                             }
-                            if (!signaledReady) {
+                            if (!signaledReady && reachedReady) {
                                 signaledReady = true
                                 readyForSwap = true
                                 onReadyForSwap()
@@ -289,17 +302,39 @@ internal class AndroidLighterAheadResource(
                         }
                     }
                     if (readThisChunk < len) throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+                    retryDelayMs = 1_000L
                 } finally {
                     lock.withLock { if (activeBgResponse === resp) activeBgResponse = null }
                     runCatching { resp.close() }
                 }
+            } catch (_: Exception) {
+                val keepRetrying = lock.withLock {
+                    if (closed || promoted) return
+                    if (!readyForSwap) {
+                        failed = true
+                        changed.signalAll()
+                        false
+                    } else {
+                        true
+                    }
+                }
+                if (!keepRetrying) {
+                    onFailed()
+                    return
+                }
+                // Once ready, retry the next piece after a pause rather than exiting while the original stays held.
+                val deadline = System.nanoTime() + retryDelayMs * 1_000_000L
+                retryDelayMs = (retryDelayMs * 2).coerceAtMost(10_000L)
+                lock.withLock {
+                    while (!closed && !promoted) {
+                        val remaining = deadline - System.nanoTime()
+                        if (remaining <= 0L) break
+                        try { changed.awaitNanos(remaining) }
+                        catch (_: InterruptedException) { Thread.currentThread().interrupt(); return }
+                    }
+                    if (closed || promoted) return
+                }
             }
-        } catch (_: Exception) {
-            val notify = lock.withLock {
-                // Once header + ahead bytes are on disk, keep what is usable and only stop reading.
-                if (closed || promoted || readyForSwap) false else { failed = true; changed.signalAll(); true }
-            }
-            if (notify) onFailed()
         }
     }
 
@@ -330,6 +365,8 @@ internal class AndroidLighterAheadResource(
             tempFile?.takeIf(File::exists)?.let { RandomAccessFile(it, "r").also { r -> readerFiles += r } }
         } ?: return upstream.open(position, length, ifRange)
 
+        val streamLock = Any()
+        var streamClosed = false
         var cursor = position
         var tailResp: AndroidPlaybackResponse? = null
         val input = object : InputStream() {
@@ -344,7 +381,11 @@ internal class AndroidLighterAheadResource(
                 snap.authorizeRead()
                 // Once the upstream tail is open, read exclusively from it so a racing background
                 // write can never shift localLimit past cursor and repeat bytes.
-                if (tailResp == null) {
+                val currentTail = synchronized(streamLock) {
+                    if (streamClosed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+                    tailResp
+                }
+                if (currentTail == null) {
                     val localLimit = lock.withLock {
                         if (closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
                         if (snap.inHeader) headerEnd else aheadEnd
@@ -357,14 +398,21 @@ internal class AndroidLighterAheadResource(
                         return n
                     }
                 }
-                val activeTail = tailResp ?: run {
+                val activeTail = currentTail ?: run {
                     val reqLen = endExclusive - cursor
                     val openedTail = upstream.open(cursor, reqLen, snap.etag)
                     if (openedTail.status != 206) {
                         runCatching { openedTail.close() }
                         throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
                     }
-                    tailResp = openedTail
+                    val installed = synchronized(streamLock) {
+                        if (streamClosed || lock.withLock { closed }) false
+                        else { tailResp = openedTail; true }
+                    }
+                    if (!installed) {
+                        runCatching { openedTail.close() }
+                        throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+                    }
                     openedTail
                 }
                 activeTail.authorizeRead()
@@ -375,7 +423,11 @@ internal class AndroidLighterAheadResource(
             }
         }
         return AndroidPlaybackResponse(status, headers, input, snap.authorizeRead) {
-            tailResp?.let { runCatching { it.close() } }
+            val tailToClose = synchronized(streamLock) {
+                streamClosed = true
+                tailResp.also { tailResp = null }
+            }
+            tailToClose?.let { runCatching { it.close() } }
             lock.withLock { readerFiles.remove(fileReader) }
             runCatching { fileReader.close() }
         }.also { it.routeTransportFailure = snap.routeTransportFailure }
@@ -395,6 +447,7 @@ internal class AndroidLighterAheadResource(
         val file = writerFile ?: run {
             prefetchDir.mkdirs()
             val created = File(prefetchDir, "dulcet-lighter-${UUID.randomUUID()}.tmp")
+            activePrefetchFiles += created
             tempFile = created
             RandomAccessFile(created, "rw").also { writerFile = it }
         }
@@ -421,7 +474,7 @@ internal class AndroidLighterAheadResource(
             bg?.let { runCatching { it.close() } }
             readers.forEach { runCatching { it.close() } }
             writer?.let { runCatching { it.close() } }
-            file?.delete()
+            file?.let { it.delete(); activePrefetchFiles -= it }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) Dispatchers.IO.dispatch(EmptyCoroutineContext, cleanup)
         else cleanup.run()
@@ -430,6 +483,7 @@ internal class AndroidLighterAheadResource(
     companion object {
         const val HEADER_CHUNK_BYTES: Long = 32L * 1024
         const val AHEAD_CHUNK_BYTES: Long = 64L * 1024
+        const val MIN_READY_BYTES: Long = 16L * 1024
         const val MAX_AHEAD_BYTES: Long = 64L * AHEAD_CHUNK_BYTES
 
         internal fun id3v2TagSize(bytes: ByteArray): Long {

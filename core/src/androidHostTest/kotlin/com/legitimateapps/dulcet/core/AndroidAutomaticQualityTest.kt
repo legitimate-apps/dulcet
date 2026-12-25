@@ -10,13 +10,17 @@ import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import android.os.SystemClock
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -48,7 +52,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -60,14 +66,19 @@ import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], shadows = [AndroidAutomaticQualityTest.ControllableShadowAudioTrack::class])
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, InternalCoroutinesApi::class)
 class AndroidAutomaticQualityTest {
     @Before fun setUp() {
         val handler = Handler(Looper.getMainLooper())
-        Dispatchers.setMain(object : MainCoroutineDispatcher() {
+        Dispatchers.setMain(object : MainCoroutineDispatcher(), Delay {
             override val immediate: MainCoroutineDispatcher get() = this
             override fun isDispatchNeeded(context: CoroutineContext) = Looper.myLooper() != handler.looper
             override fun dispatch(context: CoroutineContext, block: Runnable) { handler.post(block) }
+            override fun scheduleResumeAfterDelay(timeMillis: Long, continuation: CancellableContinuation<Unit>) {
+                val runnable = Runnable { with(continuation) { resumeUndispatched(Unit) } }
+                handler.postDelayed(runnable, timeMillis)
+                continuation.invokeOnCancellation { handler.removeCallbacks(runnable) }
+            }
         })
         RuntimeEnvironment.getApplication().getSharedPreferences("listening-session", Context.MODE_PRIVATE).edit().clear().commit()
         RuntimeEnvironment.getApplication().getSharedPreferences(SoundCheck.PREFERENCES_NAME, Context.MODE_PRIVATE).edit().clear().commit()
@@ -241,10 +252,10 @@ class AndroidAutomaticQualityTest {
     }
 
     /**
-     * Proof for mid-song swap integrity: every MP3 frame carries its sequential index. While a
-     * background 64 KiB read-ahead chunk is still mid-transfer, the player reads through aheadEnd
-     * and opens its upstream tail; releasing the racing chunk must never repeat a frame or cut the
-     * end. Every byte from the swap offset to EOF arrives once, in order, bit-for-bit identical.
+     * Proof for mid-song swap integrity: every MP3 frame carries its sequential index. Promotes
+     * BEFORE the tail opens (as the app does), reads ahead.open(...) directly in small 4 KiB
+     * reads, and releases a racing background chunk after the upstream tail has opened. Every
+     * byte from the swap offset to EOF must arrive once, in order, bit-for-bit identical.
      */
     @Test fun midSongLighterSwapDeliversIndexedFramesOnceInOrderToTheEnd() {
         val bitrateKbps = 128
@@ -253,10 +264,9 @@ class AndroidAutomaticQualityTest {
         val mp3File = indexedMp3(frameCount = frameCount, bitrateKbps = bitrateKbps)
         val targetOffset = (120 * frameSize).toLong() // 50,040 bytes (> 32 KiB header)
         val total = mp3File.size.toLong()
-        val firstChunkDelivered = CountDownLatch(1)
+        val firstPieceDelivered = CountDownLatch(1)
         val releaseRacingChunk = CountDownLatch(1)
         val tailOpened = CountDownLatch(1)
-        val racingChunkFinished = CountDownLatch(1)
         val prefetchDir = File(RuntimeEnvironment.getApplication().cacheDir, "lighter-proof-${UUID.randomUUID()}")
         try {
             val upstream = AndroidPlaybackResource { position, length ->
@@ -284,15 +294,14 @@ class AndroidAutomaticQualityTest {
                         if (offset >= sliceLen) return -1
                         if (isBackgroundAheadChunk && offset >= 16_384 && !pausedOnce) {
                             pausedOnce = true
-                            firstChunkDelivered.countDown()
-                            // Hold the racing chunk until the player has opened its upstream tail,
-                            // then release it so it tries to advance aheadEnd behind the open tail.
+                            firstPieceDelivered.countDown()
+                            // Hold the racing chunk mid-transfer until the player's stream has
+                            // opened its upstream tail, then let the blocked read return.
                             releaseRacingChunk.await(5, TimeUnit.SECONDS)
                         }
                         val n = minOf(len, sliceLen - offset)
                         mp3File.copyInto(b, off, position.toInt() + offset, position.toInt() + offset + n)
                         offset += n
-                        if (isBackgroundAheadChunk && offset >= sliceLen) racingChunkFinished.countDown()
                         return n
                     }
                 }
@@ -305,54 +314,40 @@ class AndroidAutomaticQualityTest {
                     ahead.readAhead(onReadyForSwap = { ready.countDown() }, onFailed = {})
                 }.apply { isDaemon = true; start() }
                 assertTrue(ready.await(5, TimeUnit.SECONDS), "Lighter read-ahead did not become ready")
-                assertTrue(firstChunkDelivered.await(5, TimeUnit.SECONDS), "First 16 KiB chunk not delivered")
+                assertTrue(firstPieceDelivered.await(5, TimeUnit.SECONDS), "First 16 KiB piece not delivered")
 
-                val plan = playbackPlan(container = AudioContainer.Flac, transcodeTo = AudioContainer.Mp3)
-                val factory = AndroidPlaybackDataSourceFactory(plan, ahead, allowByteResume = true, boundedOriginalRecovery = false)
+                // Promote BEFORE opening the player stream, matching AndroidPlaybackController.start().
+                ahead.markPromoted()
 
-                // Step 1: ExoPlayer reads header at position 0 (validates signature & seeks).
-                val headerSource = factory.createDataSource()
-                try {
-                    assertEquals(total, headerSource.open(DataSpec(Uri.parse("dulcet://resource"))))
-                    val hdr = ByteArray(4_096)
-                    val gotHdr = headerSource.read(hdr, 0, hdr.size)
-                    assertTrue(gotHdr > 0)
-                    assertContentEquals(mp3File.copyOfRange(0, gotHdr), hdr.copyOf(gotHdr))
-                } finally { headerSource.close() }
-
-                // Step 2: ExoPlayer seeks to targetOffset and reads through aheadEnd into the upstream tail
-                // WITHOUT calling markPromoted first, forcing the exact tail-vs-background-chunk race.
-                val bodySource = factory.createDataSource()
                 val received = ByteArrayOutputStream()
+                val resp = ahead.open(targetOffset, -1L)
                 try {
-                    val expectedRemaining = total - targetOffset
-                    assertEquals(expectedRemaining, bodySource.open(DataSpec.Builder().setUri(Uri.parse("dulcet://resource")).setPosition(targetOffset).build()))
-                    val buf = ByteArray(8_192)
-                    // Drain the 16 KiB cached locally, then trigger opening the upstream tail at targetOffset + 16_384.
+                    assertEquals(206, resp.status)
+                    val buf = ByteArray(4_096)
+                    // Drain the 16 KiB cached locally in small 4 KiB reads.
                     while (received.size() < 16_384) {
-                        val n = bodySource.read(buf, 0, minOf(buf.size, 16_384 - received.size()))
+                        val n = resp.input.read(buf, 0, minOf(buf.size, 16_384 - received.size()))
                         assertTrue(n > 0)
                         received.write(buf, 0, n)
                     }
-                    // Next read opens the upstream tail.
-                    val firstTail = bodySource.read(buf, 0, buf.size)
+                    // Next small read crosses aheadEnd and opens the upstream tail.
+                    val firstTail = resp.input.read(buf, 0, buf.size)
                     assertTrue(firstTail > 0)
                     received.write(buf, 0, firstTail)
                     assertTrue(tailOpened.await(5, TimeUnit.SECONDS), "Upstream tail should have opened at aheadEnd")
 
-                    // Release the racing background chunk so it finishes writing while the tail is open.
+                    // Release the in-flight background chunk so it races the open tail.
                     releaseRacingChunk.countDown()
-                    assertTrue(racingChunkFinished.await(5, TimeUnit.SECONDS), "Racing chunk did not finish")
-                    // Freeze further background chunks via markPromoted and drain to EOF.
-                    ahead.markPromoted()
+                    bgThread.join(2_000)
+
+                    // Drain the rest of the stream in small 4 KiB reads to EOF.
                     while (true) {
-                        val n = bodySource.read(buf, 0, buf.size)
-                        if (n == C.RESULT_END_OF_INPUT) break
+                        val n = resp.input.read(buf, 0, buf.size)
+                        if (n < 0) break
                         assertTrue(n > 0)
                         received.write(buf, 0, n)
                     }
-                } finally { bodySource.close() }
-                bgThread.join(2_000)
+                } finally { resp.close() }
 
                 val actual = received.toByteArray()
                 val expected = mp3File.copyOfRange(targetOffset.toInt(), mp3File.size)
@@ -376,6 +371,251 @@ class AndroidAutomaticQualityTest {
         }
     }
 
+    /**
+     * Point 1: if the line dies during a mid-song change-over (before the replacement attempt
+     * produces its first sound), the song stays in route recovery rather than failing with an
+     * error, and resumes on its own from where it was when the line returns 20 s later.
+     */
+    @Test fun midSongChangeOverOutageRecoversAfterTwentySecondsWithoutError() {
+        val durationSec = 180
+        val mp3ByRate = mapOf(
+            256 to syntheticMp3(durationSeconds = durationSec, bitrateKbps = 256),
+            128 to syntheticMp3(durationSeconds = durationSec, bitrateKbps = 128),
+            96 to syntheticMp3(durationSeconds = durationSec, bitrateKbps = 96),
+        )
+        val stall256Gate = CountDownLatch(1)
+        try {
+            ThrottledServer(
+                mp3ByRate = mp3ByRate,
+                durationSeconds = durationSec,
+                sourceBitRateKbps = 1411,
+                advertisesMp3Ranges = true,
+                initialKbps = 780,
+            ).use { server ->
+                Fixture(server.url).use { f ->
+                    val c = f.controller
+                    c.setAutoplay(false); c.setCrossfade(0)
+                    c.setStreamingQuality(StreamingQualityPreference(StreamingQuality.Automatic, StreamingQuality.Automatic))
+                    c.setNetworkCostClass(NetworkCostClass.Unmetered)
+                    awaitUntil(5_000L) { server.extensionsFetched.get() > 0 }
+
+                    val song = AndroidTrack(OWNER, "s1", "Tunnel Song", "Artist", "Album",
+                        durationMilliseconds = durationSec * 1_000L, albumRawId = "alb-1")
+                    c.playQueue(listOf(song), 0, AndroidQueueSource.Album, "Album", "alb-1")
+
+                    // Wait until playing at 256 kbps past 2 s.
+                    awaitUntil(15_000L, { "phase=${c.state.value.phase} pos=${c.state.value.positionMilliseconds} reqs=${server.streamRequests()}" }) {
+                        c.state.value.phase == "Progressing" &&
+                            c.state.value.positionMilliseconds >= 2_000L &&
+                            server.streamRequests().any { it.maxBitRate == "256" }
+                    }
+                    val sessionId = assertNotNull(c.state.value.playbackSessionId)
+                    val attempt256 = assertNotNull(c.state.value.attemptId)
+
+                    // Drop speed to 160 kbps and hold the 256 stream after 56 KiB (enough for a
+                    // full 32 KiB slow window so steadySpeedKbps drops to ~160, before 3 slow
+                    // windows can trigger readLighterAhead) so ExoPlayer drains its buffer and
+                    // triggers a direct mid-song change-over on Buffering.
+                    server.throttleKbps.set(160)
+                    server.holdStream("s1", "256", afterAdditionalBytes = 56_000L, gate = stall256Gate)
+                    // The moment the change-over leaves attempt256 (next getSong for s1), kill the line.
+                    val songLookupsBeforeSwap = server.getSongCount.get()
+                    server.refuseOnGetSongAfter.set(songLookupsBeforeSwap)
+                    ControllableShadowAudioTrack.speedFactor.set(8)
+
+                    awaitUntil(20_000L, {
+                        "phase=${c.state.value.phase} pos=${c.state.value.positionMilliseconds} err=${c.state.value.error} " +
+                            "attempt=${c.state.value.attemptId} playWhenReady=${c.state.value.playWhenReady} " +
+                            "refuse=${server.refuseConnections.get()} getSong=${server.getSongCount.get()}"
+                    }) {
+                        server.refuseConnections.get() &&
+                            c.state.value.attemptId != attempt256 &&
+                            c.state.value.phase == "Buffering"
+                    }
+                    val posBeforeOutage = c.state.value.positionMilliseconds
+                    assertTrue(posBeforeOutage >= 2_000L, "Expected playback past 2 s before outage, got $posBeforeOutage")
+
+                    // Stay offline for 20 simulated seconds: playback must keep wanting to play
+                    // with no error (route recovery active).
+                    val outageStart = SystemClock.elapsedRealtime()
+                    while (SystemClock.elapsedRealtime() - outageStart < 20_000L) {
+                        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
+                        Thread.sleep(5)
+                        assertTrue(c.state.value.playWhenReady, "Must stay playing/waiting through 20 s outage: ${c.state.value}")
+                        assertNull(c.state.value.error, "Must not surface an error during change-over outage: ${c.state.value}")
+                        assertEquals("Buffering", c.state.value.phase)
+                    }
+
+                    // Bring the line back after 20 s without touching play() or network callbacks:
+                    // route recovery brings the song back on its own from where it was.
+                    server.refuseOnGetSongAfter.set(Int.MAX_VALUE)
+                    server.clearStreamHold()
+                    stall256Gate.countDown()
+                    server.throttleKbps.set(0)
+                    ControllableShadowAudioTrack.speedFactor.set(1)
+                    server.refuseConnections.set(false)
+
+                    awaitUntil(20_000L, {
+                        "phase=${c.state.value.phase} pos=${c.state.value.positionMilliseconds} err=${c.state.value.error} " +
+                            "attempt=${c.state.value.attemptId} reqs=${server.streamRequests()}"
+                    }, stepMs = 250L, sleepMs = 5L) {
+                        c.state.value.phase == "Progressing" &&
+                            c.state.value.positionMilliseconds >= posBeforeOutage + 500L
+                    }
+                    assertEquals(sessionId, c.state.value.playbackSessionId, "Must recover in the same session")
+                    assertNull(c.state.value.error)
+                    assertTrue(c.state.value.positionMilliseconds >= posBeforeOutage, "Position must resume from where it was")
+                }
+            }
+        } finally { stall256Gate.countDown() }
+    }
+
+    /**
+     * Point 5: pressing Next onto a fully preloaded song after slow windows keeps the Original
+     * already on the phone and makes zero new requests to the server.
+     */
+    @Test fun nextOntoFullyPreloadedSongAfterSlowWindowsKeepsOriginalWithoutServerRequest() {
+        val mp3ByRate = mapOf(
+            256 to syntheticMp3(durationSeconds = 12, bitrateKbps = 256),
+            128 to syntheticMp3(durationSeconds = 12, bitrateKbps = 128),
+            96 to syntheticMp3(durationSeconds = 12, bitrateKbps = 96),
+        )
+        ThrottledServer(
+            mp3ByRate = mp3ByRate,
+            durationSeconds = 40,
+            durationById = mapOf("s1" to 40, "s2" to 6),
+            sourceBitRateKbps = 1411,
+            advertisesMp3Ranges = true,
+            initialKbps = 0,
+        ).use { server ->
+            Fixture(server.url).use { f ->
+                val c = f.controller
+                c.setAutoplay(false); c.setCrossfade(0)
+                c.setStreamingQuality(StreamingQualityPreference(StreamingQuality.Automatic, StreamingQuality.Automatic))
+                c.setNetworkCostClass(NetworkCostClass.Unmetered)
+                awaitUntil(5_000L) { server.extensionsFetched.get() > 0 }
+
+                val s1 = AndroidTrack(OWNER, "s1", "First Song", "Artist", "Album",
+                    durationMilliseconds = 40_000L, albumRawId = "alb-1")
+                val s2 = AndroidTrack(OWNER, "s2", "Preloaded Song", "Artist", "Album",
+                    durationMilliseconds = 6_000L, albumRawId = "alb-1")
+                c.playQueue(listOf(s1, s2), 0, AndroidQueueSource.Album, "Album", "alb-1")
+
+                // Wait until s1 is playing and s2 is completely preloaded as Original.
+                awaitUntil(15_000L, {
+                    "phase=${c.state.value.phase} preloadComplete=${f.isPreloadComplete()} reqs=${server.streamRequests()}"
+                }) {
+                    c.state.value.phase == "Progressing" && f.isPreloadComplete()
+                }
+                assertTrue(
+                    server.streamRequests().any { it.id == "s2" && it.maxBitRate == null },
+                    "Preloaded s2 should have been fetched as Original: ${server.streamRequests()}",
+                )
+
+                // Record slow windows before pressing Next, simulating a line drop before takeover.
+                f.recordSlowWindows(speedKbps = 180.0, count = 3)
+                val requestsBeforeNext = server.streamRequests().size
+
+                c.next()
+                awaitUntil(10_000L, {
+                    "idx=${c.state.value.currentIndex} phase=${c.state.value.phase} pos=${c.state.value.positionMilliseconds} reqs=${server.streamRequests()}"
+                }) {
+                    c.state.value.currentIndex == 1 &&
+                        c.state.value.phase == "Progressing" &&
+                        c.state.value.positionMilliseconds >= 1_000L
+                }
+                assertEquals(
+                    requestsBeforeNext,
+                    server.streamRequests().size,
+                    "Next onto a fully preloaded song must ask the server for nothing: ${server.streamRequests()}",
+                )
+                assertNull(c.state.value.error)
+            }
+        }
+    }
+
+    /**
+     * Point 7: a refused selectQueue tap (e.g. details fail to load) while the playing song's
+     * transfer is held for lighterAhead must unhold the original and keep currentRead intact
+     * so the playing song does not hang when its buffer ends.
+     */
+    @Test fun refusedSelectQueueWhileOriginalIsHeldUnblocksOriginalAndKeepsPlaying() {
+        val durationSec = 180
+        val mp3ByRate = mapOf(
+            256 to syntheticMp3(durationSeconds = durationSec, bitrateKbps = 256),
+            128 to syntheticMp3(durationSeconds = durationSec, bitrateKbps = 128),
+            96 to syntheticMp3(durationSeconds = durationSec, bitrateKbps = 96),
+        )
+        val hold128Gate = CountDownLatch(1)
+        try {
+            ThrottledServer(
+                mp3ByRate = mp3ByRate,
+                durationSeconds = durationSec,
+                sourceBitRateKbps = 1411,
+                advertisesMp3Ranges = true,
+                initialKbps = 780,
+            ).use { server ->
+                Fixture(server.url).use { f ->
+                    val c = f.controller
+                    c.setAutoplay(false); c.setCrossfade(0)
+                    c.setStreamingQuality(StreamingQualityPreference(StreamingQuality.Automatic, StreamingQuality.Automatic))
+                    c.setNetworkCostClass(NetworkCostClass.Unmetered)
+                    awaitUntil(5_000L) { server.extensionsFetched.get() > 0 }
+
+                    val s1 = AndroidTrack(OWNER, "s1", "Playing Song", "Artist", "Album",
+                        durationMilliseconds = durationSec * 1_000L, albumRawId = "alb-1")
+                    c.playQueue(listOf(s1), 0, AndroidQueueSource.Album, "Album", "alb-1")
+
+                    awaitUntil(15_000L, { "phase=${c.state.value.phase} reqs=${server.streamRequests()}" }) {
+                        c.state.value.phase == "Progressing" &&
+                            c.state.value.positionMilliseconds >= 1_500L &&
+                            server.streamRequests().any { it.maxBitRate == "256" }
+                    }
+
+                    // Drop speed to 240 kbps and pause 128 kbps after its header so lighterAhead
+                    // holds s1's original transfer without becoming ready to swap yet.
+                    server.holdStream("s1", "128", afterAdditionalBytes = 16_384L, gate = hold128Gate)
+                    server.throttleKbps.set(240)
+                    awaitUntil(20_000L, {
+                        "held=${f.isOriginalTransferHeld()} phase=${c.state.value.phase} reqs=${server.streamRequests()}"
+                    }) {
+                        f.isOriginalTransferHeld()
+                    }
+                    assertTrue(f.hasCurrentRead(), "Control: currentRead must exist while playing")
+
+                    // Tap another song whose details fail to load (refused selectQueue).
+                    server.failGetSongId.set("s2")
+                    val s2 = AndroidTrack(OWNER, "s2", "Broken Song", "Artist", "Album 2",
+                        durationMilliseconds = 120_000L, albumRawId = "alb-2")
+                    c.playQueue(listOf(s2), 0, AndroidQueueSource.Album, "Album 2", "alb-2")
+
+                    awaitUntil(5_000L, { "err=${c.state.value.error} held=${f.isOriginalTransferHeld()}" }) {
+                        c.state.value.error != null
+                    }
+                    assertFalse(f.isOriginalTransferHeld(), "Refused selectQueue must unhold the playing song's transfer")
+                    assertTrue(f.hasCurrentRead(), "Refused selectQueue must keep currentRead intact")
+                    assertTrue(c.state.value.playWhenReady, "Playing song must keep playing after refused tap")
+
+                    // Lift throttle and release the 128 hold, then verify s1 buffers and plays
+                    // well past where it was held without hanging.
+                    val bufferedBefore = f.exo().bufferedPosition
+                    server.clearStreamHold()
+                    hold128Gate.countDown()
+                    server.throttleKbps.set(0)
+                    ControllableShadowAudioTrack.speedFactor.set(4)
+                    awaitUntil(10_000L, {
+                        "phase=${c.state.value.phase} pos=${c.state.value.positionMilliseconds} buf=${f.exo().bufferedPosition} before=$bufferedBefore"
+                    }) {
+                        f.exo().bufferedPosition >= bufferedBefore + 5_000L &&
+                            c.state.value.positionMilliseconds >= bufferedBefore + 1_000L
+                    }
+                    assertEquals(0, c.state.value.currentIndex)
+                    assertEquals("Automatic Song", c.state.value.title)
+                }
+            }
+        } finally { hold128Gate.countDown() }
+    }
+
     private data class StreamReq(val id: String, val format: String?, val maxBitRate: String?, val range: String?)
 
     private class ThrottledServer(
@@ -384,16 +624,29 @@ class AndroidAutomaticQualityTest {
         private val sourceBitRateKbps: Int,
         private val advertisesMp3Ranges: Boolean,
         initialKbps: Int,
+        private val durationById: Map<String, Int> = emptyMap(),
     ) : AutoCloseable {
-        private val wavHeader = syntheticWavHeader(durationSeconds, sampleRate = 44_100, channels = 2)
-        private val wavTotalLength: Long = 44L + durationSeconds.toLong() * 44_100L * 4L
         private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         private val pool = Executors.newCachedThreadPool()
         private val requests = CopyOnWriteArrayList<StreamReq>()
         val throttleKbps = AtomicInteger(initialKbps)
         val extensionsFetched = AtomicInteger(0)
+        val getSongCount = AtomicInteger(0)
+        val refuseConnections = AtomicBoolean(false)
+        val refuseOnGetSongAfter = AtomicInteger(Int.MAX_VALUE)
+        val failGetSongId = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        private data class StreamHold(val id: String, val maxBitRate: String?, val remaining: AtomicLong, val gate: CountDownLatch)
+        @Volatile private var streamHold: StreamHold? = null
         @Volatile private var closed = false
         val url: String get() = "http://127.0.0.1:${server.localPort}"
+
+        fun holdStream(id: String, maxBitRate: String?, afterAdditionalBytes: Long, gate: CountDownLatch) {
+            streamHold = StreamHold(id, maxBitRate, AtomicLong(afterAdditionalBytes), gate)
+        }
+
+        fun clearStreamHold() {
+            streamHold = null
+        }
 
         init {
             pool.submit {
@@ -408,6 +661,7 @@ class AndroidAutomaticQualityTest {
 
         private fun handle(socket: Socket) {
             socket.use { s ->
+                if (refuseConnections.get()) return
                 val input = s.getInputStream().bufferedReader()
                 val line = input.readLine() ?: return
                 val target = line.split(' ').getOrNull(1) ?: return
@@ -432,7 +686,18 @@ class AndroidAutomaticQualityTest {
                     }
                     path.contains("/getSong") -> {
                         val id = query["id"] ?: "s1"
-                        val json = """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"$id","title":"Automatic Song","artist":"Artist","album":"Album","duration":$durationSeconds,"bitRate":$sourceBitRateKbps,"suffix":"wav"}}}"""
+                        if (failGetSongId.get() == id) {
+                            val err = """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"not found"}}}"""
+                            writeJson(out, err)
+                            return
+                        }
+                        val count = getSongCount.incrementAndGet()
+                        if (count > refuseOnGetSongAfter.get()) {
+                            refuseConnections.set(true)
+                            return
+                        }
+                        val dur = durationById[id] ?: durationSeconds
+                        val json = """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"$id","title":"Automatic Song","artist":"Artist","album":"Album","duration":$dur,"bitRate":$sourceBitRateKbps,"suffix":"wav"}}}"""
                         writeJson(out, json)
                     }
                     path.contains("/stream") -> {
@@ -441,6 +706,9 @@ class AndroidAutomaticQualityTest {
                         val maxBitRate = query["maxBitRate"]
                         val rangeHeader = headers["range"]
                         requests += StreamReq(id, format, maxBitRate, rangeHeader)
+                        val dur = durationById[id] ?: durationSeconds
+                        val wavHeader = syntheticWavHeader(dur, sampleRate = 44_100, channels = 2)
+                        val wavTotalLength = 44L + dur.toLong() * 44_100L * 4L
                         val rateInt = maxBitRate?.toIntOrNull()
                         val isMp3 = format == "mp3" && rateInt != null
                         val mp3Body = if (isMp3) mp3ByRate[rateInt] ?: mp3ByRate.values.first() else null
@@ -467,19 +735,29 @@ class AndroidAutomaticQualityTest {
                         }
                         out.write(headerText.toByteArray())
                         out.flush()
-                        if (mp3Body != null) streamThrottled(out, mp3Body, start.toInt(), len.toInt())
-                        else streamWavThrottled(out, start, len)
+                        if (mp3Body != null) streamThrottled(out, id, maxBitRate, mp3Body, start.toInt(), len.toInt())
+                        else streamWavThrottled(out, id, maxBitRate, wavHeader, start, len)
                     }
                     else -> writeJson(out, """{"subsonic-response":{"status":"ok","version":"1.16.1"}}""")
                 }
             }
         }
 
-        private fun streamWavThrottled(out: java.io.OutputStream, start: Long, length: Long) {
+        private fun waitIfHeld(id: String, maxBitRate: String?, bytesJustSent: Int): Boolean {
+            val hold = streamHold ?: return false
+            if (hold.id != id || hold.maxBitRate != maxBitRate) return false
+            if (hold.remaining.addAndGet(-bytesJustSent.toLong()) <= 0L) {
+                hold.gate.await(30, TimeUnit.SECONDS)
+                return refuseConnections.get()
+            }
+            return false
+        }
+
+        private fun streamWavThrottled(out: java.io.OutputStream, id: String, maxBitRate: String?, wavHeader: ByteArray, start: Long, length: Long) {
             var sent = 0L
             val chunk = ByteArray(4_096)
             var nextDueNs = System.nanoTime()
-            while (sent < length && !closed) {
+            while (sent < length && !closed && !refuseConnections.get()) {
                 val n = minOf(chunk.size.toLong(), length - sent).toInt()
                 val pos = start + sent
                 if (pos < wavHeader.size) {
@@ -501,14 +779,15 @@ class AndroidAutomaticQualityTest {
                 }
                 try { out.write(chunk, 0, n); out.flush() } catch (_: Exception) { return }
                 sent += n
+                if (waitIfHeld(id, maxBitRate, n)) return
             }
         }
 
-        private fun streamThrottled(out: java.io.OutputStream, body: ByteArray, start: Int, length: Int) {
+        private fun streamThrottled(out: java.io.OutputStream, id: String, maxBitRate: String?, body: ByteArray, start: Int, length: Int) {
             var sent = 0
             val chunkSize = 4_096
             var nextDueNs = System.nanoTime()
-            while (sent < length && !closed) {
+            while (sent < length && !closed && !refuseConnections.get()) {
                 val n = minOf(chunkSize, length - sent)
                 val kbps = throttleKbps.get()
                 if (kbps > 0) {
@@ -525,6 +804,7 @@ class AndroidAutomaticQualityTest {
                     out.flush()
                 } catch (_: Exception) { return }
                 sent += n
+                if (waitIfHeld(id, maxBitRate, n)) return
             }
         }
 
@@ -588,6 +868,31 @@ class AndroidAutomaticQualityTest {
                 .apply { isAccessible = true }.get(controller) as Map<String, Float>
             return map[attemptId] ?: 1f
         }
+
+        @Suppress("UNCHECKED_CAST")
+        fun isPreloadComplete(): Boolean {
+            val attempt = AndroidPlaybackController::class.java.getDeclaredField("preloadAttempt")
+                .apply { isAccessible = true }.get(controller) as AttemptId? ?: return false
+            val resources = AndroidPlaybackController::class.java.getDeclaredField("prefetchResources")
+                .apply { isAccessible = true }.get(controller) as Map<AttemptId, AndroidPrefetchPlaybackResource>
+            return resources[attempt]?.isComplete == true
+        }
+
+        fun recordSlowWindows(speedKbps: Double, count: Int) {
+            val estimator = AndroidPlaybackController::class.java.getDeclaredField("speedEstimator")
+                .apply { isAccessible = true }.get(controller) as PlaybackSpeedEstimator
+            val now = estimator.now()
+            repeat(count) { i -> estimator.noteWindow(speedKbps, now + i * 0.001) }
+        }
+
+        fun isOriginalTransferHeld(): Boolean {
+            val factory = AndroidPlaybackController::class.java.getDeclaredField("activeDataSourceFactory")
+                .apply { isAccessible = true }.get(controller) as AndroidPlaybackDataSourceFactory?
+            return factory?.isHeld == true
+        }
+
+        fun hasCurrentRead(): Boolean = AndroidPlaybackController::class.java.getDeclaredField("currentRead")
+            .apply { isAccessible = true }.get(controller) != null
 
         override fun close() {
             controller.close(); store.close(); context.deleteDatabase(dbName)

@@ -116,6 +116,8 @@ internal class PlaybackSpeedEstimator(
 
     fun now(): Double = nowSeconds()
 
+    fun accepts(observedAtSeconds: Double): Boolean = observedAtSeconds >= measurementStartSeconds
+
     fun noteWindow(kbps: Double, observedAtSeconds: Double = nowSeconds()): Int? {
         if (!kbps.isFinite() || kbps <= 0.0 || observedAtSeconds < measurementStartSeconds) return null
         val speed = wholeSpeedKbps(kbps)
