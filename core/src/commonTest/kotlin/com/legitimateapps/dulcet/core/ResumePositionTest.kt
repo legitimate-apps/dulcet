@@ -136,6 +136,35 @@ class ResumePositionTest {
         fixture.close()
     }
 
+    @Test
+    fun routePauseInterruptionAndSeekPersistResumePositionImmediately() = runTest {
+        val fixture = fixture(240)
+        fixture.machine.recordPlaybackEvent(
+            PlaybackEngineEvent.PlaybackProgressBegan(ATTEMPT, WALL_CLOCK, 0.seconds),
+        ).also { fixture.handler.handle(it.effects) }
+        fixture.machine.recordPlaybackEvent(position(14, 14))
+            .also { fixture.handler.handle(it.effects) }
+        assertNull(fixture.store.restore(ITEM))
+
+        fixture.machine.recordPlaybackEvent(
+            PlaybackEngineEvent.RouteChanged(ATTEMPT, PlaybackRouteKind.Bluetooth, PlaybackRouteKind.BuiltIn, didPause = true),
+        ).also { fixture.handler.handle(it.effects) }
+        assertEquals(14.seconds, fixture.store.restore(ITEM))
+
+        fixture.machine.recordPlaybackEvent(PlaybackEngineEvent.SeekCompleted(ATTEMPT, 14.seconds, 95.seconds))
+            .also { fixture.handler.handle(it.effects) }
+        assertEquals(95.seconds, fixture.store.restore(ITEM))
+
+        fixture.machine.recordPlaybackEvent(PlaybackEngineEvent.Resumed(ATTEMPT, 95.seconds))
+            .also { fixture.handler.handle(it.effects) }
+        fixture.machine.recordPlaybackEvent(position(108, 28))
+            .also { fixture.handler.handle(it.effects) }
+        fixture.machine.recordPlaybackEvent(PlaybackEngineEvent.InterruptionBegan(ATTEMPT, shouldResume = false))
+            .also { fixture.handler.handle(it.effects) }
+        assertEquals(108.seconds, fixture.store.restore(ITEM))
+        fixture.close()
+    }
+
     private fun fixture(durationSeconds: Int): Fixture {
         val driver = createTestDriver()
         val store = PersistentResumePositionStore(DulcetDatabaseStore.open(driver).database)

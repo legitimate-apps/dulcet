@@ -705,15 +705,42 @@ internal class PlaybackCoreStateMachine {
         is PlaybackEngineEvent.FailedAfterPartial ->
             session.persistOrClearTerminalPosition(event.position)
         is PlaybackEngineEvent.PositionChanged -> session.resumeCadenceEffect(event)
+        is PlaybackEngineEvent.SeekCompleted -> {
+            session.resetResumeCadence()
+            if (session.resumePositionClearedAtEnd) {
+                emptyList()
+            } else {
+                listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, event.to))
+            }
+        }
+        is PlaybackEngineEvent.RouteChanged -> {
+            if (!event.didPause) {
+                emptyList()
+            } else {
+                session.resetResumeCadence()
+                if (session.resumePositionClearedAtEnd) {
+                    emptyList()
+                } else {
+                    session.currentAttempt.position?.let {
+                        listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, it))
+                    }.orEmpty()
+                }
+            }
+        }
+        is PlaybackEngineEvent.InterruptionBegan -> {
+            session.resetResumeCadence()
+            if (session.resumePositionClearedAtEnd) {
+                emptyList()
+            } else {
+                session.currentAttempt.position?.let {
+                    listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, it))
+                }.orEmpty()
+            }
+        }
         is PlaybackEngineEvent.PlaybackProgressBegan,
         is PlaybackEngineEvent.BufferingEnded,
         is PlaybackEngineEvent.Resumed,
-        -> {
-            session.resumeCadenceAnchor = null
-            emptyList()
-        }
         is PlaybackEngineEvent.Buffering,
-        is PlaybackEngineEvent.InterruptionBegan,
         -> {
             session.resumeCadenceAnchor = null
             emptyList()
