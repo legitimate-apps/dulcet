@@ -17,7 +17,8 @@ public final class DulcetJoinModel {
     /// The page that is open: "Sign In with Another Device", and on a Mac all three.
     var page: Page?
     /// What a link brought, until the page that wants it is there.
-    var linkedCode: String?, linkedServer: String?
+    var linkedCode: String?
+    var linkedServer: String?
 
     public init(serving: any DulcetJoinServing) { self.serving = serving; joining = DulcetJoining(serving: serving) }
 
