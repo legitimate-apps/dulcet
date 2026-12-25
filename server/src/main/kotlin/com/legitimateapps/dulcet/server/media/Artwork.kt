@@ -383,6 +383,15 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
                 }
             }
         }
+        sharedPictures?.takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }?.let { root ->
+            runCatching { Files.newDirectoryStream(root) }.getOrNull()?.use { entries ->
+                for (entry in entries) {
+                    if (!OLD_API_VARIANT.matches(entry.fileName.toString())) continue
+                    val attrs = runCatching { Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull() ?: continue
+                    if (attrs.isRegularFile && runCatching { Files.deleteIfExists(entry) }.getOrDefault(false)) { files++; bytes += attrs.size() }
+                }
+            }
+        }
         for (chunk in staleNone.chunked(SWEEP_DELETE_BATCH)) {
             db.write { batch("DELETE FROM api_artwork_none WHERE key = ?", chunk.map { listOf(it) }) }
         }
@@ -518,6 +527,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         /** The size the apps ask for in a grid of albums. */
         private const val TILE_EDGE = 512
         private const val TOGETHER_EDGE = 2 * TILE_EDGE
+        private val OLD_API_VARIANT = Regex("img_[0-9a-f]{64}_[0-9]{1,4}_[0-9a-f]{64}")
 
         /** Marks a drawn playlist picture as shown, writing its timestamp at most once a day. */
         fun shown(file: Path, now: Long = System.currentTimeMillis()) {
