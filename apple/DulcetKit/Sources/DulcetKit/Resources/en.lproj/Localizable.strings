@@ -981,6 +981,7 @@
 "demo.name" = "Demo Music";
 "demo.end" = "Connect Your Server";
 "demo.full" = "The demo is full right now. Try again later.";
+"demo.over" = "This demo has ended.";
 "demo.unreachable" = "Can’t reach the demo. Check your internet connection.";
 "demo.random" = "Explore";
 "demo.newest" = "New";

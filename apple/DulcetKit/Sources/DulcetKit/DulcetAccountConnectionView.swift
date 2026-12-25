@@ -1095,14 +1095,15 @@ struct DulcetAccountConnectionView: View {
                             ProgressView(DulcetStrings.connecting).controlSize(.small).dulcetForeground(.secondaryTextOnWindow)
                             Button(DulcetStrings.cancel) { store.cancelAccountConnection(); store.emptyDemoFields() }
                         } else {
-                            Button(DulcetStrings.tryAgain) { store.submitAccountConnection() }
+                            // A guest's name works for some months; then there is nothing to try again.
+                            if !isRefused { Button(DulcetStrings.tryAgain) { store.submitAccountConnection() } }
                             DulcetDemoEndButton(store: store)
                         }
                     }
 #if os(iOS)
                     .dulcetForeground(.accentTextOnWindow)
 #endif
-                } footer: { if !isConnecting { Text(DulcetStrings.demoUnreachable) } }
+                } footer: { if !isConnecting { Text(isRefused ? DulcetStrings.demoOver : DulcetStrings.demoUnreachable) } }
             } else {
                 if savedServerName != nil && !isConnecting {
                     Section {

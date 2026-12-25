@@ -1249,6 +1249,7 @@ extension DulcetStrings {
     static let demoName = text("demo.name", "Demo Music")
     static let demoEnd = text("demo.end", "Connect Your Server")
     static let demoFull = text("demo.full", "The demo is full right now. Try again later.")
+    static let demoOver = text("demo.over", "This demo has ended.")
     static let demoUnreachable = text("demo.unreachable", "Can’t reach the demo. Check your internet connection.")
     static let demoRandom = text("demo.random", "Explore")
     static let demoNewest = text("demo.newest", "New")
