@@ -705,8 +705,8 @@ public class LibrarySession internal constructor(
     /** The default network last reported, so registering (which replays it) is not a change. */
     private var defaultNetwork: Network? = null
 
-    private var routeCapabilities: Pair<Network, NetworkCapabilities>? = null
-    private var routeLink: Pair<Network, LinkProperties>? = null
+    private var routeCapabilities: Pair<Network, List<Boolean>>? = null
+    private var routeLink: Pair<Network, List<Any?>>? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -734,7 +734,7 @@ public class LibrarySession internal constructor(
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            val next = network to NetworkCapabilities(capabilities)
+            val next = network to capabilities.way()
             if (routeCapabilities != next) {
                 routeCapabilities = next
                 ConnectionNetworkEvents.topologyChanged()
@@ -743,7 +743,7 @@ public class LibrarySession internal constructor(
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            val next = network to linkProperties
+            val next = network to linkProperties.way()
             if (routeLink != next) {
                 routeLink = next
                 ConnectionNetworkEvents.topologyChanged()
