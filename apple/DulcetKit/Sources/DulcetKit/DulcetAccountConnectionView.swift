@@ -162,6 +162,7 @@ struct DulcetAccountConnectionView: View {
             switch failure.kind {
             case .invalidCredentials, .deviceRemoved: DulcetStrings.signInAgain
             case .transportUnreachable, .transportTimeout: DulcetStrings.tryAgain
+            case .serverIdentityChanged: store.canTrySavedSignIn ? DulcetStrings.tryAgain : DulcetStrings.signIn
             default: DulcetStrings.signIn
             }
         case .saved: DulcetStrings.reconnect
@@ -908,7 +909,14 @@ struct DulcetAccountConnectionView: View {
     }
 
 #if !os(tvOS)
-    private var canTrySavedSignIn: Bool { isRefused && store.canTrySavedSignIn }
+    private var canTrySavedSignIn: Bool { store.canTrySavedSignIn }
+
+    /// What somebody comes to read stands first, not under the fields.
+    private var topFailure: DulcetAccountFailurePresentation? {
+        guard case let .failed(failure) = store.snapshot.accountConnection,
+              failure.kind == .deviceRemoved || failure.kind == .serverIdentityChanged else { return nil }
+        return failure
+    }
 
     /// A failure's section sits under the fields and their notes, below the fold at the largest
     /// text sizes, while Sign In stays in the bar: without this a refused attempt showed nothing.
@@ -1049,15 +1057,14 @@ struct DulcetAccountConnectionView: View {
                         DulcetSettingNote(DulcetStrings.savedAccountReconnectBody)
                     }
                 }
-                // Whoever was removed reads that first, not under the fields.
-                if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .deviceRemoved { failureSection(failure) }
+                if let topFailure { failureSection(topFailure) }
                 if fieldsComeFirst { connectionFormSection }
                 if isSignedOut { DulcetJoinRow(store: store) }
                 savedServerSection
                 connectionsFormSection
                 if !fieldsComeFirst { connectionFormSection }
                 if case let .failed(failure) = store.snapshot.accountConnection,
-                   failure.kind != .invalidServerURL && failure.kind != .invalidCredentials && failure.kind != .deviceRemoved {
+                   failure.kind != .invalidServerURL && failure.kind != .invalidCredentials && topFailure == nil {
                     failureSection(failure)
                 }
                 if isConnecting { ProgressView(DulcetStrings.connecting).id(Self.progressRowID) }

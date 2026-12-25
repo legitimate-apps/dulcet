@@ -1179,7 +1179,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               currentSnapshot.accountConnection != .connecting else { return }
         cancelReconnectRetry()
         guard !activeAccountIsRefused else { looksAgainAfterRefusal(); return }
-        submit(currentSnapshot.accountForm, inPlace: true, automatic: true, quiet: quietly)
+        submit(savedSignIn(for: currentSnapshot.accountForm) ?? currentSnapshot.accountForm, inPlace: true, automatic: true, quiet: quietly)
     }
 
     /// A refusal may be over: a password can be good again, a proxy may have been in the way, and on an open network anybody can make a
@@ -1358,8 +1358,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             accountFormEdited(form)
         case let .submitAccountConnection(request):
             guard pendingConnection == nil else { return }
-            let typed = passwordTyped
-            let request = savedSignIn(for: request) ?? request
+            let again = savedSignIn(for: request)
+            // Typed and deleted again, it's the saved one that goes.
+            let typed = again == nil && passwordTyped
+            let request = again ?? request
             if currentSnapshot.accountConnection == .connecting, request == currentSnapshot.accountForm,
                !reconnectRetryRunsQuietly {
                 return // A manual reconnect joins the negotiation already running.
@@ -1526,17 +1528,23 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     /// A saved password that was refused doesn't stay in its field: whoever comes to sign in again only has to type the new one.
     private func openForPassword(_ form: DulcetAccountConnectRequest, after failure: DulcetAccountFailurePresentation) -> DulcetAccountConnectRequest {
-        guard failure.kind == .invalidCredentials, let saved = try? credentialStore?.load(), saved == form else { return form }
+        guard failure.kind == .invalidCredentials || failure.kind == .serverIdentityChanged, let saved = try? credentialStore?.load(), saved == form else { return form }
         return .init(serverURL: form.serverURL, username: form.username, password: "", allowLocalHTTP: form.allowLocalHTTP)
     }
 
     /// Sign In Again with nothing typed tries what is saved once more: the refusal may have been a proxy's, or a machine's in between.
     private func savedSignIn(for form: DulcetAccountConnectRequest) -> DulcetAccountConnectRequest? {
-        guard form.password.isEmpty, activeAccountIsRefused, let saved = try? credentialStore?.load(),
+        guard form.password.isEmpty, activeAccountIsRefused || savedAddressHasAnotherServer, let saved = try? credentialStore?.load(),
               saved.serverURL == form.serverURL, saved.username == form.username else { return nil }
         return saved
     }
     public func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool { savedSignIn(for: form) != nil }
+
+    /// The password field is empty then as well: who changed servers types it, everybody else goes home or tries again.
+    private var savedAddressHasAnotherServer: Bool {
+        guard case let .failed(failure) = currentSnapshot.accountConnection else { return false }
+        return failure.kind == .serverIdentityChanged
+    }
 
     /// Not when the refusal was about another server, on the way to it.
     private var activeAccountIsRefused: Bool {

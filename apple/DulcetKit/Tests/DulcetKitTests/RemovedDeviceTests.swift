@@ -29,19 +29,23 @@ struct RemovedDeviceTests {
         let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials, downloadController: downloads))
         if connector.requests.isEmpty { store.submitAccountConnection() }
         #expect(connector.requests == [saved] && connector.savedIdentities == ["home"])
-        fail(.serverIdentityChanged)
-        store.submitAccountConnection()
-        #expect(connector.savedIdentities == ["home", "home"], "Try Again is no word for another server")
-        fail(.serverIdentityChanged)
+        fail(.transportUnreachable)
         store.accountServerURL = "http://192.0.2.8:4533"
         store.submitAccountConnection()
-        #expect(connector.savedIdentities == ["home", "home", "home"], "Nor is another address")
+        #expect(connector.savedIdentities == ["home", "home"], "Another address is no word for another server")
         fail(.serverIdentityChanged)
         store.accountServerURL = saved.serverURL
+        store.submitAccountConnection()
+        fail(.serverIdentityChanged)
+        #expect(store.accountPassword.isEmpty && store.canTrySavedSignIn && !store.offersSignOutWhileRefused)
+        store.accountPassword = "typed and"
         store.accountPassword = ""
+        store.submitAccountConnection()
+        #expect(connector.requests.last == saved && connector.savedIdentities == ["home", "home", "home", "home"], "Nor is Try Again")
+        fail(.serverIdentityChanged)
         store.accountPassword = saved.password
         store.submitAccountConnection()
-        #expect(connector.requests.last == saved && connector.savedIdentities == ["home", "home", "home", ""])
+        #expect(connector.requests.last == saved && connector.savedIdentities == ["home", "home", "home", "home", ""])
     }
 
     /// Whoever read a key on an open network could remove the others with it. Signing out gives up what is kept here, as always.

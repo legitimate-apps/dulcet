@@ -115,10 +115,8 @@ struct DulcetJoinRow: View {
             Section {
                 Button { model.page = .join } label: {
                     Label(DulcetStrings.joinTitle, systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        .dulcetForeground(.accentTextOnWindow)
                 }
-#if os(iOS)
-                .dulcetForeground(.accentTextOnWindow)
-#endif
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("dulcet.account.join")
             } footer: { Text(DulcetStrings.joinNote) }
