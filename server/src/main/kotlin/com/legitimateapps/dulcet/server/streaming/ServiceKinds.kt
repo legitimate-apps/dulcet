@@ -66,7 +66,7 @@ internal object ServiceWords {
     fun error(service: String, said: String?) = when {
         said == null -> null
         TOKEN.containsMatchIn(said) -> "${ServiceKind.name(service)} didn't take the sign-in. Try again."
-        PAIRING in said && "in time" in said -> "“$PAIRING” wasn't chosen in Spotify. Try again."
+        PAIRING in said && "in time" in said -> "“$PAIRING” wasn't chosen in Spotify. If it isn't in Spotify's list, your device and your server are in different networks."
         "already set up in" in said || "already used by another" in said -> "This account is already connected"
         else -> plain(said)
     }
