@@ -9,10 +9,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +89,17 @@ internal fun PlaybackSettingsPage(
                 wireName = DownloadQuality::wireName,
                 label = { it.label(this) },
                 choose = downloadSettings::setQuality,
+            )
+            val hasAutomatic = preference.unmetered == StreamingQuality.Automatic ||
+                preference.metered == StreamingQuality.Automatic
+            Text(
+                text = stringResource(
+                    if (hasAutomatic) SharedR.string.audio_quality_automatic_downloads_footnote
+                    else SharedR.string.audio_quality_downloads_footnote,
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("quality.footnote"),
             )
             SettingRow(
                 title = stringResource(SharedR.string.playback_sound_check),

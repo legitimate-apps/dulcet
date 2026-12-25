@@ -716,7 +716,7 @@ public class LibrarySession internal constructor(
             }
             if (network == defaultNetwork) return
             defaultNetwork = network
-            ConnectionNetworkEvents.topologyChanged()
+            ConnectionNetworkEvents.networkChanged()
             log("default network available")
             report(true)
         }

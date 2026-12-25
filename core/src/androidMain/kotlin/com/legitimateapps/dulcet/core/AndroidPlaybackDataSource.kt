@@ -122,9 +122,10 @@ internal class AndroidPlaybackDataSourceFactory(
         this(plan.acceptedContainers(), resource, observed, allowByteResume = !plan.isTranscoded())
 
     constructor(plan: RemotePlaybackWirePlan, resource: AndroidPlaybackResource, observed: (Long) -> Unit = {},
-        boundedOriginalRecovery: Boolean, isPaused: () -> Boolean = { false }) :
+        boundedOriginalRecovery: Boolean, isPaused: () -> Boolean = { false },
+        allowByteResume: Boolean = !plan.isTranscoded()) :
         this(plan.acceptedContainers(), resource, observed, boundedOriginalRecovery && !plan.isTranscoded(),
-            allowByteResume = !plan.isTranscoded(), isPaused = isPaused)
+            allowByteResume = allowByteResume, isPaused = isPaused)
 
     init {
         require(acceptedContainers.isNotEmpty())
@@ -148,6 +149,12 @@ internal class AndroidPlaybackDataSourceFactory(
     } == true
     fun wakeRetries(topologyChanged: Boolean, abortOpening: Boolean = topologyChanged) {
         activeSources.forEach { it.wakeRetries(topologyChanged, abortOpening) }
+    }
+    @Volatile private var transfersHeld = false
+    val isHeld: Boolean get() = transfersHeld
+    fun holdTransfers(hold: Boolean) {
+        transfersHeld = hold
+        activeSources.forEach { it.setTransfersHeld(hold) }
     }
     fun setPlaybackPaused(paused: Boolean) { activeSources.forEach { it.setPlaybackPaused(paused) } }
     fun abortAll() { activeSources.forEach { it.abort() } }
@@ -176,6 +183,7 @@ internal class AndroidPlaybackDataSourceFactory(
         @Volatile private var aborted = false
         @Volatile private var closed = false
         @Volatile private var paused = isPaused()
+        @Volatile private var held = transfersHeld
         private var wakePending = false
         private var topologyWoken = false
         private var besideFuture: Future<*>? = null
@@ -199,12 +207,16 @@ internal class AndroidPlaybackDataSourceFactory(
                 val buf = ByteArray(16_384)
                 try {
                     while (!stateLock.withLock { stopped }) {
+                        stateLock.withLock {
+                            while (held && !stopped) space.await()
+                            if (stopped) return@submit
+                        }
                         resp.authorizeRead()
                         val n = resp.input.read(buf, 0, buf.size)
                         if (n == 0) continue
                         val item: Any = if (n < 0) EOF else buf.copyOf(n)
                         val done = stateLock.withLock {
-                            while (chunks.size >= 4 && !stopped) space.await()
+                            while ((chunks.size >= 4 || held) && !stopped) space.await()
                             if (stopped) return@submit
                             chunks.addLast(item); wakeSignal.signalAll(); n < 0
                         }
@@ -283,7 +295,7 @@ internal class AndroidPlaybackDataSourceFactory(
             check(response == null)
             if (dataSpec.uri.scheme != "dulcet" || dataSpec.uri.query != null)
                 throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
-            closed = false; aborted = false; paused = isPaused(); activeSources += this
+            closed = false; aborted = false; paused = isPaused(); held = transfersHeld; activeSources += this
             transferInitializing(dataSpec)
             var topologyAborts = 0
             lateinit var opened: OpenedSegment
@@ -331,6 +343,15 @@ internal class AndroidPlaybackDataSourceFactory(
                 }
                 val activeReader = reader
                 if (activeReader == null) {
+                    if (held) {
+                        stateLock.withLock {
+                            while (held && !aborted && !closed) {
+                                try { wakeSignal.await() }
+                                catch (_: InterruptedException) { Thread.currentThread().interrupt(); throw AndroidPlaybackIOException(DomainError.Transport.Cancelled) }
+                            }
+                        }
+                        continue
+                    }
                     val count = current.input.read(buffer, offset, maximum)
                     current.authorizeRead()
                     if (count < 0) {
@@ -381,11 +402,11 @@ internal class AndroidPlaybackDataSourceFactory(
                     }
                     val now = System.currentTimeMillis()
                     val elapsed = (now - waitedSince).coerceAtLeast(0L)
-                    if (!paused && (elapsed >= AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS || (wakePending && elapsed >= 1_000L))) {
+                    if (!paused && !held && (elapsed >= AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS || (wakePending && elapsed >= 1_000L))) {
                         wakePending = false; waitedSince = now
                         staleBeside = clearBesideLocked(); launchBeside = segmentGen
                     }
-                    val waitMs = if (paused) AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS
+                    val waitMs = if (paused || held) AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS
                         else (AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS - (now - waitedSince)).coerceIn(50L, AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS)
                     if (launchBeside == null) {
                         try { wakeSignal.await(waitMs, TimeUnit.MILLISECONDS) }
@@ -512,6 +533,14 @@ internal class AndroidPlaybackDataSourceFactory(
 
         fun setPlaybackPaused(value: Boolean) = stateLock.withLock {
             paused = value; if (!value) wakePending = true; wakeSignal.signalAll()
+        }
+
+        fun setTransfersHeld(value: Boolean) = stateLock.withLock {
+            held = value
+            if (!value) {
+                reader?.space?.signalAll()
+                wakeSignal.signalAll()
+            }
         }
 
         private fun releaseHandles(closing: Boolean) {

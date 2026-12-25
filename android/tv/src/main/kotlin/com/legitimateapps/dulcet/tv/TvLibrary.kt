@@ -842,6 +842,17 @@ private fun TvStreamingQuality(defaultFocus: Boolean = false) {
             stringResource(SharedR.string.download_quality_row), "quality.downloads",
             value = downloadQuality.label(context),
         ) { choosing = "downloads" }
+        val hasAutomatic = preference.unmetered == com.legitimateapps.dulcet.core.StreamingQuality.Automatic ||
+            preference.metered == com.legitimateapps.dulcet.core.StreamingQuality.Automatic
+        Text(
+            text = stringResource(
+                if (hasAutomatic) SharedR.string.audio_quality_automatic_downloads_footnote
+                else SharedR.string.audio_quality_downloads_footnote,
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = tvRowLineColor(),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("quality.footnote"),
+        )
         ListItem(
             scale = TvRowScale,
             selected = false,

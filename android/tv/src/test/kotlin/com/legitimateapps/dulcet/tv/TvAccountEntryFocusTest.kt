@@ -136,7 +136,9 @@ class TvAccountEntryFocusTest {
         compose.waitForIdle()
         awaitFocused("quality.unmetered", "the account screen opens on the Wi-Fi row")
         key("quality.unmetered", Key.DirectionCenter)
-        awaitFocused("quality.unmetered.original", "the choice dialog opens on the current value")
+        awaitFocused("quality.unmetered.automatic", "the choice dialog opens on the current value (Automatic first)")
+        key("quality.unmetered.automatic", Key.DirectionDown)
+        assertTrue(focused("quality.unmetered.original"))
         key("quality.unmetered.original", Key.DirectionDown)
         assertTrue(focused("quality.unmetered.320"))
         key("quality.unmetered.320", Key.DirectionCenter)
@@ -145,7 +147,7 @@ class TvAccountEntryFocusTest {
             com.legitimateapps.dulcet.core.StreamingQuality.Kbps320,
             settings.preference.value.unmetered,
         )
-        kotlin.test.assertEquals(com.legitimateapps.dulcet.core.StreamingQuality.Original, settings.preference.value.metered)
+        kotlin.test.assertEquals(com.legitimateapps.dulcet.core.StreamingQuality.Automatic, settings.preference.value.metered)
         application.getSharedPreferences("dulcet.streaming-quality", 0).edit().clear().commit()
     }
 

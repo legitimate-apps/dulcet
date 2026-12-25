@@ -64,9 +64,10 @@ class PlaybackService : MediaLibraryService() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            ConnectionNetworkEvents.topologyChanged()
             val wasAvailable = networkAvailable
             val switched = activeNetwork != null && activeNetwork != network
+            if (switched || !wasAvailable) ConnectionNetworkEvents.networkChanged()
+            else ConnectionNetworkEvents.topologyChanged()
             activeNetwork = network
             networkAvailable = true
             playback?.setNetworkAvailable(true)
@@ -81,19 +82,20 @@ class PlaybackService : MediaLibraryService() {
             if (activeNetwork == network) activeNetwork = current
             networkAvailable = next
             playback?.setNetworkAvailable(networkAvailable)
-            if (switched) {
-                ConnectionNetworkEvents.topologyChanged()
-                playback?.notifyNetworkTopologyChanged(networkSwitched = true)
+            if (switched || !next) {
+                ConnectionNetworkEvents.networkChanged()
+                if (switched) playback?.notifyNetworkTopologyChanged(networkSwitched = true)
             }
             if (changed) libraryCallback?.notifyNetworkChanged(available = next, changed = true)
         }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             val next = network to capabilities.way()
+            val switched = activeNetwork != null && activeNetwork != network
             if (routeCapabilities != next) {
                 routeCapabilities = next
-                ConnectionNetworkEvents.topologyChanged()
+                if (switched) ConnectionNetworkEvents.networkChanged()
+                else ConnectionNetworkEvents.topologyChanged()
             }
-            val switched = activeNetwork != null && activeNetwork != network
             activeNetwork = network
             // A better signal alone is reason enough to try again what waits.
             playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
@@ -105,8 +107,9 @@ class PlaybackService : MediaLibraryService() {
             val next = network to linkProperties.way()
             if (routeLink != next) {
                 routeLink = next
-                ConnectionNetworkEvents.topologyChanged()
                 val switched = activeNetwork != null && activeNetwork != network
+                if (switched) ConnectionNetworkEvents.networkChanged()
+                else ConnectionNetworkEvents.topologyChanged()
                 activeNetwork = network
                 playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
             }

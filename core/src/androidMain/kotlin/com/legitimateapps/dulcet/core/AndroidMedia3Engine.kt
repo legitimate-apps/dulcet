@@ -34,6 +34,7 @@ internal class AndroidMedia3Engine(
     private val removeCompletedGapless: (() -> Unit)? = null,
     private val onGaplessAdvanced: (PlaybackPlan) -> Unit = {},
     private val onPlaybackActivityChanged: () -> Unit = {},
+    private val isPlanRangeable: (PlaybackPlan) -> Boolean = { (it as? RemotePlaybackWirePlan)?.isTranscoded() != true },
 ) : PlaybackEngine {
     internal var player: Player = player
         private set
@@ -193,7 +194,7 @@ internal class AndroidMedia3Engine(
      * for a byte range of a transcode the server does not serve by range (the data source rejects
      * the 200 it answers with), so recovery uses a new server-offset plan when advertised. Direct streams follow Media3.
      */
-    internal val seekability get() = if ((current as? RemotePlaybackWirePlan)?.isTranscoded() != true &&
+    internal val seekability get() = if (current?.let(isPlanRangeable) != false &&
         player.isCurrentMediaItemSeekable)
         PlaybackSeekability.Seekable else PlaybackSeekability.NotSeekable
 

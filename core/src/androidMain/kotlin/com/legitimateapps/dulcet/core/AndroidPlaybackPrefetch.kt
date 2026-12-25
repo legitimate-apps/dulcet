@@ -75,6 +75,7 @@ internal class AndroidPrefetchPlaybackResource(
     private var openResponse: AndroidPlaybackResponse? = null
 
     val isComplete: Boolean get() = lock.withLock { eofReached }
+    val contiguousBytes: Long get() = lock.withLock { contiguousEnd }
     override fun abortOpening() = upstream.abortOpening()
     fun setReadLimit(limitBytes: Long) { readLimitBytes = limitBytes; lock.withLock { changed.signalAll() } }
     fun markPromoted(limitBytes: Long) { promoted = true; readLimitBytes = limitBytes; lock.withLock { changed.signalAll() } }

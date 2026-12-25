@@ -21,7 +21,9 @@ public class StreamingQualitySettings private constructor(
     private val context: Context,
     private val preferences: SharedPreferences,
 ) {
-    private val state = MutableStateFlow(StreamingQualityPreference.decode(preferences.getString(KEY, null)))
+    private val state = MutableStateFlow(
+        preferences.getString(KEY, null)?.let(StreamingQualityPreference::decode) ?: Default,
+    )
 
     public val preference: StateFlow<StreamingQualityPreference> = state.asStateFlow()
 
@@ -31,8 +33,20 @@ public class StreamingQualitySettings private constructor(
     }
 
     public companion object {
-        /** Android offers only fixed choices until it supplies an opening throughput measurement. */
-        public val choices: List<StreamingQuality> = StreamingQuality.entries.filterNot { it == StreamingQuality.Automatic }
+        /** Default when nothing is stored on this device: Automatic on both Wi-Fi and mobile data. */
+        public val Default: StreamingQualityPreference =
+            StreamingQualityPreference(StreamingQuality.Automatic, StreamingQuality.Automatic)
+
+        /** Automatic first, then Original and the bitrate caps, matching the iPhone list. */
+        public val choices: List<StreamingQuality> = listOf(
+            StreamingQuality.Automatic,
+            StreamingQuality.Original,
+            StreamingQuality.Kbps320,
+            StreamingQuality.Kbps256,
+            StreamingQuality.Kbps192,
+            StreamingQuality.Kbps128,
+            StreamingQuality.Kbps96,
+        )
 
         private const val PREFERENCES_NAME = "dulcet.streaming-quality"
         private const val KEY = "preference"
@@ -60,7 +74,8 @@ internal fun NetworkCapabilities.costClass(): NetworkCostClass =
     else NetworkCostClass.Metered
 
 /** The words a settings screen shows for [quality]. */
-public fun StreamingQuality.label(context: Context): String = when (val kbps = maxBitRateKbps) {
-    null -> context.getString(R.string.streaming_quality_original)
-    else -> context.getString(R.string.streaming_quality_kbps, kbps)
+public fun StreamingQuality.label(context: Context): String = when (this) {
+    StreamingQuality.Automatic -> context.getString(R.string.streaming_quality_automatic)
+    StreamingQuality.Original -> context.getString(R.string.streaming_quality_original)
+    else -> context.getString(R.string.streaming_quality_kbps, checkNotNull(maxBitRateKbps))
 }

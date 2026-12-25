@@ -310,6 +310,412 @@ public class AndroidPlaybackController internal constructor(
             ?: KtorPlaybackEndpointTransport(account, null, null, systemHostResolver())))
     /** The person's streaming quality and the network the service last reported (spec §12.5). */
     private val streamingQuality = StreamingQualityPolicy()
+    private val speedEstimator = PlaybackSpeedEstimator()
+    private val sourceRates = mutableMapOf<ProviderItemId, Int>()
+    @Volatile private var serverMp3Ranges: Boolean? = null
+    private var mp3RangesJob: Job? = null
+    private var currentRead: QualityRead? = null
+    private var preloadRead: QualityRead? = null
+    private var automaticRetry: Pair<PlaybackSessionId, StreamingQuality>? = null
+    private var committedQuality: Pair<PlaybackSessionId, StreamingQuality>? = null
+    private var originalOnlySession: PlaybackSessionId? = null
+    private var successorChoice: SuccessorChoice? = null
+    private var successorBytes: Long = 0L
+    private var choiceStartSeconds: Double = 0.0
+    private var seekBufferingAttempt: AttemptId? = null
+    private var lighterAhead: LighterAhead? = null
+    private var qualitySwapFloorMs: Pair<PlaybackSessionId, Long>? = null
+    private val lighterResources = mutableMapOf<AttemptId, AndroidLighterAheadResource>()
+    private val measuredResources = mutableMapOf<AttemptId, AndroidMeasuredPlaybackResource>()
+
+    private class QualityRead(
+        var attemptId: AttemptId,
+        val sessionId: PlaybackSessionId,
+        val itemId: ProviderItemId,
+        val container: AudioContainer?,
+        val durationMs: Long?,
+        val quality: StreamingQuality,
+        val fromTheTop: Boolean,
+    ) {
+        var committed: Boolean = false
+        val opening: OpeningSpeedAccumulator = OpeningSpeedAccumulator()
+        var meter: AndroidMeasuredPlaybackResource? = null
+    }
+
+    private data class SuccessorChoice(
+        val sessionId: PlaybackSessionId,
+        val itemId: ProviderItemId,
+        val quality: StreamingQuality,
+        val replaced: Boolean,
+        val chosenAtSeconds: Double,
+    )
+
+    private class LighterAhead(
+        val sessionId: PlaybackSessionId,
+        val read: QualityRead,
+        var resolveJob: Job? = null,
+        var plan: RemotePlaybackWirePlan? = null,
+        var resource: AndroidLighterAheadResource? = null,
+        var failed: Boolean = false,
+    )
+
+    private fun isPlanRangeable(plan: PlaybackPlan): Boolean = when (plan) {
+        is AndroidLocalPlaybackPlan -> true
+        is RemotePlaybackWirePlan -> !plan.isTranscoded() ||
+            (serverMp3Ranges == true && plan.expectedContainer == AudioContainer.Mp3 &&
+                plan.resolutionRequest.legacyTimeOffset == null)
+        else -> false
+    }
+
+    private fun discoverMp3Ranges() {
+        if (closed || streamingQuality.currentQuality != StreamingQuality.Automatic ||
+            serverMp3Ranges != null || mp3RangesJob?.isActive == true || !contactOpen()) return
+        val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
+        mp3RangesJob = scope.launch {
+            val extensions = wire.readOpenSubsonicExtensionsOrNull()
+            if (!closed && authorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) && extensions != null) {
+                serverMp3Ranges = 1 in extensions["dulcetMp3Ranges"].orEmpty()
+            }
+        }
+    }
+
+    private fun sourceRate(itemId: ProviderItemId, container: AudioContainer?): Int =
+        sourceRates[itemId] ?: if (container == AudioContainer.Flac) PlaybackSpeedEstimator.USUAL_FLAC_KBPS else 0
+
+    private fun measuredQuality(
+        itemId: ProviderItemId,
+        container: AudioContainer?,
+        speedOverride: Int? = null,
+    ): StreamingQuality = speedEstimator.resolvedQuality(
+        sourceKbps = sourceRate(itemId, container),
+        pagePaceKbps = ConnectionNetworkEvents.paceKbps(),
+        speedOverride = speedOverride,
+    )
+
+    private fun isPlayingSongReading(): Boolean {
+        val plan = activePlan ?: return false
+        if (plan is AndroidLocalPlaybackPlan) return false
+        if (activeDataSourceFactory?.isHeld == true) return false
+        if (plan.androidAttemptId?.let { prefetchResources[it]?.isComplete } == true) return false
+        val real = exo.asRealExoPlayer() ?: return false
+        if (real.duration != C.TIME_UNSET && real.duration > 0 && real.bufferedPosition >= real.duration - 500L) return false
+        return real.isLoading
+    }
+
+    private fun resetActiveMeasurementWindows() {
+        currentRead?.meter?.resetMeasurementWindows()
+        preloadRead?.meter?.resetMeasurementWindows()
+        lighterAhead?.read?.meter?.resetMeasurementWindows()
+        measuredResources.values.forEach { it.resetMeasurementWindows() }
+    }
+
+    private fun invalidateMeasurements() {
+        speedEstimator.forget()
+        currentRead?.opening?.reset()
+        resetActiveMeasurementWindows()
+    }
+
+    private fun holdOriginalTransfers(hold: Boolean) {
+        activeDataSourceFactory?.holdTransfers(hold)
+        val activePrefetch = activePlan?.androidAttemptId?.let(prefetchResources::get)
+        if (hold) {
+            activePrefetch?.setReadLimit(0L)
+            activePumpJob?.cancel()
+            activePumpJob = null
+        } else if (activePrefetch != null) {
+            settlePreload()
+        }
+    }
+
+    private fun goOnWithOriginal() {
+        if (lighterAhead == null) return
+        dropLighterAhead()
+        holdOriginalTransfers(false)
+    }
+
+    private fun dropLighterAhead() {
+        val ahead = lighterAhead ?: return
+        lighterAhead = null
+        ahead.resolveJob?.cancel()
+        ahead.read.meter?.close()
+        ahead.resource?.close()
+    }
+
+    private fun attachMeasuredResource(
+        read: QualityRead,
+        plan: RemotePlaybackWirePlan,
+        enableOpeningTimeout: Boolean,
+    ): AndroidPlaybackResource {
+        val measured = AndroidMeasuredPlaybackResource(
+            upstream = httpPlaybackResource(plan),
+            enableOpeningTimeout = enableOpeningTimeout,
+            onSample = { kbps, total ->
+                val observed = speedEstimator.now()
+                timerHandler.post {
+                    if (closed || speedEstimator.now() - observed >= 2.0) return@post
+                    when {
+                        currentRead === read -> onCurrentMediaSample(read, kbps, total, observed)
+                        preloadRead === read && !isPlayingSongReading() -> {
+                            speedEstimator.noteWindow(kbps, observed)
+                            reconsiderSuccessor(byItself = true)
+                        }
+                        lighterAhead?.read === read && !isPlayingSongReading() -> {
+                            speedEstimator.noteWindow(kbps, observed)
+                            val playing = currentRead
+                            if (playing != null) {
+                                val fresh = speedEstimator.freshWindows()
+                                if (fresh.size == PlaybackSpeedEstimator.MAX_WINDOWS &&
+                                    fresh.none { speedEstimator.isTooSlow(it.speedKbps, sourceRate(playing.itemId, playing.container), playing.quality) }
+                                ) {
+                                    goOnWithOriginal()
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        read.meter = measured
+        measuredResources.put(plan.attemptId, measured)?.close()
+        return measured
+    }
+
+    private fun onCurrentMediaSample(read: QualityRead, kbps: Double, totalBytes: Long, observed: Double) {
+        if (read.quality == StreamingQuality.Original && totalBytes > 0L) {
+            val durMs = read.durationMs ?: metadata[read.itemId]?.durationMilliseconds
+                ?: exo.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+            if (durMs != null && durMs > 0L) {
+                sourceRates[read.itemId] = wholeSpeedKbps(totalBytes * 0.008 / (durMs / 1_000.0))
+            }
+        }
+        speedEstimator.noteWindow(kbps, observed)
+        if (!read.committed) {
+            if (continueLighter(read, read.opening.add(kbps))) return
+        } else if (continueLighter(read, speedEstimator.steadySpeedKbps())) {
+            return
+        } else {
+            maybeReadLighterAhead(read)
+        }
+        reconsiderSuccessor(byItself = false)
+    }
+
+    private fun maybeReadLighterAhead(read: QualityRead) {
+        if (serverMp3Ranges != true || lighterAhead != null || streamingQuality.currentQuality != StreamingQuality.Automatic ||
+            !wantsPlay || closed || heldRouteFailureAttempt != null || routeRecoveryJob?.isActive == true ||
+            originalOnlySession == read.sessionId || seekBufferingAttempt == read.attemptId) return
+        val session = queue.snapshot().currentSession ?: return
+        if (session.currentAttempt.attemptId != read.attemptId || session.currentAttempt.phase != PlaybackAttemptPhase.Progressing) return
+        val activePrefetch = prefetchResources[read.attemptId]
+        if (activePrefetch?.isComplete == true) return
+        val sourceKbps = sourceRate(read.itemId, read.container)
+        val fresh = speedEstimator.freshWindows()
+        if (fresh.size < PlaybackSpeedEstimator.MAX_WINDOWS ||
+            !fresh.all { speedEstimator.isTooSlow(it.speedKbps, sourceKbps, read.quality) }) return
+        val real = exo.asRealExoPlayer() ?: return
+        val durationMs = real.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: read.durationMs ?: return
+        val durationSec = durationMs / 1_000.0
+        val speed = speedEstimator.steadySpeedKbps()
+        if (speed <= 0) return
+        val rate = if (read.quality == StreamingQuality.Original) sourceRates[read.itemId] ?: return
+            else PlaybackSpeedEstimator.qualityKbps(read.quality)
+        if (rate <= speed) return
+        val posSec = real.currentPosition.coerceAtLeast(0L) / 1_000.0
+        val prefetchUntilSec = activePrefetch?.contiguousBytes?.takeIf { it > 0L }?.let { bytes ->
+            (bytes * 0.008 / rate).coerceAtMost(durationSec)
+        } ?: 0.0
+        val untilSec = maxOf(real.bufferedPosition.coerceAtLeast(real.currentPosition) / 1_000.0, prefetchUntilSec)
+        val inHand = untilSec - posSec
+        if (inHand <= 0.0 || (durationSec - untilSec) * (rate.toDouble() / speed - 1.0) <= inHand ||
+            inHand >= 10.0 + 6_000.0 / speed) return
+        val quality = measuredQuality(read.itemId, read.container, speedOverride = speed)
+        if (PlaybackSpeedEstimator.qualityKbps(quality) >= PlaybackSpeedEstimator.qualityKbps(read.quality)) return
+        val container = read.container ?: ANDROID_PROFILE.transcodingProfiles.first().container
+        val aheadAttemptId = AttemptId("ahead:${UUID.randomUUID()}")
+        val aheadRead = QualityRead(aheadAttemptId, read.sessionId, read.itemId, read.container, durationMs, quality, fromTheTop = false)
+        val entry = LighterAhead(read.sessionId, aheadRead)
+        lighterAhead = entry
+        val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
+        val offsetBytes = (maxOf(0.0, untilSec - 4.0) * PlaybackSpeedEstimator.qualityKbps(quality) * 125.0).toLong()
+        entry.resolveJob = scope.launch {
+            try {
+                if (!authorizesRemoteReply(authorization)) { if (lighterAhead === entry) dropLighterAhead(); return@launch }
+                val request = PlaybackResolveRequest(
+                    read.sessionId, aheadAttemptId, read.itemId, container, false, ANDROID_PROFILE,
+                    LegacyPlaybackPreference(AudioContainer.Mp3, quality.maxBitRateKbps),
+                ).withStreamingQuality(quality)
+                val result = boundaries?.resolve?.invoke(request) ?: wire.resolve(request)
+                if (closed || lighterAhead !== entry || !authorizesRemoteReply(authorization)) return@launch
+                val plan = (result as? PlaybackResolutionResult.Resolved)?.plan ?: run { dropLighterAhead(); return@launch }
+                if (!plan.isTranscoded() || !wire.transcodeBudget.maySchedule(
+                    PlaybackWireRequestPurpose.Preload, true,
+                    ActiveTranscodeCounts(currentPlayback = if ((activePlan as? RemotePlaybackWirePlan)?.isTranscoded() == true) 1 else 0),
+                )) { dropLighterAhead(); return@launch }
+                val measured = attachMeasuredResource(aheadRead, plan, enableOpeningTimeout = false)
+                val aheadRes = AndroidLighterAheadResource(measured, plan.acceptedContainers(), offsetBytes, prefetchDir)
+                entry.plan = plan
+                entry.resource = aheadRes
+                holdOriginalTransfers(true)
+                withContext(Dispatchers.IO) {
+                    aheadRes.readAhead(
+                        onReadyForSwap = { timerHandler.post { if (!closed && lighterAhead === entry) goOnWithLighterAhead() } },
+                        onFailed = {
+                            timerHandler.post {
+                                if (!closed && lighterAhead === entry) {
+                                    goOnWithOriginal()
+                                    lighterAhead = LighterAhead(entry.sessionId, aheadRead, failed = true)
+                                }
+                            }
+                        },
+                    )
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (!closed && lighterAhead === entry) {
+                    goOnWithOriginal()
+                    lighterAhead = LighterAhead(entry.sessionId, aheadRead, failed = true)
+                }
+            }
+        }
+    }
+
+    private fun goOnWithLighterAhead() {
+        val read = currentRead ?: return
+        val ahead = lighterAhead ?: return
+        if (ahead.plan != null && ahead.resource?.isReadyForSwap == true) {
+            continueLighter(read, speedEstimator.steadySpeedKbps())
+        }
+    }
+
+    private fun continueLighter(read: QualityRead, speedKbps: Int): Boolean {
+        if (streamingQuality.currentQuality != StreamingQuality.Automatic) return false
+        val session = queue.snapshot().currentSession ?: return false
+        if (session.currentAttempt.attemptId != read.attemptId) return false
+        if (originalOnlySession == session.playbackSessionId) return false
+        val phase = session.currentAttempt.phase
+        if (phase == PlaybackAttemptPhase.Failed || phase == PlaybackAttemptPhase.Stopped) return false
+        if (heldRouteFailureAttempt == read.attemptId || routeRecoveryJob?.isActive == true ||
+            seekBufferingAttempt == read.attemptId) return false
+        val ahead = lighterAhead?.takeIf { it.sessionId == session.playbackSessionId && it.plan != null && it.resource?.isReadyForSwap == true }
+        val atHand = ahead != null
+        if (!networkAvailable && !atHand) return false
+        val lighter = ahead?.read?.quality ?: measuredQuality(read.itemId, read.container, speedOverride = speedKbps)
+        if (PlaybackSpeedEstimator.qualityKbps(lighter) >= PlaybackSpeedEstimator.qualityKbps(read.quality)) return false
+        if (read.committed) {
+            if (serverMp3Ranges != true) return false
+            val isBuffering = phase == PlaybackAttemptPhase.Buffering || exo.playbackState == Player.STATE_BUFFERING
+            if (!isBuffering || !wantsPlay || (!serverAvailable && !atHand) ||
+                routeRecoveryStartedAt != null || heldRouteFailureAttempt != null) return false
+            committedQuality = session.playbackSessionId to lighter
+            val resumeMs = maxOf(
+                confirmedMediaPositionMilliseconds ?: 0L,
+                exo.currentPosition.coerceAtLeast(0L) + engine.mediaTimeOffsetMilliseconds,
+            )
+            qualitySwapFloorMs = session.playbackSessionId to resumeMs
+            // Record the live position into the core before failing/retrying so retryCurrentWithoutMix
+            // resumes here instead of up to 500 ms earlier at the last periodic PositionChanged.
+            capture(queue.recordPlaybackEvent(PlaybackEngineEvent.Buffering(read.attemptId, resumeMs.milliseconds)).effects)
+            queue.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(read.attemptId, DomainError.Transport.Unreachable), awaitingRouteRecovery = true)
+            val transition = queue.retryCurrentWithoutMix(read.attemptId, resumeMs.takeIf { it > 0L }?.milliseconds, wantsPlay)
+            val directive = transition.startDirective ?: run { publish(); return true }
+            capture(transition.effects)
+            val promotedAhead = if (ahead != null) lighterAhead.also { lighterAhead = null } else null
+            // Detach the promoted meter before Stop so Stop does not close it.
+            promotedAhead?.read?.attemptId?.let(measuredResources::remove)
+            command(PlaybackCommand.Stop(id()))
+            if (promotedAhead != null) lighterAhead = promotedAhead
+            start(directive)
+            return true
+        } else {
+            val shouldSwitch = if (read.quality == StreamingQuality.Original) {
+                speedKbps * 10L < sourceRate(read.itemId, read.container) * 13L
+            } else {
+                speedKbps < PlaybackSpeedEstimator.qualityKbps(read.quality)
+            }
+            if (!shouldSwitch || progressedAttempt == read.attemptId ||
+                automaticRetry?.first == session.playbackSessionId ||
+                committedQuality?.first == session.playbackSessionId) return false
+            automaticRetry = session.playbackSessionId to lighter
+            val resumeMs = pendingResume ?: session.currentAttempt.position?.inWholeMilliseconds ?: 0L
+            queue.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(read.attemptId, DomainError.Transport.Unreachable), awaitingRouteRecovery = true)
+            val transition = queue.retryCurrentWithoutMix(read.attemptId, resumeMs.takeIf { it > 0L }?.milliseconds, wantsPlay)
+            val directive = transition.startDirective ?: run { publish(); return true }
+            capture(transition.effects)
+            command(PlaybackCommand.Stop(id()))
+            val knownSong = read.container?.let {
+                Song(it, read.durationMs?.milliseconds, metadata[read.itemId]
+                    ?: AndroidTrack(read.itemId.providerInstanceId, read.itemId.rawId, ""))
+            }
+            start(directive, knownSong = knownSong)
+            return true
+        }
+    }
+
+    private fun reconsiderSuccessor(byItself: Boolean) {
+        val attempt = preloadAttempt ?: return
+        val nextRead = preloadRead ?: return
+        if (preloadPlan !is RemotePlaybackWirePlan || streamingQuality.currentQuality != StreamingQuality.Automatic) return
+        val choice = successorChoice ?: return
+        val session = queue.snapshot().currentSession ?: return
+        if (choice.sessionId != session.playbackSessionId || choice.itemId != nextRead.itemId || choice.replaced) return
+        val sourceKbps = sourceRates[nextRead.itemId] ?: return
+        val hereBytes = prefetchResources[attempt]?.contiguousBytes ?: preloadConsumed?.get() ?: 0L
+        if (byItself) {
+            val real = exo.asRealExoPlayer()
+            val durationMs = real?.duration?.takeIf { it != C.TIME_UNSET && it > 0L }
+                ?: currentRead?.durationMs ?: metadata[session.itemId]?.durationMilliseconds ?: return
+            val positionMs = real?.currentPosition?.coerceAtLeast(0L) ?: (confirmedMediaPositionMilliseconds ?: 0L)
+            if (durationMs - positionMs <= PRELOAD_RECONSIDER_REMAINING_MS) return
+            val nextDurationSec = (nextRead.durationMs ?: metadata[nextRead.itemId]?.durationMilliseconds)?.div(1_000.0) ?: return
+            val chosenRate = minOf(sourceKbps, PlaybackSpeedEstimator.qualityKbps(choice.quality))
+            if (hereBytes * 0.008 >= (nextDurationSec / 2.0) * chosenRate) return
+        } else if (choice.quality == StreamingQuality.Original) {
+            // Ten seconds of the original are enough to start at once; while its beginning shares
+            // the line with the playing song, the playing song's partial rate says nothing against it.
+            if (hereBytes >= sourceKbps.toLong() * 1_250L) return
+            if (hereBytes != successorBytes) {
+                successorBytes = hereBytes
+                choiceStartSeconds = speedEstimator.now()
+                return
+            }
+        }
+        val fresh = speedEstimator.freshWindows()
+        if (fresh.size < PlaybackSpeedEstimator.MAX_WINDOWS) return
+        if (!fresh.all { w ->
+            val fitting = measuredQuality(nextRead.itemId, nextRead.container, speedOverride = w.speedKbps)
+            w.atSeconds > choiceStartSeconds && fitting != choice.quality && (
+                choice.quality == StreamingQuality.Original ||
+                    w.speedKbps < PlaybackSpeedEstimator.qualityKbps(choice.quality) ||
+                    (fitting == StreamingQuality.Original && !byItself)
+                )
+        }) return
+        val replacement = measuredQuality(nextRead.itemId, nextRead.container)
+        if (replacement == choice.quality) return
+        successorChoice = choice.copy(quality = replacement, replaced = true, chosenAtSeconds = speedEstimator.now())
+        choiceStartSeconds = speedEstimator.now()
+        preloadTriedBoundary = null
+        discardPreload(attempt)
+    }
+
+    private fun fallBackToOriginal(attemptId: AttemptId, error: DomainError): Boolean {
+        val read = currentRead ?: return false
+        if (read.attemptId != attemptId || read.quality == StreamingQuality.Original) return false
+        val session = queue.snapshot().currentSession ?: return false
+        if (session.currentAttempt.attemptId != attemptId) return false
+        if (playbackFailureOwner(error) != PlaybackFailureOwner.Track) {
+            automaticRetry = session.playbackSessionId to read.quality
+            return false
+        }
+        val resumeMs = confirmedMediaPositionMilliseconds ?: pendingResume ?: 0L
+        queue.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(attemptId, DomainError.Transport.Unreachable), awaitingRouteRecovery = true)
+        val transition = queue.retryCurrentWithoutMix(attemptId, resumeMs.takeIf { it > 0L }?.milliseconds, wantsPlay)
+        val directive = transition.startDirective ?: run { publish(); return true }
+        capture(transition.effects)
+        committedQuality = session.playbackSessionId to StreamingQuality.Original
+        originalOnlySession = session.playbackSessionId
+        command(PlaybackCommand.Stop(id()))
+        start(directive)
+        return true
+    }
     @Volatile private var requests = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(
         account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp), "playback.resource")
     private var scrobbleRequests = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(
@@ -458,7 +864,7 @@ public class AndroidPlaybackController internal constructor(
     private val sessionBridge = if (boundaries?.player == null) AndroidSwitchingSessionPlayer(initialPlayer) else null
     private val exo: Player get() = engine.player
     private fun activeReadAheadBytes(): Long = when {
-        !wantsPlay -> 0L
+        !wantsPlay || activeDataSourceFactory?.isHeld == true -> 0L
         isAndroidDataSaverActive(playbackContext) -> BEGINNING_PREFETCH_BYTES
         else -> MAX_WHOLE_PREFETCH_BYTES
     }
@@ -470,6 +876,14 @@ public class AndroidPlaybackController internal constructor(
     private fun promotePreloadPlan(plan: PlaybackPlan) {
         if (preloadedSoundCheck?.first == plan.androidSessionId) currentSoundCheck = preloadedSoundCheck
         preloadedSoundCheck = null
+        dropLighterAhead()
+        qualitySwapFloorMs = null; automaticRetry = null; originalOnlySession = null; successorChoice = null
+        successorBytes = 0L; seekBufferingAttempt = null
+        currentRead = preloadRead?.also { promoted ->
+            promoted.committed = true
+            plan.androidSessionId?.let { committedQuality = it to promoted.quality }
+        }
+        preloadRead = null
         activePlan = plan
         activeDataSourceFactory = preloadDataSourceFactory; preloadDataSourceFactory = null
         syncDataSourcePaused()
@@ -489,6 +903,8 @@ public class AndroidPlaybackController internal constructor(
             wantsPlay = wanted
             syncDataSourcePaused()
             if (!wanted) {
+                goOnWithOriginal()
+                resetActiveMeasurementWindows()
                 routeRecoveryJob?.cancel(); routeRecoveryJob = null
                 routeRecoveryInterrupted = false
                 waitingGuard.release()
@@ -519,7 +935,8 @@ public class AndroidPlaybackController internal constructor(
             replaceCurrentMediaItem(plan)
             sessionBridge?.refresh()
         },
-        onPlaybackActivityChanged = { if (!closed) settlePreload() })
+        onPlaybackActivityChanged = { if (!closed) settlePreload() },
+        isPlanRangeable = ::isPlanRangeable)
 
     private val streamResources = mutableMapOf<AttemptId, AndroidCachingPlaybackResource>()
     private val prefetchResources = mutableMapOf<AttemptId, AndroidPrefetchPlaybackResource>()
@@ -553,18 +970,26 @@ public class AndroidPlaybackController internal constructor(
                     AndroidLocalFilePlaybackResource(File(plan.local.absolutePath), plan.local.exactByteLength), count)).createMediaSource(item))
             is RemotePlaybackWirePlan -> if (boundaries?.prepareSource != null) boundaries.prepareSource.invoke(plan)
                 else {
-                    val resource: AndroidPlaybackResource = (if (isPreload) prefetchResources[plan.attemptId] else null)
-                        ?: AndroidCachingPlaybackResource(httpPlaybackResource(plan), plan, streamCache(plan.itemId))
-                            .also { streamResources.put(plan.attemptId, it)?.close() }
+                    val resource: AndroidPlaybackResource = (if (isPreload) prefetchResources[plan.attemptId] else lighterResources[plan.attemptId])
+                        ?: run {
+                            val read = if (!isPreload && currentRead?.attemptId == plan.attemptId) currentRead else null
+                            val base = if (read != null) {
+                                attachMeasuredResource(read, plan, enableOpeningTimeout = !read.committed && read.quality == StreamingQuality.Original)
+                            } else httpPlaybackResource(plan)
+                            AndroidCachingPlaybackResource(base, plan, streamCache(plan.itemId))
+                                .also { streamResources.put(plan.attemptId, it)?.close() }
+                        }
+                    val rangeable = isPlanRangeable(plan)
                     val factory = AndroidPlaybackDataSourceFactory(plan, resource, count,
                         boundedOriginalRecovery = !isPreload && pendingResume?.let { it > 0 && !plan.isTranscoded() } == true,
-                        isPaused = { !wantsPlay || closed })
+                        isPaused = { !wantsPlay || closed },
+                        allowByteResume = rangeable)
                     if (!isPreload) activeDataSourceFactory = factory else preloadDataSourceFactory = factory
                     val enrolled = ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)
                     val source = ProgressiveMediaSource.Factory(factory).apply {
                         setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
                             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                                if (enrolled || plan.isTranscoded()) return C.TIME_UNSET
+                                if (enrolled || !rangeable) return C.TIME_UNSET
                                 val io = loadErrorInfo.exception as? AndroidPlaybackIOException
                                 if (io != null && (io.restartAtMediaTime || !AndroidPlaybackOutagePolicy.isConnectivityLoss(io.error) || factory.outageExhausted()))
                                     return C.TIME_UNSET
@@ -572,9 +997,9 @@ public class AndroidPlaybackController internal constructor(
                             }
                         })
                     }.createMediaSource(item)
-                    // Give the extractor the original-file seek before it starts loading. Seeking
-                    // only after Ready can download the whole alternate body before the seek exists.
-                    install(source, if (isPreload) null else pendingResume?.takeIf { !plan.isTranscoded() && it > 0 })
+                    // Give the extractor the seek offset before it starts loading so it opens directly
+                    // at the target byte range instead of downloading the whole body first.
+                    install(source, if (isPreload) null else pendingResume?.takeIf { rangeable && it > 0 })
                 }
             else -> error("unsupported plan")
         }
@@ -653,6 +1078,17 @@ public class AndroidPlaybackController internal constructor(
                     event.attemptId == preloadAttempt) discardPreload(event.attemptId)
                 return@setEventListener
             }
+            if (event is PlaybackEngineEvent.Ready || event is PlaybackEngineEvent.PlaybackProgressBegan) {
+                currentRead?.takeIf { it.attemptId == event.attemptId }?.let { read ->
+                    read.committed = true
+                    committedQuality = read.sessionId to read.quality
+                }
+                val floor = qualitySwapFloorMs
+                if (floor != null && floor.first == queue.snapshot().currentSession?.playbackSessionId &&
+                    exo.currentPosition.coerceAtLeast(0L) + engine.mediaTimeOffsetMilliseconds >= floor.second) {
+                    qualitySwapFloorMs = null
+                }
+            }
             if (event is PlaybackEngineEvent.PlaybackProgressBegan) {
                 if (queue.snapshot().currentSession?.currentAttempt?.attemptId == event.attemptId) {
                     resetRouteRecovery()
@@ -668,9 +1104,54 @@ public class AndroidPlaybackController internal constructor(
                     queue.snapshot().currentSession?.currentAttempt?.attemptId == event.attemptId) serverAvailable = true
             }
             if (event is PlaybackEngineEvent.PositionChanged) {
-                val entryId = queue.snapshot().currentSession?.queueEntryId
+                val sessionNow = queue.snapshot().currentSession
+                val entryId = sessionNow?.queueEntryId
                 routeRecoveryRestarts?.let { (id, _, failedAt) ->
                     if (id == entryId && event.mediaPosition.inWholeMilliseconds - failedAt >= 30_000L) routeRecoveryRestarts = null
+                }
+                if (seekBufferingAttempt == event.attemptId) seekBufferingAttempt = null
+                if (qualitySwapFloorMs?.first == sessionNow?.playbackSessionId &&
+                    event.mediaPosition.inWholeMilliseconds >= qualitySwapFloorMs!!.second) {
+                    qualitySwapFloorMs = null
+                }
+                currentRead?.takeIf { it.attemptId == event.attemptId && it.committed }?.let { maybeReadLighterAhead(it) }
+            }
+            if (event is PlaybackEngineEvent.BufferingEnded && seekBufferingAttempt == event.attemptId) {
+                seekBufferingAttempt = null
+            }
+            if (event is PlaybackEngineEvent.SeekCompleted && seekBufferingAttempt == event.attemptId &&
+                exo.playbackState == Player.STATE_READY) {
+                seekBufferingAttempt = null
+            }
+            if (event is PlaybackEngineEvent.Buffering) {
+                val read = currentRead?.takeIf { it.attemptId == event.attemptId }
+                if (read != null && read.committed && seekBufferingAttempt != event.attemptId) {
+                    // Discard an incomplete Automatic preload so the stalled playing song gets the whole link.
+                    val preAttempt = preloadAttempt
+                    if (preAttempt != null && preloadRead != null && prefetchResources[preAttempt]?.isComplete != true) {
+                        preloadTriedBoundary = null
+                        discardPreload(preAttempt)
+                    }
+                    if (lighterAhead?.plan != null && lighterAhead?.resource?.isReadyForSwap == true) {
+                        if (continueLighter(read, speedEstimator.steadySpeedKbps())) return@setEventListener
+                    } else if (serverMp3Ranges == true && lighterAhead == null &&
+                        speedEstimator.freshWindows().isNotEmpty()) {
+                        if (continueLighter(read, speedEstimator.steadySpeedKbps())) return@setEventListener
+                    }
+                }
+            }
+            val failedEventError = when (event) {
+                is PlaybackEngineEvent.FailedBeforeStart -> event.error
+                is PlaybackEngineEvent.FailedAfterPartial -> event.error
+                else -> null
+            }
+            if (failedEventError != null) {
+                if (fallBackToOriginal(event.attemptId, failedEventError)) return@setEventListener
+                if (event is PlaybackEngineEvent.FailedBeforeStart &&
+                    streamingQuality.currentQuality == StreamingQuality.Automatic &&
+                    (failedEventError == DomainError.Transport.Unreachable || failedEventError == DomainError.Transport.Timeout)) {
+                    queue.snapshot().currentSession?.takeIf { it.currentAttempt.attemptId == event.attemptId && committedQuality?.first != it.playbackSessionId }
+                        ?.let { automaticRetry = it.playbackSessionId to StreamingQuality.Kbps256 }
                 }
             }
             val failedAttempt = when (event) {
@@ -771,6 +1252,7 @@ public class AndroidPlaybackController internal constructor(
         if (closed) return
         needsReconnect = false
         preloadTriedBoundary = null
+        discoverMp3Ranges()
         scope.launch { drain() }
         heldStart?.let { held ->
             heldStart = null
@@ -825,7 +1307,12 @@ public class AndroidPlaybackController internal constructor(
      */
     public fun setStreamingQuality(preference: StreamingQualityPreference) {
         val before = streamingQuality.currentQuality; streamingQuality.setPreference(preference)
-        if (streamingQuality.currentQuality != before) invalidatePreloadForQualityChange(keepIfComplete = false)
+        discoverMp3Ranges()
+        if (streamingQuality.currentQuality != StreamingQuality.Automatic) goOnWithOriginal()
+        if (streamingQuality.currentQuality != before) {
+            successorChoice = null
+            invalidatePreloadForQualityChange(keepIfComplete = false)
+        }
     }
 
     /** The quality the next item is resolved at: the choice for the network last reported. */
@@ -874,11 +1361,13 @@ public class AndroidPlaybackController internal constructor(
         scope.launch {
             if (closed) return@launch
             val returned = available && !networkAvailable
+            if (!available || returned) invalidateMeasurements()
             if (available) { sender.invalidateCapabilities(); preloadRetryAtMillis = 0L; preloadRetryAttempts = 0; preloadTriedBoundary = null }
             networkAvailable = available
             queue.deviceSongsChanged()
             answerAutoplay()
             if (available) {
+                discoverMp3Ranges()
                 activeDataSourceFactory?.wakeRetries(topologyChanged = returned)
                 wakeRouteRecoveryNow(topologyChanged = returned)
                 settlePreload()
@@ -890,14 +1379,37 @@ public class AndroidPlaybackController internal constructor(
     public fun notifyNetworkTopologyChanged(networkSwitched: Boolean = true) {
         scope.launch {
             if (closed || !networkAvailable) return@launch
+            if (networkSwitched) {
+                ConnectionNetworkEvents.networkChanged()
+                invalidateMeasurements()
+                goOnWithOriginal()
+            }
             activeDataSourceFactory?.wakeRetries(topologyChanged = networkSwitched)
             wakeRouteRecoveryNow(topologyChanged = networkSwitched)
         }
     }
 
     public fun setNetworkCostClass(network: NetworkCostClass) {
+        val previousNetwork = streamingQuality.network
         val before = streamingQuality.currentQuality; streamingQuality.setNetwork(network)
-        if (streamingQuality.currentQuality != before) invalidatePreloadForQualityChange(keepIfComplete = true)
+        if (previousNetwork != null && previousNetwork != network) {
+            if (Looper.myLooper() == Looper.getMainLooper()) invalidateMeasurements()
+            else scope.launch { if (!closed) invalidateMeasurements() }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) discoverMp3Ranges()
+        else scope.launch { if (!closed) discoverMp3Ranges() }
+        if (streamingQuality.currentQuality != before) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                if (streamingQuality.currentQuality != StreamingQuality.Automatic) goOnWithOriginal()
+                successorChoice = null
+            } else scope.launch {
+                if (!closed) {
+                    if (streamingQuality.currentQuality != StreamingQuality.Automatic) goOnWithOriginal()
+                    successorChoice = null
+                }
+            }
+            invalidatePreloadForQualityChange(keepIfComplete = true)
+        }
     }
 
     private fun invalidatePreloadForQualityChange(keepIfComplete: Boolean) {
@@ -965,6 +1477,8 @@ public class AndroidPlaybackController internal constructor(
         val admittedTracks = tracks.map(::withKnownDuration)
         val admittedStartIndex = startIndex
         resetRouteRecovery(); boundaryRecoveryAttempt = null
+        dropLighterAhead(); currentRead = null; qualitySwapFloorMs = null; successorChoice = null
+        successorBytes = 0L; seekBufferingAttempt = null
         requestGeneration++
         heldQueueAuthorization = null
         val previousWantsPlay = wantsPlay
@@ -1248,6 +1762,8 @@ public class AndroidPlaybackController internal constructor(
     public fun pause() {
         if (!live()) return
         wantsPlay = false
+        goOnWithOriginal()
+        resetActiveMeasurementWindows()
         syncDataSourcePaused()
         routeRecoveryJob?.cancel(); routeRecoveryJob = null
         routeRecoveryInterrupted = false
@@ -1267,6 +1783,9 @@ public class AndroidPlaybackController internal constructor(
      */
     public fun seek(positionMilliseconds: Long) {
         if (!live() || activePlan == null) return
+        qualitySwapFloorMs = null
+        seekBufferingAttempt = activePlan?.androidAttemptId
+        goOnWithOriginal()
         command(PlaybackCommand.Seek(id(), positionMilliseconds.coerceAtLeast(0).milliseconds))
     }
     private fun seekBy(deltaMilliseconds: Long) {
@@ -1278,6 +1797,9 @@ public class AndroidPlaybackController internal constructor(
     public fun stop() {
         if (!live()) return
         resetRouteRecovery()
+        dropLighterAhead()
+        currentRead = null; qualitySwapFloorMs = null; successorChoice = null
+        successorBytes = 0L; seekBufferingAttempt = null
         requestGeneration++; resolution?.cancel(); startJob?.cancel(); wantsPlay = false
         heldStart = null; heldQueueAuthorization = null; needsReconnect = false
         queueConfirmation = null
@@ -1742,6 +2264,13 @@ public class AndroidPlaybackController internal constructor(
     ) {
         if (!preserveRouteRecovery) resetRouteRecovery()
         else transition.startDirective?.attemptId?.let { heldRouteFailureAttempt = it }
+        dropLighterAhead()
+        if (!preserveRouteRecovery) {
+            qualitySwapFloorMs = null
+            successorChoice = null
+            successorBytes = 0L
+        }
+        seekBufferingAttempt = null
         currentStartDirective = null
         boundaryRecoveryAttempt = if (boundaryRecovery) transition.startDirective?.attemptId else null
         requestGeneration++; resolution?.cancel(); startJob?.cancel()
@@ -1811,6 +2340,7 @@ public class AndroidPlaybackController internal constructor(
             else -> null
         }
         val duration = (song["duration"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 }?.seconds
+        val bitRate = (song["bitRate"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { it > 0 }
         val known = metadata[ProviderItemId(account.providerInstanceId, rawId)]
         val track = AndroidTrack(account.providerInstanceId, rawId,
             field("title")?.takeIf { it.isNotBlank() } ?: known?.title?.takeIf { it.isNotBlank() } ?: untitledTitle,
@@ -1821,7 +2351,10 @@ public class AndroidPlaybackController internal constructor(
             field("albumId") ?: known?.albumRawId,
             field("dulcetService"), song.streamedIsrc(), field("artistId")?.takeIf { it.isNotBlank() } ?: known?.artistRawId,
             song.songGainDb() ?: known?.trackGainDb, song.songPeak() ?: known?.trackPeak)
-        if (authorizesRemoteReply(authorization)) remember(track)
+        if (authorizesRemoteReply(authorization)) {
+            remember(track)
+            if (bitRate != null) sourceRates[ProviderItemId(account.providerInstanceId, rawId)] = bitRate
+        }
         return Song(container, duration, track)
     }
 
@@ -1993,6 +2526,54 @@ public class AndroidPlaybackController internal constructor(
         heldStart = null
         currentStartDirective = directive
         val session = directive.playbackSessionId
+        if (qualitySwapFloorMs?.first != session) qualitySwapFloorMs = null
+        seekBufferingAttempt = null
+        val promotedAhead = lighterAhead?.takeIf {
+            it.sessionId == session && it.plan != null && it.resource?.isReadyForSwap == true
+        }
+        if (promotedAhead == null) dropLighterAhead()
+        if (promotedAhead != null) {
+            lighterAhead = null
+            val basePlan = promotedAhead.plan!!
+            val aheadResource = promotedAhead.resource!!
+            aheadResource.markPromoted()
+            promotedAhead.read.attemptId = directive.attemptId
+            // Stay uncommitted until Ready so prepare()'s initial Buffering cannot trigger another swap;
+            // committedQuality below still blocks the opening-correction path.
+            promotedAhead.read.committed = false
+            currentRead = promotedAhead.read
+            committedQuality = session to promotedAhead.read.quality
+            promotedAhead.read.meter?.let { measuredResources[directive.attemptId] = it }
+            val plan = RemotePlaybackWirePlan(
+                playbackSessionId = session,
+                attemptId = directive.attemptId,
+                itemId = basePlan.itemId,
+                path = basePlan.path,
+                deliveryProtocol = basePlan.deliveryProtocol,
+                expectedContainer = basePlan.expectedContainer,
+                transcode = basePlan.transcode,
+                contentLength = basePlan.contentLength,
+                endpoint = basePlan.endpoint,
+                parameters = basePlan.parameters,
+                resolutionRequest = basePlan.resolutionRequest.copy(attemptId = directive.attemptId),
+            )
+            lighterResources.put(directive.attemptId, aheadResource)?.close()
+            activePlan = plan
+            currentStartDirective = null
+            pendingResume = directive.resumePosition?.inWholeMilliseconds
+            recordAttemptGain(plan.attemptId, sessionSoundCheckGain(session, directive.itemId))
+            command(PlaybackCommand.Prepare(id(), plan.attemptId, plan))
+            if (wantsPlay && !routeRecoveryInterrupted) {
+                waitingGuard.release()
+                command(PlaybackCommand.Play(id()))
+            } else {
+                if (!wantsPlay) waitingGuard.release()
+                command(PlaybackCommand.Pause(id()))
+            }
+            loadArtwork(plan)
+            return
+        }
+        discoverMp3Ranges()
         val generation = requestGeneration
         // No player holds a lock between tracks; Media3 releases its own in ENDED and IDLE.
         val cpuHold = if (wantsPlay && !waitingGuard.isActive) startWakeLock.hold() else null
@@ -2045,8 +2626,17 @@ public class AndroidPlaybackController internal constructor(
                 return false
             }
             var pendingLease: AndroidLocalPlaybackLease? = null
-            val requestedQuality = streamingQuality.currentQuality.takeUnless { it == StreamingQuality.Automatic }
-                ?: StreamingQuality.Original
+            val automatic = streamingQuality.currentQuality == StreamingQuality.Automatic
+            fun resolveOpeningQuality(container: AudioContainer?): StreamingQuality {
+                if (!automatic) return streamingQuality.currentQuality
+                committedQuality?.takeIf { it.first == session }?.let { return it.second }
+                val measured = measuredQuality(directive.itemId, container)
+                val retry = automaticRetry?.takeIf { it.first == session }?.second
+                return if (retry != null &&
+                    PlaybackSpeedEstimator.qualityKbps(retry) < minOf(PlaybackSpeedEstimator.qualityKbps(measured), sourceRates[directive.itemId] ?: Int.MAX_VALUE)
+                ) retry else measured
+            }
+            var requestedQuality = resolveOpeningQuality(knownSong?.container)
             val allowLowerQuality = !networkAvailable || !serverAvailable || !contactOpen()
             suspend fun startLocal(lease: AndroidLocalPlaybackLease): Boolean {
                 if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) {
@@ -2067,6 +2657,7 @@ public class AndroidPlaybackController internal constructor(
                         return false
                     }
                 }
+                currentRead = null
                 command(PlaybackCommand.Stop(id()))
                 needsReconnect = false
                 heldQueueAuthorization = null
@@ -2125,14 +2716,33 @@ public class AndroidPlaybackController internal constructor(
                 val song = knownSong ?: loadSong(directive.itemId.rawId)
                 if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
                 if (!authorized()) return@launch
+                val resolvedQuality = resolveOpeningQuality(song.container)
+                if (resolvedQuality != requestedQuality) {
+                    requestedQuality = resolvedQuality
+                    pendingLease = localPlans?.let { source ->
+                        try { withContext(NonCancellable) { source.acquireLocalPlan(directive.itemId.rawId, requestedQuality, allowLowerQuality) } }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { null }
+                    }
+                    coroutineContext.ensureActive()
+                    pendingLease?.let { qualifiedLease ->
+                        startLocal(qualifiedLease)
+                        return@launch
+                    }
+                }
                 // A format with no direct-play container goes through the profile's transcoding
                 // target on the legacy path (`stream?format=`). That path reads the source container
                 // only when no format is requested, so the target stands in for an unnamed source.
                 val transcode = ANDROID_PROFILE.transcodingProfiles.first().container
+                val legacyPref = when {
+                    automatic && requestedQuality != StreamingQuality.Original ->
+                        LegacyPlaybackPreference(AudioContainer.Mp3, requestedQuality.maxBitRateKbps)
+                    song.container == null -> LegacyPlaybackPreference(transcode, null)
+                    else -> LegacyPlaybackPreference(null, null)
+                }
                 val request = PlaybackResolveRequest(session, directive.attemptId, directive.itemId,
-                    song.container ?: transcode, false, ANDROID_PROFILE,
-                    LegacyPlaybackPreference(if (song.container == null) transcode else null, null))
-                    .withStreamingQuality(streamingQuality.currentQuality)
+                    song.container ?: transcode, false, ANDROID_PROFILE, legacyPref)
+                    .withStreamingQuality(requestedQuality)
                 val result = boundaries?.resolve?.let { resolve ->
                     try { resolve(request) }
                     catch (first: Throwable) {
@@ -2156,6 +2766,15 @@ public class AndroidPlaybackController internal constructor(
                             if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
                         }
                         command(PlaybackCommand.Stop(id()))
+                        currentRead = if (automatic) QualityRead(
+                            attemptId = directive.attemptId,
+                            sessionId = session,
+                            itemId = directive.itemId,
+                            container = song.container,
+                            durationMs = song.duration?.inWholeMilliseconds ?: metadata[directive.itemId]?.durationMilliseconds,
+                            quality = requestedQuality,
+                            fromTheTop = (directive.resumePosition?.inWholeMilliseconds ?: 0L) <= 0L,
+                        ) else null
                         activePlan = result.plan; currentStartDirective = null
                         pendingResume = if (result.plan.resolutionRequest.legacyTimeOffset != null) null
                             else directive.resumePosition?.inWholeMilliseconds
@@ -2370,8 +2989,10 @@ public class AndroidPlaybackController internal constructor(
             preloadPumpJob?.cancel(); preloadPumpJob = null
             activePumpJob?.cancel(); activePumpJob = null
             prefetchResources.values.forEach { it.close() }; prefetchResources.clear()
+            lighterResources.values.forEach { it.close() }; lighterResources.clear()
+            measuredResources.values.forEach { it.close() }; measuredResources.clear()
             preloadAttempt?.let { queue.discardPreload(it) }
-            preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false; preloadConsumed = null; preloadedSoundCheck = null
+            preloadAttempt = null; preloadPlan = null; preloadRead = null; preloadModeIsOverlap = false; preloadConsumed = null; preloadedSoundCheck = null
             activePlan = null; pendingResume = null
         }
         val outcome = engine.executeOnPlayerThread(command)
@@ -2395,8 +3016,10 @@ public class AndroidPlaybackController internal constructor(
     private fun publish() {
         val snapshot = queue.snapshot()
         val session = snapshot.currentSession
-        val retainedAttempts = setOfNotNull(activePlan?.androidAttemptId, preloadAttempt)
+        val retainedAttempts = setOfNotNull(activePlan?.androidAttemptId, preloadAttempt, lighterAhead?.read?.attemptId)
         prefetchResources.keys.filterNot { it in retainedAttempts }.forEach { prefetchResources.remove(it)?.close() }
+        lighterResources.keys.filterNot { it in retainedAttempts }.forEach { lighterResources.remove(it)?.close() }
+        measuredResources.keys.filterNot { it in retainedAttempts }.forEach { measuredResources.remove(it)?.close() }
         streamResources.keys.filterNot { it in retainedAttempts }.forEach { streamResources.remove(it)?.close() }
         preparedRawIds.keys.retainAll(retainedAttempts)
         localLeases.keys.filterNot { it in retainedAttempts }.forEach { localLeases.remove(it)?.close() }
@@ -2416,11 +3039,13 @@ public class AndroidPlaybackController internal constructor(
             heldRoute && !wantsPlay && failure == null -> "Paused"
             else -> session?.currentAttempt?.phase?.name ?: "Stopped"
         }
-        val publishedPosition = when {
+        val rawPosition = when {
             session == null -> 0L
             heldRoute -> confirmedMediaPositionMilliseconds ?: routeRecoveryPositionMs
             else -> exo.currentPosition.coerceAtLeast(0) + engine.mediaTimeOffsetMilliseconds
         }
+        val swapFloor = qualitySwapFloorMs?.takeIf { it.first == session?.playbackSessionId }?.second
+        val publishedPosition = if (swapFloor != null) maxOf(rawPosition, swapFloor) else rawPosition
         // Without a session the player still holds the last song's position; it describes nothing.
         mutableState.value = AndroidPlaybackState(current?.title.orEmpty(),
             publishedPhase,
@@ -2499,13 +3124,15 @@ public class AndroidPlaybackController internal constructor(
 
     private fun discardPreload(attempt: AttemptId) {
         prefetchResources.remove(attempt)?.close()
+        measuredResources.remove(attempt)?.close()
         localLeases.remove(attempt)?.close()
         streamResources.remove(attempt)?.close()
         preparedRawIds.remove(attempt)
         if (preloadAttempt == attempt) {
             preloadDataSourceFactory?.abortAll(); preloadDataSourceFactory = null
             preloadJob?.cancel(); preloadJob = null; preloadPumpJob?.cancel(); preloadPumpJob = null
-            preloadAttempt = null; preloadPlan = null; preloadModeIsOverlap = false; preloadConsumed = null; preloadedSoundCheck = null
+            preloadAttempt = null; preloadPlan = null; preloadRead = null; preloadModeIsOverlap = false; preloadConsumed = null; preloadedSoundCheck = null
+            successorBytes = 0L
         }
         engine.executeOnPlayerThread(PlaybackCommand.DiscardPreloaded(id(), attempt))
         val result = queue.discardPreload(attempt)
@@ -2591,12 +3218,20 @@ public class AndroidPlaybackController internal constructor(
         preloadJob = scope.launch {
             var pendingLease: AndroidLocalPlaybackLease? = null
             try {
-                val requestedQuality = streamingQuality.currentQuality.takeUnless { it == StreamingQuality.Automatic }
-                    ?: StreamingQuality.Original
+                val automatic = streamingQuality.currentQuality == StreamingQuality.Automatic
+                val existingChoice = successorChoice?.takeIf {
+                    automatic && it.sessionId == session.playbackSessionId && it.itemId == directive.itemId
+                }
+                var requestedQuality = when {
+                    !automatic -> streamingQuality.currentQuality
+                    existingChoice != null -> existingChoice.quality
+                    else -> measuredQuality(directive.itemId, null)
+                }
                 val allowLowerQuality = !networkAvailable || !serverAvailable || !contactOpen()
                 pendingLease = withContext(NonCancellable) { localPlans?.acquireLocalPlan(directive.itemId.rawId, requestedQuality, allowLowerQuality) }
                 coroutineContext.ensureActive()
-                val local = pendingLease?.plan
+                var local = pendingLease?.plan
+                var nextRead: QualityRead? = null
                 val plan = if (local != null) AndroidLocalPlaybackPlan(directive.playbackSessionId,
                     directive.attemptId, directive.itemId, local)
                 else {
@@ -2606,20 +3241,63 @@ public class AndroidPlaybackController internal constructor(
                     val song = loadSong(directive.itemId.rawId)
                     if (closed || preloadAttempt != directive.attemptId) return@launch
                     if (!authorizesRemoteReply(authorization)) { discardPreload(directive.attemptId); return@launch }
-                    val target = ANDROID_PROFILE.transcodingProfiles.first().container
-                    val request = PlaybackResolveRequest(directive.playbackSessionId, directive.attemptId,
-                        directive.itemId, song.container ?: target, false, ANDROID_PROFILE,
-                        LegacyPlaybackPreference(if (song.container == null) target else null, null))
-                        .withStreamingQuality(streamingQuality.currentQuality)
-                    val result = boundaries?.resolve?.invoke(request) ?: wire.resolve(request)
-                    if (closed || preloadAttempt != directive.attemptId) return@launch
-                    if (!authorizesRemoteReply(authorization)) { discardPreload(directive.attemptId); return@launch }
-                    when (result) {
-                        is PlaybackResolutionResult.Resolved -> result.plan
-                        is PlaybackResolutionResult.Failed -> {
-                            notePreloadResolutionFailure(result.error, song.container == null || streamingQuality.currentQuality.maxBitRateKbps != null)
-                            if (result.error is DomainError.Transport) schedulePreloadRetry(directive.itemId.rawId)
-                            discardPreload(directive.attemptId); return@launch
+                    val resolvedQuality = when {
+                        !automatic -> streamingQuality.currentQuality
+                        existingChoice != null -> existingChoice.quality
+                        else -> measuredQuality(directive.itemId, song.container)
+                    }
+                    if (automatic && existingChoice == null) {
+                        val now = speedEstimator.now()
+                        successorChoice = SuccessorChoice(session.playbackSessionId, directive.itemId,
+                            resolvedQuality, replaced = false, chosenAtSeconds = now)
+                        successorBytes = 0L
+                        choiceStartSeconds = now
+                    } else if (automatic) {
+                        successorBytes = 0L
+                        choiceStartSeconds = speedEstimator.now()
+                    }
+                    if (resolvedQuality != requestedQuality) {
+                        requestedQuality = resolvedQuality
+                        pendingLease = withContext(NonCancellable) { localPlans?.acquireLocalPlan(directive.itemId.rawId, requestedQuality, allowLowerQuality) }
+                        coroutineContext.ensureActive()
+                        local = pendingLease?.plan
+                    }
+                    if (local != null) {
+                        AndroidLocalPlaybackPlan(directive.playbackSessionId, directive.attemptId, directive.itemId, local)
+                    } else {
+                        val target = ANDROID_PROFILE.transcodingProfiles.first().container
+                        val legacyPref = when {
+                            automatic && requestedQuality != StreamingQuality.Original ->
+                                LegacyPlaybackPreference(AudioContainer.Mp3, requestedQuality.maxBitRateKbps)
+                            song.container == null -> LegacyPlaybackPreference(target, null)
+                            else -> LegacyPlaybackPreference(null, null)
+                        }
+                        val request = PlaybackResolveRequest(directive.playbackSessionId, directive.attemptId,
+                            directive.itemId, song.container ?: target, false, ANDROID_PROFILE, legacyPref)
+                            .withStreamingQuality(requestedQuality)
+                        val result = boundaries?.resolve?.invoke(request) ?: wire.resolve(request)
+                        if (closed || preloadAttempt != directive.attemptId) return@launch
+                        if (!authorizesRemoteReply(authorization)) { discardPreload(directive.attemptId); return@launch }
+                        when (result) {
+                            is PlaybackResolutionResult.Resolved -> {
+                                if (automatic) {
+                                    nextRead = QualityRead(
+                                        attemptId = directive.attemptId,
+                                        sessionId = directive.playbackSessionId,
+                                        itemId = directive.itemId,
+                                        container = song.container,
+                                        durationMs = song.duration?.inWholeMilliseconds ?: metadata[directive.itemId]?.durationMilliseconds,
+                                        quality = requestedQuality,
+                                        fromTheTop = true,
+                                    )
+                                }
+                                result.plan
+                            }
+                            is PlaybackResolutionResult.Failed -> {
+                                notePreloadResolutionFailure(result.error, song.container == null || requestedQuality.maxBitRateKbps != null)
+                                if (result.error is DomainError.Transport) schedulePreloadRetry(directive.itemId.rawId)
+                                discardPreload(directive.attemptId); return@launch
+                            }
                         }
                     }
                 }
@@ -2635,11 +3313,13 @@ public class AndroidPlaybackController internal constructor(
                     if (closed || preloadAttempt != directive.attemptId) return@launch
                     if (!validLocal) { discardPreload(directive.attemptId); return@launch }
                 }
+                preloadRead = nextRead
                 if (plan is RemotePlaybackWirePlan && realExo != null && boundaries?.prepareSource == null) {
                     val freeSpace = withContext(Dispatchers.IO) { prefetchDir.mkdirs(); prefetchDir.usableSpace }
                     if (closed || preloadAttempt != directive.attemptId) return@launch
                     if (freeSpace < AndroidDownloadController.DISK_FREE_FLOOR_BYTES) { discardPreload(directive.attemptId); return@launch }
-                    val caching = AndroidCachingPlaybackResource(httpPlaybackResource(plan), plan, streamCache(plan.itemId))
+                    val base = nextRead?.let { attachMeasuredResource(it, plan, enableOpeningTimeout = false) } ?: httpPlaybackResource(plan)
+                    val caching = AndroidCachingPlaybackResource(base, plan, streamCache(plan.itemId))
                         .also { streamResources.put(plan.attemptId, it)?.close() }
                     val prefetch = AndroidPrefetchPlaybackResource(caching, plan.acceptedContainers(), plan.isTranscoded(), prefetchDir, { error ->
                         timerHandler.post {
@@ -2710,6 +3390,8 @@ public class AndroidPlaybackController internal constructor(
         scrobbleRequests = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(
             expected.normalizedBaseUrl, expected.username, expected.password, expected.allowLocalHttp), "playback.scrobble")
         sender.invalidateCapabilities()
+        serverMp3Ranges = null; mp3RangesJob?.cancel(); mp3RangesJob = null
+        discoverMp3Ranges()
         if (boundaries == null) artwork = AndroidArtworkRepository(playbackContext, expected)
         answerAutoplay()
         return true
@@ -2729,11 +3411,14 @@ public class AndroidPlaybackController internal constructor(
         queueConfirmation = null
         mutableState.value = mutableState.value.copy(skipNotice = null, droppedAdditions = null, queueConfirmation = null)
         resolution?.cancel(); startJob?.cancel(); routeRecoveryJob?.cancel(); waitingGuard.release()
+        mp3RangesJob?.cancel(); dropLighterAhead()
         retryDelivery.cancel(); artworkJob?.cancel(); metadataFill?.cancel()
         timerHandler.removeCallbacks(timerTick)
         timerHandler.removeCallbacks(autoplayRetry)
         timerHandler.removeCallbacks(settlePreloadRunnable)
         streamResources.values.forEach { it.close() }; streamResources.clear()
+        lighterResources.values.forEach { it.close() }; lighterResources.clear()
+        measuredResources.values.forEach { it.close() }; measuredResources.clear()
         attemptGains.clear(); recentAttemptGainKeys.clear(); currentSoundCheck = null; preloadedSoundCheck = null
         autoplayJob?.cancel(); autoplayJob = null
         deliveries.close(); scope.cancel()
@@ -2772,6 +3457,7 @@ public class AndroidPlaybackController internal constructor(
                     controller.serverAvailable = available
                     controller.queue.deviceSongsChanged()
                     if (available) {
+                        controller.discoverMp3Ranges()
                         controller.activeDataSourceFactory?.wakeRetries(topologyChanged = false, abortOpening = true)
                         controller.wakeRouteRecoveryNow(
                             cutHangingStart = returned || controller.heldRouteFailureAttempt != null ||
@@ -2801,6 +3487,7 @@ private const val METADATA_FILL_LIMIT = 25
 private const val PRELOAD_MIN_HEADROOM_MS = 15_000L
 private const val PRELOAD_IDLE_HEADROOM_MS = 2_000L
 private const val PRELOAD_LATE_WINDOW_MS = 20_000L
+private const val PRELOAD_RECONSIDER_REMAINING_MS = 18_000L
 private const val ROUTE_RECOVERY_RESTART_LIMIT = 5
 private const val STUCK_BUFFERING_TIMEOUT_MS = (AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS + 5 * 60 * 1_000L).toInt()
 
