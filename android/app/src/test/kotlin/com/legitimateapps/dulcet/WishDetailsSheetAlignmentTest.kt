@@ -17,6 +17,7 @@ import com.legitimateapps.dulcet.core.WishSnapshot
 import com.legitimateapps.dulcet.core.WishSource
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
 import com.legitimateapps.dulcet.search.conformance.FakeDiscoverWishlistSource
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.math.abs
 import kotlin.test.assertTrue
 import org.junit.Rule
@@ -43,7 +44,9 @@ class WishDetailsSheetAlignmentTest {
         try {
             compose.setContent { MaterialTheme { PhoneWishlist(session, {}, {}) } }
             compose.onNodeWithTag("wishlist.row.0").performClick()
-            compose.waitUntil(5_000) { compose.onAllNodesWithTag("wishlist.details").fetchSemanticsNodes().isNotEmpty() }
+            waitOnMain("wishlist details sheet", timeoutMillis = 5_000, compose = compose) {
+                compose.onAllNodesWithTag("wishlist.details").fetchSemanticsNodes().isNotEmpty()
+            }
             fun left(text: String): Dp = compose.onNode(hasText(text) and hasAnyAncestor(hasTestTag("wishlist.details")), useUnmergedTree = true).getUnclippedBoundsInRoot().left
             fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
             val edge = left("A wished song")

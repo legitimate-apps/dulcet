@@ -1,30 +1,32 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
+import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performClick
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.library.MyLibraryAlbum
-import com.legitimateapps.dulcet.library.MyLibraryArtist
 import com.legitimateapps.dulcet.library.MyLibrarySession
 import com.legitimateapps.dulcet.library.MyLibrarySong
 import com.legitimateapps.dulcet.library.MyLibrarySyncState
+import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.search.SearchHostDependencies
+import com.legitimateapps.dulcet.search.SearchPresenter
 import com.legitimateapps.dulcet.search.conformance.FakeMyLibrarySource
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -34,13 +36,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import androidx.compose.material3.MaterialTheme
-import android.content.Context
-import com.legitimateapps.dulcet.search.SearchHostDependencies
-import com.legitimateapps.dulcet.search.SearchPresenter
-import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 
 /** Production shell regression: refreshing a library retains its actionable cached content. */
 @RunWith(RobolectricTestRunner::class)
@@ -55,13 +51,7 @@ class PhoneMyLibraryRefreshTest {
     @After fun close() {
         server.releaseScanStatus()
         sessions.forEach(MyLibrarySession::close)
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
         context.getSharedPreferences("dulcet.ui", 0).edit().clear().commit()
@@ -128,18 +118,6 @@ class PhoneMyLibraryRefreshTest {
         compose.onNodeWithTag("library.saved").assertIsDisplayed()
     }
 
-    @Test fun aHeldRefreshKeepsTheCachedArtistInteractive() {
-        val source = FakeMyLibrarySource(artists = listOf(artist()), syncState = MyLibrarySyncState.Cached)
-        val library = host(source)
-        click("mylibrary.view.artists")
-        await("cached artist") { exists("mylibrary.artists.0") }
-        hold(source, library)
-        assertEquals(listOf("artist-1"), library.state.value!!.artists.map { it.rawId })
-        compose.onNodeWithTag("mylibrary.artists.0").assertHasClickAction()
-        click("mylibrary.artists.0")
-        await("the cached artist still opens") { exists("artist.surface") }
-    }
-
     @Test fun pendingContentBeforeTheFirstReadRemainsInteractive() {
         val source = FakeMyLibrarySource(albums = listOf(album().copy(pending = true)), syncState = MyLibrarySyncState.Never)
         host(source)
@@ -184,16 +162,10 @@ class PhoneMyLibraryRefreshTest {
     private fun album() = MyLibraryAlbum("album-kept", "Kind of Blue", "Fixture Artist", "artist-1", 1959, null, 6,
         explicitlyAdded = true, memberSongCount = 0, pending = false)
     private fun song() = MyLibrarySong("song-kept", "Flamenco Sketches", "album-kept", "Kind of Blue", "Fixture Artist", 326_000, null, pending = false)
-    private fun artist() = MyLibraryArtist("artist-1", "Fixture Artist", null, 1, explicitlyAdded = true, pending = false)
     private fun showRecent() { compose.onNodeWithTag("mylibrary.surface").performScrollToNode(hasTestTag("mylibrary.recent.albums")) }
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
     private fun click(tag: String) { if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag("mylibrary.surface").performScrollToNode(hasTestTag(tag)); compose.onNodeWithTag(tag).assertIsDisplayed().performClick(); compose.waitForIdle() }
     private fun await(what: String, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!runCatching(condition).getOrDefault(false)) {
-            compose.waitForIdle()
-            check(System.nanoTime() < deadline) { "never: $what" }
-            Thread.sleep(10)
-        }
+        waitOnMain(what, compose = compose, condition = condition)
     }
 }

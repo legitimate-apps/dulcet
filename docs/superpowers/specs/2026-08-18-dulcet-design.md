@@ -2247,8 +2247,12 @@ Listing route and interruption events is not a policy. The normative policy:
   and one last try inside 60 s) and fail immediately on single-address accounts. The five-restart
   limit counts recovery episodes (not individual probes inside one continuous outage), stopping
   repeated same-spot drop loops whose episodes each fail within 30 s of song of the one before.
-  Android still enforces `PlaybackRetryPolicy.maximumTotalWait = 60.seconds` (known divergence;
-  Android parity with Apple's 30-minute ride-out is a follow-up). A Pause, an interruption or a
+  Android matches this 30-minute ride-out (2026-12-25): `AndroidPlaybackDataSource` continues
+  ETag-tagged originals at the exact byte with `If-Range` and opens a beside request after 5 s
+  of silence, while `AndroidPlaybackController` waits up to 30 minutes across single- and
+  multi-address accounts, wakes within a second on network or server return (dropping a hanging
+  open only on a network switch), keeps the queue waiting on Next/Previous without a line, and
+  holds audio focus, becoming-noisy handling and a wake lock only while waiting to play. A Pause, an interruption or a
   lost output (unplugged or out of range, not a speaker the person picks; also when nothing was
   sounding: a song waiting for recovery, a restart still opening) withdraws the Play a recovery
   restarts with: a recovery waiting then is presented as the failure with Try Again, a restart
@@ -8928,6 +8932,14 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — Android plays on through dead spots (§12.9, §12.12).** Android now matches iPhone's
+30-minute outage ride-out for both single- and multi-address accounts: `AndroidPlaybackDataSource`
+continues ETag-tagged originals in place at the exact byte with `If-Range` (including across bounded
+256 KB recovery pieces) and hedges after 5 s of silence; `AndroidPlaybackController` sets
+`queue.waitsForServer`, wakes immediately on network or server return (cancelling hanging opens on a
+network switch), holds focus, becoming-noisy handling and a wake lock until `Play` reaches Media3,
+and raises Media3's stuck-buffering timeout past 30 minutes.
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
