@@ -65,6 +65,7 @@ struct ApplePreparedDownloadDto {
     func status(rawId: String) -> (errorKind: String?, state: String) { (nil, "downloading") }
     func ownsDownloadTask(downloadIdentifier: String) -> Bool { downloadIdentifier == "same-download-id" }
     func allowsRestoredRequest(url: String) -> Bool { true }
+    func isRestoredRequestOnCurrentRoute(url: String) -> Bool { true }
     func resumeData(downloadIdentifier: String, wallClockMilliseconds: Int64) -> (errorKind: String?, data: NSData?) {
         (nil, useResumeData ? NSData(data: Data([1])) : nil)
     }

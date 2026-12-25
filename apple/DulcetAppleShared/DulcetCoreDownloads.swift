@@ -2622,7 +2622,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 finishBackgroundEventsIfReady()
                 return
             }
-        } else if client?.allowsRestoredRequest(url: address) != true {
+        } else if client?.allowsRestoredRequest(url: address) != true
+                    || client?.isRestoredRequestOnCurrentRoute(url: address) != true {
             framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
             pauseDownloadForWiFi(identifier: downloadIdentifier)
             scheduleNextDownload()
