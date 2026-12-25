@@ -734,6 +734,28 @@ class PlaylistEditingTest {
         assertEquals(0L, session.favourites.pendingCount())
         assertEquals(1L, session.playlists.pendingCount())
     }
+
+    @Test
+    fun aPrivateChangeAfterAnInterruptedCreateFollowUpIsNotMadePublic() = playlistTest { env ->
+        val session = env.session()
+        env.server.failWithError["updatePlaylist"] = DomainError.Transport.Unreachable
+        env.server.failWithError["getPlaylist"] = DomainError.Transport.Unreachable
+        val localId = assertNotNull(session.playlists.create("Mix", listOf("song-1"), comment = "Draft", isPublic = true).localId)
+        advanceUntilIdle()
+        assertEquals(1, env.server.playlists.size)
+        val created = env.server.playlists.single()
+        assertEquals(false, created.isPublic)
+
+        session.setOnline(false)
+        assertEquals(PlaylistEditRecord.Pending, session.playlists.setPublic(localId, false))
+        env.server.failWithError.clear()
+        session.setOnline(true)
+        session.playlists.flush()
+        advanceUntilIdle()
+        assertEquals(false, created.isPublic, "the later private choice must not be overwritten")
+        assertEquals("Draft", created.comment)
+        assertEquals(0L, session.playlists.pendingCount())
+    }
 }
 
 // ---- Harness -------------------------------------------------------------------------------------------
