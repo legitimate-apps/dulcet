@@ -342,15 +342,15 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         guard controller.templates.count >= room else { return controller.pushTemplate(template, animated: true, completion: done) }
         controller.popTemplate(animated: false) { [weak self] succeeded, error in
             guard let self, succeeded, let controller = self.controller else { return done(false, error) }
-            self.closeLists()
+            self.closeLists(keeping: template)
             controller.pushTemplate(template, animated: true, completion: done)
         }
     }
 
     /// Lists taken off the stack from under another page never hear that they are gone.
-    private func closeLists() {
+    private func closeLists(keeping incoming: CPTemplate) {
         guard let controller, let root = controller.rootTemplate as? CPTabBarTemplate else { return }
-        let kept = Set((root.templates + controller.templates).map(ObjectIdentifier.init))
+        let kept = Set((root.templates + controller.templates + [incoming]).map(ObjectIdentifier.init))
         for (id, list) in lists where !kept.contains(id) { list.close(); lists[id] = nil }
     }
 
