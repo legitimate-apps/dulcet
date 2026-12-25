@@ -1049,8 +1049,8 @@ struct DulcetSearchView: View {
             onDownload: store.downloadAction(for: track),
             activationIdentifier: isCard ? "dulcet.search.top.\(rank)" : "dulcet.search.result.\(rank)"
         ) {
-            if let row {
-                DulcetFavouriteIndicator(id: row.id, published: row.isFavourite)
+            if let row, let target = row.favouriteTarget {
+                DulcetFavouriteIndicator(target: target, published: row.isFavourite)
             }
         }
         .showingDuration(false)
@@ -1385,8 +1385,8 @@ private struct DulcetSearchResultRowLabel: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let readerRow, readerRow.favouriteTarget != nil {
-                DulcetFavouriteIndicator(id: readerRow.id, published: readerRow.isFavourite)
+            if let readerRow, let target = readerRow.favouriteTarget {
+                DulcetFavouriteIndicator(target: target, published: readerRow.isFavourite)
             }
         }
         .modifier(DulcetSongRowHeight(artwork: true))

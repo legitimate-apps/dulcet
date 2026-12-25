@@ -498,7 +498,7 @@ struct DulcetFavouriteButton: View {
 
     var body: some View {
         if let session = store.librarySession {
-            let on = session.isFavourite(target.id, published: published)
+            let on = session.isFavourite(target, published: published)
             let state = session.favouriteState(target)
             Button {
                 let accepted = session.toggleFavourite(target, published: published)
@@ -577,11 +577,11 @@ struct DulcetNowPlayingFavouriteButton: View {
 /// A read-only heart for a row whose own button would crowd it: shown only when it is a favourite.
 struct DulcetFavouriteIndicator: View {
     @Environment(DulcetPresentationStore.self) private var store
-    let id: DulcetProviderItemID
+    let target: DulcetFavouriteTarget
     let published: Bool?
 
     var body: some View {
-        if store.librarySession?.isFavourite(id, published: published) == true {
+        if store.librarySession?.isFavourite(target, published: published) == true {
             Image(systemName: "heart.fill")
                 .font(.caption)
                 .dulcetForeground(.accentIconOnWindow)
@@ -598,7 +598,7 @@ struct DulcetFavouriteMenuItem: View {
 
     var body: some View {
         if let session = store.librarySession {
-            let on = session.isFavourite(target.id, published: published)
+            let on = session.isFavourite(target, published: published)
             Button(on ? DulcetStrings.unfavorite : DulcetStrings.favorite, systemImage: on ? "heart.slash" : "heart") {
                 session.setFavourite(target, favourite: !on)
             }
@@ -1438,7 +1438,8 @@ struct DulcetReaderTile: View {
         let title = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
         let spoken = [item.standing.isSmart ? DulcetStrings.smartPlaylist : String(), resolvedSubtitle, detail ?? String()].filter { !$0.isEmpty }.joined(separator: ", ")
         let base = spoken.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, spoken)
-        guard store.librarySession?.isFavourite(item.id, published: item.isFavourite) == true else { return base }
+        guard let target = item.favouriteTarget,
+              store.librarySession?.isFavourite(target, published: item.isFavourite) == true else { return base }
         return DulcetStrings.readerFavoriteAccessibility(base)
     }
 }

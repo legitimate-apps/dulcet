@@ -356,10 +356,10 @@ public final class DulcetLibrarySession {
     public private(set) var pendingFavourites: [DulcetFavouriteKey: Bool] = [:]
     /// Favourites kept unsent (§18.3 `held`), and why.
     public private(set) var heldFavourites: [DulcetFavouriteKey: DulcetReaderErrorKind] = [:]
-    /// The favourite state this session last saw published for each entity, the tap overlay
-    /// included. Now Playing and the lock screen read it: a queued track's own copy is as old as
-    /// the queue.
-    public private(set) var knownFavourites: [DulcetProviderItemID: Bool] = [:]
+    /// The favourite state the server is last known to hold for each entity, keyed by kind and id.
+    /// Never the value tapped. Now Playing and the lock screen read it: a queued track's own copy
+    /// is as old as the queue.
+    public private(set) var knownFavourites: [DulcetFavouriteKey: Bool] = [:]
     /// Ratings set whose send has not ended, keyed by entity: the value set (0 removes it).
     public private(set) var pendingRatings: [DulcetFavouriteKey: Int] = [:]
     /// Ratings kept unsent (§18.3 `held`), and why.
@@ -369,11 +369,12 @@ public final class DulcetLibrarySession {
     /// then the overlay of the 4), so none of them is taken as the server's value until an outcome
     /// says what the server holds.
     private var tappedRatings: [DulcetFavouriteKey: Set<Int>] = [:]
-    /// The rating the SERVER is last known to hold for each entity: what a screen published while
-    /// no rating change of this session was pending for it, a saved change's value, or a superseding
-    /// server value. Never the value tapped, and never a guess: an entity with no entry is unknown,
-    /// not unrated. Now Playing reads it, because a queued track carries no rating of its own.
-    public private(set) var knownRatings: [DulcetProviderItemID: Int] = [:]
+    /// The rating the SERVER is last known to hold for each entity, keyed by kind and id: what a
+    /// screen published while no rating change of this session was pending for it, a saved change's
+    /// value, or a superseding server value. Never the value tapped, and never a guess: an entity
+    /// with no entry is unknown, not unrated. Now Playing reads it, because a queued track carries
+    /// no rating of its own.
+    public private(set) var knownRatings: [DulcetFavouriteKey: Int] = [:]
     /// The latest statement about a change or an unplayable row, for the shell to show briefly.
     public private(set) var notice: DulcetLibraryNotice?
     /// Playlist editing for the current reader, when it can edit playlists (§18.6).
@@ -1302,10 +1303,12 @@ public final class DulcetLibrarySession {
             if item.kind == .track, let track = item.playableTrack { tracks.append(track) }
             if item.kind == .album { onArtworkOwnerSeen?(.album(item.id), item.artworkKey) }
             if item.kind == .artist { onArtworkOwnerSeen?(.artist(item.id), item.artworkKey) }
-            recordPublishedRating(item.rating, for: item.id)
-            guard let favourite = item.isFavourite, knownFavourites[item.id] != favourite,
-                  pendingKind(for: item.id) == nil else { continue }
-            knownFavourites[item.id] = favourite
+            guard let target = item.favouriteTarget else { continue }
+            let key = DulcetFavouriteKey(target)
+            recordPublishedRating(item.rating, for: key)
+            guard let favourite = item.isFavourite, knownFavourites[key] != favourite,
+                  pendingFavourites[key] == nil else { continue }
+            knownFavourites[key] = favourite
         }
         if !tracks.isEmpty { onTracksSeen?(tracks) }
     }
@@ -1317,29 +1320,22 @@ public final class DulcetLibrarySession {
             publication.unfilteredSongs != previous.unfilteredSongs ? publication.unfilteredSongs : [],
         ]
         guard lists.contains(where: { !$0.isEmpty }) else { return }
-        let pendingFavouriteIDs = Set(pendingFavourites.keys.map {
-            DulcetProviderItemID(providerInstanceID: $0.providerInstanceID, rawID: $0.rawID)
-        })
-        let pendingRatingByID: [DulcetProviderItemID: Set<Int>] = Dictionary(
-            pendingRatings.keys.map { key in
-                (DulcetProviderItemID(providerInstanceID: key.providerInstanceID, rawID: key.rawID), tappedRatings[key] ?? [])
-            },
-            uniquingKeysWith: { $0.union($1) }
-        )
         var nextFavourites = knownFavourites
         var nextRatings = knownRatings
         var favouritesChanged = false
         var ratingsChanged = false
         for items in lists {
             for item in items {
-                if let rating = item.rating, nextRatings[item.id] != rating,
-                   pendingRatingByID[item.id]?.contains(rating) != true {
-                    nextRatings[item.id] = rating
+                guard let target = item.favouriteTarget else { continue }
+                let key = DulcetFavouriteKey(target)
+                if let rating = item.rating, nextRatings[key] != rating,
+                   pendingRatings[key] == nil || tappedRatings[key]?.contains(rating) != true {
+                    nextRatings[key] = rating
                     ratingsChanged = true
                 }
-                if let favourite = item.isFavourite, nextFavourites[item.id] != favourite,
-                   !pendingFavouriteIDs.contains(item.id) {
-                    nextFavourites[item.id] = favourite
+                if let favourite = item.isFavourite, nextFavourites[key] != favourite,
+                   pendingFavourites[key] == nil {
+                    nextFavourites[key] = favourite
                     favouritesChanged = true
                 }
             }
@@ -1355,10 +1351,12 @@ public final class DulcetLibrarySession {
         }
 #endif
         for row in rows {
-            recordPublishedRating(row.rating, for: row.id)
-            guard let favourite = row.isFavourite, knownFavourites[row.id] != favourite,
-                  pendingKind(for: row.id) == nil else { continue }
-            knownFavourites[row.id] = favourite
+            guard let target = row.favouriteTarget else { continue }
+            let key = DulcetFavouriteKey(target)
+            recordPublishedRating(row.rating, for: key)
+            guard let favourite = row.isFavourite, knownFavourites[key] != favourite,
+                  pendingFavourites[key] == nil else { continue }
+            knownFavourites[key] = favourite
         }
     }
 
@@ -1383,13 +1381,14 @@ public final class DulcetLibrarySession {
 
     /// The favourite state to draw for an entity: the tap, while it is pending, then what the
     /// screens last published. `published` is the value in the row being drawn.
-    public func isFavourite(_ id: DulcetProviderItemID, published: Bool?) -> Bool {
-        if let kind = pendingKind(for: id), let pending = pendingFavourites[kind] { return pending }
-        return published ?? knownFavourites[id] ?? false
+    public func isFavourite(_ target: DulcetFavouriteTarget, published: Bool?) -> Bool {
+        let key = DulcetFavouriteKey(target)
+        if let pending = pendingFavourites[key] { return pending }
+        return published ?? knownFavourites[key] ?? false
     }
 
-    private func pendingKind(for id: DulcetProviderItemID) -> DulcetFavouriteKey? {
-        pendingFavourites.keys.first { $0.rawID == id.rawID && $0.providerInstanceID == id.providerInstanceID }
+    public func isFavourite(_ id: DulcetProviderItemID, published: Bool?) -> Bool {
+        isFavourite(DulcetFavouriteTarget(kind: .track, id: id), published: published)
     }
 
     /// Whether a change for this entity is waiting to be sent, or held.
@@ -1414,14 +1413,13 @@ public final class DulcetLibrarySession {
         }
         pendingFavourites[key] = favourite
         heldFavourites[key] = nil
-        knownFavourites[target.id] = favourite
         return true
     }
 
     /// Flips what the person sees.
     @discardableResult
     public func toggleFavourite(_ target: DulcetFavouriteTarget, published: Bool?) -> Bool {
-        setFavourite(target, favourite: !isFavourite(target.id, published: published))
+        setFavourite(target, favourite: !isFavourite(target, published: published))
     }
 
     // MARK: Ratings
@@ -1429,17 +1427,14 @@ public final class DulcetLibrarySession {
     /// The rating to draw for an entity -- 0 is unrated, nil is UNKNOWN: the value set, while it is
     /// pending, then the row's own published value, then what the server is last known to hold.
     /// A track no screen of this session has published (a restored queue's) is unknown, never 0.
+    public func rating(_ target: DulcetFavouriteTarget, published: Int?) -> Int? {
+        let key = DulcetFavouriteKey(target)
+        if let pending = pendingRatings[key] { return pending }
+        return published ?? knownRatings[key]
+    }
+
     public func rating(_ id: DulcetProviderItemID, published: Int?) -> Int? {
-        if let pending = pendingRating(for: id) { return pending }
-        return published ?? knownRatings[id]
-    }
-
-    private func pendingRating(for id: DulcetProviderItemID) -> Int? {
-        pendingRatings.first { $0.key.rawID == id.rawID && $0.key.providerInstanceID == id.providerInstanceID }?.value
-    }
-
-    private func tappedRatings(for id: DulcetProviderItemID) -> Set<Int> {
-        tappedRatings.first { $0.key.rawID == id.rawID && $0.key.providerInstanceID == id.providerInstanceID }?.value ?? []
+        rating(DulcetFavouriteTarget(kind: .track, id: id), published: published)
     }
 
     /// A published rating is the server's unless it may be this session's own overlay: while a
@@ -1448,10 +1443,10 @@ public final class DulcetLibrarySession {
     /// the server's (the core overlays every publication while a change is pending, so a value this
     /// session never set means the change has already ended there -- the core republishes BEFORE it
     /// tells the outcome).
-    private func recordPublishedRating(_ rating: Int?, for id: DulcetProviderItemID) {
-        guard let rating, knownRatings[id] != rating else { return }
-        if pendingRating(for: id) != nil, tappedRatings(for: id).contains(rating) { return }
-        knownRatings[id] = rating
+    private func recordPublishedRating(_ rating: Int?, for key: DulcetFavouriteKey) {
+        guard let rating, knownRatings[key] != rating else { return }
+        if pendingRatings[key] != nil, tappedRatings[key]?.contains(rating) == true { return }
+        knownRatings[key] = rating
     }
 
     /// The entity's ratings have settled: nothing is pending, and no value set is still in flight.
@@ -1489,13 +1484,13 @@ public final class DulcetLibrarySession {
         return true
     }
 
-    private func receiveRating(_ outcome: DulcetFavouriteOutcome, key: DulcetFavouriteKey, id: DulcetProviderItemID) {
+    private func receiveRating(_ outcome: DulcetFavouriteOutcome, key: DulcetFavouriteKey) {
         // What the server is known to hold is never erased here: the core republishes before it
         // tells the outcome, so a screen may already have recorded the server's value; and where no
         // screen shows the track, the value known before the change is still the server's.
         switch outcome.kind {
         case .saved:
-            if let saved = outcome.value ?? pendingRatings[key] { knownRatings[id] = saved }
+            if let saved = outcome.value ?? pendingRatings[key] { knownRatings[key] = saved }
             if let saved = outcome.value, let pending = pendingRatings[key], saved != pending {
                 // An earlier value reached the server while a later one is still on its way (tap 4,
                 // tap 5, then Saved(4)): the server holds 4 now, and the 5 stays pending -- shown,
@@ -1515,7 +1510,7 @@ public final class DulcetLibrarySession {
                 : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
         case .superseded:
             // The server's value wins, and is what shows.
-            if let server = outcome.serverValue { knownRatings[id] = server }
+            if let server = outcome.serverValue { knownRatings[key] = server }
             settleRatings(key)
             post(DulcetStrings.readerChangeSuperseded)
         case .notRecorded:
@@ -1541,8 +1536,7 @@ public final class DulcetLibrarySession {
            let providerInstanceID = account?.providerInstanceID {
             receiveRating(
                 outcome,
-                key: DulcetFavouriteKey(kind: targetKind, providerInstanceID: providerInstanceID, rawID: outcome.targetRawID),
-                id: DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: outcome.targetRawID)
+                key: DulcetFavouriteKey(kind: targetKind, providerInstanceID: providerInstanceID, rawID: outcome.targetRawID)
             )
             return
         }
@@ -1553,23 +1547,19 @@ public final class DulcetLibrarySession {
             providerInstanceID: providerInstanceID,
             rawID: outcome.targetRawID
         )
-        let id = DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: outcome.targetRawID)
         switch outcome.kind {
         case .saved:
-            if let saved = outcome.value {
-                let savedFavourite = saved != 0
-                knownFavourites[id] = savedFavourite
-                if let pending = pendingFavourites[key], savedFavourite != pending {
-                    break
-                }
+            let savedFavourite = outcome.value.map { $0 != 0 } ?? pendingFavourites[key]
+            if let savedFavourite { knownFavourites[key] = savedFavourite }
+            if outcome.value != nil, let savedFavourite,
+               let pending = pendingFavourites[key], savedFavourite != pending {
+                break
             }
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
         case let .notSaved(error):
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
-            // The overlay is gone and the server's value shows; the screens republish it.
-            knownFavourites[id] = nil
             post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
         case let .held(error):
             heldFavourites[key] = error
@@ -1578,14 +1568,13 @@ public final class DulcetLibrarySession {
                 ? DulcetStrings.readerChangeHeldBusy
                 : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
         case .superseded:
+            if let server = outcome.serverValue { knownFavourites[key] = server != 0 }
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
-            knownFavourites[id] = nil
             post(DulcetStrings.readerChangeSuperseded)
         case .notRecorded:
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
-            knownFavourites[id] = nil
             post(DulcetStrings.readerChangeNotRecorded)
         }
     }
@@ -1677,6 +1666,10 @@ public struct DulcetFavouriteKey: Sendable, Hashable {
         self.kind = kind
         self.providerInstanceID = providerInstanceID
         self.rawID = rawID
+    }
+
+    public init(kind: DulcetFavouriteTargetKind, id: DulcetProviderItemID) {
+        self.init(kind: kind, providerInstanceID: id.providerInstanceID, rawID: id.rawID)
     }
 
     public init(_ target: DulcetFavouriteTarget) {
