@@ -341,6 +341,16 @@ class SearchTest {
     }
 
     @Test
+    fun aBusySearchKeepsTheWaitWhateverTheBodySays() = runTest {
+        for (body in listOf("<html>Busy</html>", """{"subsonic-response":{"status":"failed","error":{"code":40}}}""")) {
+            val result = ServerSearch(SearchEndpointTransport {
+                SearchEndpointResponse(429, body, REDACTED_URL, retryAfter = "19")
+            }).search(request())
+            assertEquals(DomainError.Server.Busy(19.seconds), assertIs<SearchPageResult.Failed>(result).error)
+        }
+    }
+
+    @Test
     fun everyFailurePathDiscardsRawQueriesCredentialsAndServerText() = runTest {
         val canaries = listOf(
             "search-user-canary",

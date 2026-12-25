@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Synchronous cancellation handle for one Apple server-search page. */
@@ -106,7 +107,16 @@ private class AppleSearchOperationImpl(
     private var delivered = false
     private val job: Job = scope.launch(start = CoroutineStart.LAZY) {
         val result = try {
-            search.search(request.toCoreRequest())
+            val page = request.toCoreRequest()
+            var answer = search.search(page)
+            var floor = LIBRARY_BUSY_FLOOR
+            while (answer is SearchPageResult.Failed) {
+                val busy = answer.error as? DomainError.Server.Busy ?: break
+                delay((busy.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP))
+                floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
+                answer = search.search(page)
+            }
+            answer
         } catch (_: CancellationException) {
             SearchPageResult.Failed(DomainError.Transport.Cancelled)
         } catch (failure: Throwable) {

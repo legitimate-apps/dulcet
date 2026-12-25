@@ -162,7 +162,7 @@ public class ApplePlaybackWireClient(
                 )
                 is PlaybackResolutionResult.Failed -> ApplePlaybackResolutionOutcomeDto(
                     plan = null,
-                    errorKind = result.error.applePlaybackErrorKind(),
+                    errorKind = result.error.wireErrorKind(),
                 )
             }
         } catch (_: CancellationException) {
@@ -281,7 +281,7 @@ public class ApplePlaybackWireClient(
                 accepted = false,
                 contentLength = -1,
                 supportsByteRanges = false,
-                errorKind = validation.error.applePlaybackErrorKind(),
+                errorKind = validation.error.wireErrorKind(),
                 refreshReason = when {
                     statusCode == 401 -> "Unauthorized"
                     expired -> "Expired"
@@ -357,7 +357,7 @@ public class ApplePlaybackWireClient(
         val validation = PlaybackStreamValidator.validate(response, plan.corePlan.acceptedContainers())
         if (validation is PlaybackStreamValidationResult.Failure && bytes.size.toLong() == contentLength) {
             // The whole answer, and it is an error: it keeps its name, so a song that is gone is skipped (§12.12).
-            ApplePlaybackValidationOutcomeDto(false, -1, false, validation.error.applePlaybackErrorKind(), "ValidationFailed",
+            ApplePlaybackValidationOutcomeDto(false, -1, false, validation.error.wireErrorKind(), "ValidationFailed",
                 validation.shape.name, -1)
         } else if (statusCode != 200 || contentLength <= 0 || bytes.isEmpty() || bytes.size > 4_096 || bytes.size > contentLength ||
             validation !is PlaybackStreamValidationResult.Audio) {
@@ -613,3 +613,5 @@ internal const val UNEXPECTED_BINARY_KIND = "unexpectedBinary"
 internal const val CAPABILITY_UNSUPPORTED_KIND = "capabilityUnsupported"
 
 private val CONTENT_RANGE_PATTERN = Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+)", RegexOption.IGNORE_CASE)
+
+private fun DomainError.wireErrorKind(): String = if (isGatewayFailure) "transport" else applePlaybackErrorKind()

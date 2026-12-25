@@ -2,9 +2,16 @@ package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.time.ComparableTimeMark
+import kotlin.time.TimeSource
 
 internal enum class ArtworkSizeBucket(val pixels: Int) {
     Px96(96),
@@ -53,6 +60,7 @@ internal data class ArtworkEndpointResponse(
     val body: ByteArray,
     val redactedUrl: String,
     val cacheControl: String? = null,
+    val retryAfter: String? = null,
 )
 
 /** A lifetime at or past this (a day) is treated as lasting: the id, not the clock, says when the image changes. */
@@ -87,6 +95,18 @@ internal class ArtworkFetcher private constructor(
 
     internal constructor(transport: ArtworkEndpointTransport) : this({ transport })
 
+    suspend fun fetchWhenReady(request: ArtworkFetchRequest, authorized: () -> Boolean = { true }): ArtworkFetchResult {
+        val queue = lock.withLock { queues.getOrPut(request.providerInstanceId) { ArtworkQueue() } }
+        return queue.load {
+            if (authorized()) fetch(request) else ArtworkFetchResult.Failed(DomainError.Transport.Cancelled)
+        }
+    }
+
+    private companion object {
+        val lock = Mutex()
+        val queues = mutableMapOf<String, ArtworkQueue>()
+    }
+
     suspend fun fetch(request: ArtworkFetchRequest): ArtworkFetchResult {
         val transport = transportFactory(request)
         return try {
@@ -96,6 +116,10 @@ internal class ArtworkFetcher private constructor(
                     "size" to request.sizeBucket.pixels.toString(),
                 ),
             )
+            busyStatus(response.statusCode, response.retryAfter)?.let { return ArtworkFetchResult.Failed(it) }
+            if (response.statusCode == 503 && response.retryAfter != null) {
+                return ArtworkFetchResult.Failed(DomainError.Server.Busy(parseRetryAfterSeconds(response.retryAfter)))
+            }
             when (val envelope = response.body.inspectSubsonicBinaryEnvelope()) {
                 is SubsonicBinaryEnvelopeInspection.Error -> {
                     if (envelope.code == ARTWORK_NOT_FOUND_ERROR_CODE) {
@@ -134,6 +158,38 @@ internal class ArtworkFetcher private constructor(
         } finally {
             (transport as? AutoCloseableArtworkTransport)?.close()
         }
+    }
+}
+
+/** Tiles, saved covers and the player share the wait. Only one cover tests whether the server is ready again. */
+internal class ArtworkQueue(private val clock: TimeSource.WithComparableMarks = TimeSource.Monotonic) {
+    private val slots = Semaphore(4)
+    private val trial = Mutex()
+    private val until = MutableStateFlow<ComparableTimeMark?>(null)
+
+    suspend fun load(fetch: suspend () -> ArtworkFetchResult): ArtworkFetchResult = slots.withPermit {
+        suspend fun attempt(hold: ComparableTimeMark?): ArtworkFetchResult? {
+            val result = fetch()
+            val error = (result as? ArtworkFetchResult.Failed)?.error
+            if (error !is DomainError.Server.Busy) {
+                if (hold != null && error != DomainError.Transport.Cancelled) until.compareAndSet(hold, null)
+                return result
+            }
+            val wait = (error.retryAfter ?: LIBRARY_BUSY_FLOOR).coerceIn(LIBRARY_BUSY_FLOOR, LIBRARY_BUSY_CAP)
+            val end = clock.markNow() + wait
+            until.update { maxOf(it ?: end, end) }
+            return null
+        }
+
+        var result: ArtworkFetchResult? = null
+        while (result == null) {
+            result = if (until.value == null) attempt(null) else trial.withLock {
+                val hold = until.value ?: return@withLock null
+                delay(-hold.elapsedNow())
+                if (until.value == hold) attempt(hold) else null
+            }
+        }
+        result
     }
 }
 
@@ -197,6 +253,7 @@ private class SharedArtworkEndpointTransportFactory(
                     body = response.body,
                     redactedUrl = response.redactedUrl,
                     cacheControl = response.headers.cacheControl,
+                    retryAfter = response.headers.retryAfter,
                 )
             } finally {
                 withContext(NonCancellable) {

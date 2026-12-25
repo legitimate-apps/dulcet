@@ -293,9 +293,13 @@ internal class AuthenticatedEndpointClient(
                     setBody(jsonBody)
                 }
                 val answer = ConnectionNetworkEvents.pace.Answer()
-                statement.execute { response ->
+                statement.execute read@{ response ->
                     ConnectionNetworkEvents.heard()
                     options.answering()
+                    // A directory refusal cannot supply routes, even if its body looks valid or exceeds the limit.
+                    if (endpoint == "getDulcetConnections" && (response.status.value == 429 || response.status.value in 500..599)) {
+                        return@read response.toSnapshot(ByteArray(0)).also { validatedRefusal = it }
+                    }
                     if (response.status.value in setOf(401, 403, 429))
                         validatedRefusal = response.toSnapshot(ByteArray(0))
                     response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer))

@@ -244,6 +244,7 @@ internal class LibraryReader(
 
     private fun rejectIdentity() {
         cancelWishRetry()
+        retryOutboxes = false
         identityRejected = true
         identityGeneration += 1
         // Rejection also changes an already-offline screen; goOffline alone is then a no-op.
@@ -302,7 +303,10 @@ internal class LibraryReader(
         if (changed && !value) {
             serverProbe?.cancel()
             serverProbe = null
-            if (answered) serverAnswersAgain?.invoke()
+            if (answered) {
+                serverAnswersAgain?.invoke()
+                if (retryOutboxes) readFailedForNow(0)
+            }
         }
         if (value) keepAsking()
     }
@@ -445,6 +449,7 @@ internal class LibraryReader(
     private suspend fun serverAnswersPing(): Boolean? = coroutineScope {
         val heard = ConnectionNetworkEvents.heardCount()
         var says: Boolean? = false
+        var gateway = false
         val ping = launch {
             says = try {
                 issue(whileOffline = false, watched = false) { transport.ping() }.requireOk("ping", emptyMap())
@@ -454,7 +459,8 @@ internal class LibraryReader(
             } catch (_: ReaderSendRefused) {
                 null
             } catch (failure: LibraryRequestFailure) {
-                if (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout) false else null
+                gateway = failure.error.isGatewayFailure
+                if (gateway || failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout) false else null
             } catch (failure: Throwable) {
                 null
             }
@@ -465,7 +471,7 @@ internal class LibraryReader(
             left -= SILENCE_STEP_MILLIS
         }
         ping.cancel()
-        if (ConnectionNetworkEvents.heardCount() != heard) true else says
+        if (!gateway && ConnectionNetworkEvents.heardCount() != heard) true else says
     }
 
     /** Ordinary requests out now, and the watch over them; no watch runs without one. */
@@ -694,7 +700,11 @@ internal class LibraryReader(
             afterFailedRead(identityFailure)
             return null
         }
-        return readEpoch()
+        return (connectEpoch() as? ReaderConnectionOutcome.Read)?.epoch
+    }
+
+    private suspend fun connectEpoch(): ReaderConnectionOutcome = readEpochReporting().also { reading ->
+        if (reading is ReaderConnectionOutcome.Failed && sessionEpoch == null) afterFailedRead(reading.error)
     }
 
     /**
@@ -715,7 +725,7 @@ internal class LibraryReader(
             val baseline = completedSequence
                 ?: CompletedSequence((sessionEpoch ?: cache.storedEpoch()?.let(CatalogEpoch::fromStored))?.key)
             completedSequence = baseline
-            readEpochReporting().also { reading ->
+            connectEpoch().also { reading ->
                 if (reading is ReaderConnectionOutcome.Read) {
                     scope.launch {
                         flushOutboxes()
@@ -891,6 +901,7 @@ internal class LibraryReader(
                     phonePagesDeferred = onlyCar
                     if (!online) {
                         changeOnline(true)
+                        if (retryOutboxes) readFailedForNow(0)
                         transitioned = true
                         completingReconnect = true
                         // Every screen says at once that it is coming back, rather than "offline"
@@ -982,14 +993,17 @@ internal class LibraryReader(
      */
     private fun afterFailedRead(error: DomainError) {
         expectServer(false)
-        if (online || !reachable) return
+        if (!reachable) return
         val floor = error.automaticRetryFloorMillis()
+        // Before the first epoch the reader starts online, but there is no successful read to refresh.
+        if (online && sessionEpoch == null && floor != null) goOffline()
+        if (online) return
         if (floor == null) {
             settle(ReaderStandstill.Failed(error))
             return
         }
         settle(null)
-        if (foreground) scheduleReconnectRetry(floor)
+        if (foreground || carVisible) scheduleReconnectRetry(floor)
     }
 
     /** Sets [standstill], republishing every screen of an offline reader when it changes. */
@@ -1003,10 +1017,8 @@ internal class LibraryReader(
      * After a transient failure of a reconnect's epoch read left the reader offline, in the
      * foreground, while the platform reports the server reachable: one reconnect after
      * [reconnectRetryDelayMillis] — or [floorMillis], a busy server's `Retry-After`, if longer — the
-     * wait then doubled up to its cap (§16.14; the figures are ASSUMED). It runs only if, when it
-     * fires, the app is still in the foreground, the server still reported reachable and the reader
-     * still offline. Cancelled by a move to the background, an unreachable report, any reconnect
-     * starting first, and with the reader's scope when the reader is closed.
+     * wait then doubled up to its cap (§16.14). A car screen can still be in front behind a locked
+     * phone. Only that screen is revalidated until the app returns to the foreground.
      */
     private fun scheduleReconnectRetry(floorMillis: Long) {
         reconnectRetry?.cancel()
@@ -1016,12 +1028,15 @@ internal class LibraryReader(
         reconnectRetry = scope.launch {
             delay(wait)
             reconnectRetry = null
-            if (foreground && reachable && !online) startReconnect()
+            if ((foreground || carVisible) && reachable && !online) startReconnect(onlyCar = !foreground)
         }
     }
 
+    private val carVisible: Boolean get() = handles.any { it.forCar }
+
     /** The one [readFailedAgain] coming; null when none is. */
     private var failedReadRetry: Job? = null
+    private var retryOutboxes = false
     private var failedReadRetryDelayMillis: Long = config.reconnectRetryInitialMillis
 
     /** Set by [MyLibrary]: reads it again if its last refresh failed in a way that passes. */
@@ -1031,10 +1046,10 @@ internal class LibraryReader(
      * Something open says its last read failed in a way that passes ([automaticRetryFloorMillis]) while the reader stays
      * online: typically a proxy's 502 while the server restarts. No reconnect follows and the epoch may never change, so
      * it is read again by itself, after the wait a reconnect starts with and then ever longer, until there is an answer.
-     * Never in the background. While [serverUnreachable], the probe's answer republishes every screen, which asks again.
+     * While [serverUnreachable], the probe's answer republishes every screen, which asks again.
      */
     internal fun readFailedForNow(floorMillis: Long) {
-        if (!online || !foreground || serverUnreachable || failedReadRetry != null) return
+        if (!online || (!foreground && !carVisible) || serverUnreachable || failedReadRetry != null) return
         val base = failedReadRetryDelayMillis
         failedReadRetryDelayMillis = minOf(base * 2, config.reconnectRetryMaxMillis)
         failedReadRetry = scope.launch {
@@ -1045,9 +1060,13 @@ internal class LibraryReader(
     }
 
     private suspend fun readFailedAgain() {
-        if (!online || !foreground || serverUnreachable) return
-        visibleHandles().forEach { it.readFailedAgain() }
-        myLibraryFailedAgain?.invoke()
+        if (!online || serverUnreachable) return
+        if (foreground && retryOutboxes) {
+            retryOutboxes = false
+            if (canSend && busyFor() == null) flushOutboxes()
+        }
+        visibleHandles().forEach { if (foreground || it.forCar) it.readFailedAgain() }
+        if (foreground) myLibraryFailedAgain?.invoke()
         // Whatever failed again has asked for the next one.
         if (failedReadRetry == null) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
     }
@@ -1079,14 +1098,16 @@ internal class LibraryReader(
             inBackground = true
             lookAhead.cancelAll()
             wholeAlbums.stop()
-            reconnectRetry?.cancel()
-            reconnectRetry = null
+            if (!carVisible) {
+                reconnectRetry?.cancel()
+                reconnectRetry = null
+                failedReadRetry?.cancel()
+                failedReadRetry = null
+            }
             serverProbe?.cancel()
             serverProbe = null
             silence?.cancel()
             silence = null
-            failedReadRetry?.cancel()
-            failedReadRetry = null
             wasUnreachable = wasUnreachable || serverUnreachable
             setServerUnreachable(false, republish = true, answered = false)
             return
@@ -1641,7 +1662,11 @@ internal class LibraryReader(
         val response = try {
             request().also { ConnectionNetworkEvents.heard() }
         } catch (cancelled: CancellationException) {
-            throw cancelled
+            currentCoroutineContext().ensureActive()
+            if (outbox) throw cancelled
+            // The transport cancelled one read. Its window is still open and needs an answer.
+            val error = if (cancelled is TimeoutCancellationException) DomainError.Transport.Timeout else DomainError.Transport.Cancelled
+            throw LibraryRequestFailure(error)
         } catch (failure: LibraryRequestFailure) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
             if (!whileOffline && online && (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout)) {
@@ -1663,7 +1688,16 @@ internal class LibraryReader(
         // This is shared by ordinary reads, held-slot/repeated requests and every outbox send.
         // Nothing downstream may parse, cache, adopt or acknowledge a reply from a retired fence.
         if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
-        setServerUnreachable(false, republish = true)
+        // A proxy can send bytes while the server is still down. Only a server answer ends the outage.
+        if (response.statusCode.isGatewayStatus && parseLibraryEnvelope(response.body) == null) {
+            if (currentCoroutineContext()[OutboxRequestsKey] != null) {
+                retryOutboxes = true
+                readFailedForNow(0)
+            }
+            if (watched && !whileOffline) suspectServerUnreachable()
+        } else {
+            setServerUnreachable(false, republish = true)
+        }
         return SentResponse(seq, before, response)
     }
 
@@ -1751,6 +1785,7 @@ internal class LibraryReader(
     }
 
     private suspend fun flushOutboxes() {
+        retryOutboxes = false
         try {
             outboxes.flush()
         } catch (cancelled: CancellationException) {
@@ -2856,7 +2891,12 @@ internal val DomainError.Server.HttpStatus.tooLarge: Boolean get() = status == 4
  * Like any 5xx it proves nothing about whether the server applied the request ([provesNotApplied]).
  */
 internal val DomainError.Server.HttpStatus.gatewayCannotReachServer: Boolean
-    get() = status in 502..504 || status in 520..524 || status == 530
+    get() = status.isGatewayStatus
+
+internal val Int.isGatewayStatus: Boolean get() = this in 502..504 || this in 520..524 || this == 530
+
+internal val DomainError.isGatewayFailure: Boolean
+    get() = this is DomainError.Server.HttpStatus && gatewayCannotReachServer
 
 /**
  * A 4xx refused the request before anything handled it; a 5xx may come from a gateway after the
