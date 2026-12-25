@@ -662,7 +662,8 @@ internal fun AlbumTrackRow(session: LibrarySession, current: AndroidLibraryPubli
         onOpenArtist = item.artistRawId?.let { id -> { actions.openArtist(id) } },
         download = TrackDownload(downloads[item.rawId],
             onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
-            onRemove = { requests.remove(listOf(item.rawId)) }),
+            onRemove = { requests.remove(listOf(item.rawId)) },
+            onDownloadNow = { requests.downloadNow(listOf(item)) }.takeIf { item.downloadItem() != null }),
         queue = actions.trackQueue(item, album),
         onRate = { session.setRating(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, item.rawId), it) },
         library = trackLibraryAction(myLibrary, item)) {
@@ -745,6 +746,16 @@ internal fun AlbumScreen(
                     HorizontalDivider()
                     val albumTracks = shown.items.filterIsInstance<AndroidLibraryItem.Track>()
                     val state = AlbumDownloads.of(albumTracks, downloads)
+                    if (state.waitingForWiFi > 0) PhoneMenuItem(
+                        text = { Text(stringResource(SharedR.string.download_now)) },
+                        leadingIcon = { Icon(DulcetIcons.Download, null) },
+                        onClick = {
+                            open = false
+                            requests.downloadNow(albumTracks.filter {
+                                downloads[it.rawId]?.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForWiFi
+                            })
+                        },
+                        modifier = Modifier.testTag("album.downloadNow"))
                     if (!state.anyRequested && state.downloadable > 0) PhoneMenuItem(
                         text = { Text(stringResource(SharedR.string.download_album)) },
                         leadingIcon = { Icon(DulcetIcons.Download, null) },
@@ -817,7 +828,8 @@ internal fun AlbumScreen(
                     }
                     if (album != null) {
                         val songs = album.songCount ?: tracks.size.takeIf { current.itemsState == AndroidLibraryItemsState.Present }
-                        val downloadStatus = resources.albumDownloadLine(AlbumDownloads.of(tracks, downloads))
+                        val albumDownloads = AlbumDownloads.of(tracks, downloads)
+                        val downloadStatus = resources.albumDownloadLine(albumDownloads)
                         // The header's actions keep the page's 16 dp keyline; this column's inset is for statements.
                         LibraryDetailHeader(
                             title = album.title,
@@ -836,6 +848,16 @@ internal fun AlbumScreen(
                                 album.durationMilliseconds?.takeIf { it > 0 }?.let { longDuration(it) }).metadataLine(),
                             statusLine = downloadStatus,
                             statusLineTag = downloadStatus?.let { "album.download.status" },
+                            status = if (!albumDownloads.isWaitingForWiFi) null else ({
+                                TextButton(
+                                    onClick = {
+                                        requests.downloadNow(tracks.filter {
+                                            downloads[it.rawId]?.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForWiFi
+                                        })
+                                    },
+                                    modifier = Modifier.testTag("album.downloadNow.inline"),
+                                ) { Text(stringResource(SharedR.string.download_now)) }
+                            }),
                         ) {
                             PlayShuffleButtons(
                                 onPlay = { actions.playAlbum(current, 0, false) },
@@ -1383,6 +1405,7 @@ internal class TrackDownload(
     /** Null when the track has no download (its original file would not play here). */
     val onDownload: (() -> Unit)?,
     val onRemove: () -> Unit,
+    val onDownloadNow: (() -> Unit)? = null,
 )
 
 /**
@@ -1464,6 +1487,23 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
                 modifier = Modifier.testTag((tag ?: "track") + ".menu.artist"),
             )
             if (download?.status != null) {
+                if (download.status.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForWiFi && download.onDownloadNow != null) {
+                    PhoneMenuItem(
+                        text = { Text(stringResource(SharedR.string.download_now)) },
+                        leadingIcon = { Icon(DulcetIcons.Download, null) },
+                        onClick = { open = false; download.onDownloadNow.invoke() },
+                        modifier = Modifier.testTag((tag ?: "track") + ".menu.downloadNow"),
+                    )
+                } else if (download.status.needsAttention &&
+                    download.onDownload != null
+                ) {
+                    PhoneMenuItem(
+                        text = { Text(stringResource(SharedR.string.download_track)) },
+                        leadingIcon = { Icon(DulcetIcons.Download, null) },
+                        onClick = { open = false; download.onDownload.invoke() },
+                        modifier = Modifier.testTag((tag ?: "track") + ".menu.download"),
+                    )
+                }
                 if (queue != null || hasLibraryOrNavigationActions) HorizontalDivider()
                 PhoneMenuItem(
                     text = { Text(stringResource(SharedR.string.download_track_remove), color = MaterialTheme.colorScheme.error) },

@@ -834,12 +834,17 @@ public class AndroidLibraryReader internal constructor(
 
     /** Reader thread: the playlist editor's listener. */
     private fun fanOutPlaylistOutcome(outcome: PlaylistEditOutcome) {
+        notifyDownloadsMembershipChanged()
         val converted = try {
             outcome.toAndroid()
         } catch (_: Throwable) {
             return
         }
         playlistOutcomeListeners.toList().forEach { it.emit(converted) }
+    }
+
+    internal fun notifyDownloadsMembershipChanged() {
+        account?.providerInstanceId?.let(AndroidDownloadController::notifyMyLibraryChanged)
     }
 
     /**
@@ -1394,6 +1399,11 @@ public class AndroidLibraryWindow internal constructor(
     }
 
     private fun publish(publication: LibraryPublication) {
+        if (publication.freshness == LibraryFreshness.Live &&
+            (publication.query is LibraryQuery.Playlist || publication.query is LibraryQuery.PlaylistList)
+        ) {
+            owner.notifyDownloadsMembershipChanged()
+        }
         val converted = try {
             publication.toAndroid(sequence + 1)
         } catch (_: Throwable) {
