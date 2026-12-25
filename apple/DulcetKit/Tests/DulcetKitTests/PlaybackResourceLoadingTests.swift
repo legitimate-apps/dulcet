@@ -2239,6 +2239,60 @@ extension PlaybackResourceLoadingTests {
     }
 }
 
+extension PlaybackResourceLoadingTests {
+    /// A wrong byte here is a jump or a crackle at the place where a song goes on in its lighter version.
+    @Test
+    func automaticMP3HandsOutWhatItReadAheadByteForByte() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
+        let song = Data((0..<900_000).map { UInt8(truncatingIfNeeded: $0 / 251 &+ $0) })
+        let log = ScriptedRequestLog()
+        ScriptedPlaybackURLProtocol.install { request in
+            _ = log.record(request)
+            let ends = (request.value(forHTTPHeaderField: "Range") ?? "").dropFirst(6).split(separator: "-").compactMap { Int($0) }
+            let part = song[ends[0]...ends[1]]
+            return .response(status: 206, headers: [
+                "Content-Type": "audio/mpeg", "Content-Length": String(part.count), "ETag": "\"same\"",
+                "Content-Range": "bytes \(ends[0])-\(ends[1])/900000"
+            ], body: Data(part))
+        }
+        let resource = DulcetURLSessionPlaybackResource(
+            expectedContainer: .mp3, authorizer: FixedPlaybackAuthorizer(url: URL(string: "https://source.invalid/stream")!),
+            validator: AutomaticRangeValidator(), redirectEvaluator: CredentialStrippingRedirectEvaluator(),
+            sessionConfiguration: configuration, streamsWholeResponses: true, automaticMP3: true, isPrefetch: true)
+        resource.readAhead(from: 700_000) { Issue.record("Nothing refused it") }
+        let asked = ["bytes=0-32767", "bytes=700000-765535", "bytes=765536-831071", "bytes=831072-896607", "bytes=896608-899999"]
+        for _ in 0..<300 where log.observed.count < asked.count || resource.isReading { try? await Task.sleep(for: .milliseconds(10)) }
+        resource.promoteFromPrefetch()
+        func read(from start: Int) async -> Data {
+            var data = Data()
+            while start + data.count < song.count, case let .loaded(part, _) = await resource.load(
+                from: Int64(start + data.count), to: Int64(song.count - 1)), !part.isEmpty { data += part }
+            return data
+        }
+        #expect(await read(from: 710_001) == song[710_001...])
+        #expect(log.observed == asked, "none of it is asked for again")
+        #expect(await read(from: 640_000) == song[640_000...])
+        #expect(log.observed == asked + ["bytes=640000-705535"], "only what was not read ahead")
+    }
+}
+
+private extension DulcetURLSessionPlaybackResource {
+    func load(from start: Int64, to end: Int64) async -> DulcetPlaybackResourceLoadOutcome {
+        let capture = OSAllocatedUnfairLock(initialState: Data())
+        let holder = PlaybackOperationHolder()
+        return await withCheckedContinuation { continuation in
+            holder.operation = loadProgressively(.init(range: .init(start: start, endInclusive: end), requiresAudioSignature: false),
+                receive: { data, _ in capture.withLock { $0 += data } }, completion: { outcome in
+                    withExtendedLifetime(holder) {
+                        guard case let .loaded(_, information) = outcome else { return continuation.resume(returning: outcome) }
+                        continuation.resume(returning: .loaded(data: capture.withLock { $0 }, contentInformation: information))
+                    }
+                })
+        }
+    }
+}
+
 private final class AutomaticRangeValidator: DulcetPlaybackResponsePrefixValidating {
     func validatePrefix(response: DulcetPlaybackHTTPResponse) -> DulcetPlaybackResponseValidation {
         .rejected(error: .protocolViolation, refreshReason: nil)

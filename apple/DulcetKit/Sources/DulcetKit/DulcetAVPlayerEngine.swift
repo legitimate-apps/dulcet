@@ -81,7 +81,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private var remoteCommandCapabilities: DulcetRemoteCommandCapabilities
     private var listener: DulcetPlaybackEventHandler?
     private var current: PlayerItemContext? {
-        didSet { if current !== oldValue { room.withLock { $0 = .ample } } }
+        didSet { if current !== oldValue { room.withLock { $0 = (.ample, 0) } } }
     }
     private var preloaded: PlayerItemContext? {
         didSet {
@@ -91,7 +91,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
     private let heldPreload = OSAllocatedUnfairLock<(attemptID: DulcetPlaybackAttemptID,
         loader: DulcetAVAssetResourceLoaderDelegate)?>(initialState: nil)
-    private let room = OSAllocatedUnfairLock(initialState: DulcetPlaybackLinkRoom.ample)
+    private let room = OSAllocatedUnfairLock(initialState: (link: DulcetPlaybackLinkRoom.ample, loadedUntil: 0.0))
     #if !os(tvOS)
     // Immutable tap references cross from MainActor to the engine queue.
     // Only EQSelect's atomic store touches the renderer from this queue.
@@ -1604,13 +1604,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     /// What the song that plays left of the link when it was last looked at. The owner asks on its own thread.
-    public var linkRoom: DulcetPlaybackLinkRoom { room.withLock { $0 } }
+    public var linkRoom: DulcetPlaybackLinkRoom { room.withLock { $0.link } }
     public var isLinkSlow: Bool { linkPace.isSlow }
+    /// And up to where in it the music was here without a gap.
+    public var loadedUntil: TimeInterval { room.withLock { $0.loadedUntil } }
 
     private func noteLinkRoom(_ context: PlayerItemContext, at position: TimeInterval) {
-        let left = context.loader.room(inHand: context.item.loadedTimeRanges.lazy.map(\.timeRangeValue)
-            .first { $0.start.seconds <= position + 0.1 && $0.end.seconds > position }.map { $0.end.seconds - position } ?? 0)
-        guard room.withLock({ was in defer { was = left }; return was != left }) else { return }
+        let end = context.item.loadedTimeRanges.lazy.map(\.timeRangeValue)
+            .first { $0.start.seconds <= position + 0.1 && $0.end.seconds > position }?.end.seconds ?? position
+        let left = context.loader.room(inHand: end - position)
+        guard room.withLock({ was in defer { was = (left, end) }; return was.link != left }) else { return }
         Self.log.info("room on the link=\(String(describing: left), privacy: .public) position=\(position, privacy: .public)")
     }
 

@@ -2248,8 +2248,9 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertNil(fixture.engine.remoteCapabilities.last?.1.seekableAttempt)
     }
 
-    private func automaticFixture(tracks: [String]) async throws -> Fixture {
-        let fixture = makeFixture(tracks: tracks, sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
+    private func automaticFixture(tracks: [String], server: ProductionPathLoopbackServer? = nil) async throws -> Fixture {
+        let fixture = makeFixture(tracks: tracks, sourceContainer: .flac,
+                                  serverURL: try (server ?? atmosServer()).baseURL.absoluteString)
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -2322,6 +2323,32 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let lightest = try await fixture.waitForPrepare(rawID: "a", after: 2)
         XCTAssertEqual(fixture.controller.currentRead?.quality, .kbps128)
         XCTAssertEqual(fixture.session(ofPrepare: original), fixture.session(ofPrepare: lightest))
+    }
+
+    /// Either way the song goes on lighter. Only the silence before it tells whether that was read ahead.
+    func testAutomaticReadsTheLighterVersionAheadOfTheSilence() async throws {
+        let server = try ProductionPathLoopbackServer(audio: Self.shortMP3, holdStreams: true)
+        server.advertisesAtmos = true
+        addTeardownBlock { server.stop() }
+        let fixture = try await automaticFixture(tracks: ["a"], server: server)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let original = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: original, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: original, wallClock: Date(), mediaPosition: 0))
+        play(fixture, original, 0...5)
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 5_000 }
+        fixture.engine.loadedUntil = 30
+        for _ in 0..<3 { fixture.controller.mediaSample(original.rawValue, kbps: 240, total: 30_000_000) }
+        await fixture.waitFor { server.requestQueries.contains { $0.contains("maxBitRate=128") } }
+        XCTAssertTrue(server.requestQueries.contains { $0.contains("maxBitRate=128") }, "while the original still plays")
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+        fixture.emit(.buffering(attemptID: original, position: 30))
+        let lighter = try await fixture.waitForPrepare(rawID: "a", after: 1)
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
+        XCTAssertEqual(fixture.controller.currentRead?.quality, .kbps128)
+        XCTAssertEqual(fixture.session(ofPrepare: original), fixture.session(ofPrepare: lighter))
+        fixture.controller.mediaSample(lighter.rawValue, kbps: 240, total: 1_920_000)
+        XCTAssertEqual(fixture.engine.count("prepare"), 2)
     }
 
     func testAutomaticStallOnAFastLinkKeepsTheOriginal() async throws {
@@ -6470,6 +6497,7 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     var holdPreloadCompletions = false
     var holdStopCompletions = false
     var linkRoom = DulcetPlaybackLinkRoom.ample
+    var loadedUntil: TimeInterval = 0
     /// As the engine does when it no longer holds the prepared song, or not in a state to play it.
     var refusesTakeOver = false
     /// The prepared songs whose first bytes are here. One that a test reports ready is among them.

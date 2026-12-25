@@ -358,6 +358,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private var openingBuffer: ProgressivePlaybackBuffer?
     /// The same for an original file, whose opening read is handed out only once it is complete.
     private var openingRead: SharedOpeningRead?
+    /// Pieces of a light version that were read before anybody asked for them, one behind the other.
+    private var ahead: [SharedOpeningRead] = []
+    private static let mostPiecesAhead = 64
     private var playbackCancelled = false
     private var openingWindowPending = true
 
@@ -560,6 +563,58 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         session?.getAllTasks { $0.forEach { $0.cancel() } }
     }
 
+    /// Something of it is on its way.
+    public var isReading: Bool { lock.withLock { !transfersByTask.isEmpty } }
+
+    /// The song will go on in this light version from about `offset`, once the original has run dry (spec §12.5). Its
+    /// beginning and what follows that place are read now, until its turn comes, and whoever asks then gets them from
+    /// here. `ended`: a read failed for good.
+    public func readAhead(from offset: Int64, ended: @escaping @Sendable () -> Void) {
+        guard automaticMP3 else { return }
+        _ = loadProgressively(.init(range: .init(start: 0, endInclusive: 1), requiresAudioSignature: true),
+                              receive: { _, _ in }) { [weak self] outcome in
+            guard case let .loaded(_, information) = outcome else { return ended() }
+            self?.readPieceAhead(from: max(offset, 32 * 1024), of: information.contentLength, ended: ended)
+        }
+    }
+
+    private func readPieceAhead(from start: Int64, of length: Int64, ended: @escaping @Sendable () -> Void) {
+        guard start < length else { return }
+        let request = Self.boundedMP3Request(.init(range: .init(start: start, endInclusive: length - 1),
+                                                   requiresAudioSignature: false))
+        let piece = SharedOpeningRead(range: request.range) { [weak self] in
+            guard let self else { return .cancelled }
+            return claimDelivery()
+        }
+        guard lock.withLock({
+            guard isPrefetch, !playbackCancelled, ahead.count < Self.mostPiecesAhead else { return false }
+            ahead.append(piece)
+            return true
+        }) else { return }
+        _ = piece.subscribe { [weak self] outcome in
+            guard case .loaded = outcome else { return ended() }
+            self?.readPieceAhead(from: request.range.endInclusive + 1, of: length, ended: ended)
+        }
+        piece.install(load(request, progressive: nil) { piece.finish($0, admitted: $1) })
+    }
+
+    /// What was read ahead from there on, or is being read. Nil: ask the server.
+    private func loadFromAhead(
+        _ range: DulcetPlaybackByteRange,
+        receive: @escaping @Sendable (Data, DulcetPlaybackContentInformation) -> Void,
+        completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
+    ) -> (any DulcetPlaybackResourceLoadOperation)? {
+        guard let piece = lock.withLock({
+            ahead.first { $0.range.start <= range.start && range.start <= $0.range.endInclusive }
+        }) else { return nil }
+        return piece.subscribe { outcome in
+            guard case let .loaded(data, information) = outcome else { return completion(outcome) }
+            let part = Data(data.dropFirst(Int(range.start - piece.range.start)).prefix(Int(range.length)))
+            receive(part, information)
+            completion(.loaded(data: part, contentInformation: information))
+        }
+    }
+
     public var loadsWholeRepresentationProgressively: Bool { streamsWholeResponses }
 
     public func setWholeRepresentationObserver(
@@ -582,6 +637,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         if automaticMP3, let head = lock.withLock({ openingBuffer }), request.range.start == 0 {
             return head.subscribe(request, receive: receive, completion: completion)
         }
+        if let operation = loadFromAhead(request.range, receive: receive, completion: completion) { return operation }
         if !streamsWholeResponses, request.range.start == 0, request.requiresAudioSignature {
             return loadOpening(request) { outcome in
                 if case let .loaded(data, information) = outcome { receive(data, information) }
@@ -1812,7 +1868,8 @@ private typealias PlaybackAuthority = @Sendable () -> Bool
 /// How a read ended, and with bytes the authority of the one attempt they came from.
 private typealias PlaybackLoadCompletion = @Sendable (DulcetPlaybackResourceLoadOutcome, PlaybackAuthority?) -> Void
 
-/// The opening range of an original file, read once. AVFoundation asks for two bytes and then again
+/// One range that is read once for everyone who asks for it: the opening range of an original file, or a piece read
+/// ahead. AVFoundation asks for two bytes and then again
 /// from zero; both get the one validated answer, which stays with its song. An answer longer than
 /// the range (a server that ignores it sends the whole file) is for those waiting and not kept.
 private final class SharedOpeningRead: @unchecked Sendable {

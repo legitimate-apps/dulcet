@@ -107,7 +107,8 @@ final class DulcetCorePlaybackWireSource: @unchecked Sendable {
 /// Per-attempt observations. Never keep the transport alive after the player releases it.
 @MainActor
 final class DulcetQualityRead {
-    let attempt: String
+    /// A version read ahead gets the one it is played under.
+    var attempt: String
     let track: DulcetTrack
     let quality: StreamingQuality
     let delivery = DulcetPlaybackDelivery()

@@ -1889,7 +1889,12 @@ default. The preference is:
   before the decoder is ready. A transport failure before measurement keeps the normal failure
   and retry policy. On retry, ask for 256 kb/s at most when the source is above that, using the usual getSong
   check if the source rate is unknown. A speed change never switches a playing song; one that has run dry goes
-  on lighter where it stopped.
+  on lighter where it stopped. When the last three windows all call for a lighter version than the one that plays, its
+  rest would come too late at that speed, and what is loaded lasts less than 10 s and a transfer of 750 KB, the lighter
+  version is read ahead: its first 32 KiB, and 64 KiB pieces from 4 s before the end of what is loaded. The playing version asks
+  for nothing more meanwhile. Once it runs dry the listen goes on from those bytes, with or without a link. If the
+  link carries the playing version again before that, the network path changes, or the listener pauses, jumps or picks a
+  quality, the lighter one is dropped and the playing one goes on.
   Only a track-owned failure of the Automatic MP3 retries the original, once in the same
   listen at the saved position. Connection and account failures retain normal recovery.
   A foreground 429 waits Retry-After, capped at ten seconds per wait within the transport
@@ -8901,6 +8906,12 @@ iPhone simulator at 240 kbit/s with 0.8 s a round trip: after the sign-in, pages
 the reader's reconnect took, and the app made "Can’t reach your server" of it. While a reconnect is under way and nothing
 has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
 one.
+
+**2026-12-24 — The lighter version is read while the original still plays (§12.5).** OBSERVED on an iPhone simulator: a
+lossless song of 1.16 Mbit/s that had 32 s in hand when the link went from 12 Mbit/s to 240 kbit/s played those, stood still
+for 9.7 s, and went on as MP3 at 128 kb/s. The slow link had been measured half a minute earlier. The lighter version is now
+read during that time, from just before the place where the original ends: the same drive has 0.5 s of silence. One already
+at 256 kb/s, whose link went from 780 to 240 kbit/s in the middle of the song, went on at 128 kb/s after 0.3 s.
 
 **2026-12-24 — A song read ahead tells how quick the link has become (§12.5).** OBSERVED on an iPhone simulator: after a
 song at 240 kbit/s the link went to 12 Mbit/s, and the next three songs, the last of them 50 s later, still came as MP3 at
