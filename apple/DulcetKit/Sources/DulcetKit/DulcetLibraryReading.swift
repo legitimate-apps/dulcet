@@ -1474,6 +1474,13 @@ public final class DulcetLibrarySession {
         let id = DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: outcome.targetRawID)
         switch outcome.kind {
         case .saved:
+            if let saved = outcome.value {
+                let savedFavourite = saved != 0
+                knownFavourites[id] = savedFavourite
+                if let pending = pendingFavourites[key], savedFavourite != pending {
+                    break
+                }
+            }
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
         case let .notSaved(error):

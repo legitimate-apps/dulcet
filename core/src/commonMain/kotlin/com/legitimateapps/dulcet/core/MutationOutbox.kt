@@ -660,10 +660,16 @@ internal class LibraryFavourites(
             if (record == MutationRecord.CompactedAway) endRunIfIdle()
             // Synchronously, before any send is launched: the tap's publication carries the change.
             changed(setOf(target.rawId))
-            // Not merely online: a change made while a reconnect runs is sent too, by that
-            // reconnect's flush or right behind it (the flush lock orders them). Never while the
-            // platform's last report says unreachable and no reconnect is running.
-            if (reader.canSend) launchFlush(reader.scope)
+            if (record == MutationRecord.CompactedAway) {
+                emit(MutationOutcome.Saved(target, field, value))
+            } else if (reader.canSend) {
+                // Not merely online: a change made while a reconnect runs is sent too, by that
+                // reconnect's flush or right behind it (the flush lock orders them). Never while the
+                // platform's last report says unreachable and no reconnect is running.
+                launchFlush(reader.scope)
+            }
+        } else if (record == MutationRecord.Unchanged) {
+            emit(MutationOutcome.Saved(target, field, value))
         }
         return record
     }
@@ -771,6 +777,7 @@ internal class LibraryFavourites(
                     outbox.removeIfUnchanged(change)
                     adopted += 1
                     changed(setOf(change.target.rawId))
+                    emit(MutationOutcome.Saved(change.target, change.field, change.value))
                 }
                 is DeliveryDecision.ServerWins -> {
                     outbox.removeIfUnchanged(change)

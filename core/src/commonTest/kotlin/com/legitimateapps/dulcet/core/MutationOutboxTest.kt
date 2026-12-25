@@ -214,7 +214,7 @@ class MutationOutboxTest {
         val mark = sends(env).size
         readBeforeFlush(opened)
         assertEquals(emptyList(), sends(env).drop(mark))
-        assertEquals(emptyList(), outcomes, "the change took effect: the person is not told it did not save")
+        assertEquals(listOf<MutationOutcome>(MutationOutcome.Saved(album4, MutationField.Rating, 5)), outcomes, "the change took effect: shells clear pending state")
         assertEquals(5, opened.pubs.last.album(albumId(4)).userRating)
         assertEquals(0L, opened.session.favourites.pendingCount())
     }
@@ -504,5 +504,21 @@ class MutationOutboxTest {
         opened.session.favourites.setFavourite(album4, true)
         assertEquals(count + 1, pubs.all.size)
         assertEquals(true, pubs.last.rows.single().favourite)
+    }
+
+    @Test
+    fun compactedAndUnchangedChangesEmitSaved() = sessionTest { env ->
+        val opened = openGrid(env)
+        val favourites = opened.session.favourites
+        val outcomes = mutableListOf<MutationOutcome>()
+        favourites.addOutcomeListener { outcomes += it }
+        opened.session.setOnline(false)
+
+        assertEquals(MutationRecord.Unchanged, favourites.setFavourite(album4, false))
+        assertEquals(MutationOutcome.Saved(album4, MutationField.Starred, 0), outcomes.removeLast())
+
+        assertEquals(MutationRecord.Pending, favourites.setFavourite(album4, true))
+        assertEquals(MutationRecord.CompactedAway, favourites.setFavourite(album4, false))
+        assertEquals(MutationOutcome.Saved(album4, MutationField.Starred, 0), outcomes.removeLast())
     }
 }
