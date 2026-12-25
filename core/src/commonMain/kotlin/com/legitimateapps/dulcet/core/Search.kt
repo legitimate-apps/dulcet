@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlin.math.abs
+import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -98,6 +99,7 @@ internal data class SearchEndpointResponse(
     val statusCode: Int,
     val body: String,
     val redactedUrl: String,
+    val retryAfter: String? = null,
 )
 
 internal fun interface SearchEndpointTransport {
@@ -123,8 +125,9 @@ public class ServerSearch private constructor(
         val transport = transportFactory(request)
         return try {
             val response = transport.request(request.parameters())
+            busyStatus(response.statusCode, response.retryAfter)?.let { throw SearchRequestFailure(it) }
             val envelope = parseSearchEnvelope(response.body)
-                ?: throw SearchRequestFailure(DomainError.Protocol.MalformedEnvelope)
+                ?: throw SearchRequestFailure(statusWithoutEnvelope(response.statusCode, response.retryAfter))
             if (envelope.status != "ok") {
                 val error = envelope.payload["error"] as? JsonObject
                 val code = error.searchInt("code") ?: -1
@@ -396,6 +399,7 @@ internal class LibrarySearchSession(
     private var generation = 0L
     private var serverJob: Job? = null
     private var issuedOnPath: Long? = null
+    private var busyUntil: ComparableTimeMark? = null
 
     /** Says `deviceServerFailed(timeout)` if [serverJob]'s answer is not in by the deadline. */
     private var deadlineJob: Job? = null
@@ -743,10 +747,24 @@ internal class LibrarySearchSession(
 
     /** A child of the same debounced job. Publish the normal page before waiting for this optional read. */
     private suspend fun readPage(query: String, submitted: Long, accept: (ServerOutcome) -> Unit) = coroutineScope {
+        // A new keystroke replaces the query, but the server still asked us to wait.
+        busyUntil?.let { delay(-it.elapsedNow()) }
         val lyrics = if (config.searchLyrics && query.splitToSequence(' ', '\t', '\n', '\r')
                 .filter { word -> word.any(Char::isLetterOrDigit) }.take(3).count() == 3
         ) async { readLyrics(query) } else null
-        val outcome = readServer(query)
+        var outcome = readServer(query)
+        var floor = LIBRARY_BUSY_FLOOR
+        while (submitted == generation && !closed) {
+            val busy = (outcome as? ServerOutcome.Failed)?.error as? DomainError.Server.Busy ?: break
+            deadlineJob?.cancel()
+            accept(outcome)
+            val wait = (busy.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
+            busyUntil = reader.config.monotonic.markNow() + wait
+            publish()
+            delay(wait)
+            floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
+            outcome = readServer(query)
+        }
         if (submitted != generation || closed) return@coroutineScope
         deadlineJob?.cancel()
         deadlineJob = null
@@ -965,6 +983,7 @@ private class KtorSearchEndpointTransport(
             statusCode = response.statusCode,
             body = response.body.decodeToString(),
             redactedUrl = response.redactedUrl,
+            retryAfter = response.headers.retryAfter,
         )
     }
 
