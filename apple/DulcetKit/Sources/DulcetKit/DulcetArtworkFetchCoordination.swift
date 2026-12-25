@@ -210,6 +210,8 @@ public final class DulcetArtworkFetchGate {
         guard let hold = activeHold, hold.token == token else { return }
         if isSongArriving?() == true { return installHold(id: hold.id, kind: hold.kind) }
         if hold.kind == .opening { expiredOpeningID = hold.id }
+        // Its bytes can still come, and a page full of covers would keep them away for half a minute.
+        if !isShared { room = .some }
         Self.log.info("nothing comes for the song")
         releaseHold()
     }

@@ -7160,7 +7160,7 @@ private final class DelayedFLACRead: DulcetPlaybackResourceLoading, @unchecked S
     func load(_ request: DulcetPlaybackResourceLoadRequest,
               completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void)
         -> any DulcetPlaybackResourceLoadOperation {
-        guard request.range.start == 8192 else { return source.load(request, completion: completion) }
+        guard request.range.start == PaddedFLAC.firstRead else { return source.load(request, completion: completion) }
         return Delay(task: Task { [source] in
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { _ = source.load(request, completion: completion) }

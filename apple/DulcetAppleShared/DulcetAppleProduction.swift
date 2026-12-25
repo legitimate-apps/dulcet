@@ -1627,7 +1627,7 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
                 let handoff = changed && self.previousRoute?.status == .satisfied && reachable
                 if changed {
                     self.previousRoute = route
-                    ConnectionNetworkEvents.shared.topologyChanged()
+                    ConnectionNetworkEvents.shared.networkChanged()
                 }
                 DulcetReachabilityLog.write("path \(report)")
                 self.onDownloadPathChange?(reachable, downloadRestricted, changed)

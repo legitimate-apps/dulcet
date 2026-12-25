@@ -92,6 +92,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private let heldPreload = OSAllocatedUnfairLock<(attemptID: DulcetPlaybackAttemptID,
         loader: DulcetAVAssetResourceLoaderDelegate)?>(initialState: nil)
     private let room = OSAllocatedUnfairLock(initialState: (link: DulcetPlaybackLinkRoom.ample, loadedUntil: 0.0))
+    /// Seconds of the song that plays. With so many of them here the one behind it is read as well, and no longer once
+    /// there are only so few.
+    public static let plentyInHand: TimeInterval = 14
+    private static let littleInHand: TimeInterval = 8
+    /// An output that wants a song's beginning in one lot looks this far ahead.
+    private static let outputReach: TimeInterval = 20
+    private var needsWholeLink = false
     #if !os(tvOS)
     // Immutable tap references cross from MainActor to the engine queue.
     // Only EQSelect's atomic store touches the renderer from this queue.
@@ -1227,6 +1234,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.seekStarted = clock.monotonicNow
         context.seekSample = nil
         context.loader.noteJump()
+        beginInOneLot(context)
         updateSystemTransport(for: context, isPlaying: context.playRequested)
         removeCrossfadeTimeObserver()
         if context.plan.expectedContainer == .flac {
@@ -1434,6 +1442,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             isPreloaded: isPreloaded,
             rate: Double(desiredRate)
         )
+        beginInOneLot(context)
+        if !isPreloaded { loader.begin() }
         if usesAVFoundationMediaStack {
             observe(context)
         }
@@ -1671,6 +1681,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.loader.noteAudible(duration: context.duration, rate: Double(desiredRate))
     }
 
+    /// The sound goes to an output that wants a song's beginning in one lot (``DulcetPlaybackLot``).
+    public var beginsInOneLot: Bool { audioSession.beginsInOneLot }
+    private func beginInOneLot(_ context: PlayerItemContext) {
+        context.loader.beginInOneLot(of: beginsInOneLot ? context.duration ?? context.plan.duration : nil)
+    }
+
     /// What the song that plays left of the link when it was last looked at. The owner asks on its own thread.
     public var linkRoom: DulcetPlaybackLinkRoom { room.withLock { $0.link } }
     public var isLinkSlow: Bool { linkPace.isSlow }
@@ -1684,6 +1700,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func noteLinkRoom(_ context: PlayerItemContext, at position: TimeInterval) {
         let end = context.item.loadedTimeRanges.lazy.map(\.timeRangeValue)
             .first { $0.start.seconds <= position + 0.1 && $0.end.seconds > position }?.end.seconds ?? position
+        needsWholeLink = !context.loader.leavesRoom && end - position < (needsWholeLink ? Self.plentyInHand : Self.littleInHand)
         let left = context.loader.room(inHand: end - position)
         guard room.withLock({ was in defer { was = (left, end) }; return was.link != left }) else { return }
         Self.log.info("room on the link=\(String(describing: left), privacy: .public) position=\(position, privacy: .public)")
@@ -1692,12 +1709,20 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// Current playback comes before the preload (spec §12.8), on the link too. Everything that ends
     /// the wait is an event, so ``emit(_:)`` settles this each time.
     private func settlePreparation() {
-        guard let preloaded else { return }
+        guard let preloaded else { current?.loader.stepAside(false); return }
         let waits = current.map {
             $0.playRequested && !$0.endEmitted && !$0.failureEmitted &&
-                ($0.isSeeking || !$0.readyEmitted || $0.buffering)
+                ($0.isSeeking || !$0.readyEmitted || $0.buffering || needsWholeLink)
         } ?? false
         preloaded.loader.setHeld(waits)
+        // Its beginning has the link to itself, so that a Next finds it soon. The playing song has enough for that long.
+        if let current {
+            current.loader.stepAside(!waits && current.playRequested && current.progressBegan && preloaded.loader.awaitsFirstBytes
+                && loadedUntil - current.lastSampledPosition >= Self.littleInHand)
+        }
+        // It goes on from this one without a gap, and the output wants that much ahead.
+        if let current, let duration = current.duration, current.progressBegan,
+           duration - current.lastSampledPosition < Self.outputReach { preloaded.loader.beginInOneLot(of: nil) }
         if !waits, let current, current.progressBegan, current.loader.leavesRoom {
             preloaded.loader.readOn(whole: !current.loader.hasPendingRequests && !DulcetLowDataMode.isOn && !spares.withLock { $0 }())
         }
@@ -2024,6 +2049,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             }
             promotePreparedIncoming(outgoing: outgoing, incoming: incoming, retainingTail: false)
         } else {
+            beginInOneLot(incoming)
             if usesAVFoundationMediaStack, player.currentItem !== incoming.item { player.advanceToNextItem() }
             promotePreloaded(outgoing: outgoing, incoming: incoming, retainingTail: false)
             playWhenRestored()
@@ -2072,6 +2098,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if incoming.playRequested { requestStartupPlayback(incoming) }
         current = incoming
         preloaded = nil
+        outgoing.loader.stepAside(false)
         incoming.loader.setHeld(false)
         // The listener is waiting now: a read lost while the song was prepared goes out again at once.
         (incoming.plan.resource as? any DulcetPlaybackResourceLoading)?.wakeTransportRetries(topologyChanged: false)
@@ -2793,6 +2820,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 updateSystemTransport(for: current, isPlaying: true)
             }
         case let .routeChanged(old, new, becomingNoisy):
+            // What was kept back for the car goes to the player once the sound goes elsewhere.
+            [current, preloaded].compactMap { $0 }.forEach(beginInOneLot)
             let didPause = becomingNoisy &&
                 (current.playRequested || player.timeControlStatus == .playing)
             if becomingNoisy {
@@ -2996,6 +3025,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.stallSince = nil
         context.stallReasserted = false
         context.loader.notePlayed(position - context.lastSampledPosition)
+        context.loader.beginInOneLot(of: nil)
         noteLinkRoom(context, at: position)
         #if DEBUG
         if !context.progressBegan || lastProgressLog.map({

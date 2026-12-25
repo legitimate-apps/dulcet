@@ -8,8 +8,10 @@ import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import platform.Foundation.NSData
 import platform.posix.memcpy
@@ -92,6 +94,8 @@ public class ApplePlaybackWireClient(
     private val account: PlaybackEndpointAccount,
 ) {
     private val scope: CoroutineScope = MainScope()
+    /** Every piece of a song needs an address, and at a change of songs the main thread is busy with the screen. */
+    private val addresses = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val wireClient = PlaybackWireClient(account)
     private val atmosAdvertisement = AtmosAdvertisement { wireClient.readOpenSubsonicExtensionsOrNull() }
     private var discovery: Job? = null
@@ -177,7 +181,7 @@ public class ApplePlaybackWireClient(
         rangeStart: Long,
         rangeEndInclusive: Long,
         completion: (ApplePlaybackRequestPreparationOutcomeDto) -> Unit,
-    ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(scope) {
+    ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(addresses) {
         val outcome = try {
             val prepared = prepareResourceRequest(
                 plan.corePlan,
