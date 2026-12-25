@@ -135,10 +135,10 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             val cached=verifiedBearers[selector]
             val valid=cached?.let { it.second>clock() && MessageDigest.isEqual(it.first.toByteArray(),fingerprint.toByteArray()) } == true || matches(secret,credential.second)
             if(!valid) return@read null
+            val g = grant(this,credential.first) ?: return@read null
+            if (!active(this,g)) { verifiedBearers.remove(selector); return@read null }
             if(verifiedBearers.size>=1024) verifiedBearers.entries.removeIf { it.value.second<=clock() }
             if(verifiedBearers.size<1024) verifiedBearers[selector]=fingerprint to clock()+30_000
-            val g = grant(this,credential.first) ?: return@read null
-            if (!active(this,g)) return@read null
             Principal(ctx.users.byId(g.userId)!!,g.id,g.parent,g.scopes,selector) to g.lastUsed
         } ?: return null
         used(principal.tokenId,lastUsed)
@@ -215,10 +215,8 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             } finally { verifiedBearers.clear() }
         }
     }
-    fun bootstrapPersonal(user: User, scopes: Set<String> = SCOPES): String {
-        require(SCOPES.containsAll(scopes) && allowed(user,scopes))
-        return db.write { createPersonal(this,user,scopes,"Local administrator token",clock()+365L*DAY,null).second }
-    }
+    fun bootstrapPersonal(user: User, scopes: Set<String> = SCOPES): String =
+        createPersonalToken(db, user, scopes, clock)
     private fun createGrant(s:Db.Session,user:User,scope:Set<String>,kind:String,name:String,clientId:String?,verified:Boolean,parent:String?,expires:Long?):String {
         val id = id()
         s.execute("INSERT INTO api_grant(id,user_id,kind,name,client_id,verified,scopes,parent_id,created,expires,password_stamp,auth_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",id,user.id,kind,name,clientId,verified,scope.sorted().joinToString(" "),parent,clock(),expires,s.string("SELECT password_hash FROM user WHERE id=?",user.id)!!,clock())
@@ -732,5 +730,26 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         private const val DEVICE_UNUSED=365L*DAY
         private const val CHALLENGE_TTL=60_000L
         private const val REFRESH_TTL=90L*DAY
+        private val tokenRandom = SecureRandom()
+
+        internal fun createPersonalToken(db: Db, user: User, scopes: Set<String>, clock: () -> Long = System::currentTimeMillis): String {
+            require(scopes.isNotEmpty() && SCOPES.containsAll(scopes) && scopes.all { it !in ADMIN_SCOPES || user.isAdmin })
+            val gid = UUID.randomUUID().toString()
+            val cid = UUID.randomUUID().toString()
+            val secret = "dulcet_pat_${cid}.${Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(tokenRandom::nextBytes))}"
+            val secretHash = SlowHash.hash(secret)
+            val now = clock()
+            val expires = now + 365L * DAY
+            val sortedScopes = scopes.sorted().joinToString(" ")
+            db.write {
+                val stamp = string("SELECT password_hash FROM user WHERE id=?", user.id) ?: error("Unknown user")
+                execute(
+                    "INSERT INTO api_grant(id,user_id,kind,name,client_id,verified,scopes,parent_id,created,expires,password_stamp,auth_time,hint) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    gid, user.id, "personal", "Local administrator token", null, true, sortedScopes, null, now, expires, stamp, now, secret.take(14),
+                )
+                execute("INSERT INTO api_credential(id,grant_id,kind,secret_hash,expires) VALUES(?,?,?,?,?)", cid, gid, "personal", secretHash, expires)
+            }
+            return secret
+        }
     }
 }

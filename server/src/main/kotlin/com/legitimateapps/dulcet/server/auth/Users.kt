@@ -59,12 +59,23 @@ sealed interface AuthOutcome {
     data object WrongCredentials : AuthOutcome
 }
 
-class Users(private val db: Db, internal val vault: PasswordVault, private val clock: () -> Long = System::currentTimeMillis) {
+class Users(
+    private val db: Db,
+    internal val vault: PasswordVault,
+    private val clock: () -> Long = System::currentTimeMillis,
+    prepare: Boolean = true,
+) {
     init {
-        db.write {
-            if (query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" }) execute("ALTER TABLE user ADD COLUMN password_hash TEXT")
-            query("SELECT id,password_enc FROM user WHERE password_hash IS NULL") { it.string("id") to it.bytes("password_enc")!! }.forEach { (id, sealed) ->
-                execute("UPDATE user SET password_hash=? WHERE id=?", SlowHash.hash(vault.open(sealed)), id)
+        if (prepare) {
+            val needsWork = db.read {
+                query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" } ||
+                    long("SELECT EXISTS(SELECT 1 FROM user WHERE password_hash IS NULL)") != 0L
+            }
+            if (needsWork) db.write {
+                if (query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" }) execute("ALTER TABLE user ADD COLUMN password_hash TEXT")
+                query("SELECT id,password_enc FROM user WHERE password_hash IS NULL") { it.string("id") to it.bytes("password_enc")!! }.forEach { (id, sealed) ->
+                    execute("UPDATE user SET password_hash=? WHERE id=?", SlowHash.hash(vault.open(sealed)), id)
+                }
             }
         }
     }
@@ -87,20 +98,35 @@ class Users(private val db: Db, internal val vault: PasswordVault, private val c
     fun create(name: String, password: String, isAdmin: Boolean): User {
         require(name.isNotBlank()) { "user name is empty" }
         require(password.isNotEmpty()) { "password is empty" }
+        val sealed = vault.seal(password)
+        val hash = SlowHash.hash(password)
+        return db.write { createSealed(this, name, sealed, hash, isAdmin) }
+    }
+
+    internal fun createSealed(s: Db.Session, name: String, sealed: ByteArray, hash: String, isAdmin: Boolean): User {
         val id = java.util.UUID.randomUUID().toString()
-        db.write { execute("INSERT INTO user(id, name, password_enc, password_hash, is_admin, created) VALUES (?,?,?,?,?,?)", id, name, vault.seal(password), SlowHash.hash(password), isAdmin, clock()) }
+        s.execute("INSERT INTO user(id, name, password_enc, password_hash, is_admin, created) VALUES (?,?,?,?,?,?)", id, name, sealed, hash, isAdmin, clock())
         return User(id, name, isAdmin)
     }
 
-    fun setPassword(name: String, password: String): Boolean =
-        db.write {
-            val changed = execute("UPDATE user SET password_enc = ?, password_hash = ? WHERE name = ?", vault.seal(password), SlowHash.hash(password), name)
-            if (changed > 0 && long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_grant'") > 0) {
-                execute("UPDATE api_grant SET revoked=1 WHERE user_id=(SELECT id FROM user WHERE name=?)", name)
+    fun setPassword(name: String, password: String): Boolean {
+        require(password.isNotEmpty()) { "password is empty" }
+        val sealed = vault.seal(password)
+        val hash = SlowHash.hash(password)
+        return db.write { setPasswordSealed(this, name, sealed, hash) }
+    }
+
+    internal fun setPasswordSealed(s: Db.Session, name: String, sealed: ByteArray, hash: String): Boolean = with(s) {
+        val changed = execute("UPDATE user SET password_enc = ?, password_hash = ? WHERE name = ?", sealed, hash, name)
+        if (changed > 0 && long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_grant'") > 0) {
+            execute("UPDATE api_grant SET revoked=1 WHERE user_id=(SELECT id FROM user WHERE name=?)", name)
+            if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_credential'") > 0)
+                execute("UPDATE api_credential SET retry_pair=NULL WHERE grant_id IN (SELECT id FROM api_grant WHERE user_id=(SELECT id FROM user WHERE name=?))", name)
+            if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_authorization'") > 0)
                 execute("DELETE FROM api_authorization WHERE user_id=(SELECT id FROM user WHERE name=?)", name)
-            }
-            changed
-        } > 0
+        }
+        changed > 0
+    }
 
     fun find(name: String): User? = db.read {
         single("SELECT id, name, is_admin FROM user WHERE name = ?", name) { User(it.string("id"), it.string("name"), it.bool("is_admin")) }

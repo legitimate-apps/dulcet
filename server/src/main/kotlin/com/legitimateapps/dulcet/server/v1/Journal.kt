@@ -45,8 +45,7 @@ class Journal(private val db: Db, dataFolder: Path) {
             }
         }
         // A copied database or data directory cannot assert continuity on a different filesystem object.
-        val location = db.file.let { "${it.toRealPath()}|${Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()}" }
-        databaseBinding = hash("$identity|$location|${dataFolder.toRealPath()}")
+        databaseBinding = binding(db.file, dataFolder, identity)
         instanceId = db.read {
             val saved = if (Files.exists(marker)) Files.readString(marker).split('\n') else emptyList()
             val continuous = saved.size >= 4 && saved[1] == databaseBinding &&
@@ -290,20 +289,6 @@ class Journal(private val db: Db, dataFolder: Path) {
     }
     private fun sign(payload: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); doFinal(payload.toByteArray()) })
     private fun canonicalTypes(types: String): String = types.split(',').filter(String::isNotEmpty).distinct().sorted().joinToString(",")
-    private fun hash(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
-
-    private fun durableWrite(path: Path, bytes: ByteArray) {
-        val temporary = Files.createTempFile(path.parent, ".api-", ".tmp")
-        try {
-            FileChannel.open(temporary, StandardOpenOption.WRITE).use { channel ->
-                val buffer = ByteBuffer.wrap(bytes)
-                while (buffer.hasRemaining()) channel.write(buffer)
-                channel.force(true)
-            }
-            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            FileChannel.open(path.parent, StandardOpenOption.READ).use { it.force(true) }
-        } finally { Files.deleteIfExists(temporary) }
-    }
 
     companion object {
         private val log = LoggerFactory.getLogger(Journal::class.java)
@@ -318,8 +303,55 @@ class Journal(private val db: Db, dataFolder: Path) {
          * [instanceId], and every device that knows the server would take it for another one.
          */
         internal fun rememberOpened(s: Db.Session) = with(s) {
-            if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('api_journal','meta')") == 2L)
-                execute("INSERT OR IGNORE INTO meta(key,value) VALUES('$OPENED',?)", position(this))
+            if (hasJournal(this)) execute("INSERT OR IGNORE INTO meta(key,value) VALUES('$OPENED',?)", position(this))
+        }
+
+        /**
+         * Advances `api-timeline` for a write made outside the running server, only when the
+         * timeline already matched the database before the write. Runs inside the SQLite write
+         * transaction so it serializes with the server's own [saveMarker].
+         */
+        internal fun <T> withTimeline(db: Db, dataFolder: Path, block: Db.Session.() -> T): T = db.write {
+            val marker = dataFolder.resolve("api-timeline")
+            val before = if (Files.exists(marker) && hasJournal(this)) position(this) else null
+            val result = block()
+            if (before != null) {
+                val after = position(this)
+                if (after != before) {
+                    val identity = string("SELECT value FROM meta WHERE key='api_database_id'")
+                    if (identity != null) {
+                        val expectedBinding = binding(db.file, dataFolder, identity)
+                        val saved = Files.readString(marker).split('\n')
+                        if (saved.size >= 4 && saved[1] == expectedBinding && "${saved[2]}\n${saved[3]}" == before) {
+                            durableWrite(marker, "${saved[0]}\n$expectedBinding\n$after\n".toByteArray())
+                        }
+                    }
+                }
+            }
+            result
+        }
+
+        private fun hasJournal(s: Db.Session): Boolean =
+            s.long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('api_journal','meta')") == 2L
+
+        private fun binding(dbFile: Path, dataFolder: Path, identity: String): String {
+            val location = "${dbFile.toRealPath()}|${Files.readAttributes(dbFile, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()}"
+            return hash("$identity|$location|${dataFolder.toRealPath()}")
+        }
+
+        private fun hash(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+
+        private fun durableWrite(path: Path, bytes: ByteArray) {
+            val temporary = Files.createTempFile(path.parent, ".api-", ".tmp")
+            try {
+                FileChannel.open(temporary, StandardOpenOption.WRITE).use { channel ->
+                    val buffer = ByteBuffer.wrap(bytes)
+                    while (buffer.hasRemaining()) channel.write(buffer)
+                    channel.force(true)
+                }
+                Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                FileChannel.open(path.parent, StandardOpenOption.READ).use { it.force(true) }
+            } finally { Files.deleteIfExists(temporary) }
         }
 
         private fun position(s: Db.Session) = "${head(s)}\n${stamp(s)}"
