@@ -1091,9 +1091,12 @@ class DownloadPolicyTest {
         val validRaw = "raw:cached-valid"
         val badRaw = "raw:cached-damaged"
         val transcodedRaw = "raw:cached-transcoded"
+        val legacyRaw = "raw:cached-legacy"
+        val sizeDiffersRaw = "raw:cached-size-differs"
+        val unknownSizeRaw = "raw:cached-unknown-size"
 
-        fun seedCache(rawId: String, quality: StreamingQuality, bytes: ByteArray): DownloadRecord {
-            val id = DownloadIdentity(SERVER_ID, rawId, streamCacheProfile(AudioContainer.Mp3, quality))
+        fun seedCacheProfile(rawId: String, profile: String, bytes: ByteArray): DownloadRecord {
+            val id = DownloadIdentity(SERVER_ID, rawId, profile)
             val write = offline.beginCacheWrite(
                 request(identity = id, declaredLength = PlaybackContentLength.Exact(bytes.size.toLong())),
                 responseStatus = 200,
@@ -1102,6 +1105,9 @@ class DownloadPolicyTest {
             assertTrue(offline.appendCacheWrite(write.writeId, bytes, 0))
             return engine.record(id)!!
         }
+
+        fun seedCache(rawId: String, quality: StreamingQuality, bytes: ByteArray): DownloadRecord =
+            seedCacheProfile(rawId, streamCacheProfile(AudioContainer.Mp3, quality), bytes)
 
         // 1. Valid whole original file in stream cache is taken over after scheduling (never moved).
         val validCache = seedCache(validRaw, StreamingQuality.Original, MP3_BYTES)
@@ -1125,12 +1131,35 @@ class DownloadPolicyTest {
         assertEquals(DownloadState.Downloading, engine.record(badDownload.downloadId)?.state)
         assertFalse(fixture.files.temporaryExists(badDownload))
 
-        // 3. A transcoded stream-cache copy is never taken over as an original download.
+        // 3. A transcoded or legacy two-part stream-cache copy is never taken over as an original download.
         seedCache(transcodedRaw, StreamingQuality.Kbps192, MP3_BYTES)
         val transcodedDownload = engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, transcodedRaw, DownloadIdentity.ORIGINAL_PROFILE)))
         assertEquals(transcodedDownload.downloadId, assertIs<DownloadScheduleResult.Start>(engine.schedule(scheduleContext())).record.downloadId)
         assertNull(engine.promoteFromOriginalStreamCache(transcodedDownload.downloadId))
         assertEquals(DownloadState.Downloading, engine.record(transcodedDownload.downloadId)?.state)
+
+        seedCacheProfile(legacyRaw, "stream:${AudioContainer.Mp3.name}", MP3_BYTES)
+        val legacyDownload = engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, legacyRaw, DownloadIdentity.ORIGINAL_PROFILE)))
+        assertEquals(legacyDownload.downloadId, assertIs<DownloadScheduleResult.Start>(engine.schedule(scheduleContext())).record.downloadId)
+        assertNull(engine.promoteFromOriginalStreamCache(legacyDownload.downloadId))
+        assertEquals(DownloadState.Downloading, engine.record(legacyDownload.downloadId)?.state)
+
+        // 4. A cached file whose length differs from the source's recorded size (or when no size is recorded) is skipped.
+        seedCache(sizeDiffersRaw, StreamingQuality.Original, MP3_BYTES)
+        val sizeDiffersRequest = request(identity = DownloadIdentity(SERVER_ID, sizeDiffersRaw, DownloadIdentity.ORIGINAL_PROFILE))
+            .copy(serverSnapshot = DownloadServerSnapshot(1_000, MP3_BYTES.size.toLong() + 100L))
+        val sizeDiffersDownload = engine.enqueue(sizeDiffersRequest)
+        assertEquals(sizeDiffersDownload.downloadId, assertIs<DownloadScheduleResult.Start>(engine.schedule(scheduleContext())).record.downloadId)
+        assertNull(engine.promoteFromOriginalStreamCache(sizeDiffersDownload.downloadId))
+        assertEquals(DownloadState.Downloading, engine.record(sizeDiffersDownload.downloadId)?.state)
+
+        seedCache(unknownSizeRaw, StreamingQuality.Original, MP3_BYTES)
+        val unknownSizeRequest = request(identity = DownloadIdentity(SERVER_ID, unknownSizeRaw, DownloadIdentity.ORIGINAL_PROFILE))
+            .copy(serverSnapshot = DownloadServerSnapshot(1_000, null))
+        val unknownSizeDownload = engine.enqueue(unknownSizeRequest)
+        assertEquals(unknownSizeDownload.downloadId, assertIs<DownloadScheduleResult.Start>(engine.schedule(scheduleContext())).record.downloadId)
+        assertNull(engine.promoteFromOriginalStreamCache(unknownSizeDownload.downloadId))
+        assertEquals(DownloadState.Downloading, engine.record(unknownSizeDownload.downloadId)?.state)
     }
 
     private fun withFixture(block: (Fixture) -> Unit) = withFixture(FileSystem.SYSTEM, block)

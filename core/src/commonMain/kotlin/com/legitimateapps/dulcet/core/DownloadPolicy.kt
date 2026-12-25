@@ -858,11 +858,18 @@ internal class DownloadPolicyEngine(
         if (row.identity.transcodeProfile != DownloadIdentity.ORIGINAL_PROFILE ||
             row.state == DownloadState.Complete || row.state == DownloadState.Stale
         ) return emptyList()
+        // Never take over a cached copy unless the source's own byte size is known and matches.
+        val recordedSourceSize = (row.serverSnapshot.sizeBytes
+            ?: database.offlineLibraryQueries.selectSourceSnapshot(row.identity.serverId, row.identity.rawId)
+                .executeAsOneOrNull()?.size_bytes)?.takeIf { it > 0L } ?: return emptyList()
         return recordsForItem(row.identity.serverId, row.identity.rawId).mapNotNull { candidate ->
-            val expectedLength = candidate.exactByteLength?.takeIf { it > 0L } ?: return@mapNotNull null
+            val expectedLength = candidate.exactByteLength?.takeIf { it == recordedSourceSize } ?: return@mapNotNull null
             if (candidate.downloadId == row.downloadId ||
                 candidate.state != DownloadState.Complete ||
-                parseStreamCacheQuality(candidate.identity.transcodeProfile) != StreamingQuality.Original ||
+                parseStreamCacheQuality(
+                    candidate.identity.transcodeProfile,
+                    legacyTwoPartAsOriginal = false,
+                ) != StreamingQuality.Original ||
                 !files.destinationExists(candidate)
             ) return@mapNotNull null
             OriginalStreamCacheCandidate(
