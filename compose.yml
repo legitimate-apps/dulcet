@@ -21,7 +21,7 @@ services:
       DULCET_INTEGRATION_MUSIC_ASSISTANT_URL: http://music-assistant:8095
       TZ: Etc/UTC                            # your time zone, such as America/New_York: Home and Radio change at midnight
 
-  # Only for songs from Apple Music, Spotify and others in Radio. Nothing to set up; each person connects
+  # Only for songs from Apple Music, SoundCloud and others in Radio. Nothing to set up; each person connects
   # their own service in the app. Not wanted? Delete this part and the line with MUSIC_ASSISTANT above.
   music-assistant:
     image: ghcr.io/music-assistant/server:2.11.1
