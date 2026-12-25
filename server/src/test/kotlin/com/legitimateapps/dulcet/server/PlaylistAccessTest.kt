@@ -194,7 +194,7 @@ class PlaylistAccessTest {
             // Somebody else's list by name is an administrator's question, and still answers only what they may read.
             check("getPlaylists of the maker", client.restText(world, role, "getPlaylists", "username" to maker), may && (role in MAKERS || role == Role.Administrator))
             for (cover in listOf(id, "pl-$id")) assertEquals(may, "\"code\":70" !in client.restText(world, role, "getCoverArt", "id" to cover), "$role, $state: cover of $cover")
-            if (!may) quietRest.forEach { method -> check(method, client.restText(world, role, method, "id" to id, "mediaId" to id, "query" to name, "size" to "50", "type" to "newest", "shelf" to "publicPlaylists", "artist" to name, "title" to name, "genre" to name), false) }
+            if (!may) quietRest.forEach { method -> check(method, client.restText(world, role, method, "id" to id, "mediaId" to id, "query" to name, "size" to "50", "type" to "newest", "shelf" to "topPlaylists", "artist" to name, "title" to name, "genre" to name), false) }
 
             api.forEach { (operation, path) -> check(operation, client.api(world, role, HttpMethod.Get, path(id, name)).bodyAsText()) }
             if (!may) quietApi.forEach { operation -> check(operation, client.api(world, role, HttpMethod.Get, operation.removePrefix("GET ").replace(Regex("\\{[^}]*}"), id)).bodyAsText(), false) }

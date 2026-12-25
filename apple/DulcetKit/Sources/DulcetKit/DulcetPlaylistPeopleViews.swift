@@ -162,7 +162,8 @@ struct DulcetPlaylistPeopleSheet: View {
                     }
                     members(page)
                     if item.standing.isOwn {
-                        if let others = page.others, !others.isEmpty { candidates(others) }
+                        // Nobody can be added without the server, and the line that says so needs the room.
+                        if isOnline, let others = page.others, !others.isEmpty { candidates(others) }
                         if page.people.count > 1 {
                             Section {
                                 Button(DulcetStrings.peopleStop, role: .destructive) { asksToStop = true }

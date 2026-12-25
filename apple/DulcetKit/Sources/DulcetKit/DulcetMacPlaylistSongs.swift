@@ -151,6 +151,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                 } primaryAction: { ids in
                     if let row = rows.first(where: { ids.contains($0.id) }) { play(row) }
                 }
+                .dulcetSongShareHost(pointsAtMouse: true)
                 .onDeleteCommand(perform: edits == nil ? nil : { remove(rows.filter { selection.contains($0.id) }) })
                 .onChange(of: selection) { _, chosen in
                     guard let row = rows.first(where: { chosen.contains($0.id) }) else { return store.songSelection.clear() }

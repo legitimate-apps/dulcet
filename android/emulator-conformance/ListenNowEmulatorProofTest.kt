@@ -30,10 +30,11 @@ class ListenNowEmulatorProofTest {
             ActivityScenario.launch<Activity>(intent).use { activity ->
                 await("listenNow.surface")
                 compose.onNodeWithTag("listenNow.open").assertIsSelected()
-                scrollTo("listenNow.newest.item.0")
+                if (!isTelevision()) activate("new.open")
+                scrollTo("$newestPage.newest.item.0")
                 if (isTelevision()) compose.onNodeWithTag("listenNow.open").assertIsFocused()
                 shots.shoot("home-newest")
-                activate("listenNow.newest.item.0")
+                activate("$newestPage.newest.item.0")
                 await("album.surface")
                 shots.shoot("opened-album")
                 activity.recreate()
@@ -41,7 +42,8 @@ class ListenNowEmulatorProofTest {
             }
             ActivityScenario.launch<Activity>(intent).use {
                 await("listenNow.surface")
-                scrollTo("listenNow.newest.item.0")
+                if (!isTelevision()) activate("new.open")
+                scrollTo("$newestPage.newest.item.0")
                 shots.shoot("relaunch")
                 activate("library.open")
                 compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("library.surface") or hasTestTag("mylibrary.surface")).fetchSemanticsNodes().isNotEmpty() }
@@ -96,6 +98,8 @@ class ListenNowEmulatorProofTest {
             compose.onNodeWithTag(tag).performClick()
         }
     }
+    /** The phone keeps what was just added under New, the TV on Home. */
+    private val newestPage by lazy { if (isTelevision()) "listenNow" else "new" }
     private fun isTelevision(): Boolean =
         (InstrumentationRegistry.getInstrumentation().targetContext.resources.configuration.uiMode and
             Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
@@ -104,7 +108,7 @@ class ListenNowEmulatorProofTest {
             runCatching {
                 // A LazyRow's children are not searchable by its ancestor LazyColumn until
                 // that shelf is composed. Bring the shelf into view, then select its first tile.
-                compose.onNodeWithTag("listenNow.surface").performScrollToNode(hasTestTag(tag.substringBefore(".item.")))
+                compose.onNodeWithTag("$newestPage.surface").performScrollToNode(hasTestTag(tag.substringBefore(".item.")))
                 compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
             }.getOrDefault(false)
         }

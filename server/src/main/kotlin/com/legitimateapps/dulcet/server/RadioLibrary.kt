@@ -43,6 +43,20 @@ class RadioLibrary private constructor(
         val genres: Map<String, Double> = HashMap<String, Double>().also { shares ->
             for (song in songs) for (genre in song.genres) shares.merge(genre, tagWeight(song) / songs.size, Double::plus)
         }
+        /** The same with the narrower genres in each: Indie Rock is Rock too. */
+        private val families: List<Pair<Set<String>, Double>> by lazy { genres.keys.map { words(it).let { wide -> wide to family(wide) } } }
+        private fun family(wide: Set<String>) = genres.entries.sumOf { (key, share) -> if (words(key).containsAll(wide)) share else 0.0 }
+
+        /**
+         * 1 when no other genre is more this artist's than [genre], less the more another one is. Songs carry
+         * several tags, so how many of them are [genre] says little by itself. One that [genre] is a kind of is no other.
+         */
+        fun atHome(genre: Genre): Double {
+            val own = words(genre.key)
+            val share = family(own)
+            if (share == 0.0) return 0.0
+            return share / maxOf(share, families.maxOf { (other, theirs) -> if (own.containsAll(other)) 0.0 else theirs })
+        }
     }
     class Genre(val key: String, val title: String, val songs: List<Song>) { val christmas = christmasGenre.containsMatchIn(key) }
 
@@ -87,6 +101,7 @@ class RadioLibrary private constructor(
         internal val reissue = Regex("\\b(anniversary|remaster(ed)?|reissue|expanded|legacy edition)\\b")
         private val christmasGenre = Regex("\\b(christmas|xmas|holiday)\\b")
 
+        private fun words(genre: String): Set<String> = genre.split(' ').toSet()
         fun genreKey(name: String): String = SongTitles.normalizeName(name)
         internal fun tagWeight(song: Song) = 1 / (1 + 0.08 * (song.genres.size - 1))
         internal fun fame(songs: List<Song>): Double = if (songs.isEmpty()) 0.0 else songs.asSequence().map { it.listeners }.sortedDescending().take(5).sum() / 5

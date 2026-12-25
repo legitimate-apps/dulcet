@@ -84,6 +84,8 @@ public data class AndroidPlaybackState(
     val queueConfirmation: AndroidQueueConfirmation? = null,
     /** The station the queue plays (spec §29.4), or null for every other queue. */
     val station: AndroidPlayingStation? = null,
+    /** What the current song was chosen from: an album, a playlist, a list. */
+    val sourceName: String? = null,
 ) {
     val hasSession: Boolean get() = playbackSessionId != null
 }
@@ -1899,7 +1901,9 @@ public class AndroidPlaybackController internal constructor(
             crossfadeSeconds = crossfadeSeconds, sleepTimer = sleepTimer,
             sleepRemainingMilliseconds = sleepCountdown.remainingMilliseconds(SystemClock.elapsedRealtime()),
             queueConfirmation = queueConfirmation,
-            station = snapshot.station?.let { AndroidPlayingStation(AndroidStationKey(it.source.storageValue, it.id), it.title) })
+            station = snapshot.station?.let { AndroidPlayingStation(AndroidStationKey(it.source.storageValue, it.id), it.title) },
+            // AutoPlay's songs were chosen from nothing: the player names their album.
+            sourceName = snapshot.currentIndex?.let(snapshot.entries::getOrNull)?.takeUnless { it.isAutoplay }?.sourceDisplayName)
         engine.setCrossfade(snapshot.crossfadeIntoNext.inWholeMilliseconds)
         if (snapshot.crossfadeIntoNext.inWholeMilliseconds == 0L) {
             // An intentional zero boundary (Off or a sleep stop point) cancels this choice.

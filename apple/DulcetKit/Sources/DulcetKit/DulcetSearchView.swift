@@ -108,7 +108,7 @@ struct DulcetSearchView: View {
     @State private var playlists: [DulcetReaderItem] = []
     private var foundPlaylists: [DulcetReaderItem] {
         let typed = DulcetMacTypedWords(searchQuery)
-        return typed.isEmpty ? [] : typed.find(in: playlists)
+        return typed.findBeginnings(in: playlists)
     }
 
     private var phase: Phase {
@@ -444,9 +444,16 @@ struct DulcetSearchView: View {
     private enum MissingPlace { case below, awaited, above }
     private static var patience: Duration { .seconds(3) }
     private var missingPlace: MissingPlace {
-        guard missing != nil, selectedGroup == nil, asksElsewhere, !DulcetSearchMissingItems.isMet(by: allResults, query: searchQuery) else { return .below }
+        guard missing != nil, selectedGroup == nil, asksElsewhere || isStillAsking, !allResults.isEmpty,
+              !DulcetSearchMissingItems.isMet(by: allResults, query: searchQuery) else { return .below }
         guard let decided, decided.query == searchQuery else { return .awaited }
         return decided.leads ? .above : .below
+    }
+
+    /// This device answered and the server hasn't yet: what is only alike doesn't come up just to make way again.
+    private var isStillAsking: Bool {
+        guard let publication = reader?.publication, reader?.isHeldOver == false else { return false }
+        return publication.scope == .deviceWhileServerPending && publication.serverPending && DulcetSearchMissingItems.isWorthAsking(searchQuery)
     }
 
     private var hasServerAnswer: Bool { reader?.publication?.scope == .serverAndDevice && reader?.isHeldOver == false }
@@ -576,13 +583,6 @@ struct DulcetSearchView: View {
         ScrollView {
             // Tight enough that the first row under a second heading shows on the first screen.
             VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                if let label = reader?.scopeLabel {
-                    Label(label, systemImage: "wifi.slash")
-                        .font(.caption.weight(.medium))
-                        .dulcetForeground(.secondaryTextOnWindow)
-                        .lineLimit(nil)
-                        .accessibilityIdentifier("dulcet.search.scope")
-                }
                 if selectedGroup != nil {
                     Button(DulcetStrings.searchAllResults) { selectedGroup = nil }
                         .buttonStyle(.borderless)
@@ -680,20 +680,18 @@ struct DulcetSearchView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DulcetSpacing.xl) {
                     pageHeading
-                    if let label = reader?.scopeLabel {
-                        Label(label, systemImage: "desktopcomputer")
-                            .font(.caption.weight(.medium))
-                            .dulcetForeground(.secondaryTextOnWindow)
-                            .accessibilityIdentifier("dulcet.search.scope")
-                    }
                     if let selectedGroup {
                         everyMatch(selectedGroup, width: width)
                     } else {
                         let place = missingPlace
-                        if place != .below { missingMusic }
+                        if place != .below {
+                            // The artist is here even when what was typed isn't, so the page isn't empty while the rest waits.
+                            matches(.artist, width: width, inset: inset)
+                            missingMusic
+                        }
                         if place != .awaited {
                             if !bestMatches.isEmpty { bestMatchCards(width: width) }
-                            matches(.artist, width: width, inset: inset)
+                            if place == .below { matches(.artist, width: width, inset: inset) }
                             matches(.album, width: width, inset: inset)
                             if !foundPlaylists.isEmpty {
                                 section(DulcetStrings.readerPlaylists) {
@@ -840,13 +838,6 @@ struct DulcetSearchView: View {
                     .font(.footnote)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .accessibilityIdentifier("dulcet.search.resultCount")
-            }
-            if let label = reader?.scopeLabel {
-                Label(label, systemImage: "iphone")
-                    .font(.caption.weight(.medium))
-                    .dulcetForeground(.secondaryTextOnWindow)
-                    .lineLimit(nil)
-                    .accessibilityIdentifier("dulcet.search.scope")
             }
             // Selection is the macOS Table's idiom; touch shares the library's single-activation
             // idiom instead -- one press on a row routes its semantic action (play a track, open
@@ -1173,6 +1164,26 @@ private struct DulcetTouchSearchResultCell<Content: View>: View {
 }
 #endif
 
+/// Over the keyboard the iPhone's search field floats and takes no room from the page: what stands at its foot moves up.
+struct DulcetAboveSearchField: ViewModifier {
+#if os(iOS)
+    @State private var keyboardIsUp = false
+    @Environment(\.isSearching) private var isSearching
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
+
+    func body(content: Content) -> some View {
+#if os(iOS)
+        content
+            .padding(.bottom, keyboardIsUp && isSearching && horizontalSizeClass == .compact ? DulcetMetrics.minimumTouchTarget + DulcetSpacing.md : 0)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardIsUp = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardIsUp = false }
+#else
+        content
+#endif
+    }
+}
+
 #if os(iOS) || os(macOS)
 /// Tells when the person has scrolled to the end. A page that fits on the screen has no end to go to.
 /// Tells when a person has gone on to the end of the results, or has all of them in view after Search was pressed.
@@ -1467,11 +1478,9 @@ struct DulcetReaderSearchContent {
     var isSettlingConnection = false
     /// These rows are for the words before; they stay until those for the new ones are there.
     var isHeldOver = false
+    /// This device's own first answer is a moment away. The page from before the first letter stays for it.
+    var isAboutToAnswer = false
     let onActivate: (DulcetReaderSearchRow) -> Void
-
-    var scopeLabel: String? {
-        isSettlingConnection ? nil : DulcetReaderCopy.searchScopeLabel(publication?.scope)
-    }
 
     /// What the screen says for the reader's search (§16.15).
     enum Presentation: Equatable {
@@ -1494,7 +1503,7 @@ struct DulcetReaderSearchContent {
     var presentation: Presentation {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .idle }
-        guard let publication else { return isDeviceOnly ? .checkingDevice : .waiting }
+        guard let publication else { return isAboutToAnswer ? .idle : isDeviceOnly ? .checkingDevice : .waiting }
         if !publication.rows.isEmpty { return .rows }
         if isSettlingConnection, !isDeviceOnly, publication.scope.isConnectionFailure { return .waiting }
         switch publication.scope {
@@ -1502,7 +1511,7 @@ struct DulcetReaderSearchContent {
             if isDeviceOnly { return .offlineNoMatches(nil) }
             // Nothing on the device yet; the server's answer is still coming for a query it is
             // asked. The core bounds this wait (LibrarySearchConfig.serverAnswerDeadlineMillis).
-            return trimmed.count >= 2 ? .waiting : .noMatches
+            return publication.serverPending ? .waiting : .noMatches
         case .serverAndDevice:
             return .noMatches
         case let .deviceServerFailed(kind, _):

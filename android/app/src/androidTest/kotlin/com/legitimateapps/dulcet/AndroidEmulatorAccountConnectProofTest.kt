@@ -108,10 +108,10 @@ class AndroidEmulatorAccountConnectProofTest {
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 awaitNode("Account page closed") { !exists("account.page") }
             }
-            awaitNode("the authenticated Browse navigation", 60_000) { exists("browse.open") }
-            touch("browse.open", checkNotNull(connectionsScenario))
-            awaitNode("the real or retained fixture album", 60_000) { exists("library.home.0.item.0") }
-            return label("library.home.0.item.0")
+            awaitNode("the authenticated Browse navigation", 60_000) { exists("new.open") }
+            touch("new.open", checkNotNull(connectionsScenario))
+            awaitNode("the real or retained fixture album", 60_000) { exists("new.newest.item.0") }
+            return label("new.newest.item.0")
         }
         override fun activate(tag: String) {
             show(tag)
@@ -280,11 +280,11 @@ class AndroidEmulatorAccountConnectProofTest {
                     check(saved.username == DisposableServerProbe.USER && saved.serverUrl.startsWith(relay.url)) { "The saved account is the one typed" }
                     check(savedAccountFileNamesAnAccount(context)) { "The saved account must be on disk" }
                     // The server catalog's Recently Added strip lives on Browse.
-                    touch("browse.open", scenario)
+                    touch("new.open", scenario)
                     awaitNode("the scrolled library albums", 60_000) {
-                        runCatching { compose.onNodeWithTag("library.home").performScrollToNode(hasTestTag("library.home.0")) }.isSuccess
+                        runCatching { compose.onNodeWithTag("new.surface").performScrollToNode(hasTestTag("new.newest")) }.isSuccess
                     }
-                    awaitNode("the server's albums in the library", 60_000) { exists("library.home.0.item.0") }
+                    awaitNode("the server's albums in the library", 60_000) { exists("new.newest.item.0") }
                     observed += "connected"
                 }
 
@@ -349,11 +349,11 @@ class AndroidEmulatorAccountConnectProofTest {
                     touch("account.submit", scenario)
                     awaitNode("the library, once connected", 60_000) { exists("library.open") && !exists("account.submit") }
                     // The server catalog's Recently Added strip lives on Browse.
-                    touch("browse.open", scenario)
+                    touch("new.open", scenario)
                     awaitNode("the scrolled library albums", 60_000) {
-                        runCatching { compose.onNodeWithTag("library.home").performScrollToNode(hasTestTag("library.home.0")) }.isSuccess
+                        runCatching { compose.onNodeWithTag("new.surface").performScrollToNode(hasTestTag("new.newest")) }.isSuccess
                     }
-                    awaitNode("the server's albums in the library", 60_000) { exists("library.home.0.item.0") }
+                    awaitNode("the server's albums in the library", 60_000) { exists("new.newest.item.0") }
                     observed += "connected"
                 }
                 relaunchIntoTheSavedAccountAndReconnect(relay, observed)
@@ -374,12 +374,12 @@ class AndroidEmulatorAccountConnectProofTest {
             check(!exists("account.submit")) { "A saved account must not be asked for again" }
             awaitNode("automatic reconnect starts without a touch", 60_000) { relay.acceptedConnections.get() > triedBefore }
             // The server catalog's Recently Added strip lives on Browse.
-            touch("browse.open", scenario)
+            touch("new.open", scenario)
                     awaitNode("the scrolled library albums", 60_000) {
-                        runCatching { compose.onNodeWithTag("library.home").performScrollToNode(hasTestTag("library.home.0")) }.isSuccess
+                        runCatching { compose.onNodeWithTag("new.surface").performScrollToNode(hasTestTag("new.newest")) }.isSuccess
                     }
             awaitNode("automatic reconnect in place", 60_000) {
-                relay.acceptedConnections.get() > triedBefore && !saysOffline() && exists("library.home.0.item.0")
+                relay.acceptedConnections.get() > triedBefore && !saysOffline() && exists("new.newest.item.0")
             }
             awaitNode("the connected library removes its reconnect notice") {
                 !exists("library.saved") && !exists("library.reconnect")

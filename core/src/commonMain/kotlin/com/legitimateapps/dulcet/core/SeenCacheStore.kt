@@ -105,6 +105,10 @@ internal class SeenCacheStore(
 }
 
 private const val LISTENS_CATEGORY = "search.listens"
+
+/** Before an album's or an artist's id where its listens are kept beside the songs'. */
+internal const val ALBUM_LISTENS = "album:"
+internal const val ARTIST_LISTENS = "artist:"
 /** Each read binds the names up to three times. */
 private const val NAMES_PER_READ = 250
 private const val SEARCH_NAMES_STEP = 2_000L
@@ -568,6 +572,8 @@ internal class BoundSeenCache internal constructor(
             .mapNotNull { row -> row.value_.toLongOrNull()?.let { row.raw_id to it } }.toMap(HashMap())
     }
     fun listens(trackRawId: String): Long? = listens[trackRawId]
+    fun albumListens(rawId: String): Long? = listens[ALBUM_LISTENS + rawId]
+    fun artistListens(rawId: String): Long? = listens[ARTIST_LISTENS + rawId]
     fun rememberListens(stated: Map<String, Long>, issueSeq: Long) {
         val changed = stated.filter { (id, count) -> listens[id] != count }
         if (changed.isEmpty()) return

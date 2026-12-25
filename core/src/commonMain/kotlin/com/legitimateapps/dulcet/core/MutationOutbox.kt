@@ -1027,7 +1027,9 @@ internal class LibraryReaderSession(
      * My Library (§29.9): offered only while the account's server advertises `dulcetLibrary`; on
      * any other server it reports [MyLibraryAvailability.Unavailable] and changes nothing.
      */
-    val myLibrary = MyLibrary(reader, outbox.membership, favourites, outbox, config = myLibraryConfig)
+    val myLibrary = MyLibrary(reader, outbox.membership, favourites, outbox, config = myLibraryConfig).also { library ->
+        playlists.addOutcomeListener { if (it is PlaylistEditOutcome.Saved && it.kind != PlaylistRowKind.Entries) library.playlistsSaved() }
+    }
 
     private fun hasPersonalLibrary(): Boolean = myLibrary.availability() == MyLibraryAvailability.Available
 

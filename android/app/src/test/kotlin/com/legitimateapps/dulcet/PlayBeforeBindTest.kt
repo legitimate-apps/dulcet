@@ -117,7 +117,7 @@ class PlayBeforeBindTest {
         val controller = controller()
         var bound by mutableStateOf<AndroidPlaybackController?>(null)
         host { bound }
-        click("browse.open")
+        click("library.open")
         click("library.view.genres")
         await("the genres listed") { exists("library.genres.item.0") }
         click("library.genres.item.0")
@@ -142,7 +142,7 @@ class PlayBeforeBindTest {
     @Test fun aPlayPressedOnceBoundIsMadeAtOnce() {
         val controller = controller()
         host { controller }
-        click("browse.open")
+        click("library.open")
         click("library.view.genres")
         await("the genres listed") { exists("library.genres.item.0") }
         click("library.genres.item.0")
@@ -207,7 +207,7 @@ class PlayBeforeBindTest {
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
 
     private fun click(tag: String) {
-        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag(if (tag.startsWith("mylibrary.")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
+        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag(if (exists("mylibrary.surface")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
         await(tag) { exists(tag) }
         compose.onNodeWithTag(tag).performClick()
         compose.waitForIdle()

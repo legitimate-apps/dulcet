@@ -35,6 +35,11 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         const val MIN_DECADE = 100
         const val MIN_GENRE = 50
         const val SHELF = 20
+        /** From here on an artist is one of a genre's own, see [RadioLibrary.Artist.atHome]. */
+        private const val AT_HOME = 0.6
+        private const val FEW = 4
+        /** Listeners an artist's best known songs have, below which its tags are nobody's but the file's. */
+        private const val KNOWN = 500.0
         const val ALBUM_GAP = 20
         const val ARTIST_GAP = 8
         /** On an artist station, places between two of the artist's own songs from one album. */
@@ -531,7 +536,12 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     private fun leading(library: RadioLibrary, station: String): List<TasteArtist> {
         library.artists[station.removePrefix("artist:")]?.let { return listOf(TasteArtist(it.name, 1.0)) }
         val genre = library.genres[station.removePrefix("genre:")] ?: return emptyList()
-        return genre.songs.map { it.artistId }.distinct().mapNotNull(library.artists::get).filter { centrality(it, genre) >= 0.4 }
+        // One song, or an artist nobody knows, is too often tagged wrong to say what else belongs there.
+        val counts = genre.songs.groupingBy { it.artistId }.eachCount().filterValues { it >= FEW }
+        val theirs = counts.keys.mapNotNull(library.artists::get).let { all -> all.filter { it.fame >= KNOWN }.ifEmpty { all.filter { it.fame == 0.0 } } }
+        val near = theirs.map { it to it.atHome(genre) }.sortedWith(compareByDescending<Pair<RadioLibrary.Artist, Double>> { it.second }.thenBy { it.first.id })
+        // Many a narrow genre is nobody's own; then it goes by those it comes nearest to.
+        return near.filterIndexed { place, (_, home) -> home >= AT_HOME || place < FEW && home >= AT_HOME / 2 }.map { it.first }
             .sortedWith(compareByDescending<RadioLibrary.Artist> { centrality(it, genre) * it.fame.pow(0.5) }.thenBy { it.id }).take(12).mapIndexed { place, artist -> TasteArtist(artist.name, 1 / (1 + 0.1 * place)) }
     }
 

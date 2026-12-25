@@ -2,12 +2,22 @@
 import SwiftUI
 import WebKit
 
+/// The way back from where a link on the sign-in page led, its terms for one.
+@MainActor
+@Observable
+final class DulcetServiceSignInBack {
+    fileprivate(set) var isPossible = false
+    @ObservationIgnored fileprivate var action: () -> Void = {}
+    func go() { action() }
+}
+
 /// A service's own sign-in page. It ends by itself once the cookies that [cookies] names are there: they
 /// are what the person's server needs. Nothing of the page stays on this device.
 struct DulcetServiceSignIn {
     let url: URL
     /// By field: the cookie that holds its value, and whether it can do without.
     let cookies: [String: (name: String, isRequired: Bool)]
+    let back: DulcetServiceSignInBack
     let finished: @MainActor ([String: String]) -> Void
 
     @MainActor
@@ -16,6 +26,7 @@ struct DulcetServiceSignIn {
         private var ending: Task<Void, Never>?
         private var popups: [WKWebView] = []
         private weak var view: WKWebView?
+        private var watching: [NSKeyValueObservation] = []
 
         init(_ page: DulcetServiceSignIn) { self.page = page }
 
@@ -27,8 +38,21 @@ struct DulcetServiceSignIn {
             let view = WKWebView(frame: .zero, configuration: configuration)
             view.uiDelegate = self
             self.view = view
+            watch(view)
+            page.back.action = { [weak self] in self?.goBack() }
             view.load(URLRequest(url: page.url))
             return view
+        }
+
+        private func watch(_ view: WKWebView) {
+            watching.append(view.observe(\.canGoBack) { [weak self] _, _ in MainActor.assumeIsolated { self?.placeChanged() } })
+        }
+
+        private func placeChanged() { page.back.isPossible = !popups.isEmpty || view?.canGoBack == true }
+
+        private func goBack() {
+            guard let popup = popups.last else { view?.goBack(); return }
+            if popup.canGoBack { popup.goBack() } else { webViewDidClose(popup) }
         }
 
         func cookiesDidChange(in store: WKHTTPCookieStore) {
@@ -70,12 +94,15 @@ struct DulcetServiceSignIn {
 #endif
             webView.addSubview(popup)
             popups.append(popup)
+            watch(popup)
+            placeChanged()
             return popup
         }
 
         func webViewDidClose(_ webView: WKWebView) {
             webView.removeFromSuperview()
             popups.removeAll { $0 === webView }
+            placeChanged()
         }
     }
 

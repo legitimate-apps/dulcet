@@ -48,6 +48,8 @@ struct DulcetTrackCollectionActions: View {
     let tracks: [DulcetTrack]
     let sourceName: String
     let identifier: String
+    /// Over a plain list on iPhone and iPad, as over Songs, not under a cover.
+    var isOverList = false
 
     private var isPlaying: Bool {
         guard let now = store.snapshot.nowPlaying, now.isPlaying,
@@ -57,16 +59,30 @@ struct DulcetTrackCollectionActions: View {
     }
 
     var body: some View {
+#if os(iOS)
+        if isOverList {
+            DulcetListPlayActions(identifier: identifier, shuffleName: "shuffle", isEnabled: !tracks.isEmpty, isPlaying: isPlaying,
+                                  play: playOrPause) { play(shuffle: true) }
+        } else {
+            underCover
+        }
+#else
+        underCover
+#endif
+    }
+
+    private var underCover: some View {
         DulcetCollectionActions {
-            DulcetHeaderPlayAction(isEnabled: !tracks.isEmpty, isCollectionAction: true, isPlaying: isPlaying) {
-                if isPlaying { store.sendPlaybackControl(.pause) }
-                else { play(shuffle: false) }
-            }
+            DulcetHeaderPlayAction(isEnabled: !tracks.isEmpty, isCollectionAction: true, isPlaying: isPlaying, action: playOrPause)
             .accessibilityIdentifier("\(identifier).play")
         } secondary: {
             DulcetHeaderShuffleAction(isEnabled: !tracks.isEmpty) { play(shuffle: true) }
             .accessibilityIdentifier("\(identifier).shuffle")
         }
+    }
+
+    private func playOrPause() {
+        if isPlaying { store.sendPlaybackControl(.pause) } else { play(shuffle: false) }
     }
 
     private func play(shuffle: Bool) {

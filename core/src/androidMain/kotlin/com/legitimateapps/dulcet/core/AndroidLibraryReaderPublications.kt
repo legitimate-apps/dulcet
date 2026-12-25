@@ -35,6 +35,10 @@ public sealed interface AndroidLibraryQuery {
     public data object Playlists : AndroidLibraryQuery
     /** The Playlists page, with its filter. */
     public data object PlaylistsPage : AndroidLibraryQuery
+    /** In My Library: the person's own, those shared with them and those they kept. Where the server has one list, all of it. */
+    public data object MyPlaylists : AndroidLibraryQuery
+    /** In the Server Library: what somebody put there for everyone. */
+    public data object ServerPlaylists : AndroidLibraryQuery
     public data class Playlist(val rawId: String) : AndroidLibraryQuery
     public data object Starred : AndroidLibraryQuery
     public data class Songs(val sort: String = "title", val filter: String = "") : AndroidLibraryQuery
@@ -211,6 +215,20 @@ public sealed interface AndroidLibraryItem {
         val local: Boolean = false,
         /** Rules on the server choose its songs, so nobody edits it, its owner neither (§29.9). */
         val smart: Boolean = false,
+        /** The maker's name as people know them; [owner] is the account's. */
+        val ownerName: String? = null,
+        /** The person signed in made it. */
+        val own: Boolean = false,
+        /** In the person's My Library (§29.9). Every playlist is, where the server has one list. */
+        val inMyLibrary: Boolean = true,
+        /** In the Server Library, where everyone on the server has it. */
+        val inServerLibrary: Boolean = false,
+        /** Somebody else's, which the person can keep in My Library and let go again. */
+        val keepable: Boolean = false,
+        val mayRename: Boolean = false,
+        /** May put it in the Server Library, or take it out if it is there. */
+        val mayPublish: Boolean = false,
+        val mayDelete: Boolean = false,
     ) : AndroidLibraryItem
 
     public data class Genre(override val rawId: String) : AndroidLibraryItem
@@ -308,6 +326,8 @@ public data class AndroidLibrarySearchPublication(
      * (§18.1), which this device alone answers: the only case in which a search may show progress.
      */
     val serverPending: Boolean = false,
+    /** One of [rows] has every word that was typed, or nearly. Without one they are only alike. */
+    val holdsAllWords: Boolean = true,
 )
 
 /** Something a person can favourite or rate. */
@@ -408,6 +428,8 @@ internal fun AndroidLibraryQuery.toCore(): LibraryQuery = when (this) {
     is AndroidLibraryQuery.Album -> LibraryQuery.Album(rawId.nonBlankId())
     AndroidLibraryQuery.Playlists -> LibraryQuery.Playlists
     AndroidLibraryQuery.PlaylistsPage -> LibraryQuery.PlaylistsPage
+    AndroidLibraryQuery.MyPlaylists -> LibraryQuery.MyPlaylists(isPage = true)
+    AndroidLibraryQuery.ServerPlaylists -> LibraryQuery.ServerPlaylists(isPage = true)
     is AndroidLibraryQuery.Playlist -> LibraryQuery.Playlist(rawId.nonBlankId())
     AndroidLibraryQuery.Starred -> LibraryQuery.Starred
     is AndroidLibraryQuery.Songs -> LibraryQuery.Songs(sort, filter)
@@ -518,19 +540,17 @@ internal fun LibraryItem.toAndroid(): AndroidLibraryItem = when (this) {
     is LibraryItem.Playlist -> AndroidLibraryItem.Playlist(
         rawId, name, songCount, durationMilliseconds, owner, artworkKey,
         comment = comment, isPublic = isPublic, editable = editable, pendingChanges = pendingChanges, local = local, smart = smart,
+        ownerName = ownerName, own = own, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
+        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete,
     )
     is LibraryItem.Genre -> AndroidLibraryItem.Genre(rawId)
 }
 
 internal fun SeenCacheCounts.toAndroid(): AndroidLibrarySeenCounts = AndroidLibrarySeenCounts(artists, albums, tracks)
 
-internal fun LibrarySearchPublication.toAndroid(
-    sequence: Int,
-    minimumServerQueryLength: Int = LibrarySearchConfig().minimumServerQueryLength,
-): AndroidLibrarySearchPublication = AndroidLibrarySearchPublication(
-    // The same test the search itself applies before asking the server (Search.kt `query`).
-    serverPending = scope == SearchScope.DeviceWhileServerPending &&
-        query.trim().let { normalizeSearchText(it).isNotEmpty() && it.length >= minimumServerQueryLength },
+internal fun LibrarySearchPublication.toAndroid(sequence: Int): AndroidLibrarySearchPublication = AndroidLibrarySearchPublication(
+    serverPending = serverPending,
+    holdsAllWords = holdsAllWords(),
     query = query,
     sequence = sequence,
     scope = when (val current = scope) {

@@ -61,7 +61,7 @@ private fun phoneNavigationLabelSize(): TextUnit {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val labels = listOf(stringResource(R.string.tab_home), stringResource(R.string.tab_library),
-        stringResource(SharedR.string.library_browse), stringResource(R.string.tab_radio), stringResource(R.string.tab_search))
+        stringResource(R.string.tab_new), stringResource(R.string.tab_radio), stringResource(R.string.tab_search))
     val insets = NavigationBarDefaults.windowInsets.asPaddingValues()
     val direction = LocalLayoutDirection.current
     val barWidth = LocalConfiguration.current.screenWidthDp.dp -

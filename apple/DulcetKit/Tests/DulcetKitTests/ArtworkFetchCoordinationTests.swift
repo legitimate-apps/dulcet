@@ -332,7 +332,7 @@ struct ArtworkFetchCoordinationTests {
         }, completion: { _ in })
         #expect(started == 0)
 
-        gate.endStall(id: "attempt-playing")
+        gate.end(id: "attempt-playing")
         #expect(started == 1)
         #expect(!gate.isHolding)
     }
@@ -367,6 +367,40 @@ struct ArtworkFetchCoordinationTests {
             return {}
         }, completion: { _ in })
         #expect(immediateStarted == 1)
+    }
+
+    @Test @MainActor
+    func coversWaitWhileTheSongArrivesAndThenComeTwoAtATime() {
+        let clock = ManualGateClock()
+        let gate = DulcetArtworkFetchGate(schedule: clock.scheduler)
+        let coalescer = DulcetArtworkFetchCoalescer<Int, Int>(gate: gate)
+        var finish: [Int: @MainActor (Int) -> Void] = [:]
+        var started: [Int] = []
+        var arrives = true
+        gate.isSongArriving = { arrives }
+        gate.sharesLink = true
+        gate.beginStall(id: "song")
+        let covers = (0..<5).map { key in
+            coalescer.request(key: key, start: { started.append(key); finish[key] = $0; return {} }, completion: { _ in })
+        }
+        clock.advance(by: .seconds(12))
+        #expect(started.isEmpty, "the song still gets its bytes")
+
+        gate.end(id: "song")
+        #expect(started == [0, 1])
+        finish[0]?(0)
+        #expect(started == [0, 1, 2])
+        covers[3].cancel()
+        covers[1].cancel()
+        #expect(started == [0, 1, 2, 4], "a download no longer wanted makes room too")
+
+        gate.beginStall(id: "song")
+        coalescer.request(key: 5, start: { _ in started.append(5); return {} }, completion: { _ in })
+        coalescer.request(key: 6, start: { _ in started.append(6); return {} }, completion: { _ in })
+        arrives = false
+        gate.sharesLink = false
+        clock.advance(by: .seconds(4))
+        #expect(started == [0, 1, 2, 4, 5, 6], "nothing comes for the song, and the link is free")
     }
 
     @Test @MainActor

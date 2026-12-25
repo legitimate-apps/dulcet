@@ -99,7 +99,7 @@ internal class SeenCacheSearch(
             library.holds(SearchResultType.Artist, it.record.rawId) && normalized.matchesField(it.record.name)
         }.map {
             userStates[CacheListMember(CacheItemKind.Artist, it.record.rawId)] = it.record.userState
-            standings[it.record.rawId] = it.record.standing()
+            standings[it.record.rawId] = it.record.standing(cache.artistListens(it.record.rawId))
             it.record.toSearchResult(provider)
         }
         checkCurrent()
@@ -131,12 +131,25 @@ internal class SeenCacheSearch(
             val already = typed.mapTo(HashSet()) { it.id.rawId }.apply { matches.mapTo(this) { it.rawId } }
             typed + mistyped(trimmed, already, userStates, library, checkCurrent)
         }
+        // "kid cudi day n nite", without the song: its artist and their songs. My Library stays empty then, and shows the server's.
+        if (found.isEmpty() && library == null) artistIn(normalized)?.let { return search(it, checkCurrent = checkCurrent) }
         return Matches(
-            rankResultsStably(trimmed, found, { standings[it] ?: cache.artist(it)?.record.standing() }) { id ->
+            rankResultsStably(trimmed, found, { standings[it] ?: cache.artist(it)?.record.standing(cache.artistListens(it)) }, cache::albumListens) { id ->
                 SongStanding(cache.listens(id), userStates[CacheListMember(CacheItemKind.Track, id)]?.playCount)
             },
             userStates,
         )
+    }
+
+    /** The longest artist's name that the search begins or ends with, with more beside it. */
+    private fun artistIn(normalized: String): String? {
+        val words = normalized.split(' ').filter(String::isNotEmpty)
+        val typed = TypedName(normalized)
+        for (size in words.size - 1 downTo 1) for (part in setOf(words.take(size), words.takeLast(size))) {
+            val name = part.joinToString(" ")
+            if (cache.searchArtists(NameQuery(name)).any { typed.holdsName(it.record.name) && nameSearchKey(it.record.name).removePrefix("the ") == name.removePrefix("the ") }) return name
+        }
+        return null
     }
 
     /** The rows of each kind that would stand first, or null where too few begin with the text: then all are read. */
@@ -160,17 +173,17 @@ internal class SeenCacheSearch(
                 val same = key.sameName(text)
                 row.takeIf { (same || key.startsWith(text)) && library.holds(type, row.rawId, row.albumRawId) }?.let { it to same }
             }
-        fun leading(rows: List<Pair<BoundSeenCache.NamedRow, Boolean>>): List<String>? = if (rows.size < FIRST_ROWS) null else {
-            rows.sortedWith(compareBy({ !it.second }, { !it.first.artist.favourite }, { -it.first.artist.albums }, { it.first.normalized }, { it.first.rawId })).take(FIRST_ROWS).map { it.first.rawId }
+        fun leading(rows: List<Pair<BoundSeenCache.NamedRow, Boolean>>, listens: (String) -> Long?): List<String>? = if (rows.size < FIRST_ROWS) null else {
+            rows.sortedWith(compareBy({ !it.second }, { !it.first.artist.favourite }, { -(listens(it.first.rawId) ?: 0) }, { -it.first.artist.albums }, { it.first.normalized }, { it.first.rawId })).take(FIRST_ROWS).map { it.first.rawId }
         }
-        val artists = leading(beginning(SearchResultType.Artist, cache::artistNamesBetween))
+        val artists = leading(beginning(SearchResultType.Artist, cache::artistNamesBetween), cache::artistListens)
         checkCurrent()
         // A song can be in My Library without its album, so albums named exactly this count wherever they are.
         val albumsNamed = mutableSetOf<String>()
         val albums = leading(beginning(SearchResultType.Album) { from, to ->
             cache.albumTitlesBetween(from, to).onEach { if (nameSearchKey(it.name).sameName(text)) albumsNamed += it.normalized }
-        })
-        val tracks = leading(beginning(SearchResultType.Track, cache::trackTitlesBetween))
+        }, cache::albumListens)
+        val tracks = leading(beginning(SearchResultType.Track, cache::trackTitlesBetween), cache::listens)
         checkCurrent()
         val exactly = if (albums == null && tracks == null) emptyList() else {
             (between.flatMap { (from, to) -> cache.creditNamesBetween(from, to) }.filter { nameSearchKey(it).sameName(text) } +

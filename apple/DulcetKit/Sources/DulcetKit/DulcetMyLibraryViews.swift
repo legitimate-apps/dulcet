@@ -42,6 +42,8 @@ struct DulcetMyLibraryButton: View {
         case inline
         /// The bare symbol of a Mac page's toolbar.
         case toolbar
+        /// A named button as wide as its place, on a sent song's sheet.
+        case wide
     }
     var style: Style? = nil
     /// Draws nothing for what is already in My Library. What is added here keeps its check while on screen.
@@ -87,7 +89,7 @@ struct DulcetMyLibraryButton: View {
                 } label: {
                     DulcetLibraryMark(style: style, isOn: shown)
                 }
-                .buttonStyle(.borderless)
+                .modifier(DulcetMembershipButtonShape(isBare: style != .wide))
                 .opacity(hidden ? 0 : 1)
                 // In a table it keeps its room, so the times above and below it stay in line.
                 .frame(width: hidden && !Self.standsInColumns ? 0 : nil)
@@ -126,14 +128,18 @@ struct DulcetLibraryMark: View {
     var body: some View {
         mark
             // A disc over a cover or at a row's end keeps its size; its name is spoken.
-            .dynamicTypeSize(...(style == .glyph ? .accessibility5 : .xLarge))
+            .dynamicTypeSize(...(style == .glyph || style == .wide ? .accessibility5 : .xLarge))
             .contentTransition(.symbolEffect(.replace))
             .frame(minWidth: targetSize, minHeight: targetSize)
             .contentShape(Rectangle())
     }
 
-    private var targetSize: CGFloat {
-        style == .inline ? DulcetMetrics.macRowMoreButtonSize : DulcetMetrics.minimumTouchTarget
+    private var targetSize: CGFloat? {
+        switch style {
+        case .inline: DulcetMetrics.macRowMoreButtonSize
+        case .wide: nil
+        default: DulcetMetrics.minimumTouchTarget
+        }
     }
 
     @ViewBuilder private var mark: some View {
@@ -163,6 +169,12 @@ struct DulcetLibraryMark: View {
                 .dulcetForeground(isOn ? .accentIconOnWindow : .secondaryTextOnWindow)
         case .toolbar:
             Image(systemName: isOn ? "checkmark" : "plus")
+        case .wide:
+#if os(tvOS)
+            EmptyView()
+#else
+            DulcetWideActionLabel(DulcetStrings.library, systemImage: isOn ? "checkmark" : "plus")
+#endif
         }
     }
 }
@@ -195,6 +207,15 @@ struct DulcetPlaylistKeepButton: View {
             .accessibilityLabel(style == nil ? title : DulcetStrings.readerRowAccessibility(title, item.displayTitle))
             .accessibilityIdentifier("dulcet.playlist.keep.\(item.id.rawID)")
         }
+    }
+}
+
+/// Bare on a row or a cover; a wide one is drawn like the buttons around it.
+private struct DulcetMembershipButtonShape: ViewModifier {
+    let isBare: Bool
+
+    func body(content: Content) -> some View {
+        if isBare { content.buttonStyle(.borderless) } else { content }
     }
 }
 

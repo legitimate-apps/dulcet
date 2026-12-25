@@ -50,7 +50,8 @@ internal class LidarrConnection(
         val extension = match.groupValues[2]
         val query = match.groupValues[3].takeIf(String::isNotEmpty)?.let { mapOf("lastWrite" to it) } ?: emptyMap()
         suspend fun variant(suffix: String): RemoteImage? {
-            val path = "/MediaCover/$id/poster$suffix$extension"
+            // The address in the answer is the web page's own: with a login set up it sends whoever has only the key to the login page.
+            val path = "/api/v1/mediacover/artist/$id/poster$suffix$extension"
             return cachedImage(cache, CacheKey(endpoint.url, path, query), "lidarr:$mbid:${query["lastWrite"]}$suffix") {
                 http.get(endpoint.url, path, query, CoverArtClient.MAX_BYTES, auth)
             }

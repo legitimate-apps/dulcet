@@ -1,8 +1,8 @@
 #if !os(tvOS)
 import SwiftUI
 
-// A playlist before it is there (spec §30.6): the covers it starts from, faint inside a dotted edge. While it is
-// being made, the songs the maker looks at come into those places and the dots walk. Made, it is a playlist.
+// A playlist before it is there (spec §30.6): the covers it starts from, and a small sign that it is an idea. While
+// it is being made, the songs the maker looks at come into those places and dots walk around them. Made, it is a playlist.
 
 extension DulcetPresentationStore {
     /// Playlists made on request, where somebody makes them for this server.
@@ -66,14 +66,26 @@ struct DulcetPlaylistRecipeArtwork: View {
                     .frame(width: size, height: size)
             }
         }
-        .opacity(recipe.isOutline && !recipe.isActive ? 0.4 : 1)
-        .overlay { if recipe.isOutline || recipe.isActive { edge } }
+        .overlay(alignment: .bottomTrailing) { if recipe.isOutline, !recipe.isActive { sign } }
+        .overlay { if recipe.isActive { edge } }
         .accessibilityHidden(true)
         .dulcetFollows(recipe, by: store.playlistMaker)
     }
 
+    /// In the corner and on the disc where an album has its +.
+    private var sign: some View {
+        let side = min(DulcetMetrics.coverButtonSize, size * DulcetMetrics.ideaSignShare)
+        return Image(systemName: "sparkles")
+            .font(.system(size: side * 0.5, weight: .semibold))
+            .dulcetForeground(.primaryTextOnRegularMaterial)
+            .frame(width: side, height: side)
+            .background(.regularMaterial, in: Circle())
+            .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+            .padding(size < DulcetMetrics.shelfTileWidth ? DulcetSpacing.xxs : DulcetSpacing.xs)
+    }
+
     @ViewBuilder private var edge: some View {
-        if recipe.isActive, !reduceMotion {
+        if !reduceMotion {
             TimelineView(.animation(minimumInterval: 1 / 30)) { time in
                 dots(from: -(time.date.timeIntervalSinceReferenceDate * 16).truncatingRemainder(dividingBy: DulcetMetrics.outlineDotSpacing))
             }
@@ -85,7 +97,7 @@ struct DulcetPlaylistRecipeArtwork: View {
     private func dots(from phase: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)
             .inset(by: DulcetMetrics.outlineDotSize / 2)
-            .stroke(recipe.isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary),
+            .stroke(.tint,
                     style: StrokeStyle(lineWidth: DulcetMetrics.outlineDotSize, lineCap: .round, dash: [0.01, DulcetMetrics.outlineDotSpacing], dashPhase: phase))
     }
 }

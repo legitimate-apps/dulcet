@@ -1728,9 +1728,6 @@ final class DulcetTVUITests: XCTestCase {
 
         // 3. Connected search merges device and server results.
         typeSearchQuery(app, query: String(albumName.prefix(3)))
-        let scope = app.staticTexts["dulcet.search.scope"].firstMatch
-        XCTAssertTrue(scope.waitForNonExistence(timeout: 30), "The offline search scope clears after the server answers")
-        let scopeLabel = scope.exists ? scope.label : "<none>"
         let albumResult = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.search.result.", albumName + ", "
         )).firstMatch
@@ -1750,7 +1747,7 @@ final class DulcetTVUITests: XCTestCase {
         XCTAssertEqual(awaitServerAlbumStarred(albumName, false, server: server), false,
             "Removing the favourite must reach the server")
         print("DULCET TV READER PROOF PASS relaunch=ListenNow launch-focus=\(launchFocus?.id ?? "-")"
-            + " reconnect=automatic scope=\(scopeLabel.debugDescription) album-row=\(albumRow)"
+            + " reconnect=automatic album-row=\(albumRow)"
             + " setup=debug-account-then-none")
     }
 

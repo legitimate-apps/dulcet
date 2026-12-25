@@ -37,6 +37,14 @@ public struct DulcetRootView: View {
 #endif
 
     @State private var accountPresented = false
+#if !os(tvOS)
+    /// The song of a link that was opened, kept until somebody is signed in to look for it.
+    @State private var songLink: DulcetSongLink?
+
+    private func open(_ url: URL?) {
+        if let link = url.flatMap(DulcetSongLink.init(url:)) { songLink = link }
+    }
+#endif
     @State private var accountReturnDestination: DulcetSidebarDestination = .listenNow
 
     @Environment(\.dynamicTypeSize) private var preferredTextSize
@@ -80,7 +88,12 @@ public struct DulcetRootView: View {
                 }
             }
         }
-        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase))
+        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase, showsLibraryPresentations: songLink == nil))
+        .dulcetSongLinkSheet($songLink, store: store)
+        .onOpenURL(perform: open)
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { open($0.webpageURL) }
+        // A link opens in the window that is there, not in one more.
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
@@ -94,7 +107,7 @@ public struct DulcetRootView: View {
             if variant == .deliberatelyBadControl {
                 DulcetDeliberatelyBadControlView(snapshot: store.snapshot)
             } else {
-                DulcetIOSShell(store: store, playerTransition: playerTransition)
+                DulcetIOSShell(store: store, songLink: $songLink, playerTransition: playerTransition)
             }
         }
         .environment(\.dulcetOpenAccount, { accountPresented = true })
@@ -114,7 +127,13 @@ public struct DulcetRootView: View {
                 accountPresented = true
             }
         }
-        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase, showsLibraryPresentations: !playerTransition.isPresented))
+        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase,
+                                             showsLibraryPresentations: !playerTransition.isPresented && songLink == nil))
+        // The player shows it itself while it is up.
+        .dulcetSongLinkSheet($songLink, store: store, isActive: !playerTransition.isPresented && !accountPresented)
+        .onOpenURL(perform: open)
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { open($0.webpageURL) }
+        .onChange(of: songLink != nil && store.readerOwnsLibrary) { _, shows in if shows { accountPresented = false } }
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
@@ -534,6 +553,7 @@ private struct DulcetTVTabFocusObserver: UIViewRepresentable {
 /// resized across the boundary keeps the same player and its interaction state.
 private struct DulcetIOSShell: View {
     @Bindable var store: DulcetPresentationStore
+    @Binding var songLink: DulcetSongLink?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject var playerTransition: DulcetPlayerTransition
     /// The last place the person was, so a Now Playing destination arriving from elsewhere (the
@@ -586,7 +606,8 @@ private struct DulcetIOSShell: View {
                 content: {
                     AnyView(DulcetNowPlayingSheet(store: store, presentation: compact ? .sheet : .fullScreen, onClose: closePlayer)
                         .dulcetLibraryNotices(store: store)
-                        .dulcetPlaylistSheets(store: store)
+                        .dulcetPlaylistSheets(store: store, isActive: songLink == nil)
+                        .dulcetSongLinkSheet($songLink, store: store, isActive: playerTransition.isPresented, onNavigate: closePlayer)
                         .environment(store)
                         .tint(.dulcetAccent)
                         .environment(\.dulcetPlayerTransition, playerTransition))
@@ -933,6 +954,7 @@ private struct DulcetCompactShell: View {
                         .searchable(text: searchText, isPresented: $searchPresented,
                             placement: horizontalSizeClass == .regular ? .navigationBarDrawer(displayMode: .always) : .automatic,
                             prompt: DulcetStrings.searchPrompt)
+                        .textInputAutocapitalization(.never)
                         .searchFocused($searchFieldFocused)
                         .searchPresentationToolbarBehavior(horizontalSizeClass == .regular ? .avoidHidingContent : .automatic)
                 }
@@ -1016,7 +1038,10 @@ private struct DulcetCompactShell: View {
                     DispatchQueue.main.async { searchFieldEcho = nil }
                     return
                 }
+                let staysOpen = text.isEmpty && !store.searchQuery.isEmpty && searchFieldFocused && horizontalSizeClass == .regular
                 store.searchQuery = text
+                // OBSERVED on iPadOS 27: the field's clear button also closes the keyboard, where the next words are typed.
+                if staysOpen { Task { @MainActor in if store.searchQuery.isEmpty, !leftSearch { searchFieldFocused = true } } }
             }
         )
     }

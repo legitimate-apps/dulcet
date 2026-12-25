@@ -228,6 +228,9 @@ enum DulcetListenNowShelfMetrics {
     static func tileWidth(pageWidth width: CGFloat, accessibilityText: Bool) -> CGFloat {
 #if os(tvOS)
         tvTileWidth
+#elseif os(macOS)
+        // Four and a bit across, smaller in a small window, as the cards over them.
+        accessibilityText ? min(260, width - 48) : min(200, max(130, width * 0.215))
 #else
         accessibilityText ? min(260, width - 48) : min(200, max(140, (width - 48) / 2.2))
 #endif
@@ -532,7 +535,7 @@ struct DulcetListenNowShelfPage: View {
     private var handedOverRows: some View {
         let items = handedOver
         return ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-            DulcetReaderTrackRow(item: item, index: index + 1) { track in
+            DulcetReaderTrackRow(item: item, index: index + 1, showsLibraryQuickAction: true) { track in
                 store.playReaderTracks(items.compactMap(\.playableTrack), startingAt: track,
                     sourceKind: .library, sourceID: nil, sourceName: shelf.title)
             }
@@ -545,7 +548,7 @@ struct DulcetListenNowShelfPage: View {
     private func shelfRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel, width: CGFloat) -> some View {
         if window.items.first?.kind == .track {
             ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                DulcetReaderTrackRow(item: item, index: index + 1) { track in
+                DulcetReaderTrackRow(item: item, index: index + 1, showsLibraryQuickAction: true) { track in
                     store.playReaderTracks(window.playableTracks, startingAt: track,
                         sourceKind: .library, sourceID: nil, sourceName: shelf.title)
                 }

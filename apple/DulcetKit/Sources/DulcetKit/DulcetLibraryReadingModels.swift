@@ -909,10 +909,12 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
     /// The place in `rows` of the core's best match for the query, or nil when none leads. The
     /// core chooses it (`topResultIndex`); the rows keep their order.
     public let topResultIndex: Int?
+    /// With `.deviceWhileServerPending`: whether the server is asked at all. Some want a second letter first.
+    public let serverPending: Bool
 
     public init(
         query: String, sequence: Int, scope: DulcetReaderSearchScope, rows: [DulcetReaderSearchRow],
-        topResultIndex: Int? = nil
+        topResultIndex: Int? = nil, serverPending: Bool = true
     ) {
         self.query = query
         self.sequence = sequence
@@ -924,6 +926,7 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
             .map(\.element)
         self.rankedResults = rankedRows.map(\.result)
         self.topResultIndex = topResultIndex
+        self.serverPending = serverPending
     }
 
     /// The row that leads the results, when the core named one that is in `rows`.

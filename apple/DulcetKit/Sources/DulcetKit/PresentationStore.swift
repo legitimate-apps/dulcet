@@ -475,6 +475,8 @@ public final class DulcetPresentationStore {
     @ObservationIgnored var hasRestoredSidebar = false
 #endif
 #if os(macOS) || os(iOS)
+    /// The song whose share sheet is up.
+    var songShare: DulcetSongShare?
     /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
     @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
 #endif
@@ -543,6 +545,10 @@ public final class DulcetPresentationStore {
     }
     /// The listening settings as saved; nil where they are not installed.
     public private(set) var listening: DulcetListeningPreference?
+    #if os(iOS) || os(macOS)
+    /// Listening with others (SharePlay), installed by the production composition.
+    @ObservationIgnored public var listenTogether: DulcetListening?
+    #endif
     /// The failure the person dismissed from the now-playing bar. Only that failure stays away:
     /// it is forgotten when playback does anything else -- however that was started, the lock
     /// screen and a headset included -- and whenever the person starts something through the

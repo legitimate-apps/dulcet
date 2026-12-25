@@ -676,6 +676,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     private func menu(forRow row: Int, event: NSEvent) -> NSMenu? {
         guard let table, let scroll, item(at: row) != nil else { return nil }
         if !table.selectedRowIndexes.contains(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
+        menuHost.frame = scroll.bounds
         let songs = table.selectedRowIndexes.compactMap(item(at:))
         menuHost.rootView = AnyView(
             Color.clear.contentShape(Rectangle())
@@ -686,10 +687,10 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                         DulcetMacSongsMenu(songs: songs, sourceName: self.sourceName)
                     }
                 }
+                .dulcetSongShareHost(area: menuHost.convert(table.rect(ofRow: row), from: table))
                 .environment(store)
                 .dynamicTypeSize(dynamicTypeSize)
         )
-        menuHost.frame = scroll.bounds
         menuHost.layoutSubtreeIfNeeded()
         return menuHost.menu(like: event)
     }
@@ -751,12 +752,29 @@ struct DulcetMacSongsMenu: View {
                 }
             }
             Section {
+                library
                 downloads(tracks)
                 DulcetMacSongsPlaylistMenuItem(tracks: tracks)
             }
             Section { favorites }
         }
         .dulcetMenuGlyphs()
+    }
+
+    /// Adds those that aren't in My Library yet.
+    @ViewBuilder private var library: some View {
+        if let session = store.librarySession, store.libraryIsPicked {
+            let missing = songs.filter { song in
+                song.favouriteTarget.map { session.myLibraryMembership($0, albumRawID: song.albumID?.rawID) != .added } ?? false
+            }
+            if !missing.isEmpty {
+                Button(DulcetStrings.addToLibrary, systemImage: "plus.circle") {
+                    for song in missing {
+                        if let target = song.favouriteTarget { session.setMyLibraryMembership(target, added: true, albumRawID: song.albumID?.rawID) }
+                    }
+                }
+            }
+        }
     }
 
     /// Download what isn't here and isn't on its way, or remove what is.

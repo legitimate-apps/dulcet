@@ -18,23 +18,6 @@ class ListenBrainzClient(private val http:PoliteHttp,private val cache:DiscoverC
     }
     private suspend fun <T> load(path:String,query:Map<String,String>,ttl:Long,base:String=settings.listenBrainzUrl,decode:(JsonElement)->T)=
         cache.read(CacheKey(base,path,query),ttl,{ decode(Json.parseToJsonElement(it.decodeToString())) }) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); fetch(base,path,query) }
-    suspend fun trending(kind:DiscoverKind):Cached<List<DiscoverItem>> {
-        val entity=when(kind) { DiscoverKind.Artist->"artists"; DiscoverKind.Album->"release-groups"; DiscoverKind.Song->"recordings" }
-        return load("/1/stats/sitewide/$entity",mapOf("range" to "week"),6*DiscoverCache.HOUR) { element ->
-            val payload=element.obj()["payload"]?.obj() ?: throw UpstreamUnavailable()
-            payload.rows(entity.replace('-','_')).map { source ->
-                val row=source.obj()
-                val id=mbidOrNull(row.text(when(kind) { DiscoverKind.Artist->"artist_mbid"; DiscoverKind.Album->"release_group_mbid"; DiscoverKind.Song->"recording_mbid" }))
-                val title=row.requiredText(when(kind) { DiscoverKind.Artist->"artist_name"; DiscoverKind.Album->"release_group_name"; DiscoverKind.Song->"track_name" })
-                val ids=mutableMapOf<String,String>(); if(id!=null) ids[kind.registryKey]=id
-                (row["artist_mbids"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull?.let(::mbidOrNull)?.let { ids[DiscoverKind.Artist.registryKey]=it }
-                // ListenBrainz names the release whose Cover Art Archive front image it knows. Albums and songs
-                // both show that cover; artists have no Cover Art Archive image.
-                if(kind!=DiscoverKind.Artist) mbidOrNull(row.text("caa_release_mbid"))?.let { ids[COVER_ART_RELEASE]=it }
-                DiscoverItem(kind=kind,title=title,artist=if(kind==DiscoverKind.Artist) null else row.text("artist_name"),externalIds=ids,wishable=id!=null,listenCount=row.text("listen_count")?.toLongOrNull() ?: throw UpstreamUnavailable())
-            }
-        }
-    }
     suspend fun freshReleases(days:Int=7):Cached<List<DiscoverItem>> {
         require(days==7)
         return load("/1/explore/fresh-releases/",mapOf("days" to "$days"),6*DiscoverCache.HOUR) { element ->

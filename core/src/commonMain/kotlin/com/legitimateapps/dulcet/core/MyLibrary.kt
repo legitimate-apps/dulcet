@@ -1121,6 +1121,11 @@ internal class MyLibrary(
         readSoon()
     }
 
+    /** The server's number of playlists comes with the library. */
+    internal fun playlistsSaved() {
+        if (availability() == MyLibraryAvailability.Available) readSoon()
+    }
+
     private fun readSoon() {
         if (readScheduled) return
         readScheduled = true

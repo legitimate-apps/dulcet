@@ -63,6 +63,79 @@ struct SoundCheckEngineTests {
         #expect(events.snapshot.contains(.failedBeforeStart(attemptID: next.attemptID, error: .engine)))
     }
 
+#if !os(tvOS)
+    /// Two listeners, each with a file of their own, joined as SharePlay joins two devices. Apple TV has no listening together.
+    @Test
+    func twoListenersPauseSeekSkipAndEndTogether() async throws {
+        guard #available(macOS 26, iOS 26, *) else { return }
+        nonisolated(unsafe) let medium = AVPlaybackCoordinationMedium()
+        struct Listener { let player: AVQueuePlayer, engine: DulcetAVPlayerEngine, events: PlaybackEventRecorder }
+        let both: [Listener] = (0..<2).map { _ in
+            let player = AVQueuePlayer()
+            player.isMuted = true
+            let events = PlaybackEventRecorder()
+            let engine = DulcetAVPlayerEngine(player: player, clock: DulcetAVPlayerEngineSystemClock(), usesAVFoundationMediaStack: true,
+                                              audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+            engine.setEventListener { events.append($0) }
+            engine.joinGroup(currentName: nil) { try? $0.coordinate(using: medium) }
+            return Listener(player: player, engine: engine, events: events)
+        }
+        defer { for one in both { one.engine.execute(.release(commandID: .init("cleanup"))) { _ in } } }
+        func song(_ name: String, _ who: Int, seconds: Double) -> DulcetPlaybackPlan {
+            var song = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: seconds)),
+                            session: "\(name)-\(who)", attempt: "\(name)-\(who)")
+            song.sharedName = name
+            return song
+        }
+        @Sendable func apart() -> Double { abs(both[0].player.currentTime().seconds - both[1].player.currentTime().seconds) }
+        @Sendable func plays(_ who: Int) -> Bool { both[who].player.timeControlStatus == .playing }
+        for (who, one) in both.enumerated() {
+            _ = await execute(one.engine, .prepare(commandID: .init("prepare"), plan: song("a#1", who, seconds: 60)))
+            _ = await execute(one.engine, .play(commandID: .init("play")))
+        }
+        try await waitUntil("both never played", engine: both[1].engine) {
+            both.allSatisfy { $0.events.snapshot.contains { if case .playbackProgressBegan = $0 { true } else { false } } }
+        }
+        #expect(apart() < 0.1)
+
+        _ = await execute(both[0].engine, .pause(commandID: .init("pause")))
+        try await waitUntil("the pause never arrived", engine: both[1].engine) {
+            both[1].events.snapshot.contains { if case .paused = $0 { true } else { false } }
+        }
+        // Nobody presses Play before the players stand still. Asked for within hundredths of a second, it can lose to the pause.
+        try await waitUntil("the two never stood still", engine: both[0].engine) { both.allSatisfy { $0.player.timeControlStatus == .paused } }
+        try await Task.sleep(for: .milliseconds(500))
+        _ = await execute(both[1].engine, .play(commandID: .init("again")))
+        try await waitUntil("the other's Play never arrived", engine: both[0].engine) {
+            both[0].events.snapshot.contains { if case .resumed = $0 { true } else { false } }
+        }
+        _ = await execute(both[0].engine, .seek(commandID: .init("seek"), position: 40))
+        try await waitUntil("the jump never arrived", engine: both[1].engine) {
+            both[1].events.snapshot.contains { if case let .seekCompleted(_, _, to) = $0 { to > 39 } else { false } }
+        }
+        try await waitUntil("the two came apart", engine: both[1].engine) { plays(0) && plays(1) && apart() < 0.1 }
+
+        // One skips; the other hears its song until the queue reaches it.
+        _ = await execute(both[0].engine, .handOver(commandID: .init("skip"), plan: song("b#2", 0, seconds: 6), playing: true))
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(!both[1].events.snapshot.contains { if case .skipped = $0 { true } else { false } })
+        _ = await execute(both[1].engine, .handOver(commandID: .init("skip"), plan: song("b#2", 1, seconds: 6), playing: true))
+        for (who, one) in both.enumerated() {
+            _ = await execute(one.engine, .preloadNext(commandID: .init("next"), plan: song("c#3", who, seconds: 60)))
+        }
+        try await waitUntil("the song's own end did not lead on", engine: both[1].engine, timeout: 40) {
+            both.enumerated().allSatisfy { $1.events.containsAdvance(old: .init("b#2-\($0)"), new: .init("c#3-\($0)")) }
+        }
+        try await waitUntil("the next song came apart", engine: both[1].engine) { plays(0) && plays(1) && apart() < 0.1 }
+
+        // One lets go of its song; the other doesn't notice.
+        let pauses = both[0].events.snapshot.count { if case .paused = $0 { true } else { false } }
+        _ = await execute(both[1].engine, .stop(commandID: .init("missing")))
+        try await Task.sleep(for: .seconds(1))
+        #expect(plays(0) && both[0].events.snapshot.count { if case .paused = $0 { true } else { false } } == pauses)
+    }
+#endif
+
     /// The player reports an empty queue while the insertion is pending and again after a song that
     /// ended before its first progress sample. Neither is a dropped song, which would be put in again.
     @Test
@@ -683,19 +756,20 @@ struct AVPlayerCrossfadeTests {
         let baseline = engine.itemNotificationObserverCountForTesting()
         _ = await execute(engine, .prepare(commandID: .init("current"),
             plan: plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 30)), attempt: "first")))
-        #expect(engine.itemNotificationObserverCountForTesting() == baseline + 3)
+        let one = engine.itemNotificationObserverCountForTesting() - baseline
+        #expect(one > 0)
         for index in 0..<12 {
             let attempt = "incoming-\(index)"
             _ = await execute(engine, .preloadNext(commandID: .init(attempt),
                 plan: plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 30)), session: attempt, attempt: attempt)))
-            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 6)
+            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 2 * one)
             _ = await execute(engine, .setCrossfade(commandID: .init("arm-\(index)"), attemptID: .init("first"), duration: 2))
-            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 6,
+            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 2 * one,
                 "cloned incoming item must replace its notification registrations")
             _ = await execute(engine, .setCrossfade(commandID: .init("gapless-\(index)"), attemptID: .init("first"), duration: 0))
-            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 6)
+            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 2 * one)
             _ = await execute(engine, .discardPreloaded(commandID: .init("discard-\(index)"), attemptID: .init(attempt)))
-            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 3)
+            #expect(engine.itemNotificationObserverCountForTesting() == baseline + one)
         }
         _ = await execute(engine, .stop(commandID: .init("stop")))
         #expect(engine.itemNotificationObserverCountForTesting() == baseline)

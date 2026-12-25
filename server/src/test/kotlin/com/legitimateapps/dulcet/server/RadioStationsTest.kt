@@ -101,6 +101,18 @@ class RadioStationsTest {
         assertEquals(50, listen(alice, "discovery", "s", pages = 2).toSet().size)
     }
 
+    @Test fun `an artist is at home in the genre it is most of, whatever else its songs are tagged with`() {
+        fun artist(vararg tags: String) = RadioLibrary.Artist("a", "A", null, tags.map { song -> RadioLibrary.Song("a", "a", 1.0, 2010, song.split(", "), false, 1.0) })
+        fun RadioLibrary.Artist.of(genre: String) = atHome(RadioLibrary.Genre(genre, genre, emptyList()))
+        val gaga = artist("pop, dance pop, electropop, synth pop, disco", "pop, dance pop, electronic, disco", "pop, dance pop, electropop, house")
+        assertEquals(1.0, gaga.of("dance pop"), "a kind of pop, and no other kind is more hers")
+        assertEquals(1.0, gaga.of("pop"))
+        assertTrue(gaga.of("electronic") < 0.3 && gaga.of("rock") == 0.0)
+        val monkeys = artist("indie rock, garage rock, rock, pop rock", "indie rock, rock", "alternative rock, rock")
+        assertEquals(1.0, monkeys.of("rock"))
+        assertTrue(monkeys.of("pop") < 0.4, "one pop rock song is rock before it is pop")
+    }
+
     @Test fun `a hidden folder is in no station or tile for an account without it`() = world {
         val alice = ctx.users.create("alice", "password", false)
         val bob = ctx.users.create("bob", "password", false)

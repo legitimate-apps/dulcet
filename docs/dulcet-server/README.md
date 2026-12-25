@@ -159,7 +159,7 @@ credit order, so a featured or collaborating artist never takes another artist's
 What each source receives:
 
 - **Lidarr** (`lidarr`): the MusicBrainz id of an artist being shown (`/api/v1/artist?mbId=`), then
-  the poster Lidarr already stores (`/MediaCover/{id}/poster.jpg`).
+  the poster Lidarr already stores (`/api/v1/mediacover/artist/{id}/poster.jpg`).
 - **Lidarr's lookup** (`lidarr-feed`, Discover artists only): `/api/v1/artist/lookup` with that id,
   which Lidarr answers from its own metadata service. The poster is fetched through Lidarr's image
   proxy first; only when that fails is the poster's own URL fetched, over HTTPS, from an allowed image

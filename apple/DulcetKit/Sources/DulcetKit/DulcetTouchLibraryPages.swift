@@ -13,8 +13,8 @@ struct DulcetListPlayActions: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: DulcetSpacing.sm) { buttons }
-            VStack(spacing: DulcetSpacing.xs) { buttons }
+            HStack(spacing: DulcetSpacing.sm) { buttons(keepsWords: true) }
+            VStack(spacing: DulcetSpacing.xs) { buttons(keepsWords: false) }
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
@@ -23,20 +23,23 @@ struct DulcetListPlayActions: View {
         .frame(maxWidth: DulcetMetrics.listActionsMaxWidth)
     }
 
-    @ViewBuilder private var buttons: some View {
-        button(isPlaying ? DulcetStrings.pause : DulcetStrings.play, systemImage: isPlaying ? "pause.fill" : "play.fill", action: play)
+    /// Side by side no word is cut: the longer one takes more of the width, and the two stand in a column when that isn't enough.
+    @ViewBuilder private func buttons(keepsWords: Bool) -> some View {
+        button(isPlaying ? DulcetStrings.pause : DulcetStrings.play, systemImage: isPlaying ? "pause.fill" : "play.fill",
+               keepsWords: keepsWords, action: play)
             .accessibilityIdentifier("\(identifier).play")
-        button(DulcetStrings.shuffle, systemImage: "shuffle", action: shuffle)
+        button(DulcetStrings.shuffle, systemImage: "shuffle", keepsWords: keepsWords, action: shuffle)
             .accessibilityIdentifier("\(identifier).\(shuffleName)")
     }
 
-    private func button(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    private func button(_ title: String, systemImage: String, keepsWords: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: systemImage)
                 .labelStyle(DulcetDetailHeaderLabelStyle())
                 .fontWeight(.semibold)
                 .dulcetForeground(isEnabled ? .primaryTextOnWindow : .secondaryTextOnWindow)
                 .lineLimit(1)
+                .fixedSize(horizontal: keepsWords, vertical: false)
                 .frame(maxWidth: .infinity)
         }
     }

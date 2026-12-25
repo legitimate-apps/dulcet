@@ -1877,7 +1877,8 @@ default. The preference is:
   250 ms. Keep measuring slow transfers. If the first original payload is still short of
   a window two seconds after bytes start arriving, use 131 kb/s as an upper bound for
   the opening decision. A request with no bytes retains normal recovery. Keep the
-  median of the last three current-item windows for 30 seconds, forgetting it on a path change.
+  median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
+  song about to open may use one of the last five minutes: a complete song measures nothing more.
   Compare against the source's exact byte length divided by catalog duration. With no estimate
   or no known source rate, open the original. For a source above 256 kb/s and less than 1.3 times
   its bitrate available, request MP3 at 256 kb/s using the ordinary legacy hints. Opening the original adds no
@@ -2036,8 +2037,8 @@ a replacement after detach. Native buffering, retries and restoration apply.
 ### 12.8 Gapless and preload
 
 On Apple, an Automatic stream with less than three times its playing bitrate available
-defers the next preload until 18 seconds remain. That allows six seconds of preparation
-before the longest crossfade. Use the current item's position so a seek can bring the
+defers the next preload until the current item asks for nothing more, or until 18 seconds remain. That allows six
+seconds of preparation before the longest crossfade. Use the current item's position so a seek can bring the
 boundary forward. Low task priority alone let two active decoders split the link and
 stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload on buffering.
 For a remote successor with unknown bitrate, ask getSong in the background before opening
@@ -2051,6 +2052,11 @@ further transfer, whoever asks for it: the player, the FLAC reader or the repeti
 is still being authorized waits too. The time it waits is no part of an outage (§12.9), also when a change of
 the network makes it ask anew. The wait ends when the player says so or when the song's time moves. A prepared
 song that is thrown away gives up what it waits for (§28, 2026-12-23).
+
+Covers come after the audible song too. While it opens or waits for bytes, no further cover is asked for, as long as
+bytes for it keep coming; when none came for 4 s the covers go on. On a link that needs 2 s or more for half a megabyte
+they also wait while what the listener has in hand is less than the next piece takes, half a megabyte at least, and 2 s;
+with more in hand they come two at a time until the song is complete (§28, 2026-12-24).
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -2181,9 +2187,10 @@ Listing route and interruption events is not a policy. The normative policy:
 - **A network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
   raw stream that has already answered a read, failing with a real connectivity loss (not
   connected, connection lost, cannot connect to host, cannot find host, timed out, DNS failure),
-  is asked again for the same range after 0.5, 1, 2, 4, 8 and 15 s through 10 minutes, then
-  every 60 s until 30 minutes have passed since the first loss on the monotonic clock (never
-  persisted; a try already under way can still run to the request timeout). A returning network
+  is asked again for the same range after 0.5, 1, 2 and 4 s, every 5 s for about two minutes, every
+  15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
+  monotonic clock (never persisted; a try already under way can still run to the request timeout).
+  Finding none of the server's addresses ready is such a loss too. A returning network
   or path/topology change wakes any waiting or in-flight read immediately so the same item
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
   meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
@@ -2210,6 +2217,11 @@ Listing route and interruption events is not a policy. The normative policy:
   still opening opens paused, and nothing starts by itself when the network returns. A Play the
   system refuses to activate for withdraws it too. While recovery holds a song the time row keeps
   its last position and reads as buffering.
+- **A read that falls silent (Apple).** What a dead spot cuts off doesn't fail: it hangs until its connection sends
+  again, long after the line is back, or until its own limit of 60 s. So a byte-range read of a raw stream that has
+  brought nothing for 5 s is asked for once more on another connection, beside the first, and that second one is
+  replaced every 5 s. The first to bring a byte goes on alone. The others count as no failure of the song or of
+  the address, and a read that brings bytes, however slowly, gets none beside it.
 - **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
   position not moving for 15 s -- is first nudged by asking the player to play again; if the
   position still stands 15 s later, the song fails as a network loss after partial playback and
@@ -2910,6 +2922,25 @@ share and the single deepest cut. Individual excerpts can exceed 1% activity.
 
 The smallest passing trims at 0.01 dB resolution included the two extra reductions
 above. With 0.01 dB less, R&B reached 1.025% and Dance reached 1.034%.
+
+### 12.16 Listening together
+
+On iPhone, iPad and Mac a SharePlay session shares one queue and one clock. Every device streams from its own account;
+no audio passes between them.
+
+- **Clock.** `AVPlayerPlaybackCoordinator` keeps the players at the same place. Each device reads a song from its own
+  address, so an item is named by its shared queue entry and the turn it is played in, never by its URL.
+- **Queue.** `GroupSessionMessenger` carries the whole shared queue with a revision, not single edits, so a message that
+  is late or lost is made good by the next. Who joins asks for the queue once a second until it arrives: a state sent
+  the moment somebody appears can come before their device listens, and is then lost without an error.
+- **Songs.** On the same server a song is its id; the server is named only by a token made new for each session. On
+  another server it is looked for by title, artist, album and length. A device without the song steps out until the next
+  one, and the others don't wait for it.
+- **Anyone may change it.** Pause, play, jump, skip, add, remove and reorder reach everyone. Skipping the same song at
+  the same moment skips one.
+- **Afterwards.** Whoever was invited gets their own queue back, paused. Whoever invited keeps what plays. AutoPlay and
+  crossfade rest during a session.
+- **Not in it.** Apple TV and Android.
 
 ---
 
@@ -5340,7 +5371,7 @@ than a committed generation. What changes is that **the result carries an honest
 | scope | when | label |
 |---|---|---|
 | `serverAndDevice` | the server search completed and local rows were merged | none needed, or "Your server" |
-| `deviceWhileServerPending` | fewer than two characters, or the server request is in flight | "On this device" until replaced |
+| `deviceWhileServerPending` | too few letters for this server (§18.1), or the request is in flight | nothing: a line that comes and goes moves the rows under it |
 | `deviceOffline` | the server is unreachable | Android: "Searching what's available offline — 1,204 albums and 9,870 tracks on this device". Apple: the shared connection status names the confirmed cause, and each row says whether it plays (§28, 2026-11-27) |
 | `deviceServerFailed(kind)` | the server search failed | Android: the device label plus the §18.12 kind. Apple: transport failures use the same connection status as `deviceOffline`. Other failures are stated when there are no matches to show. |
 
@@ -5841,6 +5872,16 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
   server states them (`dulcetListens`, remembered on the device for the next search and offline),
   then the person's own plays, then album order. The lists people see, and what plays after a song
   picked from them, follow this ranking on every platform, also when the server's answer adds rows.
+  Names that match equally well go by worldwide listens too: artists and albums by those of their songs
+  together, songs with an ordinary recording before another version of it. A better-known name never
+  passes a better match.
+- **One letter** is sent to Dulcet Server, which answers with the names that begin with it. Other servers
+  are asked from the second letter on.
+- **A song that isn't here:** where a search finds nothing at all, not even with typing mistakes, and
+  begins or ends with an artist's whole name, that artist and their songs are the answer, on the device
+  and from the server. What is offered from outside still searches for all that was typed.
+  Where requests go somewhere, what is found outside then stands above the artist's albums and songs, on every platform:
+  they wait up to three seconds for it, so nothing moves once it is there.
 - **Typing mistakes:** a search with fewer than three rows of its own is filled in, always after them,
   with names that hold every typed word, as typed or a mistake away. A mistake is a missing, extra or
   wrong letter or a swap of two neighbours; words of up to three letters allow none, four to seven
@@ -8144,6 +8185,7 @@ channels is a bug, because DEV would then stop predicting PROD's behaviour:
 | logging verbosity | debug enabled by default (§18.11) | debug off by default, opt-in per session |
 | diagnostics surfaces | direct-play probe, sync diagnostics and the transcode-reason view always visible | reachable, but behind the diagnostics screen |
 | preconfigured server URL | **may** ship one, for convenience | **must ship NONE** |
+| song link scheme | `dulcet-dev` | `dulcet` |
 
 🚨 **PROD ships with no preconfigured server, and this is not a preference.** A hardcoded internal
 address in a published binary is **both a disclosure and a defect**: it leaks a private network address
@@ -8828,6 +8870,43 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — Genre stations look for new songs by the artists at home in the genre (§29.4.2).** The
+rule before asked that 0.4 of an artist's tags be the genre. Songs carry many tags, so OBSERVED on a copy of a 44,051-song
+library 183 of 263 genre stations had no artist to look by, Dance-Pop, Disco and Synth-Pop among them, and brought no new
+song. An artist is now measured against its own strongest other genre; 206 of the 263 have artists. The other 57, mostly
+small, stay with the library's songs.
+
+**2026-12-24 — After a dead spot the music goes on within seconds (§12.9, Dulcet API connections).** OBSERVED on an
+iPhone simulator with an HTTPS server at LTE speed and FLAC of 1.1 Mbit/s: a read that hung in a gap of 40 s was asked
+again only after its own limit of 60 s, and the song came back 22 s after the line. A read that brings nothing for 5 s now
+gets another beside it, and the song was back 2 s after gaps of 40 and 80 s, the app in the background both times. A
+server's only address could rest for up to a minute after it had failed, and nothing was asked meanwhile; it rests 2 s at
+most in the first five minutes, and not at all after a single failure.
+
+**2026-12-24 — On a slow line the app says that it connects, not that the server is away (§16.14).** OBSERVED on an
+iPhone simulator at 240 kbit/s with 0.8 s a round trip: after the sign-in, pages went on saying "offline" for the 7 s
+the reader's reconnect took, and the app made "Can’t reach your server" of it. While a reconnect is under way and nothing
+has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
+one.
+
+**2026-12-24 — The next song comes as soon as the one that plays is here (§12.5, §12.8).** OBSERVED on an iPhone
+simulator at 780 kbit/s: a song of 2:49 was complete 90 s before its end, and the next one was asked for only 16 s before
+it, as the original, because the last measured speed was older than 30 s. The next song is now asked for when the current
+one asks for nothing more, and the choice between original and MP3 for a song about to open uses a speed measured in the
+last five minutes.
+
+**2026-12-24 — Looking around no longer stops the music on a slow line (§12.8).** OBSERVED on an iPhone simulator at
+240 kbit/s with 0.8 s a round trip: with an MP3 of 96 kbit/s playing, the artist list, an artist and the albums were
+opened, and the song ran dry 54 s in and stood still for 27 s. Covers waited for a song 4 s at most, all came at once
+then, and one picture of an artist took 7 s of the whole line. They now wait while the song gets its bytes and the
+listener has less in hand than the next piece takes, and come two at a time beside a song on a slow line. In the same
+minutes the song didn't stop, and it was complete 89 s in. The covers of the New page wait too.
+
+**2026-12-24 — A server's only address gets the time a slow line needs (Dulcet API connections).** The check of an
+address takes three round trips, OBSERVED 2.5 s at 0.8 s each, and had 3 s. It may take the whole round of 8 s when no
+other address waits for its turn. Requests behind a check that a return to the app or a new network path ended failed
+with it; they now wait for the next one.
+
 **2026-12-24 — Next no longer waits for the network when the song behind it is a FLAC (§12.5, §12.8).** OBSERVED on an
 iPhone at LTE speed: AVFoundation opens the item queued behind the one that plays, reads its first moments and asks for
 nothing more until its turn comes, even when the playing song has been complete for five seconds. Each piece took a
@@ -8836,6 +8915,11 @@ FLAC's first 30 s (at most 5 MB) itself, a piece at a time, while the song that 
 no request open or a link that brings half a megabyte in under two seconds. A piece that is refused fails the prepared
 song before its turn, as a refused read of the player's does.
 
+**2026-12-24 — Listening together (§12.16).** iPhone, iPad and Mac share one queue and one clock in a SharePlay session.
+The clock is Apple's playback coordinator, the queue a whole state with a revision that every device can change. Used
+with an iPhone and a Mac: OBSERVED playing two seconds after joining in the middle of a song, and at the same second
+in pictures taken together.
+
 **2026-12-24 — A dead line is noticed in about twelve seconds, and a slow one isn't taken for one (§16.14).**
 OBSERVED on an iPhone simulator with a connection that opens and carries nothing: an album never opened kept its
 spinner for 30 s and then said "Nothing Here Yet" under "6 songs", New stayed empty without a word, and 30 to 60 s
@@ -8843,6 +8927,14 @@ went by before the app said that nothing gets through. The reader now asks the s
 The album says why it has no songs, New says it too, and both were back about 4 s after the line. Behind a locked phone
 nothing is noticed and nothing held back. A list only partly on the device says so at its end in this case as well, a song waiting for its sound says why where its artist stands, and a
 playlist's picture is made of the covers the device has.
+
+**2026-12-24 — `search3` states `dulcetListens` for artists and albums, and answers for the artist when the song isn't here
+(§18.1).** The figure is the listens of their songs together, an artist's by the albums that are theirs. Equal matches go by it.
+One letter brings the names that begin with it. The empty search, which lists the whole library, is as before.
+
+**2026-12-24 — A search no longer says "On this device" while the server's answer is on its way (§16.15).** The line stood
+above the results for about half a second and the whole page moved up when it went. The publication says instead whether the
+server was asked (`serverPending`), so one letter with nothing on the device waits for a server that answers one letter.
 
 **2026-12-24 — A station passes songs that are gone (§12.12).** On Apple a "not found" that was a song's very first
 answer lost its code on the way to the core and stopped the queue; it keeps it now and the song is skipped, a library
@@ -9049,6 +9141,17 @@ only one that waits for a connection; everything else about people needs the ser
 so the app asks for nothing else. The core keeps the names and the "new" on `cache_playlist` (SQLDelight schema
 v24) and a playlist's page of people as it was last read. **OBSERVED** in `PlaylistPeopleTest`, against an
 in-process server that answers by the wire contract.
+
+**2026-12-23 — One person can send another a song (Apple; §22.3).** Share Song in a song's menu gives the
+system's share sheet a link, `https://getdulcet.com/song/#...`, with title, artists, album, length and the song's
+id on the sender's server in the fragment, which browsers don't send to a website. The preview comes from the
+app. The app that opens the link looks for the song in its own library and shows it on a sheet; it plays, adds
+and requests nothing without a tap. Where the server takes requests, the album of a song that isn't there can be
+asked for on the same sheet. The id counts only when title and artist agree, because it is only valid on
+one server. The website's button opens the app by a scheme that each channel has for itself, so §22.3's list
+gains a row; links from the development app carry `x=dev` for that button, and the apps ignore it. The iPhone,
+iPad and Mac apps of both channels declare `applinks:getdulcet.com`; the widgets have an entitlements file of
+their own without it.
 
 **2026-12-23 — The Mac's Songs are as long as the server's list, and the reader can go to a place in it (§16.9, §16.12).**
 Where the server gives a total, the table has a row for every song and one that is not read yet is empty: it
@@ -10544,7 +10647,7 @@ posters for artists it does not, and Jellyfin or Emby keep a Primary image per a
 MusicBrainz provider id. Using them adds no third party: Lidarr's lookup already asks its own
 metadata service on the operator's behalf. OBSERVED from Lidarr's source (develop branch, read 2026-11-25; `src/Lidarr.Api.V1/Artist/ArtistController.cs`,
 `src/NzbDrone.Core/MediaCover/MediaCoverService.cs`, `src/NzbDrone.Core/MediaCover/MediaCoverProxy.cs`): `GET /api/v1/artist?mbId=` returns at most the one
-library artist; posters are stored at `/MediaCover/{id}/poster.jpg` with 500 and 250 px copies; a
+library artist; posters are read at `/api/v1/mediacover/artist/{id}/poster.jpg` with 500 and 250 px copies; a
 lookup hit outside the library names a `/MediaCoverProxy/{sha256}/{file}` path that Lidarr keeps for
 24 hours in memory. ASSUMED: Emby answers the same `/Artists/AlbumArtists` and `/Items/{id}/Images`
 shape and `MusicBrainzArtist` provider id as Jellyfin (no Emby server was called).
@@ -18147,7 +18250,11 @@ each genre, compared as vectors, keeping the 20 most alike. The stored ListenBra
 names in proportion to how alike their genres are, because listeners of one well-known act play every other: its answer
 for Johnny Cash places Radiohead fourth (**OBSERVED**, stored answer of 2026-12-19). A missing answer is fetched in the
 background and the station is whole without it. On a genre station an artist's share grows with the square of how much of
-its genre tagging is that genre or a narrower kind of it, so a pop act whose songs also carry Rock plays seldom on Rock. A
+its genre tagging is that genre or a narrower kind of it, so a pop act whose songs also carry Rock plays seldom on Rock.
+The songs a streaming service brings to a genre station are looked for by the artists at home in that genre: those with at
+least four songs in it whose share of it, narrower kinds included, is at least 0.6 of their share of any other genre that
+is not a wider name for it. Where fewer than four are, the nearest above 0.3 fill up to four. An artist hardly anyone
+listens to is left out while a known one has four songs there. A
 decade goes by the year the song first came out: the MusicBrainz release group's first date for its album where known, no
 year from a compilation or from an album named as an anniversary, remastered or expanded edition with no known date, and
 otherwise the earliest tagged year among its copies; a year before 1900 is no year.

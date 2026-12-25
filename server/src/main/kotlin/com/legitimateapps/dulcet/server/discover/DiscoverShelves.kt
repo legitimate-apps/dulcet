@@ -6,15 +6,10 @@ import com.legitimateapps.dulcet.server.auth.AccountAccess
 /** Public answers are shared. All local preferences and visibility are applied after cache reads. */
 class DiscoverShelves(private val db:Db,private val access:AccountAccess,private val client:ListenBrainzClient) {
     companion object {
-        const val TRENDING_LABEL="Trending on ListenBrainz"
         private const val VARIOUS_ARTISTS_MBID="89ad4ac3-39f7-470e-963a-56509c546377"
         const val CREDIT="Data from MusicBrainz and ListenBrainz"
     }
-    suspend fun playlistShelf()=client.searchPlaylists("",100)
     suspend fun shelf(userId:String,shelfId:String):Cached<List<DiscoverItem>> = when(shelfId) {
-        "trendingArtists"->client.trending(DiscoverKind.Artist).map(::once)
-        "trendingAlbums"->client.trending(DiscoverKind.Album).map(::once)
-        "trendingSongs"->client.trending(DiscoverKind.Song).map(::once)
         "newReleases"->client.freshReleases().map { rows ->
             val preferred=myArtists(userId); val held=heldArtists(userId)
             fun DiscoverItem.by(artists:Set<String>)=externalIds[DiscoverKind.Artist.registryKey] in artists || artistMbids.any { it in artists }
@@ -27,13 +22,6 @@ class DiscoverShelves(private val db:Db,private val access:AccountAccess,private
         }
         "similarArtists"->similar(userId)
         else->throw IllegalArgumentException("Unknown discover shelf")
-    }
-    /** Each item once. ListenBrainz's weekly stats can list one release group twice, once per release it counted
-     * (BTS's ARIRANG appeared side by side, 2026-11-26); the first, most-listened row stays. Items without an id
-     * are the same when their artist and title are. */
-    internal fun once(items:List<DiscoverItem>):List<DiscoverItem> {
-        val seen=HashSet<String>()
-        return items.filter { item -> seen.add(item.externalIds[item.kind.registryKey] ?: "${item.artist}: ${item.title}".lowercase()) }
     }
     private fun myArtists(userId:String):Set<String> = db.read {
         query("""SELECT DISTINCT a.mbz_artist_id FROM artist a JOIN track_artist ta ON ta.artist_id=a.id JOIN track t ON t.id=ta.track_id

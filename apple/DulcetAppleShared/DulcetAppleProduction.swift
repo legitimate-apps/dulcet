@@ -187,6 +187,7 @@ enum DulcetAppleProduction {
                     nil
                     #endif
                 }(),
+                artworkFetchGate: artworkFetcher.artworkFetchGate,
                 offlineLibraryHydration: {
                     #if os(macOS) || os(iOS)
                     (downloads as? DulcetCoreDownloadController)?.missingAutomaticDownloadDetails()
@@ -302,12 +303,14 @@ enum DulcetAppleProduction {
         }
         #endif
         let accountConnector = DulcetCoreAccountConnector()
+        let serverSearch = DulcetCoreServerSearch(databaseName: databaseName)
+        playbackController.listenSearch = serverSearch
         let accountSource = DulcetAccountDataSource(
             connector: accountConnector,
             credentialStore: credentialStore,
             libraryBrowser: DulcetCoreLibraryBrowser(databaseName: databaseName),
             artworkFetcher: artworkFetcher,
-            serverSearch: DulcetCoreServerSearch(databaseName: databaseName),
+            serverSearch: serverSearch,
             playbackController: playbackController,
             downloadController: downloads,
             providerInstanceIDFactory: {
@@ -382,6 +385,9 @@ enum DulcetAppleProduction {
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections
+        #if os(iOS) || os(macOS)
+        store.listenTogether = DulcetListening(player: playbackController) { [weak connections] in connections?.activeServer }
+        #endif
         store.streamingQualitySetting = streamingQuality
         #if os(macOS)
         store.playerVolume.apply = { [weak playbackController] in playbackController?.setOutputGain($0) }
@@ -1078,13 +1084,15 @@ final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
     private let downloadRootPath: String?
     private let offlineLibraryChanged: @MainActor () -> Void
     private let offlineLibraryHydration: @MainActor () -> AppleOfflineLibraryHydrationDto?
+    private let artworkFetchGate: DulcetArtworkFetchGate?
 
     /// `readsDownloads`: whether this device keeps downloads, so the reader marks a track whose
     /// file is on the device as downloaded and lets it play offline (§14.5). tvOS keeps none.
     init(databaseName: String = "dulcet.db", readsDownloads: Bool = false,
-         downloadRootPath: String? = nil,
+         downloadRootPath: String? = nil, artworkFetchGate: DulcetArtworkFetchGate? = nil,
          offlineLibraryHydration: @escaping @MainActor () -> AppleOfflineLibraryHydrationDto? = { nil },
          offlineLibraryChanged: @escaping @MainActor () -> Void = {}) {
+        self.artworkFetchGate = artworkFetchGate
         self.offlineLibraryHydration = offlineLibraryHydration
         self.databaseName = databaseName
         self.readsDownloads = readsDownloads
@@ -1105,7 +1113,8 @@ final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
             foreground: foreground,
             readsDownloads: readsDownloads,
             downloadRootPath: downloadRootPath
-        ), offlineLibraryHydration: offlineLibraryHydration, offlineLibraryChanged: offlineLibraryChanged)
+        ), artworkFetchGate: artworkFetchGate, offlineLibraryHydration: offlineLibraryHydration,
+           offlineLibraryChanged: offlineLibraryChanged)
     }
 }
 
@@ -1120,6 +1129,7 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     var playlistClient: AppleLibraryPlaylistClient?
     var lyricsClient: AppleLibraryLyricsClient?
     var discoverAdapter: DulcetCoreDiscover?
+    let artworkFetchGate: DulcetArtworkFetchGate?
     var myLibraryClient: AppleMyLibraryClient?
     var myLibraryPublication: AppleMyLibraryPublication?
     var myLibraryCoreSubscription: AppleMyLibrarySubscription?
@@ -1130,13 +1140,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     var attemptedOfflineHydration = Set<String>()
     var automaticMembershipSignature: [String]?
 
-    init(serverID: String, client: AppleLibraryReaderClient,
+    init(serverID: String, client: AppleLibraryReaderClient, artworkFetchGate: DulcetArtworkFetchGate? = nil,
          offlineLibraryHydration: @escaping @MainActor () -> AppleOfflineLibraryHydrationDto? = { nil },
          offlineLibraryChanged: @escaping @MainActor () -> Void = {}) {
         self.offlineLibraryHydration = offlineLibraryHydration
         self.offlineLibraryChanged = offlineLibraryChanged
         self.myLibraryServerID = serverID
         self.client = client
+        self.artworkFetchGate = artworkFetchGate
     }
 
     func subscribeWindow(
@@ -1407,7 +1418,8 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
                 )
             ),
             rows: rows,
-            topResultIndex: top
+            topResultIndex: top,
+            serverPending: publication.serverPending
         )
     }
 }
@@ -1750,11 +1762,15 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
             ?? (credentialStore as? any DulcetSavedServerCredentialStoring)?.serverIdentity ?? ""
         return (id, request, identity)
     }
+    /// The active account's server as it names itself; empty for a server that has no name of its own.
+    var activeServer: (providerInstanceID: String, serverIdentity: String)? { saved().map { ($0.0, $0.2) } }
+
     private func ownership(_ saved: (String, DulcetAccountConnectRequest, String)) -> DulcetConnectionOwnership {
         DulcetConnectionOwnership(accountID: saved.0, anchorURL: saved.1.serverURL,
             username: saved.1.username, serverIdentity: saved.2)
     }
     var currentOwnership: DulcetConnectionOwnership? { saved().map(ownership) }
+    var currentAccountID: String? { credentialStore.providerInstanceID }
     private func state(_ value: AppleConnectionsOutcomeDto, ownership: DulcetConnectionOwnership, request: DulcetAccountConnectRequest) -> DulcetConnectionsState {
         let raw = DulcetConnectionsState(ownership: ownership, routes: value.routes.map {
             DulcetConnectionRow(id: $0.id, address: $0.baseUrl, label: $0.label,

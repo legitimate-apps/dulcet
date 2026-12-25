@@ -97,7 +97,6 @@ class DiscoverScaleTest {
             val tracks=(1..10).joinToString(",") { p -> """{"position":$p,"title":"Song $album $p","recording":{"id":"${recording(album,p)}","title":"Song $album $p"},"artist-credit":[{"name":"Artist $album"}]}""" }
             cached("/ws/2/release",mapOf("release-group" to group(album),"inc" to "recordings+artist-credits+release-groups","limit" to "100","offset" to "0","fmt" to "json"),"""{"release-count":1,"releases":[{"id":"${release(album)}","release-group":{"id":"${group(album)}"},"media":[{"position":1,"track-count":10,"tracks":[$tracks]}]}]}""")
         }
-        cached("/1/stats/sitewide/release-groups",mapOf("range" to "week"),"""{"payload":{"release_groups":[${(1..5).joinToString(",") { """{"release_group_mbid":"${group(it)}","release_group_name":"Album $it","artist_name":"Artist $it","listen_count":10}""" }}]}}""")
         cached("/1/playlist/${mbid(900_000)}",emptyMap(),"""{"playlist":{"identifier":"https://listenbrainz.org/playlist/${mbid(900_000)}","title":"Generated","track":[${(1..5).joinToString(",") { """{"title":"Song 5 $it","creator":"Artist 5","identifier":["https://musicbrainz.org/recording/${recording(5,it)}"]}""" }}]}}""")
         return Catalog(ctx,first,second)
     }
@@ -153,7 +152,6 @@ class DiscoverScaleTest {
             path("artist-detail") { c.ctx.discover.artist(c.first,artist(1)).also {assertEquals(5,it.albums.items.size)} }
             path("album-detail-with-ten-tracks") { c.ctx.discover.album(c.first,group(5)).also {assertEquals("held",it.item.availability.status);assertEquals(10,it.tracks.items.size)} }
             path("album-tracks-ten") { c.ctx.discover.albumTracks(c.first,group(5),release(5),PageRequest(10)).also {assertEquals(10,it.items.size)} }
-            path("trending-albums-five") { c.ctx.discover.shelf(c.first,"trendingAlbums",PageRequest(5)).also {assertEquals(5,it.items.size)} }
             path("playlist-five") { c.ctx.discover.playlist(c.first,mbid(900_000),PageRequest(5)).also {assertEquals(5,it.entries.items.size)} }
             path("wishlist-list-five") { c.ctx.wishlist.list(c.first).also {assertEquals(5,it.size)} }
             path("listen-now") { c.ctx.home.shelves(c.first,5).also {assertTrue(it.any {shelf->shelf.id=="recent" && shelf.ids.isNotEmpty()})} }

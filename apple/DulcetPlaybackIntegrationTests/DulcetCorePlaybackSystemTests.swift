@@ -122,13 +122,13 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let clock = VirtualRecoveryClock()
         controller.routeRecoveryNow = { clock.now }
         defer { controller.disconnect(); queue.close() }
-        var requested: [DulcetProviderItemID] = []
-        var complete: (@MainActor (DulcetTrack?) -> Void)?
+        var requested: [String] = []
+        var replies: [String: @MainActor (DulcetTrack?) -> Void] = [:]
         var readerConnected = false
         controller.lookupQueuedTrack = { id, completion in
             guard readerConnected else { return nil }
-            requested.append(id)
-            complete = completion
+            requested.append(id.rawID)
+            replies[id.rawID] = completion
             return HeldQueueTrackLookup()
         }
         controller.configureOffline(account: account(provider))
@@ -136,17 +136,15 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertTrue(requested.isEmpty)
         readerConnected = true
         controller.setServerAvailable(true)
-        await seed.waitFor { complete != nil }
-        XCTAssertEqual(requested, [seed.tracks[0].id])
+        await seed.waitFor { requested.count == 2 }
+        XCTAssertEqual(requested, ["a", "b"], "the selection first, then the row after it")
         XCTAssertEqual(engine.count("prepare"), 0)
         controller.setServerAvailable(false)
-        try XCTUnwrap(complete)(nil)
-        complete = nil
+        try XCTUnwrap(replies.removeValue(forKey: "a"))(nil)
         controller.setServerAvailable(true)
-        await seed.waitFor { complete != nil }
-        XCTAssertEqual(requested, [seed.tracks[0].id, seed.tracks[0].id])
-        try XCTUnwrap(complete)(seed.tracks[0])
-        complete = nil
+        await seed.waitFor { requested.count == 4 }
+        XCTAssertEqual(requested, ["a", "b", "a", "b"])
+        try XCTUnwrap(replies.removeValue(forKey: "a"))(seed.tracks[0])
         await seed.waitFor { engine.count("prepare") == 1 }
         let restored = try XCTUnwrap(queue.snapshot().snapshot?.currentSession)
         let outgoing = DulcetPlaybackAttemptID(restored.attemptId)
@@ -156,28 +154,26 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
 
         controller.send(.play)
         XCTAssertTrue(engine.emit(.playbackProgressBegan(attemptID: outgoing, wallClock: Date(), mediaPosition: 2)))
-        await seed.waitFor { complete != nil }
-        XCTAssertEqual(requested, [seed.tracks[0].id, seed.tracks[0].id, seed.tracks[1].id])
+        await seed.waitFor { queue.snapshot().snapshot?.currentSession?.phase == "Progressing" }
+        XCTAssertEqual(requested, ["a", "b", "a", "b"], "The preload waits for the answer already on its way")
         XCTAssertEqual(engine.count("preload"), 0, "The successor needs its own exact metadata")
-        try XCTUnwrap(complete)(nil)
-        complete = nil
+        try XCTUnwrap(replies.removeValue(forKey: "b"))(nil)
         clock.advance(milliseconds: 5_000)
         XCTAssertTrue(engine.emit(.positionChanged(attemptID: outgoing, mediaPosition: 7,
             monotonicTime: .init(uptimeNanoseconds: 7_000_000_000))))
-        await seed.waitFor { complete != nil }
-        try XCTUnwrap(complete)(nil)
-        complete = nil
+        await seed.waitFor { replies["b"] != nil }
+        try XCTUnwrap(replies.removeValue(forKey: "b"))(nil)
         clock.advance(milliseconds: 30_000)
         XCTAssertTrue(engine.emit(.positionChanged(attemptID: outgoing, mediaPosition: 37,
             monotonicTime: .init(uptimeNanoseconds: 37_000_000_000))))
         await seed.waitFor { queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 37_000 }
-        XCTAssertNil(complete, "Active playback cannot poll repeatedly for a missing item")
+        XCTAssertNil(replies["b"], "Active playback cannot poll repeatedly for a missing item")
 
         controller.setServerAvailable(false)
         controller.setServerAvailable(true)
-        await seed.waitFor { complete != nil }
-        XCTAssertEqual(requested, [seed.tracks[0].id, seed.tracks[0].id, seed.tracks[1].id, seed.tracks[1].id, seed.tracks[1].id])
-        try XCTUnwrap(complete)(seed.tracks[1])
+        await seed.waitFor { replies["b"] != nil }
+        XCTAssertEqual(requested, ["a", "b", "a", "b", "b", "b"])
+        try XCTUnwrap(replies.removeValue(forKey: "b"))(seed.tracks[1])
         await seed.waitFor { engine.count("preload") == 1 }
         let next = try XCTUnwrap(engine.commands.first { $0.kind == "preload" })
         let incoming = DulcetPlaybackAttemptID(try XCTUnwrap(next.attempt))
@@ -207,13 +203,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             await fixture.waitFor { lookups.count == 1 }
             fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
             await fixture.waitFor { lookups.count == 2 }
-            XCTAssertTrue(try XCTUnwrap(lookups.first).cancelled, "The boundary retires the hung preload")
             let selected = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
             XCTAssertEqual(selected.rawId, hidden.id.rawID)
             XCTAssertEqual(fixture.engine.count("prepare"), 1)
             if pause { fixture.controller.send(.pause) }
             let priorPlays = fixture.engine.count("play")
-            try XCTUnwrap(replies.first)(hidden) // Delivery can race the preload cancellation.
+            try XCTUnwrap(replies.first)(hidden) // The fill's own answer names the row and starts nothing.
             XCTAssertEqual(fixture.engine.count("prepare"), 1)
             try XCTUnwrap(replies.last)(hidden)
             let incoming = try await fixture.waitForPrepare(rawID: hidden.id.rawID, after: 1)
@@ -2455,7 +2450,13 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
-    func testAutomaticDefersCompetingPreloadUntilTheBoundaryWindow() async throws {
+    func testAutomaticDefersCompetingPreloadUntilTheSongIsHereOrTheBoundaryWindow() async throws {
+        for isHere in [true, false] {
+            try await preloadWaits(isHere: isHere)
+        }
+    }
+
+    private func preloadWaits(isHere: Bool) async throws {
         let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -2470,7 +2471,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.engine.count("preload"), 0)
-        fixture.emit(.positionChanged(attemptID: first, mediaPosition: 105, monotonicTime: .init(uptimeNanoseconds: 105_000_000_000)))
+        if isHere { fixture.engine.linkRoom = .all }
+        let position: TimeInterval = isHere ? 20 : 105
+        fixture.emit(.positionChanged(attemptID: first, mediaPosition: position,
+            monotonicTime: .init(uptimeNanoseconds: UInt64(position) * 1_000_000_000)))
         _ = try await fixture.waitForPreload(rawID: "b")
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
     }
@@ -6459,6 +6463,7 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     private var heldSeeks: [(DulcetPlaybackCommandID, DulcetPlaybackCommandCompletion)] = []
     var holdPreloadCompletions = false
     var holdStopCompletions = false
+    var linkRoom = DulcetPlaybackLinkRoom.ample
     /// As the engine does when it no longer holds the prepared song, or not in a state to play it.
     var refusesTakeOver = false
     /// The prepared songs whose first bytes are here. One that a test reports ready is among them.

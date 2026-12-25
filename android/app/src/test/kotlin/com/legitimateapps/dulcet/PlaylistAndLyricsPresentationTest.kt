@@ -53,7 +53,7 @@ class PlaylistAndLyricsPresentationTest {
         AndroidLibraryItem.Track(id, title, null, null, null, null, null, null, if (unknownDuration) null else 1_000, null, null, null, null, null, playability, false)
 
     private fun playlist(editable: Boolean = true, owner: String? = "listener", pending: Boolean = false, local: Boolean = false) =
-        AndroidLibraryItem.Playlist("pl-1", "Mix", 4, null, owner, null, editable = editable, pendingChanges = pending, local = local)
+        AndroidLibraryItem.Playlist("pl-1", "Mix", 4, null, owner, null, editable = editable, pendingChanges = pending, local = local, own = owner == "listener")
 
     private fun publication(items: List<AndroidLibraryItem>, state: AndroidLibraryItemsState = AndroidLibraryItemsState.Present) =
         AndroidLibraryPublication(1, AndroidLibraryFreshness.Live, null, items.size, 0, playlist(), items, state,
@@ -103,7 +103,7 @@ class PlaylistAndLyricsPresentationTest {
 
     @Test
     fun anotherUsersPlaylistSaysWhoseItIsAndThatItIsReadOnly() {
-        assertEquals("sam's playlist · read-only", resources.playlistOwnerLine(playlist(editable = false, owner = "sam")))
+        assertEquals("sam's playlist", resources.playlistOwnerLine(playlist(editable = false, owner = "sam")))
         assertEquals("Read-only", resources.playlistOwnerLine(playlist(editable = false, owner = null)))
         assertNull(resources.playlistOwnerLine(playlist()))
         assertEquals("Made on this device — not on your server yet", resources.playlistOwnerLine(playlist(local = true)))

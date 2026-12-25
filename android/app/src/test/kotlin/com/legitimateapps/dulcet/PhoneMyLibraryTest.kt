@@ -91,7 +91,7 @@ class PhoneMyLibraryTest {
 
     @Test fun albumActionsOfferRatingAndOpenItsRatingControl() {
         host(FakeMyLibrarySource(available = false))
-        click("browse.open")
+        click("library.open")
         click("library.view.albums")
         await("the catalog album") { exists("library.albums.item.0") }
         click("library.albums.item.0")
@@ -103,18 +103,15 @@ class PhoneMyLibraryTest {
         assertTrue(exists("album.rating.done"), "the rating dialog can close after a choice")
     }
 
-    @Test fun aServerWithMyLibrarySplitsTheTabsAndBrowseKeepsTheCatalog() {
+    @Test fun aServerWithMyLibraryShowsBothLibrariesAndEachFolds() {
         host(FakeMyLibrarySource(albums = listOf(album("album-kept", "Kind of Blue"))))
-        await("the Browse tab of the split") { exists("browse.open") }
         click("library.open")
-        await("My library's home") { exists("mylibrary.surface") }
-        await("the kept album, recently added") { exists("mylibrary.recent.album.0") }
+        await("both libraries' albums") { exists("mylibrary.view.albums") && exists("library.view.albums") }
+        click("mylibrary.fold")
+        await("only the server's") { !exists("mylibrary.view.albums") && exists("library.view.albums") }
+        click("mylibrary.fold")
+        await("the kept album under them") { showsRecent() }
         assertTrue(text("mylibrary.recent.album.0").startsWith("Kind of Blue"), text("mylibrary.recent.album.0"))
-
-        click("browse.open")
-        await("Browse is the catalog") { exists("library.surface") }
-        await("the server's albums read") { server.requests("getAlbumList2").isNotEmpty() }
-        assertTrue(exists("library.view.albums"), "the catalog home keeps its views")
     }
 
     /** A capability publication can replace a clickable between a touch's down and up. */
@@ -132,7 +129,6 @@ class PhoneMyLibraryTest {
         // SaveableStateProvider's library root, disposing the original clickable.
         compose.runOnIdle { source.available = true; source.republish() }
         await("the advertised My Library root replaces the touched fallback") { exists("mylibrary.surface") }
-        assertFalse(exists("library.view.playlists"), "control: the touched node has actually been disposed")
         compose.onNodeWithTag("mylibrary.view.playlists").assertIsDisplayed()
         // Input state belongs to the Compose owner; the old row no longer exists to receive up.
         compose.onRoot().performTouchInput { up() }
@@ -171,7 +167,6 @@ class PhoneMyLibraryTest {
         host(FakeMyLibrarySource(available = false))
         click("library.open")
         await("the catalog as the Library tab, as today") { exists("library.surface") }
-        assertTrue(exists("browse.open"), "Browse exists on both server kinds")
         assertFalse(exists("mylibrary.surface"), "no My library screen")
 
         click("library.view.albums")
@@ -188,27 +183,14 @@ class PhoneMyLibraryTest {
         assertTrue(exists("album.track.0.menu.addToPlaylist"), "control: the menu opened")
     }
 
-    @Test fun theEmptyPersonalCollectionPointsToBrowseWhichOpensTheCatalog() {
+    @Test fun anEmptyListLeadsToTheServersListOfTheSameKind() {
         host(FakeMyLibrarySource())
         click("library.open")
         click("mylibrary.view.albums")
         await("the empty state") { exists("mylibrary.empty") }
-        assertEquals("Nothing in your library yet.", text("mylibrary.empty"))
+        assertEquals("No albums", text("mylibrary.empty"))
         click("mylibrary.browse")
-        await("Browse, from the empty state") { exists("library.surface") }
-        assertTrue(selected("browse.open"), "the Browse tab is the one lit")
-    }
-
-    @Test fun emptyFavoritesBrowseActionSelectsBrowseAndOpensTheActualServerCatalog() {
-        host(FakeMyLibrarySource(available = false))
-        click("library.open")
-        click("library.view.favourites")
-        await("the empty favorites invitation") { exists("library.favourites.browse") }
-        assertFalse(selected("browse.open"), "the action starts from Library")
-        click("library.favourites.browse")
-        await("Browse tab and catalog destinations") { selected("browse.open") && exists("library.view.albums") }
-        assertTrue(exists("library.surface"), "the route renders the actual catalog")
-        await("the catalog reader") { server.requests("getAlbumList2").isNotEmpty() }
+        await("the server's albums") { exists("library.albums.item.0") }
     }
 
     // ---- Add and remove ------------------------------------------------------------------------------
@@ -216,7 +198,7 @@ class PhoneMyLibraryTest {
     @Test fun anAlbumAddsFromItsHeaderAndShowsInTheLibraryAtOnce() {
         val source = FakeMyLibrarySource()
         host(source)
-        click("browse.open")
+        click("library.open")
         click("library.view.albums")
         await("the catalog's albums") { exists("library.albums.item.0") }
         click("library.albums.item.0")
@@ -231,14 +213,14 @@ class PhoneMyLibraryTest {
 
         click("album.back")
         click("library.open")
-        await("the album in My library at once") { exists("mylibrary.recent.album.0") }
+        await("the album in My library at once") { showsRecent() }
     }
 
     @Test fun anAlbumRemovesFromItsHeader() {
         val source = FakeMyLibrarySource(albums = listOf(album("album-kept", "Kind of Blue")))
         host(source)
         click("library.open")
-        await("the kept album") { exists("mylibrary.recent.album.0") }
+        await("the kept album") { showsRecent() }
         click("mylibrary.recent.album.0")
         click("album.menu")
         await("the album's Remove from library") { exists("album.library") && selected("album.library") }
@@ -256,7 +238,7 @@ class PhoneMyLibraryTest {
     @Test fun aSongAddsAndRemovesFromItsContextMenu() {
         val source = FakeMyLibrarySource()
         host(source)
-        click("browse.open")
+        click("library.open")
         click("library.view.albums")
         await("the catalog's albums") { exists("library.albums.item.0") }
         click("library.albums.item.0")
@@ -281,7 +263,7 @@ class PhoneMyLibraryTest {
     @Test fun anArtistAddsFromItsHeaderAndListsInTheLibrary() {
         val source = FakeMyLibrarySource()
         host(source)
-        click("browse.open")
+        click("library.open")
         click("library.view.artists")
         await("the catalog's artists") { exists("library.artists.item.0") }
         click("library.artists.item.0")
@@ -337,7 +319,7 @@ class PhoneMyLibraryTest {
         server.holdScanStatus = true
         server.scanFailureCode = 40
         host(FakeMyLibrarySource(available = false), restoredAccount = true)
-        click("browse.open")
+        click("library.open")
         await("the catalog root") { exists("library.home") }
         assertFalse(exists("library.connection"), "control: nothing has failed yet")
         server.releaseScanStatus()
@@ -350,11 +332,17 @@ class PhoneMyLibraryTest {
     private fun album(id: String, title: String) =
         MyLibraryAlbum(id, title, "Fixture Artist", "artist-1", 1959, null, 6, explicitlyAdded = true, memberSongCount = 0, pending = false)
 
+    /** The new albums stand below both lists of rows. */
+    private fun showsRecent(): Boolean {
+        runCatching { compose.onNodeWithTag("mylibrary.surface").performScrollToNode(hasTestTag("mylibrary.recent.albums")) }
+        return exists("mylibrary.recent.album.0")
+    }
+
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
 
     private fun click(tag: String) {
-        if (tag.startsWith("library.view.") && !exists(tag)) { compose.onNodeWithTag("browse.open").performClick(); compose.waitForIdle() }
-        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag(if (tag.startsWith("mylibrary.")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
+        if (tag.startsWith("library.view.") && !exists(tag)) { compose.onNodeWithTag("library.open").performClick(); compose.waitForIdle() }
+        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag(if (exists("mylibrary.surface")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
         if (tag == "album.back" && exists("album.actions.sheet")) {
             compose.onNodeWithTag("album.actions.sheet").performSemanticsAction(SemanticsActions.Dismiss) { it() }
             compose.waitForIdle()

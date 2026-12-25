@@ -45,11 +45,13 @@ internal class ServerRouteCoordinator(
     private val mutex = Mutex()
     private val ordered = candidates.filter { !it.route.removed && it.route.baseUrl.startsWith("https://") }
         .sortedWith(compareBy<RouteCandidate> { it.route.priority }.thenBy { it.route.id })
-    private data class Failure(val count: Int, val until: Long)
+    private data class Failure(val count: Int, val first: Long, val last: Long, val until: Long)
     private class Round(val topology: Long, val attempt: Long) {
         val first = CompletableDeferred<RouteLease?>()
         var job: Job? = null
         var winner: RouteCandidate? = null
+        /** Ended by a hint, not by its probes. */
+        var superseded = false
         val probes = mutableMapOf<Int, Job>()
     }
     private var topology = 0L
@@ -65,28 +67,32 @@ internal class ServerRouteCoordinator(
     private val quarantined = mutableSetOf<String>()
 
     suspend fun acquire(): RouteLease? {
-        val pending = mutex.withLock {
-            val now = monotonicMillis()
-            if (observedTopology != topologyVersion()) {
-                observedTopology = topologyVersion()
-                observedRecheck = recheckVersion()
-                invalidateLocked(coalesce = true, clearCooldowns = true)
-            } else if (observedRecheck != recheckVersion()) {
-                observedRecheck = recheckVersion()
-                invalidateLocked(coalesce = false, clearCooldowns = false)
+        while (true) {
+            val pending = mutex.withLock {
+                val now = monotonicMillis()
+                if (observedTopology != topologyVersion()) {
+                    observedTopology = topologyVersion()
+                    observedRecheck = recheckVersion()
+                    invalidateLocked(coalesce = true, clearCooldowns = true)
+                } else if (observedRecheck != recheckVersion()) {
+                    observedRecheck = recheckVersion()
+                    invalidateLocked(coalesce = false, clearCooldowns = false)
+                }
+                selected?.takeIf { now >= lastUse && now - lastUse < IDLE_ADMISSION_MILLIS }?.let {
+                    lastUse = now
+                    return it
+                }
+                round ?: Round(topology, ++nextAttempt).also { next ->
+                    round = next
+                    next.job = scope.launch { runRound(next) }
+                }
             }
-            selected?.takeIf { now >= lastUse && now - lastUse < IDLE_ADMISSION_MILLIS }?.let {
-                lastUse = now
-                return it
-            }
-            round?.let { return@withLock it.first }
-            val next = Round(topology, ++nextAttempt)
-            round = next
-            next.job = scope.launch { runRound(next) }
-            next.first
+            // One cancelled waiter must not cancel admission for the other consumers.
+            val lease = pending.first.await()
+            if (lease != null) mutex.withLock { lastUse = monotonicMillis() }
+            // A hint during the round is no failure: on a slow line a round lasts seconds, and its successor decides.
+            if (lease != null || !pending.superseded) return lease
         }
-        // One cancelled waiter must not cancel admission for the other consumers.
-        return pending.await().also { if (it != null) mutex.withLock { lastUse = monotonicMillis() } }
     }
 
     /** Meaningful link/DNS/default-network/capability change, even while still online. */
@@ -105,7 +111,7 @@ internal class ServerRouteCoordinator(
         selected = null
         admissions.clear()
         if (clearCooldowns) failures.clear()
-        round?.let { it.first.complete(null); it.job?.cancel() }
+        round?.let { it.superseded = true; it.first.complete(null); it.job?.cancel() }
         round = null
     }
 
@@ -140,17 +146,18 @@ internal class ServerRouteCoordinator(
                             slots.withPermit {
                                 val eligible = mutex.withLock {
                                     round === current && current.topology == topology && observedTopology == topologyVersion() &&
-                                        candidate.route.id !in quarantined &&
-                                        (failures[candidate.route.id]?.until ?: Long.MIN_VALUE) <= monotonicMillis() &&
+                                        candidate.route.id !in quarantined && isReady(candidate.route.id) &&
                                         (current.winner == null || ordered.indexOfFirst { it.route.id == current.winner?.route?.id } > index)
                                 }
                                 if (!eligible) return@withPermit
                                 val error = try {
                                     // Share the remaining round across waiting pairs so eight
-                                    // hung candidates cannot starve a healthy last-priority WAN.
+                                    // hung candidates cannot starve a healthy last-priority WAN. With
+                                    // nobody waiting, a slow line may use all of it: a check takes
+                                    // three round trips.
                                     val waves = (ordered.size - index + MAX_PARALLEL - 1) / MAX_PARALLEL
                                     val remaining = (ROUND_MILLIS - (monotonicMillis() - roundStarted)).coerceAtLeast(1)
-                                    val deadline = minOf(PROBE_MILLIS, remaining / waves).coerceAtLeast(1)
+                                    val deadline = if (waves == 1) remaining else minOf(PROBE_MILLIS, remaining / waves).coerceAtLeast(1)
                                     withTimeout(deadline) { probe.verify(candidate.lease.baseUrl, candidate.lease.instanceId) }
                                 } catch (_: TimeoutCancellationException) {
                                     DomainError.Transport.Timeout
@@ -202,10 +209,27 @@ internal class ServerRouteCoordinator(
     }
 
     private fun recordFailure(id: String) {
-        val count = ((failures[id]?.count ?: 0) + 1).coerceAtMost(7)
+        val before = failures[id]
+        val now = monotonicMillis()
+        val count = ((before?.count ?: 0) + 1).coerceAtMost(7)
         val base = (1_000L shl (count - 1)).coerceAtMost(60_000)
         val wait = (base * jitter().coerceIn(0.8, 1.2)).toLong().coerceAtMost(60_000)
-        failures[id] = Failure(count, monotonicMillis() + wait)
+        failures[id] = Failure(count, before?.first ?: now, now, now + wait)
+    }
+
+    /**
+     * A route that failed rests, so that another is asked. When every one rests there is no other, and a server would
+     * stay silent for up to a minute after a dead spot: then a short rest is enough, since only demand asks. After one
+     * failure there is none: that can be a request left over from the dead spot, which gives up when the line is back.
+     */
+    private fun isReady(id: String): Boolean {
+        val now = monotonicMillis()
+        fun rests(route: String) = (failures[route]?.until ?: Long.MIN_VALUE) > now
+        if (!rests(id)) return true
+        if (ordered.any { it.route.id !in quarantined && !rests(it.route.id) }) return false
+        val failure = failures.getValue(id)
+        if (failure.count == 1) return true
+        return now - failure.last >= if (now - failure.first < OUTAGE_MILLIS) LAST_ROUTES_REST_MILLIS else OUTAGE_REST_MILLIS
     }
 
     companion object {
@@ -213,6 +237,10 @@ internal class ServerRouteCoordinator(
         const val PROBE_MILLIS = 3_000L
         const val ROUND_MILLIS = 8_000L
         const val IDLE_ADMISSION_MILLIS = 60_000L
+        const val LAST_ROUTES_REST_MILLIS = 2_000L
+        /** Longer than a dead spot on a drive: the server itself is probably away, and is asked less often. */
+        const val OUTAGE_MILLIS = 300_000L
+        const val OUTAGE_REST_MILLIS = 15_000L
         const val MAX_PARALLEL = 2
         private fun monotonicClock(): () -> Long {
             val origin = TimeSource.Monotonic.markNow()

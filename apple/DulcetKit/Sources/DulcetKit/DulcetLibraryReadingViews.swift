@@ -3072,7 +3072,7 @@ struct DulcetReaderFavouritesView: View {
 #if !os(tvOS)
         if !playable.isEmpty {
             DulcetTrackCollectionActions(tracks: playable, sourceName: DulcetStrings.readerFavorites,
-                                         identifier: "dulcet.favourites")
+                                         identifier: "dulcet.favourites", isOverList: true)
                 .padding(.bottom, DulcetSpacing.md)
         }
 #endif
@@ -3100,7 +3100,7 @@ struct DulcetReaderFavouritesView: View {
         if !tracks.isEmpty {
             header(DulcetStrings.readerSongs)
             ForEach(Array(tracks.enumerated()), id: \.element.element.id) { position, entry in
-                DulcetReaderTrackRow(item: entry.element, index: position + 1, showsIndex: false) { track in
+                DulcetReaderTrackRow(item: entry.element, index: position + 1, showsIndex: false, showsLibraryQuickAction: true) { track in
                     store.playReaderTracks(
                         playable,
                         startingAt: track,
@@ -3265,9 +3265,13 @@ struct DulcetReaderTrackListPage: View {
             albumArtwork: kind == .album ? model.window?.header?.artwork : nil
         ) { width in
             if let window = model.window {
-                header(window, width: width)
 #if os(iOS)
-                    .padding(.bottom, DulcetSpacing.md)
+                Group {
+                    if kind == .genre { listActions(window) } else { header(window, width: width) }
+                }
+                .padding(.bottom, DulcetSpacing.md)
+#else
+                header(window, width: width)
 #endif
                 let subject: DulcetReaderCopy.Subject = window.header == nil ? (kind == .album ? .album : .list) : .albumTracks
 #if os(iOS)
@@ -3400,7 +3404,8 @@ struct DulcetReaderTrackListPage: View {
 
     static func showsTrackDuration(_ kind: DulcetReaderItemKind) -> Bool {
 #if os(iOS)
-        kind != .album
+        // No song list on iPhone has room for it.
+        kind != .album && UIDevice.current.userInterfaceIdiom != .phone
 #else
         true
 #endif
@@ -3531,6 +3536,16 @@ struct DulcetReaderTrackListPage: View {
     }
 
 #if os(iOS)
+    /// A genre is a list like Songs, and starts as it does.
+    private func listActions(_ window: DulcetLibraryWindow) -> some View {
+        let playable = window.playableTracks
+        return DulcetListPlayActions(identifier: "dulcet.genre", shuffleName: "shuffle", isEnabled: !playable.isEmpty) {
+            store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
+        } shuffle: {
+            store.playReaderTracks(playable, shuffle: true, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
+        }
+    }
+
     @ViewBuilder
     private func albumDownload(_ item: DulcetReaderItem, window: DulcetLibraryWindow) -> some View {
         let tracks = window.items.compactMap(\.downloadableTrack)
@@ -4228,15 +4243,19 @@ struct DulcetReaderSearchScreen: View {
 #endif
         return view
         .dulcetPageStatus {
-            if !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let deviceOnly = store.librarySession?.mode == .deviceOnly
-                DulcetConnectionStatus(
-                    indicator: store.readerConnectionIndicator(serverReadFailed: model.current?.scope.isConnectionFailure == true),
-                    identifier: "dulcet.search.connection",
-                    retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .page,
-                    offlineTitle: DulcetStrings.readerSearchServerOffline, asksServer: true)
+            // The keyboard opens before there is anything to say, so its place is kept from the start.
+            ZStack {
+                if !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let deviceOnly = store.librarySession?.mode == .deviceOnly
+                    DulcetConnectionStatus(
+                        indicator: store.readerConnectionIndicator(serverReadFailed: model.current?.scope.isConnectionFailure == true),
+                        identifier: "dulcet.search.connection",
+                        retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
+                        retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .page,
+                        offlineTitle: DulcetStrings.readerSearchServerOffline, asksServer: true)
+                }
             }
+            .modifier(DulcetAboveSearchField())
         }
     }
 
@@ -4255,6 +4274,7 @@ struct DulcetReaderSearchScreen: View {
             isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
             isSettlingConnection: store.librarySession?.isSettlingConnection == true,
             isHeldOver: previous != nil,
+            isAboutToAnswer: model.isListening && model.previous == nil,
             onActivate: { row in store.activateReaderSearchRow(row) }
         )
     }

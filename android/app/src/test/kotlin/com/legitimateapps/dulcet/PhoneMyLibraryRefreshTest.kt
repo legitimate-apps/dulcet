@@ -89,7 +89,7 @@ class PhoneMyLibraryRefreshTest {
     @Test fun aHeldRefreshKeepsTheCachedAlbumInteractive() {
         val source = FakeMyLibrarySource(albums = listOf(album()), syncState = MyLibrarySyncState.Cached)
         val library = host(source)
-        await("cached album") { exists("mylibrary.recent.album.0") }
+        showRecent()
         hold(source, library)
         assertEquals(listOf("album-kept"), library.state.value!!.albums.map { it.rawId })
         compose.onNodeWithTag("mylibrary.recent.album.0").assertHasClickAction()
@@ -101,13 +101,13 @@ class PhoneMyLibraryRefreshTest {
     @Test fun aHeldRefreshKeepsTheCachedSongInteractive() {
         val source = FakeMyLibrarySource(songs = listOf(song()), syncState = MyLibrarySyncState.Cached)
         val library = host(source)
-        compose.onNodeWithTag("mylibrary.surface").performScrollToNode(hasTestTag("mylibrary.recent.track.0"))
+        click("mylibrary.view.songs")
         hold(source, library)
         assertEquals(listOf("song-kept"), library.state.value!!.songs.map { it.rawId })
-        compose.onNodeWithTag("mylibrary.recent.track.0").assertHasClickAction()
+        compose.onNodeWithTag("mylibrary.songs.0").assertHasClickAction()
         assertFalse(exists("mylibrary.loading"))
-        click("mylibrary.recent.track.0.menu")
-        click("mylibrary.recent.track.0.menu.library")
+        click("mylibrary.songs.0.menu")
+        click("mylibrary.songs.0.menu.library")
         assertEquals(listOf(false to AndroidLibraryEntity(AndroidLibraryEntityKind.Track, "song-kept")), source.writes.toList())
     }
 
@@ -118,18 +118,14 @@ class PhoneMyLibraryRefreshTest {
         host(source, settled = false)
         compose.mainClock.advanceTimeBy(com.legitimateapps.dulcet.library.RECONNECT_NOTICE_GRACE_MILLIS)
         await("the reconnect's notice") { exists("library.saved") }
-        compose.onNodeWithTag("mylibrary.recent.track.0.menu").assertIsNotDisplayed()
+        compose.onNodeWithTag("library.view.genres").assertIsNotDisplayed()
         val list = compose.onNodeWithTag("mylibrary.surface")
-        val row = hasTestTag("mylibrary.recent.track.0.menu")
+        val row = hasTestTag("library.view.genres")
         list.performScrollToNode(row)
         compose.onNodeWithTag("library.saved").assertIsNotDisplayed()
         list.performScrollToIndex(0)
         compose.waitForIdle()
         compose.onNodeWithTag("library.saved").assertIsDisplayed()
-        list.performScrollToNode(row)
-        click("mylibrary.recent.track.0.menu")
-        click("mylibrary.recent.track.0.menu.library")
-        assertEquals(listOf(false to AndroidLibraryEntity(AndroidLibraryEntityKind.Track, "song-kept")), source.writes.toList())
     }
 
     @Test fun aHeldRefreshKeepsTheCachedArtistInteractive() {
@@ -147,6 +143,7 @@ class PhoneMyLibraryRefreshTest {
     @Test fun pendingContentBeforeTheFirstReadRemainsInteractive() {
         val source = FakeMyLibrarySource(albums = listOf(album().copy(pending = true)), syncState = MyLibrarySyncState.Never)
         host(source)
+        showRecent()
         compose.onNodeWithTag("mylibrary.recent.album.0").assertHasClickAction()
         assertFalse(exists("mylibrary.loading"), "Never does not imply no optimistic content")
         click("mylibrary.recent.album.0")
@@ -171,6 +168,7 @@ class PhoneMyLibraryRefreshTest {
 
     @Test fun aFailedRefreshKeepsCachedContentInteractive() {
         host(FakeMyLibrarySource(albums = listOf(album()), syncState = MyLibrarySyncState.Failed))
+        showRecent()
         compose.onNodeWithTag("mylibrary.recent.album.0").assertHasClickAction()
         assertFalse(exists("mylibrary.loading"))
         click("mylibrary.recent.album.0")
@@ -187,8 +185,9 @@ class PhoneMyLibraryRefreshTest {
         explicitlyAdded = true, memberSongCount = 0, pending = false)
     private fun song() = MyLibrarySong("song-kept", "Flamenco Sketches", "album-kept", "Kind of Blue", "Fixture Artist", 326_000, null, pending = false)
     private fun artist() = MyLibraryArtist("artist-1", "Fixture Artist", null, 1, explicitlyAdded = true, pending = false)
+    private fun showRecent() { compose.onNodeWithTag("mylibrary.surface").performScrollToNode(hasTestTag("mylibrary.recent.albums")) }
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
-    private fun click(tag: String) { if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag(if (tag.startsWith("mylibrary.")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag)); compose.onNodeWithTag(tag).assertIsDisplayed().performClick(); compose.waitForIdle() }
+    private fun click(tag: String) { if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag("mylibrary.surface").performScrollToNode(hasTestTag(tag)); compose.onNodeWithTag(tag).assertIsDisplayed().performClick(); compose.waitForIdle() }
     private fun await(what: String, condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
         while (!runCatching(condition).getOrDefault(false)) {

@@ -4,6 +4,19 @@
 <dict>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Dulcet plays your Apple Music and starts Radio from the artists you play most. Their names go to your Dulcet server.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>com.legitimateapps.dulcet.song</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>dulcet-dev</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Dulcet connects to the music server you choose, which may be on your local network.</string>
 	<key>UIApplicationSceneManifest</key>

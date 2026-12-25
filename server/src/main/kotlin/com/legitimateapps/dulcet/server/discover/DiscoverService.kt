@@ -18,7 +18,7 @@ class DiscoverService(private val ctx:ServerContext) {
         private const val LARGE="-large";private const val PAGE=500
         const val TOP_SONGS="topSongs";const val TOP_ALBUMS="topAlbums";private const val TOP_PLAYLISTS="topPlaylists"
         /** Whether a shelf's entries are playlists and not items. */
-        fun holdsPlaylists(shelf:String)=shelf==TOP_PLAYLISTS || shelf=="publicPlaylists"
+        fun holdsPlaylists(shelf:String)=shelf==TOP_PLAYLISTS
         /** How many of a chart's pictures a screen shows before anybody scrolls. */
         private const val AT_ONCE=20
         fun plainArtwork(id:String)=id.removeSuffix(LARGE)
@@ -217,8 +217,7 @@ class DiscoverService(private val ctx:ServerContext) {
         return DiscoverPage(items,null,age).also { fetchAhead(it.items.take(AT_ONCE)) }
     }
     private fun <T> nothing()=DiscoverPage<T>(emptyList(),null,CacheAge(System.currentTimeMillis(),0,false))
-    suspend fun playlistShelf(userId:String,id:String,page:PageRequest):DiscoverPage<PlaylistSummary> {
-        if(id!=TOP_PLAYLISTS)return playlists(userId,"",page)
+    suspend fun playlistShelf(page:PageRequest):DiscoverPage<PlaylistSummary> {
         enabled();if(ctx.wishJobs.delivery().to==WishJobs.OFF)return nothing()
         val playlists=ctx.deezer.playlists();val shown=playlists.value.take(page.limit)
         return DiscoverPage(shown.zip(ids.registerPlaylists(shown),::summary),null,playlists.age).also { fetchAhead(it.items.take(AT_ONCE).mapNotNull(PlaylistSummary::artworkId)) }

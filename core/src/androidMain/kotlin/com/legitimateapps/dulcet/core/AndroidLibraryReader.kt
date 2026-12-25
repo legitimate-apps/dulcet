@@ -1469,7 +1469,6 @@ public class AndroidLibrarySearch internal constructor(
 
     // Reader-thread state.
     private var session: LibrarySearchSession? = null
-    private var minimumServerQueryLength = LibrarySearchConfig().minimumServerQueryLength
     private var sequence = 0
 
     /** The query last typed — even while setup was failing, for a search opened late — and what was shown. */
@@ -1551,7 +1550,6 @@ public class AndroidLibrarySearch internal constructor(
 
     private fun start(composition: AndroidLibraryReaderComposition) {
         try {
-            minimumServerQueryLength = composition.searchConfig.minimumServerQueryLength
             session = composition.session.openSearch(composition.searchConfig, inMyLibrary, ::publish)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1578,7 +1576,7 @@ public class AndroidLibrarySearch internal constructor(
 
     private fun publish(publication: LibrarySearchPublication) {
         val converted = try {
-            publication.toAndroid(sequence + 1, minimumServerQueryLength)
+            publication.toAndroid(sequence + 1)
         } catch (_: Throwable) {
             readerFailed()
         }

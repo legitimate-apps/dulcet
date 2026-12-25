@@ -98,7 +98,7 @@ public final class DulcetSystemActions {
                     try enqueue([track], kind: .library, name: name, id: nil)
                     return
                 }
-                if latest.scope != .deviceWhileServerPending { throw Failure.unavailable }
+                if latest.scope != .deviceWhileServerPending || !latest.serverPending { throw Failure.unavailable }
             }
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -125,7 +125,7 @@ public final class DulcetSystemActions {
             try Task.checkCancellation()
             guard generation == session.readerGeneration else { throw Failure.changedAccount }
             if let latest, latest.query == name,
-               latest.scope != .deviceWhileServerPending || name.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 {
+               latest.scope != .deviceWhileServerPending || !latest.serverPending {
                 let matches = latest.rows.filter {
                     $0.result.kind.rawValue == kind.rawValue && Self.sameName($0.result.title, name)
                 }

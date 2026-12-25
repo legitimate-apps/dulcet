@@ -26,7 +26,7 @@ class ApiDiscover(private val ctx:ServerContext) {
             }
             get("/shelves/{shelfId}") {
                 val p=call.reader();val id=call.parameters["shelfId"]!!
-                if(DiscoverService.holdsPlaylists(id))call.send(pageJson(ctx.discover.playlistShelf(p.user.id,id,call.page()),::summaryJson))
+                if(DiscoverService.holdsPlaylists(id))call.send(pageJson(ctx.discover.playlistShelf(call.page()),::summaryJson))
                 else call.send(pageJson(ctx.discover.shelf(p.user.id,id,call.page()),::itemJson))
             }
             get("/artists/{mbid}") {val p=call.reader();call.send(artistJson(ctx.discover.artist(p.user.id,call.mbid())))}

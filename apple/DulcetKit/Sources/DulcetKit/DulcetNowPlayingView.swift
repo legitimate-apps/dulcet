@@ -878,6 +878,10 @@ struct DulcetNowPlayingView: View {
 
     private func trackIdentity(alignment: HorizontalAlignment) -> some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+#if os(iOS) || os(macOS)
+            // A row of its own: the cover gives way for it where there is no room to spare.
+            DulcetListeningLine()
+#endif
             HStack(spacing: DulcetSpacing.sm) {
                 identityText
                 if !dynamicTypeSize.isAccessibilitySize { identityActions }
@@ -933,7 +937,11 @@ struct DulcetNowPlayingView: View {
     }
 
     private var moreMenu: some View {
-        DulcetNowPlayingMoreMenu(player: player, onNavigate: onNavigate).equatable()
+        var menu = DulcetNowPlayingMoreMenu(player: player, onNavigate: onNavigate)
+#if os(iOS) || os(macOS)
+        menu.isListening = store.listenTogether?.isOn == true
+#endif
+        return menu.equatable()
     }
 
     private var transportControls: some View {
@@ -1405,6 +1413,8 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
     let track: DulcetTrack
     let sleepTimer: DulcetSleepTimerState?
     let onNavigate: () -> Void
+    /// Read here, not only in the item, so that an open menu is rebuilt when a session begins or ends.
+    var isListening = false
 
     init(player: DulcetNowPlaying, onNavigate: @escaping () -> Void) {
         track = player.current
@@ -1413,7 +1423,7 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.track == rhs.track && lhs.sleepTimer == rhs.sleepTimer
+        lhs.track == rhs.track && lhs.sleepTimer == rhs.sleepTimer && lhs.isListening == rhs.isListening
     }
 
     var body: some View {
@@ -1423,7 +1433,12 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
                 onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,
                 onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
             )
-            Section { DulcetNowPlayingSleepTimerMenu(timer: sleepTimer) }
+            Section {
+#if os(iOS) || os(macOS)
+                DulcetListenTogetherMenuItem(track: track)
+#endif
+                DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3.weight(.medium))
@@ -1439,6 +1454,9 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 #endif
         .accessibilityLabel(DulcetStrings.more)
         .accessibilityIdentifier("dulcet.now-playing.more")
+#if !os(tvOS)
+        .dulcetSongShareHost()
+#endif
     }
 }
 

@@ -760,7 +760,8 @@ class LibraryReaderScenarios<A : ComponentActivity>(
         assertTrue(search().rows.any { it.source == AndroidLibrarySearchRowSource.Server }, "the server's rows are shown")
         assertTrue(compose.onAllNodesWithTag("search.scope").fetchSemanticsNodes().isEmpty(), "no scope line when the server answered")
 
-        // deviceWhileServerPending: the device's rows at once, labelled, while the server is asked.
+        // deviceWhileServerPending: the device's rows at once, while the server is asked. No line says so: it would
+        // go again a moment later.
         // The core ends this wait after LibrarySearchConfig.serverAnswerDeadlineMillis (8 s) with
         // deviceServerFailed(timeout), so the hold is released within a few seconds of the first assertion.
         proxy.hold { it.endpoint == "search3" }
@@ -768,7 +769,7 @@ class LibraryReaderScenarios<A : ComponentActivity>(
         type("Lines")
         await("deviceWhileServerPending") { search().answered == "Lines" && search().scope == AndroidLibrarySearchScope.DeviceWhileServerPending }
         assertTrue(search().rows.isNotEmpty() && search().rows.all { it.source == AndroidLibrarySearchRowSource.Device })
-        compose.onNodeWithTag("search.scope").assertTextEquals("On this device")
+        assertTrue(compose.onAllNodesWithTag("search.scope").fetchSemanticsNodes().isEmpty(), "no scope line while the server is asked")
         assertEquals(answeredBefore, proxy.answered("search3"), "the server's answer is held")
         proxy.release()
         await("the held query answered") { search().answered == "Lines" && search().scope == AndroidLibrarySearchScope.ServerAndDevice }
@@ -1265,7 +1266,7 @@ class LibraryReaderScenarios<A : ComponentActivity>(
         await("the other user's page live") {
             frames("playlist:$othersId").lastOrNull()?.let { it.freshness == AndroidLibraryFreshness.Live && it.itemRawIds == songs.take(2) } == true
         }
-        compose.onNodeWithTag("playlist.owner").assertTextEquals("${ProductionLibraryEnvironment.OTHER_USERNAME}'s playlist · read-only")
+        compose.onNodeWithTag("playlist.owner").assertTextEquals("${ProductionLibraryEnvironment.OTHER_USERNAME}'s playlist")
         for (control in listOf("playlist.edit", "playlist.menu", "playlist.entry.0.remove", "playlist.entry.0.down")) {
             assertTrue(!exists(control), "another user's playlist offers $control")
         }

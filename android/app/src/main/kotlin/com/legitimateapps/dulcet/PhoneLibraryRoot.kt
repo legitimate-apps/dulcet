@@ -59,6 +59,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.legitimateapps.dulcet.library.LibraryCategories
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.layout.heightIn
 import com.legitimateapps.dulcet.core.AndroidAlbumListType
 import com.legitimateapps.dulcet.core.AndroidLibraryFreshness
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
@@ -76,17 +81,14 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
 /*
- * The Library root and the destinations its rows push. The root is an M3 list (Playlists, Favorites,
- * Downloads, Wishlist when advertised, Pinned when any, Most Played, then Artists/Albums/Songs[/Genres])
- * with one personal "Recently added" strip below it — the old home's first row, the only shelf the
- * root keeps (the rest duplicated Listen Now). The strip keeps the `library.home.0.*` tags the tours
- * and proofs drive; the rows carry the old chip strip's `library.view.*` tags.
+ * The Library root and the destinations its rows push. Where the server keeps a library for each person, the root has
+ * two lists with the same names as everywhere, My Library and Server Library ([MyLibraryHome]); elsewhere it has one.
  */
 
 /** The routes the Library rows push; PhoneApp's router hands them to [LibraryRoutePage]. */
 internal val LibraryRouteIds = setOf(
     "albums", "artists", "songs", "songsBrowse", "genres", "downloaded",
-    "favourites", "playlists", "pinned",
+    "favourites", "playlists", "myLibraryPlaylists", "serverPlaylists", "pinned",
     "mostPlayed", "recentlyAdded", "recentlyPlayed",
     "myLibraryAlbums", "myLibraryArtists", "myLibrarySongs",
 )
@@ -109,7 +111,7 @@ internal fun LibraryRoutePage(
         "genres" -> SharedR.string.library_genres
         "downloaded" -> R.string.library_downloads_title
         "favourites" -> R.string.library_favorites_title
-        "playlists" -> R.string.library_view_playlists
+        "playlists", "myLibraryPlaylists", "serverPlaylists" -> R.string.library_view_playlists
         else -> null
     }
     when (route) {
@@ -118,9 +120,10 @@ internal fun LibraryRoutePage(
         "recentlyPlayed" -> RecentAlbumsPage(account, session, actions, AndroidAlbumListType.Recent)
         "pinned" -> PinnedPage(account, session, actions)
         else -> if (title != null) LibraryPage(session, stringResource(title), "library.$route.back", actions.back,
-            refreshing = false, onRefresh = session::refresh,
+            refreshing = false, onRefresh = session::refresh, line = libraryLine(route, myLibrary),
             toolbarActions = {
-                if (route == "playlists") TextButton(
+                if (route == "playlists" || route == "myLibraryPlaylists" ||
+                    (route == "serverPlaylists" && myLibrary?.state?.collectAsState()?.value?.publishesPlaylists == true)) TextButton(
                     onClick = { createPlaylistOpen = true },
                     modifier = Modifier.testTag("library.playlists.new"),
                 ) { Text(stringResource(R.string.playlist_new)) }
@@ -133,26 +136,51 @@ internal fun LibraryRoutePage(
                 "downloaded" -> DeviceSongs(account, session, actions, true, playingRawId)
                 "favourites" -> FavouritesList(account, session, actions, playingRawId, myLibrary)
                 "playlists" -> PlaylistsList(account, session, actions, createPlaylistOpen) { createPlaylistOpen = it }
+                "myLibraryPlaylists" -> PlaylistsList(account, session, actions, createPlaylistOpen, ofServer = false, myLibrary = myLibrary) { createPlaylistOpen = it }
+                "serverPlaylists" -> PlaylistsList(account, session, actions, createPlaylistOpen, ofServer = true, myLibrary = myLibrary) { createPlaylistOpen = it }
                 else -> MyLibraryCollection(account, session, myLibrary, actions, route, playingRawId)
             }
         }
     }
 }
 
-/** Render both Library modes and Browse from the product's ordered destination IDs. */
+/** Which library a list belongs to, and how much is in it: "Server Library · 4,458 albums". Null where there is only one. */
+@Composable
+private fun libraryLine(route: String, myLibrary: MyLibrarySession?): String? {
+    val library = myLibrary?.state?.collectAsState()?.value ?: return null
+    val (mine, count, words) = when (route) {
+        "myLibraryArtists" -> Triple(true, library.artists.size, SharedR.plurals.library_count_artists)
+        "myLibraryAlbums" -> Triple(true, library.albums.size, SharedR.plurals.library_count_albums)
+        "myLibrarySongs" -> Triple(true, library.songs.size, SharedR.plurals.library_count_tracks)
+        "myLibraryPlaylists", "downloaded", "favourites" -> Triple(true, null, 0)
+        "artists" -> Triple(false, library.server?.artists, SharedR.plurals.library_count_artists)
+        "albums" -> Triple(false, library.server?.albums, SharedR.plurals.library_count_albums)
+        "songsBrowse" -> Triple(false, library.server?.songs, SharedR.plurals.library_count_tracks)
+        "genres" -> Triple(false, library.server?.genres, SharedR.plurals.library_count_genres)
+        "serverPlaylists" -> Triple(false, library.server?.playlists, SharedR.plurals.library_count_playlists)
+        else -> return null
+    }
+    val name = stringResource(if (mine) SharedR.string.search_my_library else SharedR.string.search_server_library)
+    return if (count == null || count == 0) name else "$name \u00B7 " + pluralStringResource(words, count, java.text.NumberFormat.getIntegerInstance().format(count))
+}
+
+/** The rows of one of Library's lists. */
 internal fun LazyListScope.phoneLibraryDestinations(
     actions: PhoneActions,
-    browse: Boolean = false,
-    personalLibrary: Boolean = false,
+    list: LibraryCategories.PhoneList,
+    counts: Map<String, Int> = emptyMap(),
+    hidden: Set<String> = emptySet(),
     wishlist: (@Composable () -> Unit)? = null,
 ) {
-    val prefix = if (personalLibrary) "mylibrary" else "library"
-    for (id in com.legitimateapps.dulcet.library.LibraryCategories.phoneRootIds(browse, personalLibrary)) {
+    val mine = list == LibraryCategories.PhoneList.MyLibrary
+    val prefix = if (mine) "mylibrary" else "library"
+    for (id in list.ids - hidden) {
+        val key = "$prefix.$id"
         if (id == "wishlist") {
-            if (wishlist != null) item(key = id) { wishlist() }
+            if (wishlist != null) item(key = key) { wishlist() }
             continue
         }
-        item(key = id) {
+        item(key = key) {
             val (label, icon) = when (id) {
                 "playlists" -> R.string.library_view_playlists to DulcetIcons.QueueMusic
                 "artists" -> R.string.library_view_artists to DulcetIcons.Person
@@ -161,29 +189,47 @@ internal fun LazyListScope.phoneLibraryDestinations(
                 "genres" -> SharedR.string.library_genres to DulcetIcons.Genre
                 "downloaded" -> R.string.library_downloads_title to DulcetIcons.Download
                 "favourites" -> R.string.library_favorites_title to DulcetIcons.Favourite
-                "pinned" -> SharedR.string.library_pinned to LibraryRowIcons.PushPin
-                "recentlyPlayed" -> SharedR.string.library_home_recent to LibraryRowIcons.History
-                else -> SharedR.string.library_home_frequent to LibraryRowIcons.TrendingUp
+                else -> SharedR.string.library_pinned to LibraryRowIcons.PushPin
             }
-            val tag = "$prefix.view.$id"
-            val route = when {
-                personalLibrary && id == "artists" -> "myLibraryArtists"
-                personalLibrary && id == "albums" -> "myLibraryAlbums"
-                personalLibrary && id == "songs" -> "myLibrarySongs"
-                id == "songs" -> "songsBrowse"
+            val route = when (id) {
+                "playlists" -> when (list) {
+                    LibraryCategories.PhoneList.MyLibrary -> "myLibraryPlaylists"
+                    LibraryCategories.PhoneList.Server -> "serverPlaylists"
+                    LibraryCategories.PhoneList.Only -> id
+                }
+                "artists" -> if (mine) "myLibraryArtists" else id
+                "albums" -> if (mine) "myLibraryAlbums" else id
+                "songs" -> if (mine) "myLibrarySongs" else "songsBrowse"
                 else -> id
             }
-            LibraryRootRow(stringResource(label), icon, tag) { actions.openRoute(route) }
+            LibraryRootRow(stringResource(label), icon, "$prefix.view.$id", counts[id]) { actions.openRoute(route) }
         }
+    }
+}
+
+/** A library's name over its rows. Tapping it folds them away or brings them back. */
+@Composable
+internal fun LibraryHeading(title: String, folded: Boolean, tag: String, fold: (Boolean) -> Unit) {
+    val state = stringResource(if (folded) R.string.library_folded else R.string.library_unfolded)
+    Row(
+        Modifier.fillMaxWidth().clickable { fold(!folded) }.testTag(tag).heightIn(min = DulcetSizes.touchTarget)
+            .semantics(mergeDescendants = true) { heading(); stateDescription = state }
+            .padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        val turn by androidx.compose.animation.core.animateFloatAsState(if (folded) -90f else 0f, label = "fold")
+        Icon(DulcetIcons.ExpandMore, null, Modifier.rotate(turn), tint = MaterialTheme.colorScheme.primary)
     }
 }
 
 /** One root row: a leading icon and a label, the whole row the tap target; no chevron. */
 @Composable
-internal fun LibraryRootRow(label: String, icon: ImageVector, tag: String, onClick: () -> Unit) {
+internal fun LibraryRootRow(label: String, icon: ImageVector, tag: String, count: Int? = null, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+        trailingContent = count?.takeIf { it > 0 }?.let { { Text(java.text.NumberFormat.getIntegerInstance().format(it), style = MaterialTheme.typography.bodyMedium) } },
         modifier = Modifier.clickable(onClick = onClick).testTag(tag),
     )
 }
@@ -210,8 +256,7 @@ internal object LibraryRowIcons {
 }
 
 /**
- * The root's "Recently added": the old home's first row as the one strip the root keeps, with a
- * See all that pushes the full destination. Skeletons while loading, hidden once loaded empty or
+ * "Recently added" under the rows of a server's one list, with a See all that pushes the full destination. Skeletons while loading, hidden once loaded empty or
  * unavailable — the destination's own status says why. The whole page of the row is shown: the
  * conformance scenarios scroll it to a named album.
  */
@@ -220,7 +265,6 @@ internal fun RecentlyAddedStrip(
     account: SearchAccount,
     row: LibraryHomeRowSurface,
     actions: PhoneActions,
-    myLibrary: MyLibrarySession?,
     tagPrefix: String,
 ) {
     val shelfTitle = stringResource(SharedR.string.library_home_newest)
@@ -242,8 +286,7 @@ internal fun RecentlyAddedStrip(
             ) {
                 itemsIndexed(current.items, key = { _, item -> item::class.simpleName + item.rawId }) { position, item ->
                     val tag = "$tagPrefix.item.$position"
-                    AlbumCard(account, item, Modifier.railTileWidth().testTag(tag),
-                        library = libraryAction(myLibrary, item, tag)) {
+                    AlbumCard(account, item, Modifier.railTileWidth().testTag(tag)) {
                         when (item) {
                             is AndroidLibraryItem.Album -> actions.openAlbum(item.rawId)
                             is AndroidLibraryItem.Artist -> actions.openArtist(item.rawId)
@@ -409,7 +452,7 @@ internal fun PinnedPage(account: SearchAccount, session: LibrarySession, actions
                         LibraryRowIcons.PushPin, stringResource(R.string.library_empty_pinned),
                         body = stringResource(R.string.library_empty_pinned_body),
                         actionLabel = stringResource(R.string.library_empty_downloads_action),
-                        onAction = { actions.openRoute("browse") }, actionTag = "library.pinned.browse",
+                        onAction = { actions.openRoute("albums") }, actionTag = "library.pinned.browse",
                         modifier = Modifier.testTag("library.pinned.empty"), fillsPage = true,
                     )
                 }
@@ -425,6 +468,7 @@ internal fun PinnedPage(account: SearchAccount, session: LibrarySession, actions
 internal fun PinnedRow(account: SearchAccount, actions: PhoneActions, item: AndroidLibraryItem, index: Int, onUnpin: () -> Unit) {
     var menuOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     Box {
+        val pinned = stringResource(SharedR.string.library_pinned)
         ListItem(
             headlineContent = { WrappedTitleText(item.displayTitle(), maxLines = 2) },
             supportingContent = {
@@ -466,7 +510,7 @@ internal fun PinnedRow(account: SearchAccount, actions: PhoneActions, item: Andr
                     is AndroidLibraryItem.Album -> actions.openAlbum(item.rawId)
                     is AndroidLibraryItem.Artist -> actions.openArtist(item.rawId)
                     is AndroidLibraryItem.Playlist -> actions.openPlaylist(item.rawId)
-                    is AndroidLibraryItem.Track -> actions.playTracks(listOf(item), item.rawId, item.title.orEmpty())
+                    is AndroidLibraryItem.Track -> actions.playTracks(listOf(item), item.rawId, pinned)
                     else -> Unit
                 }
             }),
@@ -545,10 +589,16 @@ internal fun PhoneRootTopBar(title: String, scrollBehavior: TopAppBarScrollBehav
 @Composable
 internal fun LibraryPage(session: LibrarySession, title: String, backTag: String, back: () -> Unit,
     refreshing: Boolean, onRefresh: () -> Unit,
-    toolbarActions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
+    line: String? = null, toolbarActions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
     val observation by session.observation.collectAsState()
     Column(Modifier.fillMaxSize().testTag("library.surface").semantics { this[com.legitimateapps.dulcet.library.LibraryObservation] = observation }) {
-        TopAppBar(title = { Text(title) }, navigationIcon = {
+        TopAppBar(expandedHeight = if (line != null && isLargeText()) DulcetSizes.twoLineBarLargeText else TopAppBarDefaults.TopAppBarExpandedHeight, title = {
+            Column {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                line?.let { Text(it, Modifier.testTag("library.line"), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }, navigationIcon = {
             IconButton(onClick = back, modifier = Modifier.testTag(backTag)) { Icon(DulcetIcons.ArrowBack, stringResource(R.string.action_back)) }
         }, actions = { toolbarActions() })
         PullToRefreshBox(isRefreshing = false, onRefresh = onRefresh, modifier = Modifier.weight(1f)) { content() }

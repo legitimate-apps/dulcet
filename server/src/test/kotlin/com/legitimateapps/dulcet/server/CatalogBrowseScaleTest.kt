@@ -103,7 +103,7 @@ class CatalogBrowseScaleTest {
         FixtureDiscoverUpstream().use { lidarr ->
             lidarr.respond("/api/v1/artist", query = mapOf("mbId" to hitMbid), body = """[{"id":7,"artistName":"Artist","foreignArtistId":"$hitMbid","images":[{"coverType":"poster","url":"/MediaCover/7/poster.jpg?lastWrite=1","extension":".jpg"}]}]""".toByteArray())
             lidarr.respond("/api/v1/artist", query = mapOf("mbId" to missMbid), body = "[]".toByteArray())
-            lidarr.respond("/MediaCover/7/poster.jpg", body = png)
+            lidarr.respond("/api/v1/mediacover/artist/7/poster.jpg", body = png)
             val root = createTempDirectory("dulcet-artist-art-scale")
             val config = Config(
                 testMode = true, port = 0, bind = "127.0.0.1",

@@ -223,9 +223,13 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
 
 /** Local collections and optional artist recommendations; never a whole-library mirror. */
 internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, listener: (LibraryPublication) -> Unit) : ReaderHandle(reader, query, listener) {
-    private var serverTopSongs: List<String>? = null
-    private var readAt: Long? = null
+    private val topSongsHeld = (query as? LibraryQuery.ArtistTopSongs)?.let { reader.topSongsRead[it.rawId] }
+    private var serverTopSongs: List<String>? = topSongsHeld?.first
+    private var readAt: Long? = topSongsHeld?.second
     private var attempted = false
+
+    /** Whether the read has ended. Until then a page says it loads: the songs played here would stand for a moment and then change. */
+    private var answered = false
     override fun needsRevalidation(): Boolean = query is LibraryQuery.ArtistTopSongs && !attempted
     override suspend fun performRevalidate(requested: RevalidateCause) {
         val current = query
@@ -248,11 +252,14 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
             cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.ListPage, CacheEntities(tracks = tracks))
             serverTopSongs = tracks.map { it.rawId }.takeIf { it.isNotEmpty() }
             readAt = cache.now()
+            serverTopSongs?.let { reader.topSongsRead[current.rawId] = it to cache.now() } ?: reader.topSongsRead.remove(current.rawId)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (thrown: Throwable) { readFailed(thrown) }
+        answered = true
         emitSnapshot()
     }
     override fun snapshot(): LibraryPublication {
+        val awaited = query is LibraryQuery.ArtistTopSongs && serverTopSongs == null && !answered && reader.online
         val rows = when (val current = query) {
             LibraryQuery.Downloaded -> reader.downloads.downloadedTrackRawIds(cache.serverId).sorted().mapNotNull { id ->
                 cache.track(id)?.let { CachedListRow(0, CacheItemKind.Track, track = it) }
@@ -303,7 +310,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                 .filter { it.category == SEARCHED }.mapNotNull { cache.listRow(it.raw_id.substringBefore(':'), it.value_) }
             is LibraryQuery.ArtistTopSongs -> {
                 val name = cache.artist(current.rawId)?.record?.name
-                val tracks = serverTopSongs?.mapNotNull(cache::track) ?: cache.localTracks().filter { t ->
+                val tracks = if (awaited) emptyList() else serverTopSongs?.mapNotNull(cache::track) ?: cache.localTracks().filter { t ->
                     t.record?.credits?.any { it.artistRawId == current.rawId || (it.artistRawId == null && it.name == name) } == true &&
                         ((t.userState.playCount ?: 0) > 0 || t.userState.starred == true)
                 }.sortedWith(compareByDescending<CachedTrack> { it.userState.playCount ?: 0 }.thenByDescending { it.userState.starred == true }.thenBy { it.record?.title }).take(20)
@@ -316,7 +323,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
         return LibraryPublication(query, 0,
             if (query is LibraryQuery.ArtistTopSongs) cachedFreshness(readAt, serverTopSongs != null) else LibraryFreshness.Cached(null, if (reader.online) LibraryCachedReason.Stale else offlineReason()),
             if (query is LibraryQuery.ArtistTopSongs) LibraryCoverage.Open else LibraryCoverage.Complete,
-            items.size, null, items, LibraryItemsState.Present, LibraryItemsOrder.LocalView)
+            items.size, null, items, if (awaited) LibraryItemsState.Loading else LibraryItemsState.Present, LibraryItemsOrder.LocalView)
     }
     override fun mentionsAny(rawIds: Set<String>): Boolean = true
     override fun loadMore() { reader.checkConfined() }

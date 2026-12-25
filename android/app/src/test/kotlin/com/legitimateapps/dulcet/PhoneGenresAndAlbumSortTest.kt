@@ -92,7 +92,7 @@ class PhoneGenresAndAlbumSortTest {
                 // As PhoneApp composes them: the library keeps its view while a page is pushed over it.
                 val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 val shown = genre
-                if (shown == null) saved.SaveableStateProvider("library") { LibraryHome(account, session, actions, title = com.legitimateapps.dulcet.shared.R.string.library_browse) }
+                if (shown == null) saved.SaveableStateProvider("library") { LibraryHome(account, session, actions) }
                 else GenreScreen(account, session, shown, null, actions)
                 LibraryLifecycle(session)
             }
@@ -245,24 +245,6 @@ class PhoneGenresAndAlbumSortTest {
         }
         await("the listed artists") { exists("library.artists.item.0") }
         compose.onNodeWithTag("library.artists.item.0.menu").assertExists()
-    }
-
-    /** As Apple's Library: the history and the ranking are rows to full lists, and Browse keeps one shelf. */
-    @Test fun browseKeepsOneShelfAndLibraryListsTheHistory() {
-        var browse by mutableStateOf(true)
-        compose.setContent {
-            MaterialTheme {
-                val session = androidx.compose.runtime.remember { LibrarySession(context, account, foreground = true) }
-                LibraryHome(account, session, actions, title = if (browse) R.string.library_discover_entry else R.string.tab_library)
-                LibraryLifecycle(session)
-            }
-        }
-        await("Browse's one shelf") { exists("library.home.0") }
-        compose.onAllNodesWithTag("library.home.1").assertCountEquals(0)
-        compose.onAllNodesWithTag("library.home.2").assertCountEquals(0)
-        browse = false
-        await("Library's history row") { exists("library.view.recentlyPlayed") }
-        compose.onNodeWithTag("library.view.mostPlayed").assertExists()
     }
 
     private fun aLateFailureIsOnTheScreen(

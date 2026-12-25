@@ -15,10 +15,9 @@ using invented UUIDs, credits and editions to exercise paging, repeated slots an
 
 2026-10-22 ListenBrainz captures (public CC0 metadata, same repository User-Agent and
 at least 1.1 seconds between requests):
-- `listenbrainz/trending-artists.json`: GET `/1/stats/sitewide/artists?range=week`.
 - `listenbrainz/fresh-releases.json`: GET `/1/explore/fresh-releases/?days=7`.
 These retain the first two rows of their source arrays; other fields are unchanged.
 - `labs/similar-artists.json`: GET `/similar-artists/json?artist_mbids=0d79fe8e-ba27-4859-bb8c-2f255f346853&algorithm=session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30`
   on `labs.api.listenbrainz.org`; pretty-printed without semantic changes.
-Playlist search was unavailable at capture time. Playlist fixtures, trending recordings and
-trending release groups are synthetic variants of the shapes checked in the lane brief.
+Playlist search was unavailable at capture time. Playlist fixtures are synthetic variants of the
+shapes checked in the lane brief.

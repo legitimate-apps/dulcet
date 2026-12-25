@@ -269,13 +269,20 @@ extension DulcetWishEnqueued {
 extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
     func openDiscover() -> any DulcetDiscoverReading {
         if let discoverAdapter { return discoverAdapter }
-        let adapter = DulcetCoreDiscover(reader: client)
+        let adapter = DulcetCoreDiscover(reader: client, artworkFetchGate: artworkFetchGate)
         discoverAdapter = adapter
         return adapter
     }
 }
 
 @MainActor final class DulcetCoreDiscover: DulcetDiscoverReading, DulcetDiscoverLibraryMetadataProviding {
+    /// Its place behind the song that plays, like every other cover's.
+    @MainActor private final class CoverRequest {
+        var place: (any DulcetArtworkFetchOperation)?
+        var operation: AppleLibraryReaderOperation?
+        var isOver = false
+        func end() { isOver = true; place?.cancel() }
+    }
     private let client: AppleDiscoverClient
     private let lifetime = DulcetDiscoverLifetime()
     private var closed = false
@@ -286,7 +293,11 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
         items.keys.first { $0.availability.libraryItems.contains(reference) }?.title
     }
     func item(for target: DulcetDiscoverTarget) -> DulcetDiscoverItem? { items.keys.first { $0.target == target } }
-    init(reader: AppleLibraryReaderClient) { client = AppleDiscoverClient(reader: reader) }
+    private let artworkFetchGate: DulcetArtworkFetchGate?
+    init(reader: AppleLibraryReaderClient, artworkFetchGate: DulcetArtworkFetchGate? = nil) {
+        client = AppleDiscoverClient(reader: reader)
+        self.artworkFetchGate = artworkFetchGate
+    }
     /// `DulcetDiscoverItem.song(isrc:title:artist:)` was made here, so the core has never named it.
     private func song(_ item: DulcetDiscoverItem) -> AppleDiscoverItem? {
         guard item.kind == "song", item.id.hasPrefix("isrc:"), item.target?.mbid == item.id else { return nil }
@@ -424,13 +435,20 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
     func artwork(artworkId: String, completion: @escaping @MainActor (Result<Data, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
         let deliver = lifetime.delivery(completion)
         guard !closed else { return DulcetDiscoverCancellation {} }
-        let operation = client.artwork(artworkId: artworkId) { [weak self] response in
-            MainActor.assumeIsolated {
-                guard let self, !self.closed else { return }
-                deliver(self.result(response.bytes.map { $0 as Data }, response.error))
+        let request = CoverRequest()
+        let start: @MainActor () -> Void = { [weak self] in
+            guard let self, !self.closed else { return }
+            request.operation = self.client.artwork(artworkId: artworkId) { [weak self] response in
+                MainActor.assumeIsolated {
+                    request.end()
+                    guard let self, !self.closed else { return }
+                    deliver(self.result(response.bytes.map { $0 as Data }, response.error))
+                }
             }
         }
-        return lifetime.operation { operation.cancel(); deliver(.failure(.init(code: "cancelled"))) }
+        if let artworkFetchGate { request.place = artworkFetchGate.whenOpen(start) } else { start() }
+        if request.isOver { request.end() }
+        return lifetime.operation { request.operation?.cancel(); request.end(); deliver(.failure(.init(code: "cancelled"))) }
     }
     func add(item: DulcetDiscoverItem, source: DulcetWishSource, completion: @escaping @MainActor (Result<DulcetWishEnqueued, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
         let deliver = lifetime.delivery(completion)

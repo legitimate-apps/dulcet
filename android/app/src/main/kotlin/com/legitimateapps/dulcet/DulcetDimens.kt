@@ -73,6 +73,7 @@ internal object DulcetSizes {
     val requestWidth = 48.dp
     val requestHeight = 32.dp
     /** The widest a column of chart songs gets, on a wide screen. */
+    val twoLineBarLargeText = 112.dp
     val songColumnMax = 420.dp
     /** The round mark on the tile of the station that starts or plays. */
     val stationBadge = 28.dp

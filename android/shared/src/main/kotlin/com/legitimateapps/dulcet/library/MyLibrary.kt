@@ -88,6 +88,10 @@ public data class MyLibraryPublication(
     val albums: List<MyLibraryAlbum>,
     val artists: List<MyLibraryArtist>,
     val songs: List<MyLibrarySong>,
+    /** How much is on the server; null where it does not say. */
+    val server: com.legitimateapps.dulcet.core.AndroidServerLibraryTotals? = null,
+    /** This account may put playlists in the Server Library. */
+    val publishesPlaylists: Boolean = false,
     /**
      * The core's membership over every item it holds, listed or not; null for a fixture, whose
      * membership is the lists'. Not part of [equals]: it is a view, not state.
@@ -322,7 +326,7 @@ private fun AndroidMyLibraryMembership.toShell(): MyLibraryMembership = when (th
     AndroidMyLibraryMembership.Unknown -> MyLibraryMembership.Unknown
 }
 
-private fun AndroidMyLibraryPublication.toShell(): MyLibraryPublication = MyLibraryPublication(
+internal fun AndroidMyLibraryPublication.toShell(): MyLibraryPublication = MyLibraryPublication(
     availability = availability.toShell(),
     syncState = syncState.toShell(),
     errorKind = error?.let { it::class.simpleName },
@@ -338,6 +342,8 @@ private fun AndroidMyLibraryPublication.toShell(): MyLibraryPublication = MyLibr
         MyLibrarySong(it.rawId, it.title, it.albumRawId, it.albumTitle, it.artistName,
             it.durationMilliseconds ?: -1, it.artworkKey, it.pending, it.playability)
     },
+    server = serverTotals,
+    publishesPlaylists = publishesPlaylists,
     // The core's membership covers items the lists leave out (held but never listed here).
     resolver = { target -> membership(target).toShell() },
 )

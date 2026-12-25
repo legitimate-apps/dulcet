@@ -76,7 +76,7 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
                 ConnectionNotices(session, accountNotices = false, local = true)
                 EmptyState(com.legitimateapps.dulcet.ui.DulcetIcons.Download, stringResource(R.string.library_empty_downloads),
                     body = stringResource(R.string.library_empty_downloads_body), actionLabel = stringResource(R.string.library_empty_downloads_action),
-                    onAction = { actions.openRoute("browse") }, actionTag = "library.downloaded.browse", modifier = Modifier.testTag("library.downloaded.empty"), fillsPage = true)
+                    onAction = { actions.openRoute("albums") }, actionTag = "library.downloaded.browse", modifier = Modifier.testTag("library.downloaded.empty"), fillsPage = true)
             }
         }
         return
@@ -155,6 +155,7 @@ internal fun LibraryPins(account: SearchAccount, session: LibrarySession, action
 @Composable
 internal fun LibraryPins(account: SearchAccount, session: LibrarySession, actions: PhoneActions, items: List<AndroidLibraryItem>) {
     if (items.isEmpty()) return
+    val pinned = stringResource(SharedR.string.library_pinned)
     Column(Modifier.fillMaxWidth().testTag("library.pinned")) {
         DulcetSectionHeader(stringResource(SharedR.string.library_pinned))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -166,7 +167,7 @@ internal fun LibraryPins(account: SearchAccount, session: LibrarySession, action
                                 is AndroidLibraryItem.Album -> actions.openAlbum(item.rawId)
                                 is AndroidLibraryItem.Artist -> actions.openArtist(item.rawId)
                                 is AndroidLibraryItem.Playlist -> actions.openPlaylist(item.rawId)
-                                is AndroidLibraryItem.Track -> actions.playTracks(items, item.rawId, item.title.orEmpty())
+                                is AndroidLibraryItem.Track -> actions.playTracks(items, item.rawId, pinned)
                                 else -> Unit
                             }
                         })

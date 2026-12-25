@@ -106,6 +106,7 @@ import com.legitimateapps.dulcet.core.AndroidQueueInsertion
 import com.legitimateapps.dulcet.library.ArtistPlayResult
 import com.legitimateapps.dulcet.library.LibraryHomeRowSurface
 import com.legitimateapps.dulcet.library.LibraryObservation
+import com.legitimateapps.dulcet.library.LibraryCategories
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
 import com.legitimateapps.dulcet.library.LibrarySurface
@@ -158,95 +159,31 @@ internal fun LibraryHome(
     session: LibrarySession,
     actions: PhoneActions,
     playingRawId: String? = null,
-    title: Int = R.string.tab_library,
-    myLibrary: MyLibrarySession? = null,
     wishlist: (@Composable () -> Unit)? = null,
 ) {
     var route by rememberSaveable { mutableStateOf<String?>(null) }
     val navigation = if (actions.openRoute !== NoPhoneRoute) actions else actions.copy(openRoute = { route = it }, back = { route = null })
     androidx.activity.compose.BackHandler(route != null) { route = null }
     route?.let {
-        LibraryRoutePage(it, account, session, navigation, playingRawId, myLibrary)
+        LibraryRoutePage(it, account, session, navigation, playingRawId, null)
         return
     }
     val observation by session.observation.collectAsState()
-    val browse = title != R.string.tab_library
-    val rows = if (browse) rememberHomeRows(session) else emptyList()
-    val outside = if (browse) ReadOutsideShelves(session.discoverWishlist) else null
+    val hasPins = session.depth.collectAsState().value?.pinCount.let { it != null && it > 0 }
+    val rows = rememberHomeRows(session)
     val list = rememberLazyListState()
     val statedConnection = rememberStatedConnection(session.connection.collectAsState().value)
-    LibraryRootFrame(stringResource(title), "library.refresh", session::refresh, list,
+    LibraryRootFrame(stringResource(R.string.tab_library), "library.refresh", session::refresh, list,
         Modifier.semantics { this[LibraryObservation] = observation }) {
         LazyColumn(Modifier.fillMaxSize().testTag("library.home").semantics { this[LibraryObservation] = observation },
             state = list, contentPadding = PaddingValues(bottom = DulcetSpacing.xl)) {
             item(key = "top") {
-                ConnectionNotices(session, accountNotices = !browse, savedAccount = account, statedConnection = statedConnection)
+                ConnectionNotices(session, accountNotices = true, savedAccount = account, statedConnection = statedConnection)
                 Spacer(Modifier.height(DulcetSpacing.s))
             }
-            phoneLibraryDestinations(navigation, browse, wishlist = wishlist)
-            // The rankings and the history are Library rows, as on Apple.
-            if (browse) rows.firstOrNull()?.let { row ->
-                item(key = "browse-shelf:0") { RecentlyAddedStrip(account, row, navigation, myLibrary, "library.home.0") }
-            }
-            requestsShelf(session.discoverWishlist, outside, navigation)
-            outsideShelves(session.discoverWishlist, outside, listOf("topSongs", "topAlbums", "topPlaylists", "newReleases"), navigation)
-        }
-    }
-}
-
-// ---- Home -----------------------------------------------------------------------------------------------
-
-/** N independent rows (§16.9): each paints, fails and recovers on its own, with its own freshness. */
-@Composable
-private fun HomeRows(account: SearchAccount, session: LibrarySession, actions: PhoneActions, myLibrary: MyLibrarySession? = null) {
-    val rows = rememberHomeRows(session)
-    val pins = rememberPinnedItems(session)
-    val list = rememberLazyListState()
-    val hasPins = pins.isNotEmpty()
-    // A header that arrives after the first layout belongs at the top. Metadata refreshes and
-    // changes within an existing pins row must retain the user's scroll position.
-    LaunchedEffect(hasPins) { if (hasPins) list.scrollToItem(0) }
-    LazyColumn(Modifier.fillMaxSize().testTag("library.home"), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
-        if (hasPins) item(key = "pins") { LibraryPins(account, session, actions, pins) }
-        itemsIndexed(rows, key = { _, row -> row.row.titleResource() }) { index, row -> HomeRow(account, index, row, session, actions, myLibrary) }
-    }
-}
-
-@Composable
-private fun HomeRow(account: SearchAccount, index: Int, row: LibraryHomeRowSurface, session: LibrarySession, actions: PhoneActions,
-                    myLibrary: MyLibrarySession? = null) {
-    val publication by row.surface.state.collectAsState()
-    val connection by session.connection.collectAsState()
-    val connectionNotice = connection.hasConnectionNotice()
-    val resources = libraryResources()
-    Column(Modifier.fillMaxWidth().testTag("library.home.$index")) {
-        DulcetSectionHeader(stringResource(row.row.titleResource()))
-        val current = publication ?: run { LinearProgressIndicator(Modifier.fillMaxWidth()); return@Column }
-        FreshnessLine(current.freshness, "library.home.$index", session::retry, includeReason = !connectionNotice)
-        when (val freshness = current.freshness) {
-            AndroidLibraryFreshness.Loading -> RowPlaceholder(Modifier.testTag("library.home.$index.loading"))
-            is AndroidLibraryFreshness.Unavailable -> if (!connectionNotice) StatementText(
-                resources.unavailableLine(freshness.reason, LibrarySubject.List), "library.home.$index.unavailable")
-            else -> if (current.items.isEmpty()) {
-                StatementText(resources.getString(SharedR.string.library_empty_list), "library.home.$index.empty")
-            } else {
-                LazyRow(Modifier.testTag("library.home.$index.items"),
-                    contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    itemsIndexed(current.items, key = { _, item -> item::class.simpleName + item.rawId }) { position, item ->
-                        val tag = "library.home.$index.item.$position"
-                        AlbumCard(account, item, Modifier.railTileWidth().testTag(tag),
-                            library = libraryAction(myLibrary, item, tag)) {
-                            when (item) {
-                                is AndroidLibraryItem.Album -> actions.openAlbum(item.rawId)
-                                is AndroidLibraryItem.Artist -> actions.openArtist(item.rawId)
-                                is AndroidLibraryItem.Track ->
-                                    actions.playTracks(current.items, item.rawId, resources.getString(row.row.titleResource()))
-                                else -> Unit
-                            }
-                        }
-                    }
-                }
-            }
+            phoneLibraryDestinations(navigation, LibraryCategories.PhoneList.Only, wishlist = wishlist,
+                hidden = if (hasPins) emptySet() else setOf("pinned"))
+            rows.firstOrNull()?.let { row -> item(key = "recentlyAdded") { RecentlyAddedStrip(account, row, navigation, "library.home.0") } }
         }
     }
 }
@@ -461,8 +398,7 @@ internal fun FavouritesList(account: SearchAccount, session: LibrarySession, act
                 current.freshness !is AndroidLibraryFreshness.Unavailable && current.freshness != AndroidLibraryFreshness.Loading) {
                 FreshnessLine(current.freshness, "library.favourites", session::retry)
                 EmptyState(DulcetIcons.FavouriteBorder, stringResource(R.string.library_empty_favorites),
-                    body = stringResource(R.string.library_empty_favorites_body),
-                    actionLabel = stringResource(SharedR.string.library_browse), onAction = { actions.openRoute("browse") }, actionTag = "library.favourites.browse", modifier = Modifier.testTag("library.favourites.empty"), fillsPage = true)
+                    actionLabel = stringResource(R.string.my_library_server_albums), onAction = { actions.openRoute("albums") }, actionTag = "library.favourites.browse", modifier = Modifier.testTag("library.favourites.empty"), fillsPage = true)
             } else {
                 ListStatus(current, "library.favourites", session::retry, showFailure = !hasLibraryConnectionFailure(session))
             }

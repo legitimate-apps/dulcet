@@ -1001,6 +1001,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         librarySession?.onServerConnectionChanged = { [weak self] available in
             self?.playbackController?.setServerAvailable(available)
         }
+        librarySession?.onServerAnswersAgain = { [weak self] in self?.playbackController?.serverAnswersAgain() }
         librarySession?.onArtworkOwnerSeen = { [weak self] owner, key in
             self?.rememberArtworkKey(key, for: owner)
         }
@@ -4203,7 +4204,10 @@ public struct DulcetConnectionsState: Sendable {
 
 @MainActor
 public protocol DulcetAccountConnectionsManaging: AnyObject {
+    /// Read from the keychain and the database each time: for something the person does, not for drawing.
     var currentOwnership: DulcetConnectionOwnership? { get }
+    /// The account it belongs to, at no cost.
+    var currentAccountID: String? { get }
     func restore() -> DulcetConnectionsState?
     func observeSelection(_ changed: @escaping @MainActor () -> Void) -> (any DulcetAccountConnectOperation)?
     func enroll(ownership: DulcetConnectionOwnership, httpsURL: String?, completion: @escaping @MainActor (DulcetConnectionsState?) -> Void)

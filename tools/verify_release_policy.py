@@ -146,7 +146,7 @@ PROD_TARGETS = {
         "keys": BUNDLE_KEYS | {
             "CFBundleIconFile", "CFBundleIconName", "LSApplicationCategoryType",
             "LSMinimumSystemVersion", "NSHumanReadableCopyright",
-            "SKIncludeConsumableInAppPurchaseHistory",
+            "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes",
         },
         "settings": SIGNING_SETTINGS | {
             "PRODUCT_MODULE_NAME", "CODE_SIGN_ENTITLEMENTS", "ENABLE_HARDENED_RUNTIME",
@@ -161,7 +161,7 @@ PROD_TARGETS = {
             "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
             "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
             "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
-            "SKIncludeConsumableInAppPurchaseHistory",
+            "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes",
         },
         "settings": SIGNING_SETTINGS | {"TARGETED_DEVICE_FAMILY", "DULCET_SYSTEM_ENTITLEMENTS_FILE", "CODE_SIGN_ENTITLEMENTS", "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]"},
     },
@@ -229,8 +229,16 @@ CHANNEL_SETTINGS = {
     "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]", "DULCET_SYSTEM_ENTITLEMENTS_FILE",
     "CURRENT_PROJECT_VERSION",
 }
-# The Info.plist keys that may differ: name, icon, and the DEV-only server key.
-CHANNEL_PLIST_KEYS = {"CFBundleDisplayName", "CFBundleIconFile", "CFBundleIconName", SERVER_KEY}
+# The Info.plist keys that may differ: name, icon, the song link's scheme, and the DEV-only server key.
+CHANNEL_PLIST_KEYS = {"CFBundleDisplayName", "CFBundleIconFile", "CFBundleIconName", "CFBundleURLTypes", SERVER_KEY}
+
+
+def song_link_types(scheme: str) -> list[dict]:
+    """The one URL type an app may register: opening a sent song, with its channel's own scheme."""
+    return [{"CFBundleTypeRole": "Viewer", "CFBundleURLName": "com.legitimateapps.dulcet.song",
+             "CFBundleURLSchemes": [scheme]}]
+
+
 # Keys Xcode generates for a target whose plist it generates, which a hand-written PROD plist
 # therefore spells out as build-setting references; neither side can carry a value in them.
 IMPLICIT_PLIST_KEYS = {
@@ -921,7 +929,7 @@ def check_project_objects(errors: list[str], lines: list[str], root: dict) -> se
                     errors.append(f"Widget {target_name} ({configuration}) sets non-allowlisted {setting}")
                 suffix = "-ios" if target_name.startswith("DulcetIOS") else ""
                 pinned = {"OTHER_LDFLAGS": "", "APPLICATION_EXTENSION_API_ONLY": "YES", "SKIP_INSTALL": "YES",
-                          "CODE_SIGN_ENTITLEMENTS": f"DulcetWidgets/{channel}{suffix}.entitlements",
+                          "CODE_SIGN_ENTITLEMENTS": f"DulcetWidgets/{channel}{suffix and suffix + '-widgets'}.entitlements",
                           "PRODUCT_NAME": target_name,
                           "PRODUCT_BUNDLE_IDENTIFIER": "com.legitimateapps.dulcet" + (".dev" if channel == "dev" else "") + ".widgets",
                           "INFOPLIST_FILE": f"{target_name}/Info.plist"}
@@ -1023,7 +1031,12 @@ def check_twins(errors: list[str], objects: dict, name: str, prod: dict, prod_se
                 side += (f"; {generated[0]} makes Xcode generate {key}, whose content a hand-written PROD plist "
                          f"cannot be compared with, so declare {key} explicitly in both plists instead")
             errors.append(f"Info.plist {key}: {dev_name} and {name} must declare it identically ({side}); "
-                          "only name, icon and the DEV-only server key may differ" + extend("CHANNEL_PLIST_KEYS"))
+                          "only name, icon, the song link's scheme and the DEV-only server key may differ" + extend("CHANNEL_PLIST_KEYS"))
+    for side, document, scheme in ((dev_name, dev_plist, "dulcet-dev"), (name, prod_document, "dulcet")):
+        expected = song_link_types(scheme) if name in PROD_TARGETS else None
+        if document.get("CFBundleURLTypes") != expected:
+            errors.append(f"Info.plist CFBundleURLTypes: {side} must register "
+                          + (f"{scheme}:// for a sent song and nothing else" if expected else "none"))
 
     dev_id, prod_id = dev_settings.get("PRODUCT_BUNDLE_IDENTIFIER", ""), prod_settings.get("PRODUCT_BUNDLE_IDENTIFIER", "")
 
@@ -1048,8 +1061,10 @@ def check_twins(errors: list[str], objects: dict, name: str, prod: dict, prod_se
                 base = plistlib.loads(base_path.read_bytes())
                 carplay = plistlib.loads(carplay_path.read_bytes())
                 group = "group.com.legitimateapps.dulcet" + (".dev" if channel == "dev" else "")
-                if base != {"com.apple.security.application-groups": [group]} or carplay != dict(base, **{"com.apple.developer.carplay-audio": True}):
-                    errors.append(f"{carplay_path}: CarPlay entitlements must equal the channel App Group plus only carplay-audio=true")
+                app = {"com.apple.security.application-groups": [group], "com.apple.developer.group-session": True,
+                       "com.apple.developer.associated-domains": ["applinks:getdulcet.com"]}
+                if base != app or carplay != dict(base, **{"com.apple.developer.carplay-audio": True}):
+                    errors.append(f"{carplay_path}: CarPlay entitlements must equal the channel App Group, group-session and getdulcet.com's links plus only carplay-audio=true")
             except (OSError, plistlib.InvalidFileException) as error:
                 errors.append(f"{carplay_path}: unreadable entitlements: {error}")
 

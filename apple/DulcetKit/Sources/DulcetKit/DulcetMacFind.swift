@@ -18,6 +18,14 @@ struct DulcetMacTypedWords: Equatable {
         isEmpty ? items : items.filter { matches(Self.names(of: $0)) }
     }
 
+    /// Those with a word that begins as typed, for each typed word: "r" is "Road Trips" and not "Charli".
+    func findBeginnings(in items: [DulcetReaderItem]) -> [DulcetReaderItem] {
+        isEmpty ? [] : items.filter { item in
+            let there = Self.folded(item.displayTitle).split { !$0.isLetter && !$0.isNumber }
+            return words.allSatisfy { typed in there.contains { $0.hasPrefix(typed) } }
+        }
+    }
+
     func matches(_ item: DulcetReaderItem) -> Bool { matches(Self.names(of: item)) }
 
     fileprivate func matches(_ names: String) -> Bool { words.allSatisfy { names.contains($0) } }
@@ -66,12 +74,13 @@ private struct DulcetMacFindField: ViewModifier {
     @Binding var text: String
     let title: String
     @State private var requests = 0
+    @State private var answered = DulcetMacAnsweredFocus()
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
             .transformPreference(DulcetMacPageBar.self) { $0.find = .init(text: $text, title: title) }
-            .background { DulcetMacToolbarFieldFocus(prompt: title, requests: requests) }
+            .background { DulcetMacToolbarFieldFocus(prompt: title, requests: requests, answered: answered) }
             .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { requests += 1 } }
             .onDisappear { if store.findInPage?.id == id { store.findInPage = nil } }
     }

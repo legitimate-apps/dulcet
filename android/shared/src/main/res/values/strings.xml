@@ -44,6 +44,10 @@
         <item quantity="one">%1$s song</item>
         <item quantity="other">%1$s songs</item>
     </plurals>
+    <plurals name="library_count_genres">
+        <item quantity="one">%1$s genre</item>
+        <item quantity="other">%1$s genres</item>
+    </plurals>
     <plurals name="library_count_playlists">
         <item quantity="one">%1$s playlist</item>
         <item quantity="other">%1$s playlists</item>
@@ -120,7 +124,6 @@
     <string name="library_favourites_songs">Songs</string>
     <string name="library_favourites_albums">Albums</string>
     <string name="library_favourites_artists">Artists</string>
-    <string name="library_favourites_empty">No favorites yet. Choose the heart on a song, album or artist to keep it here.</string>
 
     <!-- My library (the `dulcetLibrary` extension): what this account added, beside Browse. -->
     <string name="library_browse">Browse</string>
@@ -142,7 +145,6 @@
     <string name="library_change_superseded">Changed on another device — showing your server\'s value</string>
     <string name="library_change_not_recorded">Couldn\'t save that change on this device</string>
 
-    <string name="search_scope_device">On this device</string>
     <string name="search_scope_offline">Searching what\'s available offline — %1$s and %2$s on this device</string>
     <string name="search_scope_failed">On this device — %1$s</string>
     <string name="search_scope_reader_failed">On this device — something went wrong on this device</string>
@@ -168,8 +170,10 @@
     <string name="playlist_pending">Not saved to your server yet</string>
     <string name="playlist_local">Made on this device — not on your server yet</string>
     <string name="playlist_smart">Smart Playlist</string>
+    <string name="playlist_publish">Add to Server Library</string>
+    <string name="playlist_unpublish">Remove from Server Library</string>
     <string name="playlist_read_only">Read-only</string>
-    <string name="playlist_read_only_owner">%1$s\'s playlist · read-only</string>
+    <string name="playlist_read_only_owner">%1$s\'s playlist</string>
     <string name="playlist_edit_invalid">That change can\'t be made.</string>
     <string name="playlist_edit_not_editable">You can\'t change this playlist.</string>
     <string name="playlist_edit_not_cached">Connect to your server first — this device hasn\'t read those songs yet.</string>
@@ -350,4 +354,11 @@
     <string name="listen_shelf_artists">From your artists</string>
     <string name="listen_shelf_genres">From your genres</string>
     <string name="listen_shelf_random">Explore your server</string>
+    <string name="car_library">Library</string>
+    <string name="car_radio">Radio</string>
+    <string name="car_playlists">Playlists</string>
+    <string name="car_artists">Artists</string>
+    <string name="car_albums">Albums</string>
+    <string name="car_downloaded">Downloaded</string>
+    <string name="car_shuffle">Shuffle</string>
 </resources>

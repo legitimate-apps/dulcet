@@ -319,6 +319,11 @@
 "action.playNext" = "Play Next";
 "action.addToQueue" = "Add to Queue";
 "action.goToAlbum" = "Go to Album";
+"action.shareSong" = "Share Song";
+"song.share.title" = "%1$@ by %2$@";
+"song.link.looking" = "Looking for This Song";
+"song.link.missing" = "This song isn’t in your music";
+"song.link.looksAgain" = "Dulcet will look for this song when it’s back.";
 "action.goToArtist" = "Go to Artist";
 "player.upNext" = "Up Next";
 "player.upNext.show" = "Show Up Next";
@@ -457,7 +462,6 @@
 "reader.rating.accessibility" = "Rating for %@";
 "reader.rating.group" = "%1$@, %2$@";
 "reader.deviceOnly.title" = "Showing what’s on this device";
-"reader.search.scope.device" = "On this device";
 "reader.search.scope.server" = "Your server";
 "reader.search.row.device" = "On this device";
 "reader.search.idle.body" = "Find artists, albums and songs on your server and on this device.";

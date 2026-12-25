@@ -469,6 +469,14 @@ enum DulcetStrings {
     static let playNext = text("action.playNext", "Play Next")
     static let addToQueue = text("action.addToQueue", "Add to Queue")
     static let goToLibrary = text("action.goToLibrary", "Go to Library")
+    static let shareSong = text("action.shareSong", "Share Song")
+    /// A sent song as its link's preview names it.
+    static func songShareTitle(_ title: String, artists: [String]) -> String {
+        artists.isEmpty ? title : formatted("song.share.title", "%1$@ by %2$@", title, artistNames(artists))
+    }
+    static let songLinkLooking = text("song.link.looking", "Looking for This Song")
+    static let songLinkMissing = text("song.link.missing", "This song isn\u{2019}t in your music")
+    static let songLinkLooksAgain = text("song.link.looksAgain", "Dulcet will look for this song when it\u{2019}s back.")
     static let goToAlbum = text("action.goToAlbum", "Go to Album")
     static let goToArtist = text("action.goToArtist", "Go to Artist")
     static let upNext = text("player.upNext", "Up Next")
@@ -873,7 +881,6 @@ enum DulcetStrings {
     static let readerRatingRemove = text("reader.rating.remove", "Remove Rating")
     static let readerRatingMenuNone = text("reader.rating.menuNone", "No Rating")
     static let readerDeviceOnlyTitle = text("reader.deviceOnly.title", "Showing what\u{2019}s on this device")
-    static let readerSearchScopeDevice = text("reader.search.scope.device", "On this device")
     static let readerSearchScopeServer = text("reader.search.scope.server", "Your server")
     static let readerSearchRowDevice = text("reader.search.row.device", "On this device")
     static let readerSearchIdleBody = text("reader.search.idle.body", "Find artists, albums and songs on your server and on this device.")
@@ -1132,7 +1139,30 @@ enum DulcetStrings {
     }
 }
 
+extension DulcetStrings {
+    static let listenTogether = String(localized: "listen.together", defaultValue: "Listen Together", bundle: .module)
+    static let stopListening = String(localized: "listen.together.leave", defaultValue: "Leave SharePlay", bundle: .module)
+    static let listenAlone = String(localized: "listen.together.waiting", defaultValue: "Waiting for others", bundle: .module)
+    static let listenRejoins = String(
+        localized: "listen.together.missing.next", defaultValue: "You\u{2019}ll be back with the next song", bundle: .module)
+
+    static func listening(withOthers count: Int) -> String {
+        count == 1
+            ? String(localized: "listen.together.one", defaultValue: "Listening with 1 other", bundle: .module)
+            : String(localized: "listen.together.count", defaultValue: "Listening with \(count) others", bundle: .module)
+    }
+
+    static func listenMissing(_ title: String) -> String {
+        String(localized: "listen.together.missing", defaultValue: "\u{201C}\(title)\u{201D} isn\u{2019}t in your music", bundle: .module)
+    }
+}
+
 public enum DulcetPlaybackStrings {
+    public static let listeningTogether = String(
+        localized: "listen.together.source",
+        defaultValue: "Listening Together",
+        bundle: .module
+    )
     public static let thisDevice = String(
         localized: "player.thisDevice",
         defaultValue: "This Device",

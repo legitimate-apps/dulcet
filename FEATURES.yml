@@ -2,6 +2,12 @@
   "schema_version": 2,
   "accepted_regressions": [
     {
+      "id": "library.my_library",
+      "platform": "android",
+      "reason": "The Browse tab is gone: Library lists My Library over Server Library, and New has the shelves. PhoneMyLibraryTest/aServerWithMyLibraryShowsBothLibrariesAndEachFolds replaces the test of the split between two tabs.",
+      "pr": "#655"
+    },
+    {
       "id": "library.sync",
       "platform": "android",
       "reason": "The Android apps no longer synchronize the library; they read it live (spec 16.8). The cell stops citing the removed sync app proofs and is n/a until phase R5 retires the row (spec 16.18).",
@@ -3482,16 +3488,16 @@
           "status": "shipped",
           "evidence": [
             {
-              "observes": "the phone app over the production session, reader and core AndroidMyLibrary, with only the server a loopback fixture advertising dulcetLibrary: the Browse tab appears once the extension is detected, an album added from Browse is sent by addToDulcetLibrary and shows in My Library at once, a relaunch with the account's data kept still shows it, an add made with no network waits in the outbox and is sent on reconnect, and a remove is sent by removeFromDulcetLibrary and takes the album out; against a server without the extension nothing splits and getDulcetLibrary, addToDulcetLibrary and removeFromDulcetLibrary are never called",
+              "observes": "the phone app over the production session, reader and core AndroidMyLibrary, with only the server a loopback fixture advertising dulcetLibrary: My Library stands over Server Library once the extension is detected, an album added from the server's albums is sent by addToDulcetLibrary and shows in My Library at once, a relaunch with the account's data kept still shows it, an add made with no network waits in the outbox and is sent on reconnect, and a remove is sent by removeFromDulcetLibrary and takes the album out; against a server without the extension nothing splits and getDulcetLibrary, addToDulcetLibrary and removeFromDulcetLibrary are never called",
               "workflow": "core-ci",
               "job": "core-ci",
               "test": "PhoneMyLibraryIntegrationTest/theSplitFollowsTheExtensionAndAnAddFromBrowseShowsInLibraryAndOnTheServer"
             },
             {
-              "observes": "the phone's My Library screens and controls in Robolectric compositions with the source seated from a fixture of the core's contract: Recently Added, Artists, Albums, Songs and Playlists sections, the sort control, the empty state that opens Browse, the +/checkmark on album and artist headers, the track context-menu item, and the long-press menu on cards, each adding or removing through the source; and with the extension absent, no Browse tab and no membership control anywhere",
+              "observes": "the phone's My Library screens and controls in Robolectric compositions with the source seated from a fixture of the core's contract: My Library's rows over Server Library's, each folding, the new albums under them, the sort control, the empty list that leads to the server's of the same kind, the +/checkmark on album and artist headers, the track context-menu item, and the long-press menu on cards, each adding or removing through the source; and with the extension absent, one list and no membership control anywhere",
               "workflow": "core-ci",
               "job": "core-ci",
-              "test": "PhoneMyLibraryTest/aServerWithMyLibrarySplitsTheTabsAndBrowseKeepsTheCatalog"
+              "test": "PhoneMyLibraryTest/aServerWithMyLibraryShowsBothLibrariesAndEachFolds"
             },
             {
               "observes": "the production phone app by touch on an Android 34 emulator against a real disposable Dulcet Server built from the checkout: asserts dulcetLibrary v1 advertisement, splits Library and Browse, adds an album from Browse, requires the server's getDulcetLibrary read-back and its appearance in My Library, then removes it and requires server absence; the separately preserved Navidrome execution loads a positive catalog and requires the original single Library destination and absent membership control",
@@ -6649,6 +6655,106 @@
       }
     },
     {
+      "id": "library.share_song",
+      "title": "Send somebody a song as a link: their app finds it in their own library, and without the app the link opens a page that names the song",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#28-revision-record",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "DulcetKit: SongLinkTests (a song comes back from its link as it was sent, another address is no song, a hostile link is cut down, the sent id counts only with the same title and artist, Request asks for the song's own album). Used by hand in the Mac app against a disposable Dulcet Server: Share Song in a row's and the player's menu opens the system's share window, and a link opens the sheet for a song that is there, which plays, and for one that isn't. A getdulcet.com link that opens the signed Mac app was not tried.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "song-link-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, open a sent song's link on this platform with the song in the library and without it, and play the one that is there."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "DulcetKit: SongLinkTests (a song comes back from its link as it was sent, another address is no song, a hostile link is cut down, the sent id counts only with the same title and artist, Request asks for the song's own album). Used by hand on an iPhone: Share Song in a song's menu, the link sent in Messages, and the web page's button that opens the app on the song's sheet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "song-link-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, open a sent song's link on this platform with the song in the library and without it, and play the one that is there."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "DulcetKit: SongLinkTests (a song comes back from its link as it was sent, another address is no song, a hostile link is cut down, the sent id counts only with the same title and artist, Request asks for the song's own album). The link's sheet was opened on an iPad simulator against a disposable Dulcet Server.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "song-link-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, open a sent song's link on this platform with the song in the library and without it, and play the one that is there."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV has no Share Song yet."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android has no Share Song yet."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV has no Share Song yet."
+        }
+      }
+    },
+    {
+      "id": "playback.listen_together",
+      "title": "Listen together: one queue for everyone in a SharePlay session, at the same place in the same song, and each may change it",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1216-listening-together",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 with an iPhone: invited through Messages, the Mac joined in the middle of a song and played it two seconds later; next song, pause, play, a skip and a jump reached it, and pause, play, a skip and clearing the queue on the Mac reached the iPhone. A song only one of the two has was not tried.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "listen-together-two-device-proof",
+            "reason": "SharePlay has no simulator or hosted-runner path: two signed devices with two Apple Accounts must be recorded listening together on this platform, one joining in the middle of a song."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). Used by hand on 2026-12-24 on an iPhone with a Mac: inviting through Messages while a song goes on, next song, pause, play, a skip, a jump, another album, ten seconds without a connection, a locked screen, leaving, playing something else and joining again, and the end.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "listen-together-two-device-proof",
+            "reason": "SharePlay has no simulator or hosted-runner path: two signed devices with two Apple Accounts must be recorded listening together on this platform, one joining in the middle of a song."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "DulcetKit: ListenTogetherTests (songs added at the same moment all stay and every device agrees, two people skipping the same song skip one, a late listener gets the whole queue from one message, a song is matched to the same recording on another server and never to another) and twoListenersPauseSeekSkipAndEndTogether in AVPlayerEngineTests (two engines under one coordinator). The iPad runs the iPhone's code; a session on an iPad was not tried.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "listen-together-two-device-proof",
+            "reason": "SharePlay has no simulator or hosted-runner path: two signed devices with two Apple Accounts must be recorded listening together on this platform, one joining in the middle of a song."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV has no Listen Together yet."
+        },
+        "android": {
+          "status": "n/a",
+          "reason": "SharePlay is Apple's."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "SharePlay is Apple's."
+        }
+      }
+    },
+    {
       "id": "playlists.people",
       "title": "The people of a playlist: its maker adds and removes them, each can leave, and one that somebody shared is new until it is opened",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
@@ -6798,11 +6904,11 @@
         },
         "android": {
           "status": "planned",
-          "reason": "Android lists and plays a smart playlist like any other, says Smart Playlist under its name and changes nothing about it; not yet run there."
+          "reason": "Android lists and plays a smart playlist like any other, says Smart Playlist under its name and changes nothing about it. The list and such a playlist's page were opened on an Android phone emulator on 24 December 2026 against a disposable server, and it was played from there; no UI test yet."
         },
         "androidtv": {
           "status": "planned",
-          "reason": "Android TV lists and plays a smart playlist like any other and changes nothing about it; not yet run there."
+          "reason": "Android TV lists and plays a smart playlist like any other, says Smart Playlist on its page and changes nothing about it. The list, such a playlist's page and its menu were opened on an Android TV emulator on 24 December 2026 against a disposable server, and it was played from there; no UI test yet."
         }
       }
     },

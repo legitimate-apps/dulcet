@@ -192,7 +192,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val kept = ArrayList<Pair<String, Double>>()
         // Found before, and still where the person wants it from: at the service they put first, or found since they last changed them.
         val preferred = services.of(userId).firstOrNull { it.working }?.instance
-        val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") { it.string("source") to it.string("id") } }.toMap()
+        val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND cover IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") { it.string("source") to it.string("id") } }.toMap()
         candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).forEach { candidate ->
             songs.letPlay()
             val id = known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) ?: return@forEach
@@ -244,7 +244,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val found = (services.ask(userId, "music/search") {
             put("search_query", "${row.artist} ${row.title}"); putJsonArray("media_types") { add("track") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
         } as? JsonObject)?.get("tracks").objects().filter { at(it, source) != null }
-        fun name(track: JsonObject) = track.text("name").orEmpty()
+        fun name(track: JsonObject) = track.text("name").orEmpty().replace(UNSEEN, "").trim()
         fun isrc(track: JsonObject) = (track["external_ids"] as? kotlinx.serialization.json.JsonArray).orEmpty()
             .mapNotNull { it as? kotlinx.serialization.json.JsonArray }.firstOrNull { (it.firstOrNull() as? JsonPrimitive)?.content == "isrc" }?.let { (it[1] as JsonPrimitive).content }
         fun seconds(track: JsonObject) = (track["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
@@ -263,10 +263,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         }
         val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
         return ServiceSong(
-            "", userId, source.service, "${source.instance}://track/${at(track, source)}", name(track), track["artists"].objects().mapNotNull { it.text("name") }.joinToString(", "),
-            album?.text("name").orEmpty(), seconds(track),
+            "", userId, source.service, "${source.instance}://track/${at(track, source)}", name(track), track["artists"].objects().map(::name).filter(String::isNotEmpty).joinToString(", "),
+            album?.let(::name).orEmpty(), seconds(track),
             // SoundCloud names no recording, and a request needs one.
-            isrc(track) ?: row.isrc, images.firstOrNull { it.startsWith("https://") }, (album?.get("year") as? JsonPrimitive)?.intOrNull,
+            isrc(track) ?: row.isrc, images.firstOrNull { it.startsWith("https://") } ?: row.cover, (album?.get("year") as? JsonPrimitive)?.intOrNull,
             row.explicit, row.preview?.let { quietly { loudness(it) } }?.let(::replayGain), row.id,
         )
     }
@@ -309,6 +309,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         private const val ELSEWHERE = 0.2
         private const val AGAIN_MILLIS = 20 * 3_600_000L
         private const val REST_MILLIS = 45.0 * 86_400_000
+        /** Marks for the direction of writing, which some put around a name at a service. */
+        private val UNSEEN = Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
         private val SCORE = Regex("\\b(soundtrack|score|motion picture)\\b", RegexOption.IGNORE_CASE)
         private val INTEGRATED = Regex("I:\\s+(-?[0-9.]+) LUFS")
         private val OTHER_TAKE = Regex("\\b(live|remix\\w*|mix|demos?|acoustic|instrumental|karaoke|a ?cappella|unplugged|sessions?|sped up|slowed|nightcore|intro|outro|interlude|skit|commentary|version|edit|reprise|tribute)\\b", RegexOption.IGNORE_CASE)
