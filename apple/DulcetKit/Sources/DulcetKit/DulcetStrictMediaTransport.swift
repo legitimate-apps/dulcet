@@ -215,8 +215,7 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
             switch state {
             case .ready: send(message, on: connection)
             case let .failed(error):
-                if case .tls = error { finish(error: URLError(.secureConnectionFailed)) }
-                else { finish(error: URLError(.networkConnectionLost)) }
+                finish(error: Self.mediaError(for: error))
             // The system gave out a port of this device that was still taken, and tries no other until the network changes.
             // Given back at once, the same port is the next one it gives out, so it stays held until this request ends.
             case .waiting(.posix(.EADDRINUSE)):
@@ -225,14 +224,35 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
                 withTakenPorts.append(connection)
                 self.connection = nil
                 queue.asyncAfter(deadline: .now() + 0.05 * Double(withTakenPorts.count)) { [weak self] in self?.start(onlyNew: true) }
-            case .waiting(.tls):
-                finish(error: URLError(.secureConnectionFailed))
-            case .waiting(.posix(.ECONNREFUSED)):
-                finish(error: URLError(.cannotConnectToHost))
+            case let .waiting(error):
+                switch error {
+                case .tls, .posix(.ECONNREFUSED):
+                    finish(error: Self.mediaError(for: error))
+                default: break
+                }
             default: break
             }
         }
         connection.socket.start(queue: queue)
+    }
+
+    private static let untrustedCertificateStatuses: Set<OSStatus> = [
+        -9807, -9808, -9812, -9813, -9814, -9815, -9843,
+    ]
+
+    /// Only untrusted certificate codes end as secureConnectionFailed; every other TLS error
+    /// (such as a handshake cut off by the line or a restarting proxy) retries as a connection loss.
+    static func mediaError(for error: NWError) -> URLError {
+        switch error {
+        case let .tls(status):
+            return untrustedCertificateStatuses.contains(status)
+                ? URLError(.secureConnectionFailed)
+                : URLError(.networkConnectionLost)
+        case .posix(.ECONNREFUSED):
+            return URLError(.cannotConnectToHost)
+        default:
+            return URLError(.networkConnectionLost)
+        }
     }
 
     private func message(to url: URL, host: String) -> Data? {

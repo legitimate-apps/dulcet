@@ -55,6 +55,12 @@ struct StrictMediaConnectionTests {
             #expect(error.code == .cannotConnectToHost)
             #expect(started.duration(to: .now) < .seconds(5))
         }
+        for status: OSStatus in [-9807, -9808, -9812, -9813, -9814, -9815, -9843] {
+            #expect(DulcetStrictMediaURLProtocol.mediaError(for: .tls(status)).code == .secureConnectionFailed)
+        }
+        #expect(DulcetStrictMediaURLProtocol.mediaError(for: .tls(-9806)).code == .networkConnectionLost)
+        #expect(DulcetStrictMediaURLProtocol.mediaError(for: .tls(-9805)).code == .networkConnectionLost)
+        #expect(DulcetStrictMediaURLProtocol.mediaError(for: .posix(.ECONNREFUSED)).code == .cannotConnectToHost)
     }
 }
 
