@@ -2316,8 +2316,9 @@ after an end, Try Again, a song that waited for the sign-in (2026-12-22), and on
 that route recovery makes by itself (2026-12-24). On tvOS that restart opens paused and is played at Ready:
 nothing shows the song that waits there, and each of many tries would read as a song playing.
 
-**A song that waits for its server keeps the display (iOS and macOS, 2026-12-24).** When the song before it has ended
-or fallen silent and nothing of the next one is here, the system entry is the next song at once: title, cover, playing,
+**A song that waits for its server keeps the display (iOS and macOS, 2026-12-24).** A prepared song
+takes over directly. Otherwise a skip silences the outgoing song and gives the new selection the
+system controls as soon as the queue accepts it. Its entry shows the title and cover when known, playing,
 rate 0. The audio session stays active past the grace period without a queue (§12.9), and the opening silence below
 runs, so the app stays in the background and the song starts by itself when the line is back. Each try of route
 recovery takes over from that entry as playing. Pause, a call and a lost output turn it into a paused one; when

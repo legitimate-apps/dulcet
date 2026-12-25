@@ -2433,8 +2433,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // let the next attempt fetch artwork for that session again.
         cancelArtwork(sessionID: directive.playbackSessionId)
         let nextTrack = catalog[DulcetProviderItemID(providerInstanceID: directive.providerInstanceId, rawID: directive.rawId)]
-        if shouldAutoPlay, let nextTrack { presentWaitingSelection(nextTrack, directive: directive, silencing: false) }
-        else if !presentsPausedSelection || shouldAutoPlay { engine.withdrawPausedSelection(for: nil) }
+        if shouldAutoPlay {
+            presentWaitingSelection(nextTrack, directive: directive)
+        } else if !presentsPausedSelection {
+            engine.withdrawPausedSelection(for: nil)
+        }
         if shouldAutoPlay {
             restoredPausedSessions.remove(directive.playbackSessionId)
         } else {
@@ -2844,12 +2847,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     /// The coming song on the Lock Screen and in the car while nothing of it is here yet.
-    private func presentWaitingSelection(_ track: DulcetTrack, directive: ApplePlaybackStartDirectiveDto, silencing: Bool) {
+    private func presentWaitingSelection(_ track: DulcetTrack?, directive: ApplePlaybackStartDirectiveDto) {
 #if os(iOS) || os(macOS)
         guard let snapshot = queueClient.snapshot().snapshot, let session = snapshot.currentSession,
               session.attemptId == directive.attemptId else { return engine.withdrawPausedSelection(for: nil) }
         engine.presentWaitingSelection(systemSelection(track, snapshot: snapshot, session: session,
-            position: directive.resumePositionMilliseconds), attemptID: .init(directive.attemptId), silencing: silencing)
+            position: directive.resumePositionMilliseconds), attemptID: .init(directive.attemptId), silencing: true)
 #else
         engine.withdrawPausedSelection(for: nil)
 #endif
@@ -2868,18 +2871,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
 #if os(iOS) || os(macOS)
-    private func systemSelection(_ track: DulcetTrack, snapshot: ApplePlaybackQueueSnapshotDto,
+    private func systemSelection(_ track: DulcetTrack?, snapshot: ApplePlaybackQueueSnapshotDto,
         session: ApplePlaybackCoreSessionDto, position: Int64) -> DulcetSystemNowPlayingState {
         DulcetSystemNowPlayingState(
             sessionID: .init(session.playbackSessionId),
-            metadata: .init(title: track.title, artist: track.artistNames.joined(separator: ", "), albumTitle: track.albumTitle),
-            duration: track.duration?.playbackTimeInterval,
+            metadata: .init(title: track?.title ?? "", artist: track?.artistNames.joined(separator: ", "), albumTitle: track?.albumTitle),
+            duration: track?.duration?.playbackTimeInterval,
             position: Double(max(0, position)) / 1_000,
             rate: 0,
             isPlaying: false,
             seekability: .unknown,
             remoteCapabilities: remoteCapabilities(snapshot, session: session),
-            artworkImageData: track.artwork.remoteReference.flatMap { cachedSystemArtwork?($0) }
+            artworkImageData: track?.artwork.remoteReference.flatMap { cachedSystemArtwork?($0) }
         )
     }
 #endif
@@ -4244,9 +4247,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return false }
         artworkFetchGate?.end(id: session.attemptId)
         pendingStarts[session.attemptId]?.shouldAutoPlay = false
-        if pendingStarts[session.attemptId]?.engineAutoplays == true {
-            // A handed-over skip is already starting in the engine: it stops there too, and the
-            // Play that resumes the hold plays it on Ready as any held start.
+        if pendingStarts[session.attemptId]?.engineAutoplays == true || pendingStarts[session.attemptId]?.isInEngine == false {
+            // Until handover the engine may still have the outgoing song.
             pendingStarts[session.attemptId]?.engineAutoplays = false
             execute(.pause(commandID: commandID("pause")))
         }
