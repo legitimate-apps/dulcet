@@ -445,10 +445,10 @@ private struct DulcetArtistPhotoLoad: View {
 private struct DulcetStorefrontPicture: View {
     private enum Picture: Equatable { case cover, photo(DulcetArtwork) }
 
-    @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.displayScale) private var displayScale
     @State private var kept: Picture?
+    /// A photo the server is known to have may still not be on this device, and offline it won't come.
+    @State private var photoArrived = false
     let card: DulcetStorefrontCard
     let photo: DulcetArtistPhoto?
     let width: CGFloat
@@ -462,7 +462,8 @@ private struct DulcetStorefrontPicture: View {
             Group {
                 switch picture {
                 case let .photo(artist):
-                    DulcetArtworkView(artwork: artist, size: width, role: .photo, roundsCorners: false) { _ in kept = .cover }
+                    DulcetArtworkView(artwork: artist, size: width, role: .photo, roundsCorners: false,
+                                      onNoPicture: { _ in kept = .cover }, onPicture: { photoArrived = true })
                 case .cover:
                     DulcetArtworkView(artwork: card.item.artwork, size: width, role: .cover, roundsCorners: false)
                         .blur(radius: DulcetStorefrontMetrics.coverGroundBlur, opaque: true)
@@ -495,14 +496,8 @@ private struct DulcetStorefrontPicture: View {
         .onChange(of: known, initial: true) { _, known in kept = kept ?? known }
         .task {
             try? await Task.sleep(for: DulcetStorefrontMetrics.photoWait)
-            if !Task.isCancelled, !hasPhoto { kept = .cover }
+            if !Task.isCancelled, !photoArrived { kept = .cover }
         }
-    }
-
-    /// A photo the server is known to have may still not be on this device, and offline it won't come.
-    private var hasPhoto: Bool {
-        guard case let .photo(artist) = kept, let reference = artist.remoteReference else { return false }
-        return store.cachedArtwork(reference, sizeBucket: .containing(pixelSize: width * displayScale)) != nil
     }
 
     private var captioned: Bool { !dynamicTypeSize.isAccessibilitySize && !card.caption.isEmpty }
