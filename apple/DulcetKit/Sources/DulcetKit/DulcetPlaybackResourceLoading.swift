@@ -1400,6 +1400,15 @@ struct PlaybackTransfer {
     var completedBody: Data { bodySnapshot?() ?? body }
 }
 
+/// Low Data Mode is on for the network in use.
+public enum DulcetLowDataMode {
+    private static let state = OSAllocatedUnfairLock(initialState: false)
+    public static var isOn: Bool {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+}
+
 /// Told of every piece of a song that arrives. While they do, a line that brings nothing else is slow, not dead.
 public enum DulcetServerSigns {
     /// Set once, before anything plays.
@@ -2321,8 +2330,10 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// False for a file on this device: there every piece is quick.
     private var readsNetwork = false
     private var listening = DulcetPlaybackListening()
-    /// A piece of ``readOn()`` is on its way, or there is nothing more for it to do.
-    private var readsOn = false
+    /// A piece of ``readOn(whole:)`` is on its way.
+    private var readsOn = false, readingOn: Task<Void, Never>?
+    /// There is nothing more to do for it.
+    private var hasBeginning = false, hasWhole = false
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -2430,17 +2441,28 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         return spare >= link.seconds(for: piece) + link.seconds(for: Self.coverLength) ? .little : .none
     }
 
-    /// The song prepared here gets the next piece of its beginning. A FLAC only: others have it in their opening
-    /// range. A refusal ends the resource, so it is reported like one the player ran into.
-    func readOn() {
+    /// The song prepared here gets the next piece of its beginning, and once that is here of the rest, if the link is
+    /// free for the `whole` song. A FLAC only: AVFoundation itself reads on in others. A file on this device is whole.
+    func readOn(whole wanted: Bool) {
         guard latestContentInformation != nil, let song = resource as? PaddedFLAC,
-              lock.withLock({ defer { readsOn = true }; return !readsOn }) else { return }
-        Task { [weak self] in
-            let ended = await song.readOn()
+              let whole = lock.withLock({ () -> Bool? in
+                  guard !readsOn, !hasBeginning || wanted && readsNetwork && !hasWhole else { return nil }
+                  readsOn = true
+                  return hasBeginning
+              }) else { return }
+        let reading = Task { [weak self] in
+            let ended = await song.readOn(whole: whole)
             guard let self else { return }
-            guard let ended else { return lock.withLock { readsOn = false } }
-            if case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
+            lock.withLock {
+                (readsOn, readingOn) = (false, nil)
+                guard ended != nil, !Task.isCancelled else { return }
+                if whole { hasWhole = true } else { hasBeginning = true }
+            }
+            // A refusal ends the resource, so it is reported like one the player ran into. With its beginning here the
+            // song can start: whether the rest was refused for good, its own read finds out.
+            if !whole, case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
         }
+        lock.withLock { if readsOn { readingOn = reading } }
     }
 
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused
@@ -2464,10 +2486,12 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     func drain() {
         replies.lock()
         retired = true
-        let pending = lock.withLock {
+        let (pending, reading) = lock.withLock {
             defer { contexts.removeAll() }
-            return Array(contexts.values)
+            return (Array(contexts.values), readingOn)
         }
+        // Another song may need the link now.
+        reading?.cancel()
         if !pending.isEmpty { refusedRead = true }
         for context in pending {
             context.loadingRequest.finishLoading(with: URLError(.cancelled))

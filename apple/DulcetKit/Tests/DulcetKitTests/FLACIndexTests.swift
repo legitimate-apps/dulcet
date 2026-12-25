@@ -176,6 +176,35 @@ struct FLACOpeningTests {
         #expect(source.ranges.count == trips)
     }
 
+    /// Read whole, the next song plays through a dead spot that began before it did, and the cache can keep it.
+    @Test
+    func theWholeNextSongPlaysWithoutTheNetwork() async throws {
+        let file = Self.file([Self.comments, Self.cover], frames: 400)
+        let source = Source(file, .exact), view = PaddedFLAC(DulcetCachingPlaybackResource(source: source) { _, _, _ in })
+        _ = await Self.read(view, 0, 2)
+        await Self.readOn(view)
+        #expect(source.ranges.allSatisfy { $0.endInclusive < file.count - 400_000 }, "its beginning only")
+        while await view.readOn(whole: true) == nil {}
+        let read = source.ranges.sorted { $0.start < $1.start }
+        #expect(read.first?.start == 0 && read.last?.endInclusive == Int64(file.count - 1) &&
+                zip(read, read.dropFirst()).allSatisfy { $0.endInclusive + 1 == $1.start }, "\(read)")
+        let music = try await Self.everything(view)
+        #expect(source.ranges.count == read.count)
+        #expect(music == (try await Self.everything(PaddedFLAC(Source(Self.file([], frames: 400), .exact)))))
+    }
+
+    /// At times the player goes on in the next song by itself. Twice the mobile data is something nobody would see.
+    @Test
+    func thePlayersOwnReadingAndTheReadingAheadShareTheirPieces() async throws {
+        let source = Source(Self.file([], frames: 400), .exact), view = PaddedFLAC(source)
+        _ = await Self.read(view, 0, 2)
+        async let ahead: Void = { while await view.readOn(whole: true) == nil { await Task.yield() } }()
+        _ = try await Self.everything(view)
+        await ahead
+        let read = source.ranges.sorted { $0.start < $1.start }
+        #expect(zip(read, read.dropFirst()).allSatisfy { $0.endInclusive < $1.start }, "\(read)")
+    }
+
     /// A server that is busy says so before the song's turn comes, not in its middle.
     @Test
     func aRefusedPieceOfTheNextSongIsReported() async throws {
@@ -217,9 +246,10 @@ struct FLACOpeningTests {
             file += Data(count: block.length)
         }
         for number in 0..<frames {
-            var frame: [UInt8] = [255, 248, 201, 8, UInt8(number)]
+            var frame: [UInt8] = [255, 248, 201, 8]
+            frame += number < 128 ? [UInt8(number)] : [UInt8(192 | number >> 6), UInt8(128 | number & 63)]
             frame.append(UInt8(FLACIndex.crc(frame, width: 8, polynomial: 7)))
-            frame += [2] + Array(repeating: UInt8(number), count: 8192)
+            frame += [2] + Array(repeating: UInt8(truncatingIfNeeded: number), count: 8192)
             let crc = FLACIndex.crc(frame, width: 16, polynomial: 0x8005)
             file += Data(frame + [UInt8(crc >> 8), UInt8(truncatingIfNeeded: crc)])
         }

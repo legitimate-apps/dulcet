@@ -48,7 +48,15 @@ public final class DulcetArtworkFetchGate {
     private var activeHold: Hold?
     private var expiredOpeningID: String?
     private var waiters: [Waiter] = []
-    private var running: [UUID: (cover: DulcetArtworkCacheKey?, since: ContinuousClock.Instant)] = [:]
+    private var running: [UUID: (cover: DulcetArtworkCacheKey?, since: ContinuousClock.Instant)] = [:] {
+        didSet {
+            let until = running.values.map(\.since).max().map { $0 + Self.countsFor }
+            busyUntil.withLock { $0 = until }
+        }
+    }
+    private nonisolated let busyUntil = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+    /// Covers are on their way. What is only read in advance waits meanwhile.
+    public nonisolated var isBusy: Bool { busyUntil.withLock { $0.map { .now < $0 } ?? false } }
     private var isDraining = false
     private var room = DulcetPlaybackLinkRoom.ample
     private var isShared: Bool { room != .all && room != .ample }

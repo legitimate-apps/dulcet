@@ -2081,8 +2081,9 @@ assumed, because the protocol does not expose the cap:
 - Start optimistic — assume the server tolerates playback **plus** one preload.
 - On the **first `Server.Busy` attributable to a preload**, drop that server's budget to **1** and stop
   preloading *transcoded* streams for the rest of the session. Log it; surface it in diagnostics.
-- **The next song's beginning is read before its turn** on Apple, for a FLAC and while the link has room for it (§28,
-  2026-12-24): AVFoundation alone leaves it at the first moments until then.
+- **The next song is read before its turn** on Apple, for a FLAC: its first 30 s while the link has room for them, and all
+  of it, at most 48 MB, once the playing song asks for nothing more (§28, 2026-12-24). AVFoundation alone leaves it at the
+  first moments until then; other formats it reads whole.
 - **Preloading a direct-play stream never consumes a transcode slot**, so it continues regardless. The
   budget applies to transcoded plans only, which is also why `PlaybackPlan.transcode` (§9.4) has to be
   known before preload is scheduled.
@@ -8927,6 +8928,19 @@ iPhone simulator at 240 kbit/s with 0.8 s a round trip: after the sign-in, pages
 the reader's reconnect took, and the app made "Can’t reach your server" of it. While a reconnect is under way and nothing
 has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
 one.
+
+**2026-12-24 — The next FLAC is read whole once the playing one is here (§12.5, §12.8).** A dead spot at a change of songs
+was silence as soon as the first 30 s of the next song were over. Once the playing song asks for nothing more, the rest of
+the next one follows its beginning, piece by piece, at most 48 MB. It gives way to the playing song, to covers on their
+way (the artwork gate says so) and to a song the listener chooses instead, which stops the piece under way; in Low Data
+Mode it doesn't happen. A failure in the rest isn't reported: with its beginning here the song can start, and its own read
+finds out. The metadata comes last, so the streaming cache keeps the complete file even if its turn never comes. At times
+AVFoundation does read on in the next song by itself; the two then share their pieces. OBSERVED on an iPhone simulator,
+lossless songs of 1.05 to 1.36 Mbit/s at 12 Mbit/s: a dead spot of 60 s that began 5 s before the end of a song was 24.8 s
+of silence, one of 120 s 81.4 s. Both pass without any at that change. The next song (14.2 MB) was complete 45 s after the
+playing one (22.2 MB) had begun, every byte came once, and it still played from the device after another album had been
+started and the network was gone. Whoever changes the album in between has read up to that one song in vain, before 4.4 MB.
+At 780 kbit/s, where the songs come as MP3, nothing changes: AVFoundation reads those whole by itself.
 
 **2026-12-24 — The lighter version is read while the original still plays (§12.5).** OBSERVED on an iPhone simulator: a
 lossless song of 1.16 Mbit/s that had 32 s in hand when the link went from 12 Mbit/s to 240 kbit/s played those, stood still

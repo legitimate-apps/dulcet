@@ -21,6 +21,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     /// What the song that plays leaves of the link for covers and for the song behind it.
     var linkRoom: DulcetPlaybackLinkRoom { get }
     var isLinkSlow: Bool { get }
+    func spareLink(while wanted: @escaping @Sendable () -> Bool)
     /// Up to where in the song that plays the music is here.
     var loadedUntil: TimeInterval { get }
     /// Whether the engine holds that prepared song open, so that Next can use it (`takeOverPreloaded`).
@@ -33,6 +34,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
 extension DulcetCorePlaybackEngine {
     var linkRoom: DulcetPlaybackLinkRoom { .ample }
     var isLinkSlow: Bool { false }
+    func spareLink(while wanted: @escaping @Sendable () -> Bool) {}
     var loadedUntil: TimeInterval { 0 }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     @discardableResult func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool { true }
@@ -403,13 +405,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         self.artworkFetcher = artworkFetcher
         self.artworkFetchGate = artworkFetchGate
             ?? (artworkFetcher as? any DulcetArtworkGateProviding)?.artworkFetchGate
-        var arrived: UInt64 = 0
+        // Two songs that come in pieces of one size have as many bytes at the same moment of their starts.
+        var arrived: (song: ObjectIdentifier?, bytes: UInt64) = (nil, 0)
         self.artworkFetchGate?.isSongArriving = { [weak self] in
-            let bytes = self?.currentResource?.receivedPlaybackBytes ?? 0
-            defer { arrived = bytes }
-            return bytes != 0 && bytes != arrived
+            let resource = self?.currentResource
+            let now = (song: resource.map(ObjectIdentifier.init), bytes: resource?.receivedPlaybackBytes ?? 0)
+            defer { arrived = now }
+            return now.bytes != 0 && now != arrived
         }
         self.artworkFetchGate?.isLinkSlow = { [weak engine] in engine?.isLinkSlow == true }
+        engine.spareLink { [weak covers = self.artworkFetchGate] in covers?.isBusy == true }
         installEngineListener()
         engine.setRemoteCommandRouter(remoteBridge)
         soundCheckChanges = NotificationCenter.default.publisher(for: DulcetSoundCheckSetting.didChange)
