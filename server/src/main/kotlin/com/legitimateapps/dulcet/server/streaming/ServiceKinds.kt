@@ -41,7 +41,6 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
 internal object ServiceWords {
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         step == "soloist_api_key" -> "Your Spotify Key"
-        step == "playback_auth" -> "Choose Dulcet in Spotify"
         isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || said == null -> "Sign In to ${ServiceKind.name(service)}"
         else -> plain(said)
     }
@@ -50,13 +49,12 @@ internal object ServiceWords {
     fun text(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         isSignIn || service == "apple_music" && step != "app_token" -> null
         step == "soloist_api_key" -> "Spotify gives everyone with Premium a key of their own. Choose Generate API Key on its page, copy the key and paste it here. By connecting you accept Spotify's terms for it."
-        step == "playback_auth" -> null
         step == "device_login" -> "Check that ${ServiceKind.name(service)} shows this code"
         else -> plain(said)
     }
 
     /** The name in Spotify's list is Music Assistant's own and can't be changed. */
-    fun progress(step: String?, said: String?) = if (step == "soloist_pairing" || step == "playback_pairing")
+    fun progress(step: String?, said: String?) = if (step == "soloist_pairing")
         "In the Spotify app, play any song, tap the speaker and choose “$PAIRING”. Your device has to be in the same network as your server."
     else plain(said)
 

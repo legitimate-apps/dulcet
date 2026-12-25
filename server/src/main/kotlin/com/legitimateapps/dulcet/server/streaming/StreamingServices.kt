@@ -339,7 +339,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         var skipped = 0
         /** Spotify's terms are open: they are accepted together with the key that is asked for in their place. */
         @Volatile var atTerms = false
-        /** The way of playing was chosen once for it, and it came back. */
+        /** Spotify's player was chosen for it. */
         @Volatile var chosen = false
         @Volatile var developerToken: String? = null
         val ending = Mutex()
@@ -430,7 +430,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         // SoundCloud's web player says it to everybody; nobody should have to look for it.
         if (flow.atTerms) {
             flow.atTerms = false
-            val next = submit(flow, JsonObject(mapOf("soloist_consent" to JsonPrimitive(true))))
+            val next = submit(flow, JsonObject(mapOf("soloist_download_consent" to JsonPrimitive(true))))
             if (next.text("step_id") != SPOTIFY_KEY) return present(flow, next, origin)
         }
         val whole = if (flow.service != SOUNDCLOUD || values.text(CLIENT_ID) != null) values else JsonObject(values + (CLIENT_ID to JsonPrimitive(soundCloudClient())))
@@ -462,11 +462,9 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     private suspend fun present(flow: Flow, said: JsonObject, origin: String): JsonObject {
         var step = said
         if (flow.service == SPOTIFY && step.text("type") == "form") when (step.text("step_id")) {
-            // Spotify's own player, or where this machine has none the other one: nothing a listener could choose between.
-            "playback_backend" -> if (!flow.chosen) { flow.chosen = true; return present(flow, submit(flow, JsonObject(mapOf("playback_backend" to JsonPrimitive("soloist")))), origin) }
-                else if (flow.skipped++ < 3) return present(flow, submit(flow, JsonObject(mapOf("playback_backend" to JsonPrimitive("librespot")))), origin)
-            "playback_auth" -> if ((step["errors"] as? JsonObject).isNullOrEmpty()) return present(flow, submit(flow, JsonObject(mapOf("playback_auth_method" to JsonPrimitive("spotify_app")))), origin)
-                else step = JsonObject(step + ("entries" to JsonArray(emptyList())))
+            // Spotify's own player. The other one plays only for accounts that used it before, and asked twice there is none for this machine.
+            "playback_backend" -> return if (!flow.chosen) { flow.chosen = true; present(flow, submit(flow, JsonObject(mapOf("playback_backend" to JsonPrimitive("soloist")))), origin) }
+                else j("id" to flow.id, "service" to flow.service, "type" to "failed", "error" to "Spotify has no player for this server's computer").also { flow.over = it }
             SPOTIFY_TERMS -> { flow.atTerms = true; step = JsonObject(step + mapOf("step_id" to JsonPrimitive(SPOTIFY_KEY), "entries" to JsonArray(listOf(j("key" to SPOTIFY_KEY, "type" to "secure_string", "required" to true))))) }
         }
         // Signed in to on the service's own page, whose cookies fill in the form.
