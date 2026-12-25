@@ -386,21 +386,34 @@ final class DulcetArrivalFocus {
     }
 }
 
-#if os(tvOS)
 /// Asked for while a page is still arriving or a menu closes, focus is lost without a sign, and the engine
 /// leaves it on the section bar or on the page's first control. This asks until it has held for a moment, and
 /// leaves off as soon as the person moves it or it is no longer `wanted`.
-@MainActor func dulcetHoldFocus(_ focused: FocusState<Bool>.Binding, after wait: Duration = .zero,
-                                unlessMoved arrivalFocus: DulcetArrivalFocus?, while wanted: () -> Bool) async {
+@MainActor func dulcetHoldFocus(
+    after wait: Duration = .zero,
+    interval: Duration = .milliseconds(150),
+    unlessMoved arrivalFocus: DulcetArrivalFocus?,
+    while wanted: () -> Bool,
+    isFocused: () -> Bool,
+    setFocused: (Bool) -> Void
+) async {
     let moves = arrivalFocus?.moves
     if wait > .zero { try? await Task.sleep(for: wait) }
     var held = 0
     for _ in 0..<20 where held < 3 {
         guard !Task.isCancelled, wanted(), arrivalFocus?.moves == moves else { return }
-        focused.wrappedValue = true
-        try? await Task.sleep(for: .milliseconds(150))
-        held = focused.wrappedValue ? held + 1 : 0
+        setFocused(true)
+        try? await Task.sleep(for: interval)
+        guard !Task.isCancelled, wanted(), arrivalFocus?.moves == moves else { return }
+        held = isFocused() ? held + 1 : 0
     }
+}
+
+#if os(tvOS)
+@MainActor func dulcetHoldFocus(_ focused: FocusState<Bool>.Binding, after wait: Duration = .zero,
+                                unlessMoved arrivalFocus: DulcetArrivalFocus?, while wanted: () -> Bool) async {
+    await dulcetHoldFocus(after: wait, unlessMoved: arrivalFocus, while: wanted,
+                          isFocused: { focused.wrappedValue }, setFocused: { focused.wrappedValue = $0 })
 }
 
 /// The platform tab bar owns section appearance and remote navigation.
@@ -455,6 +468,7 @@ private struct DulcetTVSectionNavigation: View {
                     }
                     .navigationDestination(for: DulcetReaderRoute.self) { route in
                         DulcetReaderRouteView(route: route).environment(\.dulcetReaderPage, route)
+                            .background { DulcetTVPushedPageFocus(isTop: store.readerPath.last == route) }
                             // This handler belongs only to a pushed page. Read the live path
                             // when Menu arrives; a nil action captured during registration
                             // lets the remote leave the app while this page is still visible.
@@ -569,7 +583,92 @@ private struct DulcetTVPlayerCover: View {
         .dulcetAccountAlerts(store: store)
         .dulcetPlaylistSheets(store: store)
         .modifier(DulcetJoinNotice(model: store.joining))
+        .background {
+            DulcetTVTabFocusObserver { isOnBar, directional in
+                arrivalFocus.nativeFocusChanged(isOnBar: isOnBar, directional: directional)
+            }
+        }
         .environment(arrivalFocus)
+    }
+}
+
+/// Holds remote focus inside a pushed page while it has no focusable control of its own
+/// (loading, offline, or gone), so Menu pops the page instead of leaving the app from the bar.
+/// Only where the system lost the focus: a person who presses Up for the bar gets there.
+private struct DulcetTVPushedPageFocus: UIViewRepresentable {
+    let isTop: Bool
+    func makeUIView(context: Context) -> CatchView { CatchView(isTop: isTop) }
+    func updateUIView(_ view: CatchView, context: Context) { view.update(isTop: isTop) }
+
+    final class CatchView: UIView {
+        private var isTop: Bool
+        private var holding = false { didSet { isUserInteractionEnabled = holding } }
+
+        init(isTop: Bool) {
+            self.isTop = isTop
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            NotificationCenter.default.addObserver(self, selector: #selector(focusMoved(_:)),
+                name: UIFocusSystem.didUpdateNotification, object: nil)
+        }
+        required init?(coder: NSCoder) { nil }
+        isolated deinit { NotificationCenter.default.removeObserver(self) }
+
+        override var canBecomeFocused: Bool { holding && !bounds.isEmpty }
+        override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { holding = false } else if isTop { scheduleCatch() } }
+        override func layoutSubviews() { super.layoutSubviews(); if isTop, !holding, !bounds.isEmpty { scheduleCatch() } }
+
+        func update(isTop: Bool) {
+            let becameTop = isTop && !self.isTop
+            self.isTop = isTop
+            if !isTop { holding = false } else if becameTop { scheduleCatch() }
+        }
+
+        override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+            if holding, context.previouslyFocusedView === self, context.focusHeading.isEmpty,
+               let next = context.nextFocusedView, let pageView = page?.view, !next.isDescendant(of: pageView) {
+                return false
+            }
+            return super.shouldUpdateFocus(in: context)
+        }
+
+        override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+            super.didUpdateFocus(in: context, with: coordinator)
+            if context.nextFocusedView !== self { holding = false }
+        }
+
+        private var page: UIViewController? {
+            var responder: UIResponder? = self
+            while let next = responder, !(next is UIViewController) { responder = next.next }
+            return responder as? UIViewController
+        }
+
+        private func scheduleCatch() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.catchIfOutsidePage(focused: UIFocusSystem.focusSystem(for: self)?.focusedItem as? UIView)
+            }
+        }
+
+        @objc private func focusMoved(_ notification: Notification) {
+            guard let update = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+            guard update.focusHeading.isEmpty else { holding = false; return }
+            catchIfOutsidePage(focused: update.nextFocusedView)
+        }
+
+        private func catchIfOutsidePage(focused: UIView?) {
+            guard isTop, let window, !bounds.isEmpty, let page, let pageView = page.view,
+                  page.presentedViewController == nil, window.rootViewController?.presentedViewController == nil else { return }
+            if let focused {
+                guard focused.window === window else { return }
+                guard !focused.isDescendant(of: pageView) else {
+                    if focused !== self { holding = false }
+                    return
+                }
+            }
+            holding = true
+            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
+        }
     }
 }
 

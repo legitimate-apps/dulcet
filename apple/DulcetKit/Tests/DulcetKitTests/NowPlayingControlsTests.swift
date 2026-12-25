@@ -242,6 +242,46 @@ func theNowPlayingHeartIsTheRowsHeartPendingHeldAndSaved() throws {
     let saved = try #require(store.nowPlayingFavourite(for: track))
     #expect(saved.published == !wasFavourite, "a saved change stays on the heart")
 }
+
+@Test
+func tvScrubberStopsHoldingWhenFocusLeaves() {
+    var hold = DulcetTVScrubberHold()
+    let started = hold.beginHold(1, value: 30, duration: 200, isSeekable: true)
+    #expect(started?.began == true)
+    #expect(started?.value == 40)
+    #expect(hold.isHolding)
+
+    let goesThere = hold.focusLost()
+    #expect(goesThere)
+    #expect(!hold.isHolding)
+    #expect(hold.aim == nil)
+    let next = hold.stepHold(value: 40, duration: 200, isSeekable: true), stillWaits = hold.releaseHold()
+    #expect(next == nil)
+    #expect(!stillWaits)
+}
+
+@Test @MainActor
+func holdFocusYieldsOnceThePersonMoves() async {
+    let arrivalFocus = DulcetArrivalFocus()
+    var claims = 0
+    var focused = false
+    await dulcetHoldFocus(
+        interval: .milliseconds(1),
+        unlessMoved: arrivalFocus,
+        while: { true },
+        isFocused: { focused },
+        setFocused: { value in
+            claims += 1
+            focused = value
+            if claims == 1 {
+                focused = false
+                arrivalFocus.nativeFocusChanged(isOnBar: false, directional: true)
+            }
+        }
+    )
+    #expect(claims == 1)
+    #expect(!focused)
+}
 #endif
 
 

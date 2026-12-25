@@ -1152,10 +1152,18 @@ public final class DulcetPresentationStore {
     /// none, it pauses the song or goes on with it.
     func remotePlayPressed() {
         let player = snapshot.nowPlaying
-        if let music = musicUnderRemote, !playerCoversPage, music.target == nil || music.target != player?.sourceCollection {
+        if let music = musicUnderRemote, !playerCoversPage, !matchesCurrent(music.target, in: player) {
             music.play()
         } else if let player {
             sendPlaybackControl(player.isPlaying ? .pause : .play)
+        }
+    }
+
+    private func matchesCurrent(_ target: DulcetPlayTarget?, in player: DulcetNowPlaying?) -> Bool {
+        guard let target, let player else { return false }
+        switch target {
+        case .collection: return target == player.sourceCollection
+        case let .song(id): return player.current.id == id
         }
     }
 #endif

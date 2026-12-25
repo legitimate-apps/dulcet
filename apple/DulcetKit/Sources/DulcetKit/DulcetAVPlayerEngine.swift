@@ -1698,6 +1698,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     /// The sound goes to an output that wants a song's beginning in one lot (``DulcetPlaybackLot``).
     public var beginsInOneLot: Bool { audioSession.beginsInOneLot }
+    /// The active external output's name, or nil for the device itself.
+    public var outputName: String? { audioSession.outputName }
     private func beginInOneLot(_ context: PlayerItemContext) {
         context.loader.beginInOneLot(of: beginsInOneLot ? context.duration ?? context.plan.duration : nil)
     }

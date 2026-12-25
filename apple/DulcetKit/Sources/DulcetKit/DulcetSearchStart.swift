@@ -392,6 +392,7 @@ private struct DulcetSearchGenreTile: View {
             .dulcetTVArtworkFocusEffect()
         }
         .dulcetMediaButtonStyle(hover: .lift)
+        .dulcetTakesFocusOnReturn(to: .genre(genre.name))
         .accessibilityLabel(genre.name)
         .accessibilityIdentifier("dulcet.search.genre.\(genre.name)")
     }

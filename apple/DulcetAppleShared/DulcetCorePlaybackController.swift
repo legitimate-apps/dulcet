@@ -23,6 +23,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     var isLinkSlow: Bool { get }
     /// The sound goes to CarPlay or an AirPlay speaker, which want a song's beginning in one lot.
     var beginsInOneLot: Bool { get }
+    var outputName: String? { get }
     func spareLink(while wanted: @escaping @Sendable () -> Bool)
     /// Up to where in the song that plays the music is here.
     var loadedUntil: TimeInterval { get }
@@ -38,6 +39,7 @@ extension DulcetCorePlaybackEngine {
     var linkRoom: DulcetPlaybackLinkRoom { .ample }
     var isLinkSlow: Bool { false }
     var beginsInOneLot: Bool { false }
+    var outputName: String? { nil }
     func spareLink(while wanted: @escaping @Sendable () -> Bool) {}
     var loadedUntil: TimeInterval { 0 }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
@@ -441,6 +443,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         downloadController?.setMediaBindingWillBeReplacedHandler { [weak self] in
             self?.invalidatePlaybackForMediaBindingChange()
         }
+        #if os(tvOS)
+        atmosOutput.setChangeHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.atmosInputsChanged(reason: "atmos-route") }
+        }
+        #endif
     }
 
     private func installEngineListener() {
@@ -592,7 +599,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                                                 songHasMix: track.hasAtmosMix)
     }
 
+    private var currentOutputName: String { engine.outputName ?? DulcetPlaybackStrings.thisDevice }
+
+    private func refreshOutputName() {
+        guard let nowPlaying = currentPresentation.nowPlaying else { return }
+        let name = currentOutputName
+        guard nowPlaying.outputName != name else { return }
+        emitPresentation(.init(status: currentPresentation.status, nowPlaying: nowPlaying.withOutputName(name)))
+    }
+
     private func atmosInputsChanged(reason: String) {
+        refreshOutputName()
         guard let preload, !preload.endHeld, asksForAtmos(preload.track) != preload.asksForAtmos else { return }
         // The next song was decided for the old setting or output: decide it again. What plays
         // now goes on as it is.
@@ -4641,7 +4658,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             elapsed: presentedElapsed(session),
             decodedDuration: session.durationMilliseconds > 0 ? .milliseconds(session.durationMilliseconds) : nil,
             isPlaying: isPlaying,
-            outputName: DulcetPlaybackStrings.thisDevice,
+            outputName: currentOutputName,
             volume: 1,
             audioFormat: DulcetAudioFormat(
                 codec: displayedCodec(session.attemptId, track: current),
@@ -4795,7 +4812,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 source: Self.source(of: queue.all[index]),
                 elapsed: unreportedStart(of: snapshot.currentSession) ?? Self.restartPosition(of: snapshot.currentSession),
                 isPlaying: false,
-                outputName: DulcetPlaybackStrings.thisDevice,
+                outputName: currentOutputName,
                 volume: 1,
                 audioFormat: DulcetAudioFormat(
                     codec: downloadController?.downloadedAudioFormat(for: current.id).map {

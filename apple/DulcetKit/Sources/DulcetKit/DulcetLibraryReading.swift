@@ -901,7 +901,6 @@ public final class DulcetLibrarySession {
         guard foreground != self.foreground else { return }
         self.foreground = foreground
         self.isAppInFront = foreground
-
         if foreground { endRecoveryRetries() }
         if isInFrontInCar { limitReadingAhead() }
         reader?.setForeground(foreground)
@@ -2300,7 +2299,6 @@ public extension DulcetLibraryReading {
     ) -> any DulcetLibrarySearchSubscribing { subscribeSearch(onPublication: onPublication) }
 }
 
-#if !os(tvOS)
 extension DulcetReaderItem {
     /// An artist or album that was found, as the library's own tiles draw it, with their menu and drag.
     init?(found result: DulcetSearchResult, row: DulcetReaderSearchRow?) {
@@ -2319,4 +2317,3 @@ extension DulcetReaderItem {
         )
     }
 }
-#endif

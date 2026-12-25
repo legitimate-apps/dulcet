@@ -812,7 +812,7 @@ public struct DulcetNowPlaying: Sendable, Hashable {
         return min(1, max(0, elapsed.dulcetSeconds / duration.dulcetSeconds))
     }
     public let isPlaying: Bool
-    public let outputName: String
+    public internal(set) var outputName: String
     public let volume: Double
     public let audioFormat: DulcetAudioFormat
     public let phase: DulcetPlaybackPresentationPhase
@@ -903,6 +903,11 @@ public struct DulcetNowPlaying: Sendable, Hashable {
         return copy
     }
 
+    public func withOutputName(_ outputName: String) -> Self {
+        var copy = self
+        copy.outputName = outputName
+        return copy
+    }
 }
 
 public enum DulcetPlaybackPresentationPhase: String, Sendable, Hashable {
