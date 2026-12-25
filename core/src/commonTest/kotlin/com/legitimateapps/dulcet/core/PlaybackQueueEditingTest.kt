@@ -68,14 +68,19 @@ class PlaybackQueueEditingTest {
         fun place(vararg ids: String) = fixture.controller.place(
             ids.map { order.indexOf(it) to request(listOf(it)).items.single() }, order, context,
         )
-        // Behind "b" there is a song of the person's own; "c" still belongs to "b".
+        // What the person chose to play next stays next.
         place("c", "e")
         val edited = place("a")
 
-        assertEquals(listOf("a", "b", "c", "own", "d", "e"), edited.snapshot.rawIds())
+        assertEquals(listOf("a", "b", "own", "c", "d", "e"), edited.snapshot.rawIds())
         assertEquals("b", edited.snapshot.rawIds()[edited.snapshot.currentIndex!!])
         assertNull(edited.startDirective)
         assertEquals(edited.snapshot.rawIds(), fixture.reopenedRawIds())
+
+        // A list with a song twice.
+        fixture.controller.replaceAndStart(request(listOf("a", "a", "d")))
+        fixture.controller.place(listOf(1 to request(listOf("c")).items.single()), listOf("a", "c", "a", "d"), context)
+        assertEquals(listOf("a", "c", "a", "d"), fixture.reopenedRawIds())
 
         // The person has put on something else meanwhile.
         fixture.controller.replaceAndStart(request(listOf("x", "y")))

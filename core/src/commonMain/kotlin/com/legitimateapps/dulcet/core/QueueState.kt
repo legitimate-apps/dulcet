@@ -267,7 +267,7 @@ internal class PersistentQueueStore(
      * Puts songs found late where they stand in the list this queue was started from: [entries] by their place in [order],
      * that list's songs, empty where one isn't known. Each goes behind the nearest song before it that is in the queue from
      * that list, or ahead of the nearest one after it; without either it is left out, as the queue is another one by now.
-     * Shuffled, it is heard anywhere among what is still to come, before [before].
+     * Shuffled, it is heard anywhere among what is still to come, before [before]. What the listener chose to play next stays next.
      */
     fun place(serverId: ServerId, entries: List<Pair<Int, QueueEntry>>, order: List<String>, before: QueueEntryId?, random: Random): QueueState {
         require(entries.all { it.second.providerItemId.providerInstanceId == serverId.value })
@@ -276,12 +276,17 @@ internal class PersistentQueueStore(
         val original = selectByOriginalPosition(serverId).map(StoredQueueEntry::entry).toMutableList()
         val heard = state.entries.toMutableList()
         for ((index, entry) in entries) {
-            fun isThe(place: Int): (QueueEntry) -> Boolean = { it.providerItemId.rawId == order[place] && it.sourceContext == entry.sourceContext }
-            val at = (index - 1 downTo 0).firstNotNullOfOrNull { place -> original.indexOfLast(isThe(place)).takeIf { it >= 0 }?.plus(1) }
-                ?: (index + 1..order.lastIndex).firstNotNullOfOrNull { place -> original.indexOfFirst(isThe(place)).takeIf { it >= 0 } } ?: continue
+            // A list can hold a song twice: the second one there is the second one here.
+            fun placeOf(place: Int): Int? {
+                val same = original.indices.filter { original[it].providerItemId.rawId == order[place] && original[it].sourceContext == entry.sourceContext }
+                return same.getOrNull(order.take(place).count { it == order[place] }) ?: same.lastOrNull()
+            }
+            fun List<QueueEntry>.pastPlayNext(from: Int): Int = (from..lastIndex).firstOrNull { this[it].addedBy != QueueAddedBy.PlayNext } ?: size
+            val at = (index - 1 downTo 0).firstNotNullOfOrNull(::placeOf)?.let { original.pastPlayNext(it + 1) }
+                ?: (index + 1..order.lastIndex).firstNotNullOfOrNull(::placeOf) ?: continue
             original.add(at, entry)
             val end = heard.indexOfFirst { it.queueEntryId == before }.takeIf { it >= 0 } ?: heard.size
-            heard.add(random.nextInt(((state.currentIndex ?: -1) + 1).coerceAtMost(end), end + 1), entry)
+            heard.add(random.nextInt(heard.pastPlayNext((state.currentIndex ?: -1) + 1).coerceAtMost(end), end + 1), entry)
         }
         if (original.size == state.entries.size) return state
         val places = (if (shuffled) heard else original).withIndex().associate { it.value.queueEntryId to it.index.toLong() }
