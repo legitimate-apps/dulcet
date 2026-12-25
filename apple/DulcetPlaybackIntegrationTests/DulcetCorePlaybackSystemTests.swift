@@ -713,10 +713,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         clock.advance(milliseconds: 6_000)
         fixture.controller.send(.setShuffle(false))
 
-        // Drive repeated transport preload failures on track "b" up to the preload cap (2).
+        // Drive repeated preload failures of the song itself on track "b" up to the preload cap (2).
         for iteration in 1 ... 2 {
             let preload = try await fixture.waitForPreload(rawID: "b", after: iteration + 1)
-            fixture.emit(.failedBeforeStart(attemptID: preload.attempt, error: .transport))
+            fixture.emit(.failedBeforeStart(attemptID: preload.attempt, error: .sourceUnavailable))
             await fixture.waitFor {
                 fixture.engine.commands.contains { $0.kind == "discard" && $0.attempt == preload.attempt.rawValue }
             }
@@ -3301,6 +3301,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             await fixture.waitFor { fixture.engine.commands.contains { $0.kind == "discard" && $0.attempt == lost.rawValue } }
             for (step, expected) in [(wait * 1_000 - 100, before), (200, before + 1)] {
                 clock.advance(milliseconds: step)
+                if expected == before { fixture.controller.send(.setShuffle(false)) } // other occasions wait too
                 position += 1
                 fixture.emit(.positionChanged(attemptID: first, mediaPosition: position,
                     monotonicTime: .init(uptimeNanoseconds: UInt64(position) * 1_000_000_000)))

@@ -1126,6 +1126,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The network came back while a recovery waits out its backoff: ask now rather than at the
     /// end of a delay that grew while there was nothing to reach.
     private func retryRouteRecoveryNow() {
+        if preloadRetry?.at != nil { preloadRetry?.at = routeRecoveryNow() }
         guard routeRecoveryTask != nil, routePlaybackWanted,
               let attemptID = heldRouteFailureAttempt,
               queueClient.snapshot().snapshot?.currentSession?.attemptId == attemptID else { return }
@@ -2833,7 +2834,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             if preload == nil, routePlaybackWanted, networkAvailable, serverAvailable,
                let retryAt = preloadRetry?.at, routeRecoveryNow() >= retryAt {
-                preloadRetry?.at = routeRecoveryNow().advanced(by: .seconds(5))
                 requestPreloadIfNeeded()
             }
         }
@@ -3228,13 +3228,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         let failure: DulcetPlaybackFailure?
         let countsAgainstPreloadCap: Bool
+        var serverAway = false
         switch event {
         case let .failedBeforeStart(_, error), let .failedAfterPartial(_, _, error):
             failure = error
+            serverAway = Self.isServerAway(error)
             if case .serverBusy = error {
                 countsAgainstPreloadCap = false
             } else {
-                countsAgainstPreloadCap = !Self.isServerAway(error)
+                countsAgainstPreloadCap = !serverAway
             }
         case .sourceRefreshRequired:
             failure = .transport
@@ -3258,7 +3260,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             preloadLog.append("busy")
         }
         discardPreload(preload, reason: "failed")
-        if Self.isServerAway(failure), !preload.endHeld { retryPreloadSoon(preload.track.id) }
+        if serverAway, !preload.endHeld { retryPreloadSoon(preload.track.id) }
         return true
     }
 
@@ -3364,6 +3366,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             preloadLog.append("declined-retry-limit")
             return
         }
+        if preloadRetry?.itemID != track.id { preloadRetry = nil }
+        if let retryAt = preloadRetry?.at, routeRecoveryNow() < retryAt {
+            _ = queueClient.discardPreload(attemptId: directive.attemptId)
+            preloadLog.append("declined-server-away")
+            return
+        }
+        preloadRetry?.at = nil
         prepareSuccessor(directive, track: track, sourceContainer: sourceContainer, wireClient: wireClient,
             session: session.playbackSessionId, checkedRate: false)
     }

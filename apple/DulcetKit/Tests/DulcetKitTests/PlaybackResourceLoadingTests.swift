@@ -765,7 +765,7 @@ private final class NegativeShapeValidator: DulcetPlaybackResponseValidating, @u
             #expect(String(decoding: response.body, as: UTF8.self).contains("subsonic-response"))
             return .rejected(error: .authentication, refreshReason: .unauthorized)
         case "bare HTTP error with no envelope":
-            #expect(response.statusCode == 503)
+            #expect(response.statusCode == 500)
             #expect(!String(decoding: response.body, as: UTF8.self).contains("subsonic-response"))
             return .rejected(error: .sourceUnavailable, refreshReason: .validationFailed)
         case "truncated successful audio body":
