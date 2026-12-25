@@ -6423,7 +6423,8 @@ document at every cap, so adopting them needs no change to what is downloaded.
 A song's and an artist's menu offers **Create Station** for the current account. It starts the artist's Radio station
 (§29.4): the one a tap on the artist's tile starts, which goes on for as long as it is listened to and mixes in what the
 listener's streaming services play. From a song it is the station of the song's artist, called after the song, and the
-song opens it. A song that names no artist, or a reader without Radio, plays `getSimilarSongs2` with the opaque song or
+song opens it. Where the server's Radio has no station for that
+artist, the same station is made from plain requests. A song that names no artist, or a reader without Radio, plays `getSimilarSongs2` with the opaque song or
 artist ID instead, through Listen Now's persistent reader window: a nonempty answer replaces the queue with those songs
 in server order and starts the first; a live empty answer or an unsupported endpoint (error 70, HTTP 404 or HTTP 501)
 marks the action unavailable and hides it without starting playback. Offline, cached or failed reads neither start

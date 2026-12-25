@@ -107,26 +107,29 @@ internal class RadioSource(
 
     /**
      * Starts [station] with its first [count] songs. A station on the page starts as it is; an
-     * artist's (Create Station) is the server's own where it offers `dulcetRadio`, asked for by the
-     * artist, and otherwise made from plain requests. [title] is what the queue is called.
+     * artist's (Create Station) is the server's own where it offers `dulcetRadio` and has one, asked for
+     * by the artist, and otherwise made from plain requests. [title] is what the queue is called.
      */
     suspend fun start(station: RadioStation, title: String, count: Int): StationStart {
         val source = StationSource.entries.firstOrNull { it.storageValue == station.source }
             ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
-        if (source == StationSource.Artist && offersRadio()) {
-            val session = newStationSession()
-            val body = read("getDulcetStation", mapOf(
-                "artistId" to station.id, "session" to session, "offset" to "0", "size" to "${count.coerceIn(1, MAX_PAGE)}",
-            ))
-            val content = stationContent(body)
-            val id = content.text("id") ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
-            return StationStart(content.objects("song").tracks().distinctBy { it.id }, QueueStation(
-                StationSource.Server, id, title, content.text("session") ?: session, content.places("song"),
-            ))
-        }
+        if (source == StationSource.Artist && offersRadio()) serverStation(station.id, title, count)?.let { return it }
         val first = QueueStation(source, station.id, title, newStationSession(), 0)
         val page = songs(first, emptySet(), count)
         return StationStart(page.songs, first.copy(session = page.session ?: first.session, nextOffset = page.returned))
+    }
+
+    /** The server's own station of an artist; null for one it makes none for, as it does for an artist with hardly any songs. */
+    private suspend fun serverStation(artistId: String, title: String, count: Int): StationStart? {
+        val session = newStationSession()
+        val body = optional("getDulcetStation", mapOf(
+            "artistId" to artistId, "session" to session, "offset" to "0", "size" to "${count.coerceIn(1, MAX_PAGE)}",
+        )) ?: return null
+        val content = stationContent(body)
+        val id = content.text("id") ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
+        return StationStart(content.objects("song").tracks().distinctBy { it.id }, QueueStation(
+            StationSource.Server, id, title, content.text("session") ?: session, content.places("song"),
+        ))
     }
 
     // ---- A server without the extension ----
