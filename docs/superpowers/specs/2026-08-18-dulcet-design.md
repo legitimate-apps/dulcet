@@ -3556,7 +3556,10 @@ and reconciliation against a changed server item. The platform owns the **execut
   `Last-Modified`. Dulcet Server names a strong `ETag` for every song it sends, stored or converted, and gives a
   part only when `If-Range` still names it (§28, 2026-12-25).
 - **Partial files** keep platform-supplied resume data; resume data older than 7 days, or rejected by
-  the platform, causes a restart from zero rather than a stuck row.
+  the platform, causes a restart from zero rather than a stuck row. So does every delivery that isn't
+  kept (a refused sign-in, a busy server, a damaged song) and a new sign-in, since the data repeats the
+  request it was cut from. On Apple it holds that request whole, credentials included (OBSERVED on
+  macOS 27): it lies as a file in the download directory, which no backup takes, and the row has a mark.
 - **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
   wait for unmetered Wi-Fi or Ethernet with Low Data Mode off. Download Now allows cellular
   and Low Data Mode for the selected pending transfer, or for the pending songs in the selected
@@ -8937,9 +8940,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 **2026-12-25 — A download that was cut off goes on where it stopped (§14.5).** OBSERVED on macOS with a server that hangs up
 after half of a file: without an `ETag` the download task ended without resume data and had to begin again, with one it went
-on at that byte. Dulcet Server sent a mark only with the MP3s it makes, so an original began again after every cut. The app dropped
-what was loaded besides: with every download limited to Wi-Fi, which is the setting it comes with, and after a second cut. It keeps
-both now; an account with several addresses still begins anew, because the kept request names the old one.
+on at that byte. Dulcet Server sent a mark only with the MP3s it makes, so an original began again after every cut. With the mark
+the system's background download service goes on by itself after 1, 2 and 4 s, and the app isn't asked (OBSERVED on the iOS 27
+simulator: two cuts in one song, the file whole). The app has to go on itself only where the system ended the download for good, as
+it does when the app is swiped away (Apple's words, not tried yet). There it dropped what was loaded: with every download limited to
+Wi-Fi, which is the setting it comes with, and after a second cut. It keeps both now, until a delivery is refused or the sign-in
+changes. An account with several addresses still begins anew, because the kept request names the old one.
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections

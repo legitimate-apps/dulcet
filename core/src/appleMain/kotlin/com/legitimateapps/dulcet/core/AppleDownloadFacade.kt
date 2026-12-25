@@ -320,7 +320,8 @@ public object AppleMediaBindingClient {
         require(databaseName.isNotBlank() && downloadRootPath.isNotBlank())
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
         try {
-            action(DownloadPolicyEngine(opened.database, DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM)))
+            action(DownloadPolicyEngine(opened.database, DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM),
+                keepsResumeDataInFiles = true))
         } finally { opened.close() }
     } catch (_: Throwable) { false }
 }
@@ -775,6 +776,14 @@ public class AppleDownloadClient(
         if (identityRejected) return AppleDownloadPromotionOutcomeDto("interrupted", -1, "serverIdentityChanged")
         val policy = requireNotNull(engine)
         val downloadId = DownloadId(downloadIdentifier)
+        // What a cut had left is used up by this delivery: asked for again it would be refused again, or its damage added to.
+        fun notKept(error: DomainError, kind: String = error.appleDownloadKind()): AppleDownloadPromotionOutcomeDto {
+            policy.clearResumeData(downloadId)
+            val exhausted = policy.recordFailure(downloadId, error, wallClockMilliseconds)?.exhausted == true
+            return AppleDownloadPromotionOutcomeDto(
+                if (exhausted) "failed" else "interrupted", -1, kind, retryExhausted = exhausted,
+            )
+        }
         if (statusCode !in 200..299) {
             val failure = when (statusCode) {
                 401 -> DomainError.Auth.InvalidCredentials
@@ -784,14 +793,7 @@ public class AppleDownloadClient(
                 )
                 else -> DomainError.Server.Unknown(statusCode)
             }
-            val retry = policy.recordFailure(downloadId, failure, wallClockMilliseconds)
-            val exhausted = retry?.exhausted == true
-            return AppleDownloadPromotionOutcomeDto(
-                if (exhausted) "failed" else "interrupted",
-                -1,
-                failure.appleDownloadKind(),
-                retryExhausted = exhausted,
-            )
+            return notKept(failure)
         }
         when (
             val promoted = policy.promote(
@@ -811,26 +813,9 @@ public class AppleDownloadClient(
                 clearMeteredOverride(downloadId)
                 AppleDownloadPromotionOutcomeDto("downloaded", promoted.record.exactByteLength ?: -1, null)
             }
-            is DownloadPromotionResult.Rejected -> {
-                val retry = policy.recordFailure(downloadId, promoted.error, wallClockMilliseconds)
-                val exhausted = retry?.exhausted == true
-                AppleDownloadPromotionOutcomeDto(
-                    if (exhausted) "failed" else "interrupted",
-                    -1,
-                    promoted.error.appleDownloadKind(),
-                    retryExhausted = exhausted,
-                )
-            }
-            DownloadPromotionResult.MissingTemporaryFile -> {
-                val retry = policy.recordFailure(downloadId, DomainError.Transport.Unreachable, wallClockMilliseconds)
-                val exhausted = retry?.exhausted == true
-                AppleDownloadPromotionOutcomeDto(
-                    if (exhausted) "failed" else "interrupted",
-                    -1,
-                    "missingTemporaryFile",
-                    retryExhausted = exhausted,
-                )
-            }
+            is DownloadPromotionResult.Rejected -> notKept(promoted.error)
+            DownloadPromotionResult.MissingTemporaryFile ->
+                notKept(DomainError.Transport.Unreachable, "missingTemporaryFile")
             DownloadPromotionResult.UnknownDownload ->
                 AppleDownloadPromotionOutcomeDto("notDownloaded", -1, "unknownDownload")
         }
@@ -838,11 +823,13 @@ public class AppleDownloadClient(
         AppleDownloadPromotionOutcomeDto("interrupted", -1, "persistence")
     }
 
+    /** A try that left nothing to go on from. */
     public fun recordFailure(
         downloadIdentifier: String,
         wallClockMilliseconds: Long,
     ): AppleDownloadStatusOutcomeDto = try {
         requireReconciled()
+        requireNotNull(engine).clearResumeData(DownloadId(downloadIdentifier))
         val retry = requireNotNull(engine).recordFailure(
             DownloadId(downloadIdentifier),
             DomainError.Transport.Unreachable,
@@ -1595,6 +1582,7 @@ public class AppleDownloadClient(
         return DownloadPolicyEngine(
             opened.database,
             DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM),
+            keepsResumeDataInFiles = true,
         ).also {
             bindingPurgedDownloadIds = it.bindMedia(DownloadMediaBinding(
                 account.providerInstanceId, account.normalizedBaseUrl, account.username,

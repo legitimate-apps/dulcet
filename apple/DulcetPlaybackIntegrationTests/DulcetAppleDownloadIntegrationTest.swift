@@ -1484,6 +1484,35 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertTrue(0 < first && first <= audio.count / 2 && first < second, "\(first), \(second)")
     }
 
+    /// What is left of a cut download holds the sign-in it began with. Refused once, it may not be sent again after a new one.
+    func testADownloadRefusedWhereItWasCutBeginsAnewAfterSigningInAgain() async throws {
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3")))
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
+        server.breakOff(answers: 1, thenRefuse: 1)
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-refused-download-\(UUID())")
+        let name = "dulcet-refused-download-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: name, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer { controller.disconnect(); try? FileManager.default.removeItem(at: root); removeAdapterTestDatabase(name) }
+        func signIn(_ password: String, generation: Int64) {
+            controller.configure(account: DulcetPlaybackAccount(providerInstanceID: "loopback-provider",
+                normalizedServerURL: server.baseURL.absoluteString, username: "fixture", password: password,
+                allowLocalHTTP: true, credentialGeneration: generation))
+        }
+        signIn("old", generation: 1)
+        controller.setAutomaticDownloadsEnabled(false)
+        let track = rejectionTrack("cut-and-refused")
+        controller.requestDownload(track)
+        try await waitUntil(timeout: .seconds(20), failureMessage: "the cut download never asked for the rest") {
+            server.rangeHeaders.count == 2 && controller.status(for: track.id) == .interrupted
+        }
+        signIn("new", generation: 2)
+        try await waitUntil(timeout: .seconds(20), failureMessage: "the download never came after the new sign-in") {
+            controller.status(for: track.id).isLocallyPlayable
+        }
+        XCTAssertEqual(server.rangeHeaders.map { $0 == nil }, [true, false, true], "\(server.rangeHeaders)")
+    }
+
     func testAnAuthorizedNativeDeliveryPromotesOfflineWithoutAnotherIdentityRequest() async throws {
         try await proveAuthorizedNativeDelivery(rejectBeforePromotion: false)
     }
@@ -3861,8 +3890,10 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
     var mp3RangeVersion = 1
 
     private var answersToBreakOff: Int?
-    /// The next songs' answers break off half way. Every song's answer then names an ETag, as Dulcet Server's do.
-    func breakOff(answers: Int) { lock.withLock { answersToBreakOff = answers } }
+    private var answersToRefuse = 0
+    /// The next songs' answers break off half way, and those after them refuse the sign-in. Every song's answer then names an
+    /// ETag, as Dulcet Server's do.
+    func breakOff(answers: Int, thenRefuse refused: Int = 0) { lock.withLock { answersToBreakOff = answers; answersToRefuse = refused } }
 
     func holdIdentityAnswers() { lock.withLock { holdingIdentity = true } }
     func releaseIdentityAnswers() {
@@ -4069,7 +4100,18 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
         }
         let bounds = requestedBounds(from: rangeHeader)
         let body = audio.subdata(in: bounds.start..<(bounds.endInclusive + 1))
-        let left = lock.withLock { let left = answersToBreakOff; answersToBreakOff = left.map { max(0, $0 - 1) }; return left }
+        let (left, refuses) = lock.withLock {
+            let left = answersToBreakOff
+            answersToBreakOff = left.map { max(0, $0 - 1) }
+            guard left == 0, answersToRefuse > 0 else { return (left, false) }
+            answersToRefuse -= 1
+            return (left, true)
+        }
+        if refuses {
+            connection.send(content: Data("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
+                completion: .contentProcessed { _ in connection.cancel() })
+            return
+        }
         let status = rangeHeader == nil ? "200 OK" : "206 Partial Content"
         var headers = [
             "HTTP/1.1 \(status)",
