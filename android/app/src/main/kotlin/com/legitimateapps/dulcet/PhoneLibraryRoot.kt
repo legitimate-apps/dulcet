@@ -133,7 +133,7 @@ internal fun LibraryRoutePage(
                 "artists" -> ArtistsList(account, session, actions, myLibrary)
                 "songs", "songsBrowse" -> DeviceSongs(account, session, actions, false, playingRawId)
                 "genres" -> GenresList(session, actions)
-                "downloaded" -> DeviceSongs(account, session, actions, true, playingRawId)
+                "downloaded" -> PhoneDownloadedPage(account, session, actions, playingRawId, myLibrary)
                 "favourites" -> FavouritesList(account, session, actions, playingRawId, myLibrary)
                 "playlists" -> PlaylistsList(account, session, actions, createPlaylistOpen) { createPlaylistOpen = it }
                 "myLibraryPlaylists" -> PlaylistsList(account, session, actions, createPlaylistOpen, ofServer = false, myLibrary = myLibrary) { createPlaylistOpen = it }

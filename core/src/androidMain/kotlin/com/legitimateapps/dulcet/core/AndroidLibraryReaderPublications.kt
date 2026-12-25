@@ -260,6 +260,8 @@ public data class AndroidLibraryPublication(
     /** After a rebase: the item that should stay first in the viewport, and where it now is. */
     val anchorRawId: String?,
     val anchorIndex: Int?,
+    /** The anchor is a letter the person picked, so it goes to the top of the screen. */
+    val anchorIsChosen: Boolean = false,
     /**
      * Why [items] cannot be shown when [itemsState] is `unavailable`: never opened on this device and
      * offline, the read's failure, or the reader's own; for a screen unavailable as a whole, the same
@@ -316,6 +318,8 @@ public data class AndroidLibrarySearchRow(
     val favourite: Boolean?,
     val rating: Int?,
     val playability: AndroidLibraryPlayability?,
+    val lyricLine: String? = null,
+    val lyricOnly: Boolean = false,
 )
 
 public data class AndroidLibrarySearchPublication(
@@ -483,6 +487,7 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     },
     anchorRawId = anchor?.itemRawId,
     anchorIndex = anchor?.index,
+    anchorIsChosen = anchor?.chosen == true,
     songsOrder = songsOrder?.let { AndroidSongsOrder(it.shown, it.choosable, it.whole) },
     playlistFolders = playlistFolders,
     itemsUnavailableReason = if (itemsState == LibraryItemsState.Unavailable) {
@@ -578,6 +583,8 @@ internal fun LibrarySearchPublication.toAndroid(sequence: Int): AndroidLibrarySe
             favourite = row.favourite,
             rating = row.rating,
             playability = row.playability?.toAndroid(),
+            lyricLine = row.lyricLine,
+            lyricOnly = row.lyricOnly,
         )
     },
 )

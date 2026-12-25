@@ -200,6 +200,8 @@ internal fun PhoneApp(
         },
         openAlbum = { routes += "album:$it" },
         openArtist = { routes += "artist:$it" },
+        openDownloadedAlbum = { routes += "downloadedAlbum:$it" },
+        openDownloadedArtist = { routes += "downloadedArtist:$it" },
         back = { if (routes.isNotEmpty()) routes.removeAt(routes.lastIndex) },
         playAlbum = { album, start, shuffle -> playAlbumFrom(plays, provider, album, start, shuffle) },
         playArtist = { artist, shuffle, done -> playArtist(plays, library, provider, artist, shuffle, done) },
@@ -379,9 +381,15 @@ internal fun PhoneApp(
             route?.startsWith("album:") == true ->
                 AlbumScreen(account, library, route.removePrefix("album:"), playingRawId, actions,
                     myLibrary = myLibrarySession.takeIf { split })
+            route?.startsWith("downloadedAlbum:") == true ->
+                AlbumScreen(account, library, route.removePrefix("downloadedAlbum:"), playingRawId, actions,
+                    myLibrary = myLibrarySession.takeIf { split }, downloadedOnly = true)
             route?.startsWith("artist:") == true ->
                 ArtistScreen(account, library, route.removePrefix("artist:"), actions,
                     myLibrary = myLibrarySession.takeIf { split })
+            route?.startsWith("downloadedArtist:") == true ->
+                ArtistScreen(account, library, route.removePrefix("downloadedArtist:"), actions,
+                    myLibrary = myLibrarySession.takeIf { split }, playingRawId = playingRawId, downloadedOnly = true)
             route?.startsWith("genre:") == true ->
                 GenreScreen(account, library, route.removePrefix("genre:"), playingRawId, actions,
                     myLibrary = myLibrarySession.takeIf { split })
@@ -545,6 +553,8 @@ internal data class PhoneActions(
      */
     val queueEditing: Boolean = true,
     val openRoute: (String) -> Unit = NoPhoneRoute,
+    val openDownloadedAlbum: (String) -> Unit = openAlbum,
+    val openDownloadedArtist: (String) -> Unit = openArtist,
 ) {
     fun playlistTrackQueue(track: AndroidLibraryItem.Track, playlist: AndroidLibraryItem.Playlist?): TrackQueue? =
         if (!queueEditing || !track.canBeQueued() || playlist == null) null

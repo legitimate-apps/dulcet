@@ -13,6 +13,9 @@ import com.legitimateapps.dulcet.downloads.downloadItem
 import com.legitimateapps.dulcet.downloads.AccountDownloadRequests
 import com.legitimateapps.dulcet.search.SearchWord
 import com.legitimateapps.dulcet.search.SearchWords
+import com.legitimateapps.dulcet.search.highlightedLyricLine
+import com.legitimateapps.dulcet.search.spokenSearchSubtitle
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -325,6 +328,8 @@ internal fun MobileSearchScreen(
                             myLibrary = myLibrary,
                             request = if (missing != null) partly?.let { item -> { SearchRequest(missing.session, item, "rest.$index") {} } } else null,
                             songsHere = partly?.availability?.songsHere(),
+                            lyricLine = row.lyricLine,
+                            query = state.answered.ifBlank { state.query },
                         )
                     }
                 }
@@ -416,6 +421,8 @@ internal fun MobileSearchResult(
     request: (@Composable () -> Unit)? = null,
     /** "4 of 10 songs", for an album that isn't all here. */
     songsHere: String? = null,
+    lyricLine: String? = null,
+    query: String = "",
 ) {
     val target = when (result.type) {
         SearchResultType.Artist -> null
@@ -434,8 +441,22 @@ internal fun MobileSearchResult(
         title = resources.trackDisplayTitle(result.title),
         supporting = {
             val notes = listOfNotNull(songsHere, resources.getString(SharedR.string.library_not_available_offline).takeIf { unavailableOffline })
-            MetadataText((listOfNotNull(kind.takeUnless { result.type == SearchResultType.Artist }, credits) + notes).filter { it.isNotBlank() }.metadataLine(), maxLines = 2,
-                overflow = TextOverflow.Ellipsis)
+            val subtitle = (listOfNotNull(kind.takeUnless { result.type == SearchResultType.Artist }, credits) + notes).filter { it.isNotBlank() }.metadataLine()
+            if (lyricLine == null) {
+                MetadataText(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            } else {
+                Column {
+                    MetadataText(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis, spokenText = spokenSearchSubtitle(subtitle, lyricLine))
+                    Text(
+                        highlightedLyricLine(stringResource(SharedR.string.lyrics_title), lyricLine, query),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+            }
         },
         leading = {
             if (account != null) Artwork(account, result.artworkKey, resources.trackDisplayTitle(result.title), DulcetSizes.rowArt,

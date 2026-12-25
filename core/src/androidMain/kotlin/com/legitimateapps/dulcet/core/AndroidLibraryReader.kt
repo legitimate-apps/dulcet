@@ -1169,7 +1169,7 @@ public class AndroidLibraryReaderAccount(
 /** A session and what closing it releases; the production one owns its database and transport. */
 internal class AndroidLibraryReaderComposition(
     val session: LibraryReaderSession,
-    val searchConfig: LibrarySearchConfig = LibrarySearchConfig(),
+    val searchConfig: LibrarySearchConfig = LibrarySearchConfig(searchLyrics = true),
     val release: () -> Unit = {},
 )
 
@@ -1309,6 +1309,11 @@ public class AndroidLibraryWindow internal constructor(
     /** Re-reads the visible pages whatever their age. */
     public fun refresh() {
         call { it.refresh() }
+    }
+
+    /** Moves an alphabetical catalog list to [letter] ("A".."Z" or "#"). */
+    public fun jumpToLetter(letter: String) {
+        call(publishFailure = false) { it.jumpToLetter(letter) }
     }
 
     /**
