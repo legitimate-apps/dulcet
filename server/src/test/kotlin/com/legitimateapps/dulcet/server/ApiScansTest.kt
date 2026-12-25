@@ -124,6 +124,28 @@ class ApiScansTest {
         } finally { ctx.db.close() }
     }
 
+    @Test fun `a finished scan stays visible until its result can be saved`()=testApplication {
+        val ctx=ServerContext(config(Files.createTempDirectory("api-scan-retry")),Db.temporary())
+        val user=ctx.users.create("scan-admin","password",true)
+        val token=ctx.apiAuth.bootstrapPersonal(user,setOf("admin"))
+        application { dulcetModule(ctx) }
+        try {
+            ctx.db.write { execute("CREATE TRIGGER reject_result BEFORE UPDATE ON api_scan BEGIN SELECT RAISE(ABORT,'cannot save result'); END") }
+            lateinit var work:()->Unit
+            val run=ctx.scanner.startOrJoin { work=it }
+            val scans="/dulcet/v1/admin/scans"
+            assertEquals(HttpStatusCode.Accepted,client.post(scans) { bearerAuth(token) }.status)
+            withContext(Dispatchers.IO) { work() }
+            fun stored()=ctx.db.read { Json.parseToJsonElement(string("SELECT payload FROM api_scan WHERE id=?",run.id)!!).jsonObject }
+            assertEquals("running",stored()["state"]!!.jsonPrimitive.content)
+            val result=client.get("$scans/${run.id}") { bearerAuth(token) }.obj()
+            assertEquals("completed",result["state"]!!.jsonPrimitive.content)
+            assertEquals(result,client.get(scans) { bearerAuth(token) }.obj()["items"]!!.jsonArray.single().jsonObject)
+            ctx.db.write { execute("DROP TRIGGER reject_result") }
+            withTimeout(5000) { while(stored()!=result) delay(25) }
+        } finally { ctx.close(); ctx.db.close() }
+    }
+
     @Test fun `restart terminates interrupted persisted jobs and allows a new scan`()=testApplication {
         val root=Files.createTempDirectory("api-scan-restart")
         val config=config(root)
