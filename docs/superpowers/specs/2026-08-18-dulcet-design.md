@@ -2181,9 +2181,10 @@ Listing route and interruption events is not a policy. The normative policy:
 - **A network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
   raw stream that has already answered a read, failing with a real connectivity loss (not
   connected, connection lost, cannot connect to host, cannot find host, timed out, DNS failure),
-  is asked again for the same range after 0.5, 1, 2, 4, 8 and 15 s through 10 minutes, then
-  every 60 s until 30 minutes have passed since the first loss on the monotonic clock (never
-  persisted; a try already under way can still run to the request timeout). A returning network
+  is asked again for the same range after 0.5, 1, 2 and 4 s, every 5 s for about two minutes, every
+  15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
+  monotonic clock (never persisted; a try already under way can still run to the request timeout).
+  Finding none of the server's addresses ready is such a loss too. A returning network
   or path/topology change wakes any waiting or in-flight read immediately so the same item
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
   meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
@@ -2210,6 +2211,11 @@ Listing route and interruption events is not a policy. The normative policy:
   still opening opens paused, and nothing starts by itself when the network returns. A Play the
   system refuses to activate for withdraws it too. While recovery holds a song the time row keeps
   its last position and reads as buffering.
+- **A read that falls silent (Apple).** What a dead spot cuts off doesn't fail: it hangs until its connection sends
+  again, long after the line is back, or until its own limit of 60 s. So a byte-range read of a raw stream that has
+  brought nothing for 5 s is asked for once more on another connection, beside the first, and that second one is
+  replaced every 5 s. The first to bring a byte goes on alone. The others count as no failure of the song or of
+  the address, and a read that brings bytes, however slowly, gets none beside it.
 - **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
   position not moving for 15 s -- is first nudged by asking the player to play again; if the
   position still stands 15 s later, the song fails as a network loss after partial playback and
@@ -8857,6 +8863,24 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-24 — After a dead spot the music goes on within seconds (§12.9, Dulcet API connections).** OBSERVED on an
+iPhone simulator with an HTTPS server at LTE speed and FLAC of 1.1 Mbit/s: a read that hung in a gap of 40 s was asked
+again only after its own limit of 60 s, and the song came back 22 s after the line. A read that brings nothing for 5 s now
+gets another beside it, and the song was back 2 s after gaps of 40 and 80 s, the app in the background both times. A
+server's only address could rest for up to a minute after it had failed, and nothing was asked meanwhile; it rests 2 s at
+most in the first five minutes, and not at all after a single failure.
+
+**2026-12-24 — On a slow line the app says that it connects, not that the server is away (§16.14).** OBSERVED on an
+iPhone simulator at 240 kbit/s with 0.8 s a round trip: after the sign-in, pages went on saying "offline" for the 7 s
+the reader's reconnect took, and the app made "Can’t reach your server" of it. While a reconnect is under way and nothing
+has failed, the connection's message is "Connecting to the server…", and a page that says "offline" asks for no second
+one.
+
+**2026-12-24 — A server's only address gets the time a slow line needs (Dulcet API connections).** The check of an
+address takes three round trips, OBSERVED 2.5 s at 0.8 s each, and had 3 s. It may take the whole round of 8 s when no
+other address waits for its turn. Requests behind a check that a return to the app or a new network path ended failed
+with it; they now wait for the next one.
 
 **2026-12-24 — Next no longer waits for the network when the song behind it is a FLAC (§12.5, §12.8).** OBSERVED on an
 iPhone at LTE speed: AVFoundation opens the item queued behind the one that plays, reads its first moments and asks for

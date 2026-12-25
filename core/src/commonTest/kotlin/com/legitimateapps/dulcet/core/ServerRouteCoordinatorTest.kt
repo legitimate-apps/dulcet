@@ -75,7 +75,7 @@ class ServerRouteCoordinatorTest {
         assertEquals(2, calls.size, "No idle preference polling")
     }
 
-    @Test fun hungRoutesHaveThreeSecondDeadlinesAtMostTwoProbesAndEightSecondRound() = runTest {
+    @Test fun hungRoutesShareAnEightSecondRoundAtMostTwoAtATime() = runTest {
         var active = 0; var peak = 0; var started = 0
         val coordinator = ServerRouteCoordinator((0..7).map { candidate("route$it", it) }, backgroundScope,
             ConnectionCandidateProbe { _, _ ->
@@ -148,6 +148,35 @@ class ServerRouteCoordinatorTest {
         val third = async { coordinator.acquire() }; runCurrent(); advanceTimeBy(251); runCurrent()
         assertEquals(home.lease.copy(attemptGeneration = 3), third.await())
         assertEquals(listOf(home.lease.baseUrl, remote.lease.baseUrl, home.lease.baseUrl), calls)
+    }
+
+    @Test fun theOnlyRouteIsAskedAgainSoonAfterADeadSpot() = runTest {
+        var answers = true; var calls = 0
+        val coordinator = ServerRouteCoordinator(listOf(candidate("home", 0)), backgroundScope,
+            ConnectionCandidateProbe { _, _ -> calls++; if (answers) null else DomainError.Transport.Unreachable },
+            { true }, { testScheduler.currentTime }, { 1.0 })
+        val first = assertNotNull(coordinator.acquire())
+        coordinator.transportFailed(first)
+        val second = assertNotNull(coordinator.acquire(), "One request that failed makes no server unreachable")
+        answers = false
+        coordinator.transportFailed(second)
+        repeat(8) { assertNull(coordinator.acquire()); advanceTimeBy(2_001) }
+        val asked = calls
+        assertNull(coordinator.acquire()); assertNull(coordinator.acquire())
+        assertEquals(asked + 1, calls, "It rests between two failures")
+        answers = true; advanceTimeBy(2_001)
+        assertNotNull(coordinator.acquire(), "Eight failures must not cost a minute")
+    }
+
+    /** Three round trips take seconds on EDGE, and a page that asks to be read again must not end the check. */
+    @Test fun aSlowLinesOnlyRouteHasTheWholeRoundAndAHintDuringItFailsNobody() = runTest {
+        var hint = 0L
+        val coordinator = ServerRouteCoordinator(listOf(candidate("home", 0)), backgroundScope,
+            ConnectionCandidateProbe { _, _ -> delay(7_000); null }, { true }, { testScheduler.currentTime }, { 1.0 },
+            recheckVersion = { hint })
+        val waiting = async { coordinator.acquire() }
+        runCurrent(); advanceTimeBy(2_000); hint++
+        assertNotNull(coordinator.acquire()); assertNotNull(waiting.await())
     }
 
     @Test fun identityMismatchQuarantinesCandidateAndRemovalDuringProbeCannotPublish() = runTest {

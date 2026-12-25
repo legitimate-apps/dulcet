@@ -302,12 +302,14 @@ enum DulcetAppleProduction {
         }
         #endif
         let accountConnector = DulcetCoreAccountConnector()
+        let serverSearch = DulcetCoreServerSearch(databaseName: databaseName)
+        playbackController.listenSearch = serverSearch
         let accountSource = DulcetAccountDataSource(
             connector: accountConnector,
             credentialStore: credentialStore,
             libraryBrowser: DulcetCoreLibraryBrowser(databaseName: databaseName),
             artworkFetcher: artworkFetcher,
-            serverSearch: DulcetCoreServerSearch(databaseName: databaseName),
+            serverSearch: serverSearch,
             playbackController: playbackController,
             downloadController: downloads,
             providerInstanceIDFactory: {

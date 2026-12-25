@@ -208,6 +208,8 @@ struct DulcetListenQuestion: Codable, Sendable {}
 
     private func send(_ state: DulcetListenState, to people: Participants, again: Bool = true) {
         guard let messenger else { return }
+        // A value; GroupActivities before Xcode 27 doesn't say that it may be handed on.
+        nonisolated(unsafe) let people = people
         messenger.send(state, to: people) { @Sendable [weak self] error in
             guard let error else { return }
             Self.log.notice("send failed: \(String(describing: type(of: error)), privacy: .public)")

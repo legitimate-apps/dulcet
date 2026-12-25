@@ -190,6 +190,9 @@ enum DulcetRadioMetrics {
 #if os(tvOS)
     static let listColumnMinimum: CGFloat = 480
     static let listRowHeight: CGFloat = 72
+#elseif os(macOS)
+    static let listColumnMinimum = DulcetMetrics.macPlaceMinimumWidth
+    static let listRowHeight = DulcetMetrics.macPlaceHeight
 #else
     static let listColumnMinimum: CGFloat = 300
     static let listRowHeight: CGFloat = 48
@@ -536,7 +539,11 @@ private struct DulcetRadioList: View {
                                 .font(.system(size: DulcetRadioMetrics.nameSize(
                                     station.title, preferred: rowNameSize,
                                     width: DulcetRadioMetrics.listColumnWidth(width) - DulcetRadioMetrics.rowChrome, bold: false)))
+#if os(macOS)
+                                .dulcetForeground(.accentTextOnWindow)
+#else
                                 .dulcetForeground(.primaryTextOnWindow)
+#endif
                             Spacer(minLength: DulcetSpacing.xs)
                             if starter.startingID == station.key {
                                 ProgressView().controlSize(.small)
@@ -551,7 +558,9 @@ private struct DulcetRadioList: View {
                         }
                         .padding(.horizontal, DulcetSpacing.md)
                         .frame(minHeight: DulcetRadioMetrics.listRowHeight)
-#if !os(tvOS)
+#if os(macOS)
+                        .modifier(DulcetMacPlacePlate())
+#elseif !os(tvOS)
                         .background(Color.dulcetControl, in: RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
 #endif
                         .contentShape(Rectangle())

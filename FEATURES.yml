@@ -6665,7 +6665,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "DulcetKit: SongLinkTests (a song comes back from its link as it was sent, another address is no song, a hostile link is cut down, the sent id counts only with the same title and artist, Request asks for the song's own album). The Mac app builds with Share Song in a song's menu and with the link's sheet; neither was used by hand on a Mac yet.",
+          "reason": "DulcetKit: SongLinkTests (a song comes back from its link as it was sent, another address is no song, a hostile link is cut down, the sent id counts only with the same title and artist, Request asks for the song's own album). Used by hand in the Mac app against a disposable Dulcet Server: Share Song in a row's and the player's menu opens the system's share window, and a link opens the sheet for a song that is there, which plays, and for one that isn't. A getdulcet.com link that opens the signed Mac app was not tried.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "song-link-ui-proof",

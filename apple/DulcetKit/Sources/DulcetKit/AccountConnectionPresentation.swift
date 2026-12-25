@@ -1001,6 +1001,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         librarySession?.onServerConnectionChanged = { [weak self] available in
             self?.playbackController?.setServerAvailable(available)
         }
+        librarySession?.onServerAnswersAgain = { [weak self] in self?.playbackController?.serverAnswersAgain() }
         librarySession?.onArtworkOwnerSeen = { [weak self] owner, key in
             self?.rememberArtworkKey(key, for: owner)
         }

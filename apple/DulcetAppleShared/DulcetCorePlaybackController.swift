@@ -1077,6 +1077,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         routeRecoveryTask = nil
         scheduleRouteRecovery(attemptID: attemptID, error: routeRecoveryError, immediately: true)
     }
+    /// The server answers after a silence without a change of the network, as at the end of a dead spot.
+    func serverAnswersAgain() {
+        guard hasIdentityAuthority else { return }
+        engine.wakeTransportRetries(topologyChanged: false)
+        retryRouteRecoveryNow()
+    }
+
     func setServerAvailable(_ available: Bool) {
         guard hasIdentityAuthority else { return }
         Self.log.notice("server available=\(available, privacy: .public)")
@@ -1841,7 +1848,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var listenWaitsForPlay = false
     /// The queue from before the session, which comes back paused where it was.
     private var ownQueue: (tracks: [DulcetTrack], index: Int, position: Int64, name: String)?
-    private lazy var listenSearch = DulcetCoreServerSearch(databaseName: identityDatabaseName)
+    /// Finds the others' songs in this device's library.
+    var listenSearch: (any DulcetServerSearching)?
     private var restoredStart: (attemptID: String, position: Int64)?
 
     /// Where a start begins. In a session the others' position counts, and the coordinator brings it.
@@ -1980,8 +1988,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func listenCandidates(for text: String) async -> [DulcetTrack]? {
-        guard let account = presentationAccount, networkAvailable else { return nil }
-        let search = listenSearch
+        guard let account = presentationAccount, networkAvailable, let search = listenSearch else { return nil }
         return await withCheckedContinuation { answer in
             _ = search.search(DulcetSearchPageRequest(
                 providerInstanceID: account.providerInstanceID, normalizedServerURL: account.normalizedServerURL,

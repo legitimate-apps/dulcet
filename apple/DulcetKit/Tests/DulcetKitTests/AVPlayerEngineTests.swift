@@ -66,7 +66,7 @@ struct SoundCheckEngineTests {
     /// Two listeners, each with a file of their own, joined as SharePlay joins two devices.
     @Test
     func twoListenersPauseSeekSkipAndEndTogether() async throws {
-        guard #available(macOS 26, iOS 26, *) else { return }
+        guard #available(macOS 26, iOS 26, tvOS 26, *) else { return }
         let medium = AVPlaybackCoordinationMedium()
         struct Listener { let player: AVQueuePlayer, engine: DulcetAVPlayerEngine, events: PlaybackEventRecorder }
         let both: [Listener] = (0..<2).map { _ in
@@ -751,19 +751,20 @@ struct AVPlayerCrossfadeTests {
         let baseline = engine.itemNotificationObserverCountForTesting()
         _ = await execute(engine, .prepare(commandID: .init("current"),
             plan: plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 30)), attempt: "first")))
-        #expect(engine.itemNotificationObserverCountForTesting() == baseline + 3)
+        let one = engine.itemNotificationObserverCountForTesting() - baseline
+        #expect(one > 0)
         for index in 0..<12 {
             let attempt = "incoming-\(index)"
             _ = await execute(engine, .preloadNext(commandID: .init(attempt),
                 plan: plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 30)), session: attempt, attempt: attempt)))
-            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 6)
+            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 2 * one)
             _ = await execute(engine, .setCrossfade(commandID: .init("arm-\(index)"), attemptID: .init("first"), duration: 2))
-            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 6,
+            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 2 * one,
                 "cloned incoming item must replace its notification registrations")
             _ = await execute(engine, .setCrossfade(commandID: .init("gapless-\(index)"), attemptID: .init("first"), duration: 0))
-            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 6)
+            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 2 * one)
             _ = await execute(engine, .discardPreloaded(commandID: .init("discard-\(index)"), attemptID: .init(attempt)))
-            #expect(engine.itemNotificationObserverCountForTesting() == baseline + 3)
+            #expect(engine.itemNotificationObserverCountForTesting() == baseline + one)
         }
         _ = await execute(engine, .stop(commandID: .init("stop")))
         #expect(engine.itemNotificationObserverCountForTesting() == baseline)

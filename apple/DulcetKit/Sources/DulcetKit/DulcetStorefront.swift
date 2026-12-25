@@ -45,7 +45,8 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
     private static let newReleases = 3
     private static let fallback = 3
 
-    /// Three new releases, one album worth meeting and one for the season. A server that offers none
+    /// Three new releases, one album worth meeting and one for the season, no two by one artist: a card is the
+    /// artist's photo, and two of them side by side looked like a mistake. A server that offers none
     /// of those shelves gets cards from what was just added to it. The new releases are first, so
     /// they go up on their own answer; a later source only ever joins at the end, and none takes the
     /// place of another under the listener.
@@ -54,17 +55,12 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
                      now: Date = .now, calendar: Calendar = .current) -> [Self] {
         func isKnown(_ sources: DulcetListenNowShelf...) -> Bool { sources.allSatisfy { (outcomes[$0] ?? .waiting) != .waiting } }
         guard isKnown(.newReleases) else { return [] }
-        var used = Set<DulcetProviderItemID>()
+        var used: [DulcetReaderItem] = []
         func take(_ shelf: DulcetListenNowShelf, _ count: Int, label: (DulcetReaderItem) -> String) -> [Self] {
-            // An eager loop: a lazy filter asks its question of one item more than once, and `used`
-            // would answer differently the second time.
-            var cards: [Self] = []
-            for item in shelves[shelf] ?? [] where cards.count < count && item.kind == .album {
-                guard used.insert(item.id).inserted else { continue }
-                cards.append(Self(shelf: shelf, label: label(item), item: item,
-                    caption: caption(item, dated: shelf == .newReleases, now: now, calendar: calendar)))
-            }
-            return cards
+            let items = choose(count, from: shelves[shelf] ?? [], besides: used)
+            used += items
+            return items.map { Self(shelf: shelf, label: label($0), item: $0,
+                                    caption: caption($0, dated: shelf == .newReleases, now: now, calendar: calendar)) }
         }
         var cards = take(.newReleases, newReleases, label: releaseLabel)
         if isKnown(.essentials) { cards += take(.essentials, 1) { _ in DulcetStrings.newLabelUnplayed } }
@@ -72,6 +68,17 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
         guard cards.isEmpty, isKnown(.essentials, .christmas) else { return cards }
         return take(.newest, fallback) { _ in DulcetStrings.newLabelJustAdded }
             + take(.random, 1) { _ in DulcetStrings.newLabelFromServer }
+    }
+
+    private static func choose(_ count: Int, from items: [DulcetReaderItem], besides used: [DulcetReaderItem]) -> [DulcetReaderItem] {
+        var chosen: [DulcetReaderItem] = []
+        for item in items where chosen.count < count && item.kind == .album {
+            let isTaken = (used + chosen).contains { other in
+                other.id == item.id || (other.artistID.map { $0 == item.artistID } ?? false)
+            }
+            if !isTaken { chosen.append(item) }
+        }
+        return chosen
     }
 
     /// The same cards with those of an artist whose photo the server has ahead of the others from
@@ -93,7 +100,7 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
                            shelves: [DulcetListenNowShelf: [DulcetReaderItem]]) -> Set<DulcetProviderItemID> {
         guard shelf == .newReleases || shelf == .newest else { return [] }
         let releases = shelves[.newReleases] ?? []
-        let onCards = cards.isEmpty ? Set(releases.prefix(newReleases).map(\.id)) : Set(cards.map(\.id))
+        let onCards = cards.isEmpty ? Set(choose(newReleases, from: releases, besides: []).map(\.id)) : Set(cards.map(\.id))
         guard shelf == .newest else { return onCards }
         return onCards.union(DulcetListenNowPicks.arranged(releases, shownAbove: onCards).prefix(2).map(\.id))
     }
@@ -190,17 +197,62 @@ struct DulcetStorefrontView: View {
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
                 .padding(.bottom, DulcetSpacing.xs)
+#if os(macOS)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: DulcetMetrics.macPlaceMinimumWidth), spacing: DulcetSpacing.sm)],
+                      spacing: DulcetSpacing.sm) {
+                ForEach([DulcetLibrarySection.genres, .artists, .albums]) { section in
+                    DulcetMacPlaceButton(title: section.title,
+                        identifier: "dulcet.reader.section.\(section.rawValue)") { store.pushReaderPage(.section(section)) }
+                }
+                DulcetMacPlaceButton(title: DulcetStrings.librarySongs, identifier: "dulcet.library.songs") { store.pushReaderPage(.songs) }
+            }
+#else
             ForEach([DulcetLibrarySection.genres, .artists, .albums]) { section in
                 DulcetReaderHomeLink(title: section.title, symbolName: section.symbolName,
                     identifier: "dulcet.reader.section.\(section.rawValue)") { store.pushReaderPage(.section(section)) }
             }
             DulcetReaderHomeLink(title: DulcetStrings.librarySongs, symbolName: "music.note",
                 identifier: "dulcet.library.songs") { store.pushReaderPage(.songs) }
+#endif
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.new.explore")
     }
 }
+
+#if os(macOS)
+/// What a place at the foot of New and Radio stands on, several across as in Music's More to Explore.
+struct DulcetMacPlacePlate: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background(Color.dulcetPlate, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
+    }
+}
+
+private struct DulcetMacPlaceButton: View {
+    let title: String
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Text(title).dulcetForeground(.accentTextOnWindow).lineLimit(1)
+                Spacer(minLength: DulcetSpacing.xs)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .dulcetForeground(.secondaryTextOnWindow)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, DulcetSpacing.md)
+            .frame(minHeight: DulcetMetrics.macPlaceHeight)
+            .modifier(DulcetMacPlacePlate())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+}
+#endif
 
 /// The wide cards that page sideways at the top of New.
 private struct DulcetStorefrontCards: View {
@@ -393,7 +445,9 @@ private struct DulcetArtistPhotoLoad: View {
 private struct DulcetStorefrontPicture: View {
     private enum Picture: Equatable { case cover, photo(DulcetArtwork) }
 
+    @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
     @State private var kept: Picture?
     let card: DulcetStorefrontCard
     let photo: DulcetArtistPhoto?
@@ -407,7 +461,8 @@ private struct DulcetStorefrontPicture: View {
         ZStack(alignment: .bottomLeading) {
             Group {
                 switch picture {
-                case let .photo(artist): DulcetArtworkView(artwork: artist, size: width, role: .artist, roundsCorners: false)
+                case let .photo(artist):
+                    DulcetArtworkView(artwork: artist, size: width, role: .photo, roundsCorners: false) { _ in kept = .cover }
                 case .cover:
                     DulcetArtworkView(artwork: card.item.artwork, size: width, role: .cover, roundsCorners: false)
                         .blur(radius: DulcetStorefrontMetrics.coverGroundBlur, opaque: true)
@@ -440,8 +495,14 @@ private struct DulcetStorefrontPicture: View {
         .onChange(of: known, initial: true) { _, known in kept = kept ?? known }
         .task {
             try? await Task.sleep(for: DulcetStorefrontMetrics.photoWait)
-            if !Task.isCancelled { kept = kept ?? .cover }
+            if !Task.isCancelled, !hasPhoto { kept = .cover }
         }
+    }
+
+    /// A photo the server is known to have may still not be on this device, and offline it won't come.
+    private var hasPhoto: Bool {
+        guard case let .photo(artist) = kept, let reference = artist.remoteReference else { return false }
+        return store.cachedArtwork(reference, sizeBucket: .containing(pixelSize: width * displayScale)) != nil
     }
 
     private var captioned: Bool { !dynamicTypeSize.isAccessibilitySize && !card.caption.isEmpty }
@@ -450,7 +511,8 @@ private struct DulcetStorefrontPicture: View {
         Text(card.caption)
             .font(.subheadline)
             .dulcetForeground(.primaryTextOnArtworkTint)
-            .lineLimit(1)
+            // Beside the whole cover the line has half the card.
+            .lineLimit(2)
             .minimumScaleFactor(0.8)
     }
 }
