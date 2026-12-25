@@ -22,6 +22,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 
 /** Between two sessions over real connections: a code, a QR, wrong tries, a quiet screen, a crowd, a liar. */
@@ -56,6 +57,16 @@ class JoinSessionTest {
         } finally {
             door.close()
         }
+    }
+
+    /** Whoever says no hangs up in the same breath. */
+    @Test fun whatWasSaidLastIsHeardAfterTheOtherSideHungUp() = door { door ->
+        val out = JoinConnection.open(InetAddress.getLoopbackAddress(), door.port, here, allowLoopback = true)
+        val into = door.next()
+        out.send("no".encodeToByteArray())
+        out.close()
+        suspendCancellableCoroutine<Unit> { gone -> into.whenClosed { gone.resumeWith(Result.success(Unit)) } }
+        assertEquals("no", into.receive().decodeToString())
     }
 
     @Test fun codeFromTheTvWithWrongTriesFirst() = door { door ->
