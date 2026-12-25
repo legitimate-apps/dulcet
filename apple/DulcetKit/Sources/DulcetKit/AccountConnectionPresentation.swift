@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 /// Which credential-store operation a ``DulcetAccountFailureKind/credentialPersistenceFailed``
 /// failure came from. The kind and its state are the same either way; the copy is not, because a
@@ -696,6 +699,8 @@ public protocol DulcetSavedServerManaging: AnyObject {
     var savedServers: [DulcetSavedServer] { get }
     /// The server won't have the sign-in of the account in use here. What is kept of it can still be given up.
     var offersSignOutWhileRefused: Bool { get }
+    /// Whether the active saved account can be signed out (connected, offline or refused).
+    var canSignOut: Bool { get }
     func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool
     var pendingDownloadRemovalCount: Int? { get }
     /// How many downloads of the account in use would leave with it, as far as it can be read.
@@ -907,6 +912,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// happened not to pass it along — the persistent mini-player and the macOS Playback menu
     /// both read it from every snapshot, whatever the destination.
     private var latestPlaybackPresentation: DulcetPlaybackPresentation = .unavailable
+    private var awaitingProtectedDataRestore = false
+    #if os(iOS)
+    nonisolated(unsafe) private var protectedDataObservers: [any NSObjectProtocol] = []
+    #endif
 
     static let defaultSearchDebounce: Duration = .milliseconds(250)
     private static let searchPageSize = 20
@@ -976,90 +985,28 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         self.providerInstanceIDFactory = providerInstanceIDFactory
         providerInstanceID = (credentialStore as? any DulcetProviderInstanceCredentialStoring)?
             .providerInstanceID
-        var restoredForReader: DulcetAccountConnectRequest?
-        do {
-            if let restoredRequest = try credentialStore?.load() {
-                restoredForReader = restoredRequest
-                let serverName = Self.savedServerName(for: restoredRequest.serverURL)
-                savedServerName = serverName
-                if librarySession?.isAvailable == true, providerInstanceID != nil {
-                    // Paint the device library immediately while the saved account reconnects.
-                    currentSnapshot = Self.snapshot(
-                        state: .libraryBrowse,
-                        destination: .listenNow,
-                        form: restoredRequest,
-                        status: .saved(serverName: serverName)
-                    )
-                } else {
-                    currentSnapshot = Self.snapshot(
-                        state: .accountSavedDisconnected,
-                        form: restoredRequest,
-                        status: .saved(serverName: serverName)
-                    )
-                }
-            } else {
-                savedServerName = nil
-                currentSnapshot = Self.snapshot(
-                    state: .accountConnectIdle,
-                    form: initialRequest,
-                    status: .idle
-                )
-            }
-        } catch {
-            savedServerName = nil
-            // A launch-time read, not a save: the copy says an earlier account could not be opened.
-            let failure = DulcetAccountErrorPresenter.presentation(for: DulcetAccountErrorContext(
-                kind: .credentialPersistenceFailed,
-                serverName: "Music server",
-                persistenceOperation: .load
-            ))
-            // A device set up from a backup has the account's library but not its Keychain entry.
-            let remembered = error as? DulcetCredentialStoreError == .credentialMissing
-                ? providerInstanceID.flatMap(readSavedPrincipal).map(Self.requestWithoutPassword) : nil
-            currentSnapshot = Self.snapshot(
-                state: .accountErrorPersistence,
-                form: remembered ?? initialRequest,
-                status: .failed(failure)
-            )
-        }
+        currentSnapshot = Self.snapshot(
+            state: .accountConnectIdle,
+            form: initialRequest,
+            status: .idle
+        )
         playbackController?.setPresentationHandler { [weak self] presentation in
             self?.receivePlaybackPresentation(presentation)
         }
-        if let providerInstanceID, let savedIdentity = (credentialStore as? any DulcetSavedServerCredentialStoring)?.serverIdentity,
-           !savedIdentity.isEmpty { _ = seedServerIdentity(providerInstanceID, savedIdentity) }
-        if let librarySession, let providerInstanceID, let restored = restoredForReader {
-            // Wire the saved account's reconnect to the same foreground and network reports
-            // as its reader. Device-only remains a usable presentation during negotiation.
-            librarySession.onSavedReconnectRequested = { [weak self] in self?.requestSavedReconnect() }
-            librarySession.onConnectionEnvironmentChanged = { [weak self] foreground, reachable in
-                guard let self else { return }
-                if foreground && !self.reconnectForeground { self.reconnectRetryDelay = .seconds(2) }
-                let wasHere = self.reconnectForeground && self.reconnectReachable
-                self.reconnectForeground = foreground
-                self.reconnectReachable = reachable
-                self.playbackController?.setNetworkAvailable(reachable)
-                if !foreground || !reachable { self.cancelReconnectRetry() }
-                if !wasHere { self.looksAgainAfterRefusal() }
+        librarySession?.onConnectionEnvironmentChanged = { [weak self] foreground, reachable in
+            guard let self else { return }
+            let returnedToFront = foreground && !self.reconnectForeground
+            if returnedToFront { self.reconnectRetryDelay = .seconds(2) }
+            let wasHere = self.reconnectForeground && self.reconnectReachable
+            self.reconnectForeground = foreground
+            self.reconnectReachable = reachable
+            self.playbackController?.setNetworkAvailable(reachable)
+            if foreground && self.awaitingProtectedDataRestore {
+                self.restoreAfterProtectedDataAvailable()
             }
-            // The device library opens before any network work starts.
-            librarySession.open(
-                account: Self.readerAccount(
-                    request: restored,
-                    normalizedServerURL: restored.serverURL,
-                    providerInstanceID: providerInstanceID
-                ),
-                mode: .deviceOnly
-            )
-        }
-        if restoredForReader == nil {
-            librarySession?.onConnectionEnvironmentChanged = { [weak self] foreground, reachable in
-                guard let self else { return }
-                let wasHere = self.reconnectForeground && self.reconnectReachable
-                self.reconnectForeground = foreground
-                self.reconnectReachable = reachable
-                self.playbackController?.setNetworkAvailable(reachable)
-                if !wasHere { self.looksAgainAfterRefusal() }
-            }
+            if returnedToFront && reachable { self.playbackController?.drainPendingPlays() }
+            if !foreground || !reachable { self.cancelReconnectRetry() }
+            if !wasHere { self.looksAgainAfterRefusal() }
         }
         playbackController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused() }
         downloadController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused(readingLibrary: true) }
@@ -1092,40 +1039,129 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         downloadController?.setDownloadStoppedNoticeHandler { [weak self] in
             self?.librarySession?.post(DulcetStrings.downloadStoppedNotice)
         }
-        if let providerInstanceID, let restored = restoredForReader {
-            // Downloads belong to the saved account, not to a connection: a relaunch -- by the
-            // person, or by the system for a transfer that finished while the app was gone --
-            // reconciles them at once (spec §14.5), so a finished download shows as downloaded and
-            // plays offline without a Reconnect the server may never answer. The controller then
-            // schedules queued/interrupted rows with the saved credentials, including previously
-            // complete/stale downloads whose file is missing or whose credential generation
-            // changed. These recovery reads are part of the download exception in §13.1/CONF-10b.
-            downloadController?.configure(account: DulcetPlaybackAccount(
+        restoreSavedAccount(fallbackForm: initialRequest, publishResult: false)
+    }
+
+    #if os(iOS)
+    deinit {
+        for observer in protectedDataObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    private func observeProtectedDataAvailability() {
+        guard protectedDataObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        for name in [
+            UIApplication.protectedDataDidBecomeAvailableNotification,
+            UIApplication.willEnterForegroundNotification,
+        ] {
+            protectedDataObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.restoreAfterProtectedDataAvailable() }
+            })
+        }
+    }
+    #endif
+
+    private func endProtectedDataWait() {
+        awaitingProtectedDataRestore = false
+        #if os(iOS)
+        for observer in protectedDataObservers { NotificationCenter.default.removeObserver(observer) }
+        protectedDataObservers = []
+        #endif
+    }
+
+    private func restoreAfterProtectedDataAvailable() {
+        guard awaitingProtectedDataRestore,
+              accountRemovalStatus == .idle,
+              pendingConnection == nil,
+              !addingServer,
+              switchingToServerID == nil,
+              !currentSnapshot.accountConnection.isConnected,
+              currentSnapshot.accountConnection != .connecting else { return }
+        restoreSavedAccount(fallbackForm: currentSnapshot.accountForm, publishResult: true)
+    }
+
+    private func restoreSavedAccount(fallbackForm: DulcetAccountConnectRequest, publishResult: Bool) {
+        func apply(
+            _ state: DulcetPresentationState,
+            _ destination: DulcetSidebarDestination,
+            _ form: DulcetAccountConnectRequest,
+            _ status: DulcetAccountConnectionStatus
+        ) {
+            if publishResult {
+                publish(state: state, destination: destination, form: form, status: status)
+            } else {
+                currentSnapshot = Self.snapshot(state: state, destination: destination, form: form, status: status)
+            }
+        }
+        let restored: DulcetAccountConnectRequest?
+        do {
+            restored = try credentialStore?.load()
+        } catch let error as DulcetCredentialStoreError where error.isInteractionNotAllowed {
+            // Started before the phone's first unlock: the Keychain is not readable yet, not gone.
+            savedServerName = nil
+            awaitingProtectedDataRestore = true
+            #if os(iOS)
+            observeProtectedDataAvailability()
+            #endif
+            return
+        } catch {
+            endProtectedDataWait()
+            savedServerName = nil
+            let failure = DulcetAccountErrorPresenter.presentation(for: DulcetAccountErrorContext(
+                kind: .credentialPersistenceFailed,
+                serverName: "Music server",
+                persistenceOperation: .load
+            ))
+            // A device set up from a backup has the account's library but not its Keychain entry.
+            let remembered = error as? DulcetCredentialStoreError == .credentialMissing
+                ? providerInstanceID.flatMap(readSavedPrincipal).map(Self.requestWithoutPassword) : nil
+            apply(.accountErrorPersistence, .settings, remembered ?? fallbackForm, .failed(failure))
+            return
+        }
+        endProtectedDataWait()
+        guard let restored else { savedServerName = nil; return }
+        if let storedID = (credentialStore as? any DulcetProviderInstanceCredentialStoring)?.providerInstanceID {
+            providerInstanceID = storedID
+        }
+        if let providerInstanceID,
+           let savedIdentity = (credentialStore as? any DulcetSavedServerCredentialStoring)?.serverIdentity,
+           !savedIdentity.isEmpty {
+            _ = seedServerIdentity(providerInstanceID, savedIdentity)
+        }
+        let serverName = Self.savedServerName(for: restored.serverURL)
+        savedServerName = serverName
+        if let librarySession, let providerInstanceID {
+            librarySession.onSavedReconnectRequested = { [weak self] in self?.requestSavedReconnect() }
+            librarySession.open(
+                account: Self.readerAccount(
+                    request: restored,
+                    normalizedServerURL: restored.serverURL,
+                    providerInstanceID: providerInstanceID
+                ),
+                mode: .deviceOnly
+            )
+        }
+        if librarySession?.isAvailable == true, providerInstanceID != nil {
+            apply(.libraryBrowse, .listenNow, restored, .saved(serverName: serverName))
+        } else {
+            apply(.accountSavedDisconnected, .settings, restored, .saved(serverName: serverName))
+        }
+        if let providerInstanceID {
+            let account = DulcetPlaybackAccount(
                 providerInstanceID: providerInstanceID,
                 normalizedServerURL: restored.serverURL,
                 username: restored.username,
                 password: restored.password,
                 allowLocalHTTP: restored.allowLocalHTTP,
                 credentialGeneration: credentialStore?.credentialGeneration ?? 0
-            ))
+            )
+            // Reconcile downloads first so playback restores its saved queue against the new binding.
+            downloadController?.configure(account: account)
+            playbackController?.configureOffline(account: account)
         }
-        // Downloads establish their binding and mark reconciliation pending before playback
-        // restores its saved queue. Configuring downloads afterward can retire the new session.
-        if let providerInstanceID, let restored = restoredForReader {
-            playbackController?.configureOffline(account: DulcetPlaybackAccount(
-                providerInstanceID: providerInstanceID,
-                normalizedServerURL: restored.serverURL,
-                username: restored.username,
-                password: restored.password,
-                allowLocalHTTP: restored.allowLocalHTTP,
-                credentialGeneration: credentialStore?.credentialGeneration ?? 0
-            ))
-        }
-        if restoredForReader != nil {
-            savedReconnectEnabled = true
-            requestSavedReconnect()
-            if currentSnapshot.accountConnection == .connecting { setSavedConnectionPending(true, triesAgain: false) }
-        }
+        savedReconnectEnabled = true
+        requestSavedReconnect()
+        if currentSnapshot.accountConnection == .connecting { setSavedConnectionPending(true, triesAgain: false) }
     }
 
     /// The first sign-in after opening the app. Until it ends, songs read as they will once it
@@ -1150,6 +1186,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     public func prepareForExternalPlayback() {
+        if awaitingProtectedDataRestore { restoreAfterProtectedDataAvailable() }
         guard !currentSnapshot.accountConnection.isConnected,
               currentSnapshot.accountConnection != .connecting,
               accountRemovalStatus == .idle,
@@ -1290,17 +1327,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 shuffle: false
             ))
         case let .downloadTrack(id):
-            guard currentSnapshot.accountConnection.isConnected,
+            guard providerInstanceID != nil,
                   let track = libraryAlbums.lazy.flatMap(\.tracks).first(where: { $0.id == id }),
                   downloadController?.downloadsEnabled == true else { return }
             downloadController?.requestDownload(track)
         case let .downloadNow(track):
-            guard currentSnapshot.accountConnection.isConnected,
+            guard providerInstanceID != nil,
                   track.availability == .playable,
                   downloadController?.downloadsEnabled == true else { return }
             downloadController?.downloadNow(track)
         case let .requestDownload(track):
-            guard currentSnapshot.accountConnection.isConnected,
+            guard providerInstanceID != nil,
                   track.availability == .playable,
                   downloadController?.downloadsEnabled == true else { return }
             downloadController?.requestDownload(track)
@@ -1531,6 +1568,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         return failure.kind == .invalidCredentials || failure.kind == .deviceRemoved
     }
     public var offersSignOutWhileRefused: Bool { accountRemovalStatus == .idle && activeAccountIsRefused }
+
+    /// The active account is saved (connected, offline or refused), and not mid-way to another server.
+    private var hasRemovableAccount: Bool {
+        guard accountRemovalStatus == .idle, !addingServer,
+              switchingToServerID == nil || switchingToServerID == providerInstanceID else { return false }
+        if case .connected = currentSnapshot.accountConnection { return true }
+        return savedServerName != nil
+    }
+    public var canSignOut: Bool { hasRemovableAccount }
 
     public var savedServers: [DulcetSavedServer] {
         guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return [] }
@@ -1793,6 +1839,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                         self.libraryAlbums = []
                     }
                     self.providerInstanceID = instanceID
+                    self.endProtectedDataWait()
                     self.addingServer = false
                     self.switchingToServerID = nil
                     self.restorationTrackIDs = []
@@ -3193,8 +3240,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     private func removeAccount() {
+        endProtectedDataWait()
         cancelLocalNetworkWatch()
-        if case .connected = currentSnapshot.accountConnection {} else if !activeAccountIsRefused { return }
+        guard hasRemovableAccount else { return }
         let connectedStatus = currentSnapshot.accountConnection
         accountRemovalStatus = .removing
         publishAccountRemovalState(

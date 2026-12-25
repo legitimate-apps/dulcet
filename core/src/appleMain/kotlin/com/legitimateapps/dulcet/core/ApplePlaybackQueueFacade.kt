@@ -387,14 +387,30 @@ public class ApplePlaybackQueueClient private constructor(
             account.providerInstanceId, account.normalizedBaseUrl, account.username))
     }
 
+    private var lastNetworkAvailable: Boolean = true
+
     /** Network reachability changes queue eligibility without changing or deleting queue entries. */
     public fun setNetworkAvailable(available: Boolean) {
+        val wasOffline = !lastNetworkAvailable || availability?.online == false
+        lastNetworkAvailable = available
         // A reachable/foreground report revalidates the connection even without a prior outage.
         if (available) delivery?.sender?.invalidateCapabilities()
         // Each report re-reads what is on this phone at the next question, so a queue that goes
         // offline judges its entries by the files here now.
         if (availability?.online != available) localMediaChanged()
         availability?.online = available
+        if (available && wasOffline) drainPendingPlays(clearTransportBackoff = true)
+    }
+
+    /** Sends waiting plays once through this client's serialized delivery loop. */
+    public fun drainPendingPlays(clearTransportBackoff: Boolean = false) {
+        val active = delivery ?: return
+        val retry = active.retry ?: return
+        active.sender?.invalidateCapabilities()
+        deliveryScope.launch {
+            if (clearTransportBackoff) active.worker?.clearTransportBackoff()
+            retry.drainNow()
+        }
     }
 
     /**

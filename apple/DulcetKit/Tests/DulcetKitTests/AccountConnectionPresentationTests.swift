@@ -1244,6 +1244,33 @@ func accountRemovalCancellationRecoversBeforeUncooperativeCleanupReturns() async
     #expect(store.selectedDestination == .library)
 }
 
+@Test @MainActor
+func savedAccountCanSignOutWhileOffline() async throws {
+    let connector = ControlledAccountConnector()
+    let credentials = InstanceCredentialStore(
+        persisted: DulcetAccountConnectRequest(
+            serverURL: "https://music.example.invalid",
+            username: "listener",
+            password: "fixture-password",
+            allowLocalHTTP: false
+        ),
+        providerInstanceID: "provider-offline-signout"
+    )
+    let downloads = ControlledDownloadController()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+        connector: connector,
+        credentialStore: credentials,
+        downloadController: downloads
+    ))
+    #expect(!store.snapshot.accountConnected)
+    #expect(store.canSignOut)
+    store.removeAccount()
+    try await awaitAccountRemovalSettled(store)
+    #expect(downloads.removeAccountDataCount == 1)
+    #expect((try? credentials.load()) == nil)
+    #expect(!store.canSignOut)
+}
+
 @Test(arguments: [false, true], [false, true]) @MainActor
 func recoveryAfterDownloadCleanupRestoresConfigurationBeforeKeepAccount(cancelExplicitly: Bool, delayedObservation: Bool) async throws {
     let connector = ControlledAccountConnector()
@@ -1971,9 +1998,9 @@ func aTrackFromAReaderScreenIsDownloadedAsItself() {
     #expect(downloads.requestedTracks.map(\.id) == [track.id])
 }
 
-/// A stale or programmatic Download tap cannot bypass a saved account's Reconnect boundary.
+/// A saved offline account can queue track downloads for when the server answers; signed out cannot.
 @Test @MainActor
-func aSavedLaunchDownloadTapDoesNotRequestADownload() {
+func aSavedLaunchDownloadTapQueuesForActiveAccountOnly() {
     let downloads = ControlledDownloadController()
     let store = DulcetPresentationStore(source: DulcetAccountDataSource(
         connector: ControlledAccountConnector(),
@@ -1984,9 +2011,19 @@ func aSavedLaunchDownloadTapDoesNotRequestADownload() {
         ),
         downloadController: downloads
     ))
+    let track = fixtureLibraryAlbum().tracks[0]
     #expect(downloads.configuredAccount != nil, "control: downloads are configured at saved launch")
-    store.requestDownload(fixtureLibraryAlbum().tracks[0])
-    #expect(downloads.requestedTracks.isEmpty, "Download needs an explicit connection")
+    store.requestDownload(track)
+    #expect(downloads.requestedTracks.map(\.id) == [track.id])
+
+    let signedOutDownloads = ControlledDownloadController()
+    let signedOutStore = DulcetPresentationStore(source: DulcetAccountDataSource(
+        connector: ControlledAccountConnector(),
+        credentialStore: MemoryCredentialStore(persisted: nil),
+        downloadController: signedOutDownloads
+    ))
+    signedOutStore.requestDownload(track)
+    #expect(signedOutDownloads.requestedTracks.isEmpty)
 }
 
 /// Where a track's download stands is the controller's answer. A row is drawn again when its own
@@ -5464,6 +5501,98 @@ func aKeychainThatCannotAnswerIsNotTakenForAMissingEntry() throws {
         #expect(try credentials.load(providerInstanceID: "restored").password == "before")
         #expect(Set(credentials.savedProviderInstanceIDs) == ["restored", "other"])
     }
+}
+
+@Test @MainActor
+func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
+    final class Cancel: DulcetLibraryReaderCancellable { func cancel() {} }
+    final class StubReader: DulcetLibraryReading {
+        func subscribeWindow(_ query: DulcetLibraryQuery, onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void)
+            -> any DulcetLibraryWindowSubscribing { fatalError("unused") }
+        func subscribeSearch(onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void)
+            -> any DulcetLibrarySearchSubscribing { fatalError("unused") }
+        func setFavourite(_ target: DulcetFavouriteTarget, favourite: Bool) -> Bool { false }
+        func setRating(_ target: DulcetFavouriteTarget, rating: Int) -> Bool { false }
+        func subscribeFavouriteOutcomes(_ handler: @escaping @MainActor (DulcetFavouriteOutcome) -> Void)
+            -> any DulcetLibraryReaderCancellable { Cancel() }
+        func pendingChangeCount(completion: @escaping @MainActor (DulcetPendingChanges) -> Void)
+            -> any DulcetLibraryReaderCancellable { Cancel() }
+        func connect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable { Cancel() }
+        func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable { Cancel() }
+        func setOnline(_ reachable: Bool) {}
+        func setForeground(_ foreground: Bool) {}
+        func setNetworkConstrained(_ constrained: Bool) {}
+        func setupFailed(completion: @escaping @MainActor (Bool) -> Void) -> any DulcetLibraryReaderCancellable { Cancel() }
+        func close(completion: @escaping @MainActor () -> Void) { Task { @MainActor in completion() } }
+    }
+    @MainActor final class StubFactory: DulcetLibraryReaderMaking {
+        var openedAccounts: [DulcetLibraryReaderAccount] = []
+        func makeReader(account: DulcetLibraryReaderAccount, foreground: Bool) -> any DulcetLibraryReading {
+            openedAccounts.append(account)
+            return StubReader()
+        }
+    }
+
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(
+        DulcetAccountConnectRequest(
+            serverURL: "https://music.example.invalid",
+            username: "alice",
+            password: "secret",
+            allowLocalHTTP: false
+        ),
+        providerInstanceID: "locked",
+        serverIdentity: "server-id"
+    )
+    credentials.failures["locked"] = .interactionNotAllowed
+    let connector = ControlledAccountConnector()
+    let downloads = ControlledDownloadController()
+    let playback = ControlledPlaybackController()
+    var offlineConfigureCount = 0
+    playback.onOfflineConfigure = { offlineConfigureCount += 1 }
+    let factory = StubFactory()
+    let session = DulcetLibrarySession(factory: factory, foreground: false)
+    var seededIdentities: [String] = []
+    let source = DulcetAccountDataSource(
+        connector: connector,
+        credentialStore: credentials,
+        playbackController: playback,
+        downloadController: downloads,
+        librarySession: session,
+        seedServerIdentity: { _, identity in seededIdentities.append(identity); return true }
+    )
+    let store = DulcetPresentationStore(source: source)
+
+    // Before first unlock: no lost-password or persistence error, nothing configured yet.
+    #expect(store.snapshot.state == .accountConnectIdle)
+    #expect(store.snapshot.accountConnection == .idle)
+    #expect(downloads.configuredAccount == nil)
+    #expect(playback.offlineConfiguredProviderInstanceID == nil)
+    #expect(factory.openedAccounts.isEmpty)
+
+    // Coming to the front while still locked keeps waiting without showing an error.
+    session.setForeground(true)
+    #expect(store.snapshot.state == .accountConnectIdle)
+    #expect(store.snapshot.accountConnection == .idle)
+
+    // Once Keychain answers and the app comes to the front, everything restores once.
+    credentials.failures = [:]
+    session.setForeground(false)
+    session.setForeground(true)
+    #expect(store.snapshot.state == .libraryBrowse)
+    #expect(factory.openedAccounts.count == 1)
+    #expect(factory.openedAccounts.first?.providerInstanceID == "locked")
+    #expect(downloads.configuredAccount?.providerInstanceID == "locked")
+    #expect(playback.offlineConfiguredProviderInstanceID == "locked")
+    #expect(offlineConfigureCount == 1)
+    #expect(seededIdentities == ["server-id"])
+    #expect(connector.requests.count == 1)
+
+    // A later foreground transition does not restore a second time.
+    session.setForeground(false)
+    session.setForeground(true)
+    #expect(factory.openedAccounts.count == 1)
+    #expect(offlineConfigureCount == 1)
 }
 
 @Test @MainActor

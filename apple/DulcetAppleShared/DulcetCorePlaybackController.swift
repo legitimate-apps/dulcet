@@ -1335,6 +1335,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard hasIdentityAuthority else { return }
         wakeTransportRetries(topologyChanged: false)
         retryRouteRecoveryNow()
+        if networkAvailable && wireClient != nil {
+            queueClient.drainPendingPlays(clearTransportBackoff: true)
+        }
+    }
+
+    func drainPendingPlays() {
+        guard hasIdentityAuthority, networkAvailable, wireClient != nil else { return }
+        queueClient.drainPendingPlays(clearTransportBackoff: false)
     }
 
     func setServerAvailable(_ available: Bool) {
@@ -1358,6 +1366,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // Wi-Fi and cellular can both be satisfied while only Wi-Fi reaches this server.
             wakeTransportRetries(topologyChanged: false)
             retryRouteRecoveryNow()
+            if wireClient != nil { queueClient.drainPendingPlays(clearTransportBackoff: true) }
             if preloadLookupRetry != nil {
                 preloadLookupRetry = nil
                 requestPreloadIfNeeded()
