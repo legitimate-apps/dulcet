@@ -5,6 +5,9 @@ import CryptoKit
 import DulcetCore
 import DulcetKit
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 /// The core's artwork trim inputs, handed from its completion -- which runs on the main thread --
 /// to the main-actor caller awaiting it. Immutable, and only ever read on the main thread.
@@ -195,6 +198,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var hasActiveFramingVerifications: Bool {
         pendingFramingValidations > 0 || !framingVerificationSessions.isEmpty
             || (!pendingFramingDownloads.isEmpty && (validatingRemoteAccess || !reconciled))
+    }
+
+    private var isAppActive: Bool {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .active
+        #else
+        true
+        #endif
     }
     private var reconciliationGeneration = 0 {
         didSet {
@@ -2357,6 +2368,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func finishBackgroundEventsAfterFramingTimeout() {
+        guard !isAppActive else {
+            backgroundEventsWaitTask = nil
+            return
+        }
         let sessions = Array(framingVerificationSessions.values)
         framingVerificationSessions = [:]
         for transfer in sessions {
@@ -2365,15 +2380,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         requeuePendingFramingDownloads()
         completeBackgroundEvents()
+        scheduleNextDownload()
     }
 
     private func isFramingCutOffInBackground(_ error: Error) -> Bool {
         guard let urlError = error as? URLError else { return false }
         switch urlError.code {
-        case .cancelled, .backgroundSessionWasDisconnected:
+        case .backgroundSessionWasDisconnected:
             return true
-        case .networkConnectionLost, .timedOut, .notConnectedToInternet:
-            return backgroundEventsDidFinish
+        case .cancelled, .networkConnectionLost, .timedOut, .notConnectedToInternet:
+            return backgroundEventsDidFinish && !isAppActive
         default:
             return false
         }
@@ -2383,6 +2399,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         completedTaskIdentifiers.remove(task.taskIdentifier)
         if isFramingCutOffInBackground(error), let identifier = task.downloadIdentifier {
             pauseDownloadForWiFi(identifier: identifier)
+            scheduleNextDownload()
             return
         }
         handleTaskCompletion(task: task, error: error)
@@ -3086,6 +3103,8 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
                 return
             }
             backgroundEventsWaitTask?.cancel()
+            backgroundEventsWaitTask = nil
+            guard !isAppActive else { return }
             backgroundEventsWaitTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: Self.backgroundFramingWaitLimit)
                 guard !Task.isCancelled, let self else { return }
