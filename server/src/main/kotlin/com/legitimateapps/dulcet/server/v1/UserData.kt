@@ -394,7 +394,12 @@ class ApiUserData(private val ctx: ServerContext) {
     /** Sharing takes the owner's wish and their permission to, both as they are now. */
     private fun visibleNowPlaying(p:Principal,includeAdmin:Boolean=true):List<JsonObject> = db.read {
         query("SELECT n.payload FROM api_now_playing n LEFT JOIN api_profile profile ON profile.user_id=n.user_id WHERE n.expires_at>? AND (n.user_id=? OR ?=1 OR json_extract(profile.settings,'$.shareNowPlaying')=1)",System.currentTimeMillis(),p.user.id,includeAdmin && p.user.isAdmin) { Json.parseToJsonElement(it.string("payload")).jsonObject }
-            .filter { row -> val owner=row["userId"]?.jsonPrimitive?.contentOrNull;owner==p.user.id || (includeAdmin && p.user.isAdmin) || (owner!=null && ctx.access.share(owner)) }
+            .filter { row ->
+                val owner=row["userId"]?.jsonPrimitive?.contentOrNull
+                val track=row["trackId"]?.jsonPrimitive?.contentOrNull
+                (owner==p.user.id || (includeAdmin && p.user.isAdmin) || (owner!=null && ctx.access.share(owner))) &&
+                    (track==null || ctx.access.canReadCatalog(p.user.id,"track",track))
+            }
     }
 
     private fun createPlaylist(p:Principal,body:JsonObject):JsonObject {
@@ -414,8 +419,8 @@ class ApiUserData(private val ctx: ServerContext) {
     fun mcp(p:Principal,name:String,args:JsonObject):JsonObject {
         val params=args.entries.associate { (key,value) -> key to if(value is JsonArray) value.joinToString(",") { it.jsonPrimitive.content } else value.jsonPrimitive.content }.toMutableMap()
         params.putIfAbsent("limit","20")
-        fun track(id:String):JsonObject {
-            val row=ctx.apiCatalog.resource("track",id,p) ?: throw ApiProblem(404,"not-found")
+        fun trackOrNull(id:String):JsonObject? {
+            val row=ctx.apiCatalog.resource("track",id,p) ?: return null
             return JsonObject(row+j("artist" to row["artistDisplay"],"album" to (row["album"] as? JsonObject)?.get("title")))
         }
         fun checkRevision(id:String) {
@@ -438,7 +443,7 @@ class ApiUserData(private val ctx: ServerContext) {
                 val id=text(args,"id")
                 val playlist=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found")
                 val result=db.write {
-                    val rows=playlistEntries(id).mapIndexed { index,entry -> j("position" to index,"entryId" to entry.id,"track" to track(entry.track)) }
+                    val rows=playlistEntries(id).mapIndexedNotNull { index,entry -> trackOrNull(entry.track)?.let { j("position" to index,"entryId" to entry.id,"track" to it) } }
                     page(p,"playlist:$id",rows,playlist["revision"]!!.jsonPrimitive.content,params)
                 }
                 j("playlist" to playlist,"entries" to result["items"],"nextCursor" to result["nextCursor"])
@@ -447,24 +452,26 @@ class ApiUserData(private val ctx: ServerContext) {
                 requireScopes(p,"user:read")
                 val since=args["since"]?.jsonPrimitive?.content?.let(::parseTime)
                 val rows=db.read { query("SELECT payload FROM api_play WHERE user_id=? AND payload IS NOT NULL AND (? IS NULL OR started_at>=?) ORDER BY started_at DESC,id DESC",p.user.id,since,since) { Json.parseToJsonElement(it.string("payload")).jsonObject } }
+                    .filter { row -> ctx.access.canReadCatalog(p.user.id,"track",row["trackId"]!!.jsonPrimitive.content) }
                 val result=page(p,"plays",rows,params=params)
-                j("items" to result["items"]!!.jsonArray.map { value -> val row=value.jsonObject; JsonObject(row+j("playId" to row["id"],"track" to track(row["trackId"]!!.jsonPrimitive.content))) },"nextCursor" to result["nextCursor"])
+                j("items" to result["items"]!!.jsonArray.mapNotNull { value -> val row=value.jsonObject; trackOrNull(row["trackId"]!!.jsonPrimitive.content)?.let { JsonObject(row+j("playId" to row["id"],"track" to it)) } },"nextCursor" to result["nextCursor"])
             }
             "get_listening_stats" -> {
                 requireScopes(p,"user:read")
                 val period=params["period"] ?: "month"
                 val from=when(period) { "week" -> System.currentTimeMillis()-7*86400000L; "month" -> System.currentTimeMillis()-30*86400000L; "year" -> System.currentTimeMillis()-365*86400000L; else -> null }
                 val rows=db.read { query("SELECT track_id,payload FROM api_play WHERE user_id=? AND payload IS NOT NULL AND (? IS NULL OR started_at>=?)",p.user.id,from,from) { it.string("track_id") to Json.parseToJsonElement(it.string("payload")).jsonObject } }
+                val visible=rows.filter { (id,_) -> ctx.access.canReadCatalog(p.user.id,"track",id) }
                 val top=args["top"]?.jsonPrimitive?.int ?: 10
-                val counts=rows.groupingBy { it.first }.eachCount().entries.sortedWith(compareByDescending<Map.Entry<String,Int>> { it.value }.thenBy { it.key })
-                val topTracks=counts.take(top).mapNotNull { (id,count) -> runCatching { j("track" to track(id),"plays" to count) }.getOrNull() }
-                val artists=rows.flatMap { (id,_) -> db.read { query("SELECT DISTINCT artist_id,name FROM track_artist WHERE track_id=? AND role='artist'",id) { it.string("artist_id") to it.string("name") } } }.groupingBy { it }.eachCount().entries.sortedWith(compareByDescending<Map.Entry<Pair<String,String>,Int>> { it.value }.thenBy { it.key.first }).take(top).map { j("id" to it.key.first,"name" to it.key.second,"plays" to it.value) }
+                val counts=visible.groupingBy { it.first }.eachCount().entries.sortedWith(compareByDescending<Map.Entry<String,Int>> { it.value }.thenBy { it.key })
+                val topTracks=counts.take(top).mapNotNull { (id,count) -> trackOrNull(id)?.let { j("track" to it,"plays" to count) } }
+                val artists=visible.flatMap { (id,_) -> db.read { query("SELECT DISTINCT artist_id,name FROM track_artist WHERE track_id=? AND role='artist'",id) { it.string("artist_id") to it.string("name") } } }.groupingBy { it }.eachCount().entries.sortedWith(compareByDescending<Map.Entry<Pair<String,String>,Int>> { it.value }.thenBy { it.key.first }).take(top).map { j("id" to it.key.first,"name" to it.key.second,"plays" to it.value) }
                 j("period" to period,"from" to from?.let(::stamp),"plays" to rows.size,"listenedMs" to rows.sumOf { it.second["listenedMs"]?.jsonPrimitive?.longOrNull ?: 0 },"topTracks" to topTracks,"topArtists" to artists)
             }
             "get_now_playing" -> {
                 requireScopes(p,"user:read")
                 val rows=visibleNowPlaying(p,includeAdmin=false)
-                j("items" to rows.map { row -> JsonObject(row+j("userName" to (ctx.users.byId(row["userId"]!!.jsonPrimitive.content)?.name ?: ""),"track" to track(row["trackId"]!!.jsonPrimitive.content))) })
+                j("items" to rows.mapNotNull { row -> trackOrNull(row["trackId"]!!.jsonPrimitive.content)?.let { JsonObject(row+j("userName" to (ctx.users.byId(row["userId"]!!.jsonPrimitive.content)?.name ?: ""),"track" to it)) } })
             }
             "create_playlist" -> createPlaylist(p,args)
             "add_to_playlist","remove_from_playlist" -> {
