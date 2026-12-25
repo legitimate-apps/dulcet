@@ -232,12 +232,7 @@ __BODIES__
                 controller.allowAutomaticDownloadsOnCurrentNetwork = !restricted
                 controller.wifiOnly = true
                 controller.startTask(prepared: ApplePreparedDownloadDto(), itemID: .init(rawID: "stage"), request: request)
-                if restricted {
-                    precondition(controller.pausedForWiFi && !controller.scheduledNext,
-                                 "Wi-Fi-only download must wait on a restricted network instead of preparing")
-                } else {
-                    precondition(controller.scheduledNext, "a started request must wake the next download")
-                }
+                precondition(controller.scheduledNext, "a started request must wake the next download")
             }
         case "path-refresh":
             let controller = Controller(configuration)
@@ -327,7 +322,6 @@ __BODIES__
                     let configuration = URLSessionConfiguration.ephemeral
                     let controller = Controller(configuration)
                     controller.wifiOnly = true
-                    controller.allowAutomaticDownloadsOnCurrentNetwork = true
                     controller.client!.useResumeData = mode.hasPrefix("resume")
                     Session.wifiOnlyResume = mode == "resume limited to Wi-Fi"
                     let request = URLRequest(url: URL(string: "https://alternate.example.invalid/music/rest/stream")!)

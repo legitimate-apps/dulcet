@@ -358,6 +358,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-dulcet-debug-force-cellular-network") {
             #if targetEnvironment(simulator)
+            // A loopback proof can stage real OS tasks while the app classifies the path as restricted.
             return sessionConfiguration.identifier != nil &&
                 arguments.contains("-dulcet-debug-stage-forced-cellular-downloads")
             #else
@@ -365,9 +366,18 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             #endif
         }
         #endif
-        // Background URLSession keeps already-handed-over Wi-Fi-only tasks so the system can
-        // continue them when Wi-Fi returns without preparing new ones on cellular.
+        // Background URLSession waits for a permitted network while the app is suspended.
         return sessionConfiguration.identifier != nil
+    }
+
+    private var hasWiFiStagingCapacity: Bool {
+        guard canStageWiFiOnlyTasks else { return false }
+        // Bound the work delegated to the OS while the path is restricted.
+        return knownTasks.values.lazy.filter { [self] task in
+            task.state != .completed && !removedTaskIdentifiers.contains(task.taskIdentifier) &&
+                !completedTaskIdentifiers.contains(task.taskIdentifier) &&
+                task.originalRequest?.allowsCellularAccess == false
+        }.prefix(50).count < 50
     }
 
     func setNetworkExpensiveOrConstrained(_ constrained: Bool) {
@@ -2234,7 +2244,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             diskBudgetBytes: accountLimit(freeSpace),
             unknownLengthReservationBytes: unknownLengthReservationBytes,
             allowAutomaticDownloads: true,
-            requireMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork,
+            requireMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork && !hasWiFiStagingCapacity,
             prioritizeMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork,
             automaticFreeBytes: freeSpace.automatic.addingClamped(arrived),
             requestedFreeBytes: freeSpace.requested.addingClamped(arrived)
@@ -2308,7 +2318,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             return
         }
         let wifiOnly = requiresWiFi(prepared.downloadIdentifier)
-        guard !wifiOnly || allowAutomaticDownloadsOnCurrentNetwork else {
+        guard !wifiOnly || allowAutomaticDownloadsOnCurrentNetwork || hasWiFiStagingCapacity else {
             pauseDownloadForWiFi(identifier: prepared.downloadIdentifier)
             return
         }

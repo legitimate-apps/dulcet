@@ -3585,10 +3585,10 @@ and reconciliation against a changed server item. The platform owns the **execut
   wait for unmetered Wi-Fi or Ethernet with Low Data Mode off. Download Now allows cellular
   and Low Data Mode for the selected pending transfer, or for the pending songs in the selected
   album or playlist. Retries and relaunches keep the allowance for that pending request.
-  An ordinary Download after retries stop follows the setting again. Waiting Wi-Fi-only downloads
-  are not prepared on cellular or Low Data Mode; they are prepared once an unmetered network is
-  available. Wi-Fi-only tasks already handed to Background URLSession earlier stay there so the
-  system can continue them once Wi-Fi returns. Restored tasks and resumed
+  An ordinary Download after retries stop follows the setting again. While waiting for Wi-Fi,
+  the app stages up to 50 Wi-Fi-only requests in Background URLSession, which can start those
+  transfers during suspension. Further requests can stage as slots open and the app runs. The
+  staging limit applies only while the network is restricted. Restored tasks and resumed
   requests must match the current policy. A task made of resume data keeps the limits of the request
   it was cut from (OBSERVED on macOS 27), so a Wi-Fi-only download goes on where it stopped, and one
   whose allowance has changed since begins anew. With no network, known tracks and albums with known
