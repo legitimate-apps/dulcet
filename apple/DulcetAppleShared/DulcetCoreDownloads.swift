@@ -35,7 +35,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let downloadIdentifier: String
         let wifiOnly: Bool
     }
+    private struct PendingFramingDownload {
+        let task: URLSessionDownloadTask
+        let authorizedGeneration: Int?
+        let authority: DeliveryAuthority?
+    }
     private var framingVerificationSessions: [UUID: FramingVerification] = [:]
+    private var pendingFramingDownloads: [PendingFramingDownload] = []
     private var protectedPlayback: [UUID: String] = [:]
     @MainActor
     private final class FramingDownloadDelegate: NSObject, URLSessionTaskDelegate {
@@ -188,6 +194,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private var hasActiveFramingVerifications: Bool {
         pendingFramingValidations > 0 || !framingVerificationSessions.isEmpty
+            || (!pendingFramingDownloads.isEmpty && (validatingRemoteAccess || !reconciled))
     }
     private var reconciliationGeneration = 0 {
         didSet {
@@ -1872,7 +1879,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         let identifiers = admittedTasks.compactMap(\.downloadIdentifier)
         let outcome = client.reconcile(
-            outstandingTaskIdentifiers: identifiers + ends.compactMap(\.task.downloadIdentifier),
+            outstandingTaskIdentifiers: identifiers
+                + ends.compactMap(\.task.downloadIdentifier)
+                + pendingFramingDownloads.compactMap(\.task.downloadIdentifier),
             credentialGeneration: credentialGeneration
         )
         guard outcome.errorKind == nil else {
@@ -1929,6 +1938,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pendingTracks = []
         queued.forEach { requestDownload($0.track, downloadNow: $0.downloadNow) }
         beginRemoteValidation()
+        if !networkReachable && !pendingFramingDownloads.isEmpty {
+            requeuePendingFramingDownloads()
+        }
     }
 
     private func flushPendingMissingNotice() {
@@ -1946,6 +1958,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             guard let self else { return }
             validatingRemoteAccess = false
             guard valid, !identityRejected else {
+                self.requeuePendingFramingDownloads()
                 self.flushPendingMissingNotice()
                 return
             }
@@ -1953,6 +1966,15 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             // Register every already-secured receipt before opening any asynchronous window
             // in which membership changes or explicit requests could prepare a replacement.
             processSecuredDownloads()
+            let deferredFraming = pendingFramingDownloads
+            pendingFramingDownloads = []
+            for pending in deferredFraming {
+                verifyFramingAndDownload(
+                    task: pending.task,
+                    authorizedGeneration: pending.authorizedGeneration,
+                    authority: pending.authority
+                )
+            }
             let generation = reconciliationGeneration
             session.getAllTasks { [weak self] tasks in
                 Task { @MainActor [weak self] in
@@ -2289,6 +2311,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func cancelFramingVerifications() {
         let sessions = Array(framingVerificationSessions.values)
         framingVerificationSessions = [:]
+        pendingFramingDownloads = []
         sessions.forEach { $0.session.invalidateAndCancel() }
         finishBackgroundEventsIfReady()
     }
@@ -2298,6 +2321,21 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             downloadIdentifiers.contains(transfer.downloadIdentifier) ? token : nil
         }
         for token in tokens { framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel() }
+        pendingFramingDownloads.removeAll { pending in
+            pending.task.downloadIdentifier.map(downloadIdentifiers.contains) == true
+        }
+        finishBackgroundEventsIfReady()
+    }
+
+    private func requeuePendingFramingDownloads() {
+        let pending = pendingFramingDownloads
+        pendingFramingDownloads = []
+        for entry in pending {
+            if let identifier = entry.task.downloadIdentifier,
+               client?.ownsDownloadTask(downloadIdentifier: identifier) == true {
+                pauseDownloadForWiFi(identifier: identifier)
+            }
+        }
         finishBackgroundEventsIfReady()
     }
 
@@ -2325,6 +2363,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             transfer.session.invalidateAndCancel()
             pauseDownloadForWiFi(identifier: transfer.downloadIdentifier)
         }
+        requeuePendingFramingDownloads()
         completeBackgroundEvents()
     }
 
@@ -2351,10 +2390,27 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func verifyFramingAndDownload(task: URLSessionDownloadTask, authorizedGeneration: Int?, authority: DeliveryAuthority?) {
         let generation = reconciliationGeneration
-        guard remoteEligible, !identityRejected, let identifier = task.downloadIdentifier,
+        if !reconciled || (!remoteEligible && !identityRejected) {
+            // Keep the completed mark so didCompleteWithError does not count this relaunch
+            // delivery as an interrupted failure while waiting for remote validation.
+            if !reconciled || networkReachable {
+                pendingFramingDownloads.append(
+                    PendingFramingDownload(task: task, authorizedGeneration: authorizedGeneration, authority: authority)
+                )
+            } else if let identifier = task.downloadIdentifier,
+                      client?.ownsDownloadTask(downloadIdentifier: identifier) == true {
+                pauseDownloadForWiFi(identifier: identifier)
+            }
+            return
+        }
+        guard !identityRejected, let identifier = task.downloadIdentifier,
               client?.ownsDownloadTask(downloadIdentifier: identifier) == true,
               authorizedGeneration == nil || authorizedGeneration == generation else {
-            framingVerificationFailed(task: task, error: URLError(.networkConnectionLost))
+            if !identityRejected, let identifier = task.downloadIdentifier,
+               client?.ownsDownloadTask(downloadIdentifier: identifier) == true {
+                pauseDownloadForWiFi(identifier: identifier)
+                scheduleNextDownload()
+            }
             return
         }
         if authorizedGeneration == generation {
