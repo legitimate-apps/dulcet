@@ -741,4 +741,14 @@ class ReaderReconnectStepsTest {
         advanceUntilIdle()
         assertEquals(LibraryFreshness.Live, existing.last.freshness)
     }
+    @Test
+    fun aCarReconnectUpdatesLocalPlayability() = sessionTest { env ->
+        val session = primed(env)
+        session.setOnline(false)
+        advanceUntilIdle()
+        var canStream = false
+        session.reader.localCollectionsChanged = { canStream = session.reader.songsCanStream }
+        assertIs<ReaderConnectionOutcome.Read>(session.reader.reconnect(onlyCar = true))
+        assertTrue(canStream)
+    }
 }

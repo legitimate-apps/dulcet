@@ -914,6 +914,7 @@ internal class LibraryReader(
                         makeOwedListRereads(readByStep3)
                     } else {
                         owedListRereads -= readByStep3
+                        localCollectionsChanged?.invoke()
                     }
                     if (baseline.epochKey == null || baseline.epochKey != reading.epoch.key) recheckDownloadedAlbums()
                     completedSequence = CompletedSequence(reading.epoch.key)

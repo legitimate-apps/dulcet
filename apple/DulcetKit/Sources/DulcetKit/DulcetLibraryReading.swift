@@ -313,6 +313,7 @@ public final class DulcetLibrarySession {
     @ObservationIgnored private var reconnectFollowUp = false
     @ObservationIgnored private var reconnectTriggerCount = 0
     @ObservationIgnored private var requestedInitialMyLibraryRefresh = false
+    @ObservationIgnored private var refreshedMyLibraryInCar = false
     @ObservationIgnored private var serverAnswerRevision = 0
     @ObservationIgnored private var surfaceFailureRevision = 0
     @ObservationIgnored private var surfaceFailedDuringHeldLoss = false
@@ -691,6 +692,7 @@ public final class DulcetLibrarySession {
 #endif
         myLibrary = DulcetMyLibrarySnapshot()
         requestedInitialMyLibraryRefresh = false
+        refreshedMyLibraryInCar = false
         if let library = made as? any DulcetMyLibraryReading {
             myLibrarySubscription = library.subscribeMyLibrary { [weak self] publication in
                 guard let self, self.readerGeneration == generation else { return }
@@ -878,6 +880,7 @@ public final class DulcetLibrarySession {
         limitReadingAhead()
         onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
         if !inFront {
+            refreshedMyLibraryInCar = false
             if !canRetryConnection() { endRecoveryRetries() }
         } else if mode == .deviceOnly {
             onSavedReconnectRequested?()
@@ -1234,11 +1237,15 @@ public final class DulcetLibrarySession {
         // Start My Library detection on the first successful connection of each reader, and
         // refresh again on reconnect unless the server is already known to lack My Library (§29.9).
         if connection.error == nil,
-           foreground || (isInFrontInCar && !requestedInitialMyLibraryRefresh),
+           foreground || (isInFrontInCar && !refreshedMyLibraryInCar),
            !requestedInitialMyLibraryRefresh || myLibrary.availability != .unavailable,
            let library = reader as? any DulcetMyLibraryReading {
             requestedInitialMyLibraryRefresh = true
-            library.refreshMyLibrary()
+            let generation = readerGeneration
+            library.refreshMyLibrary { [weak self] succeeded in
+                guard succeeded, let self, self.readerGeneration == generation, self.isInFrontInCar else { return }
+                self.refreshedMyLibraryInCar = true
+            }
         }
         if connection.epochKnown {
             answeredReconnects += 1
