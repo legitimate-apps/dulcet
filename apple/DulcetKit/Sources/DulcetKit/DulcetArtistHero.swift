@@ -44,6 +44,14 @@ enum DulcetArtistHeroLayout {
         Double(min(1, max(0, (identityTop - barBottom) / fadeDistance)))
     }
 
+#if os(iOS)
+    /// On iPhone and iPad they are gone when the bar takes the name (`titleBelongsInBar`), not before: a page
+    /// scrolled in between says whose it is as well.
+    static func identityOpacity(nameBottom: CGFloat, barBottom: CGFloat) -> Double {
+        Double(min(1, max(0, (nameBottom - barBottom) / DulcetSpacing.xl)))
+    }
+#endif
+
     /// How far out of focus the picture is behind the name.
     static let nameGroundBlur: CGFloat = 18 // design-token: allow focus of a picture, not layout
 
@@ -122,6 +130,8 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
     @ViewBuilder let hero: (_ width: CGFloat, _ height: CGFloat, _ barBottom: CGFloat) -> Hero
     @ViewBuilder let content: (CGFloat) -> Content
     @State private var titleInBar = false
+    /// The picture's bottom edge has not passed the bar yet.
+    @State private var heroUnderBar = true
     @State private var hasNoPhoto = false
 
     var body: some View {
@@ -134,6 +144,9 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     hero(geometry.size.width, height, barBottom)
+                        .onGeometryChange(for: Bool.self) {
+                            $0.frame(in: .named(DulcetArtistHeroLayout.scrollSpace)).maxY > barBottom
+                        } action: { heroUnderBar = $0 }
                     VStack(alignment: .leading, spacing: DulcetSpacing.md) {
                         content(geometry.size.width)
                     }
@@ -156,7 +169,7 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
             .onPreferenceChange(DulcetArtistHasNoPhoto.self) { hasNoPhoto = $0 }
         }
         .background(Color.dulcetWindow)
-        .modifier(DulcetArtistHeroBar(title: title, titleInBar: titleInBar, standsOnPhoto: !titleInBar && !hasNoPhoto))
+        .modifier(DulcetArtistHeroBar(title: title, titleInBar: titleInBar, standsOnPhoto: heroUnderBar && !hasNoPhoto))
     }
 }
 
@@ -178,14 +191,14 @@ private struct DulcetArtistHeroBar: ViewModifier {
         let bar = content
             .navigationTitle(titleInBar ? title : String())
             .toolbarTitleDisplayMode(.inline)
-            .toolbarBackground(titleInBar ? Color.dulcetWindow : .clear, for: .navigationBar)
-            .toolbarBackground(titleInBar && !hasSoftEdge ? .visible : .hidden, for: .navigationBar)
+            .toolbarBackground(titleInBar && !standsOnPhoto ? Color.dulcetWindow : .clear, for: .navigationBar)
+            .toolbarBackground(titleInBar && !standsOnPhoto && !hasSoftEdge ? .visible : .hidden, for: .navigationBar)
             // White status bar and bar glyphs over the picture; the window's own once it is gone.
             .toolbarColorScheme(standsOnPhoto ? .dark : colorScheme, for: .navigationBar)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: titleInBar)
         if #available(iOS 26.0, *) {
             // The bar's soft edge blurred the top of the picture while the hero was under it.
-            bar.scrollEdgeEffectHidden(!titleInBar, for: .top)
+            bar.scrollEdgeEffectHidden(!titleInBar || standsOnPhoto, for: .top)
         } else {
             bar
         }
@@ -215,6 +228,8 @@ struct DulcetArtistHero<Actions: View>: View {
     @State private var identityHeight: CGFloat = 120 // design-token: allow first-frame guess, replaced by the measured height
     /// The hero's top edge in the scroll view: 0 at rest, positive pulled, negative scrolled.
     @State private var heroMinY: CGFloat = 0
+    /// The name's bottom edge in the scroll view, the same edge the bar goes by.
+    @State private var nameBottom: CGFloat = .infinity
 
     /// How far past the column's edges the picture may show: on the Mac it goes on under the sidebar.
     private var underSidebar: CGFloat {
@@ -273,12 +288,19 @@ struct DulcetArtistHero<Actions: View>: View {
         .overlay(alignment: .bottomLeading) {
             // The name and buttons fade as they reach the bar, rather than passing under the
             // back button; the bar takes the name as they go.
-            identity.opacity(DulcetArtistHeroLayout.identityOpacity(
-                identityTop: heroMinY + resolvedHeight - identityHeight, barBottom: barBottom))
+            identity.opacity(identityOpacity)
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.frame(in: .named(DulcetArtistHeroLayout.scrollSpace)).minY
         } action: { heroMinY = $0 }
+    }
+
+    private var identityOpacity: Double {
+#if os(iOS)
+        DulcetArtistHeroLayout.identityOpacity(nameBottom: nameBottom, barBottom: barBottom)
+#else
+        DulcetArtistHeroLayout.identityOpacity(identityTop: heroMinY + resolvedHeight - identityHeight, barBottom: barBottom)
+#endif
     }
 
     private var backdrop: some View {
@@ -386,6 +408,7 @@ struct DulcetArtistHero<Actions: View>: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("dulcet.artist.title")
                 .dulcetDetailTitleMarker()
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(DulcetArtistHeroLayout.scrollSpace)).maxY } action: { nameBottom = $0 }
             if let metadata, !metadata.isEmpty {
                 Text(metadata)
                     .font(.subheadline.weight(.medium))
