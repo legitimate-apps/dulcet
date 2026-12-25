@@ -671,7 +671,8 @@ struct DulcetNowPlayingView: View {
                 .background(showsFooterSelection(showingLyrics, .lyrics) ? Color.primary.opacity(0.12) : .clear, in: Circle())
                 .contentShape(Rectangle())
         }
-        .disabled(lyricsAreKnownAbsent)
+        // Open, it still closes them.
+        .disabled(lyricsAreKnownAbsent && !showingLyrics)
         .accessibilityAddTraits(showingLyrics ? .isSelected : [])
 #if os(tvOS)
         .buttonStyle(DulcetTVActionButtonStyle(shape: .circle))
