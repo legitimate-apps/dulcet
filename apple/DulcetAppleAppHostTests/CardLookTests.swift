@@ -4,13 +4,26 @@ import UIKit
 import XCTest
 @testable import DulcetKit
 
+/// Home with a song playing and the player closed.
+@MainActor
+private final class HomePlaying: DulcetDataSource {
+    let currentSnapshot: DulcetSnapshot
+    init() {
+        var home = DulcetDeterministicFixture().snapshot(for: .libraryBrowse)
+        home.nowPlaying = DulcetDeterministicFixture().snapshot(for: .nowPlaying).nowPlaying
+        currentSnapshot = home
+    }
+    func setSnapshotHandler(_ handler: @escaping @MainActor (DulcetSnapshot) -> Void) {}
+    func send(_ action: DulcetPresentationAction) {}
+}
+
 @MainActor
 final class CardLookTests: XCTestCase {
     private let songs = (1...3).map { DulcetStationFinds.Song(id: "find-\($0 * 7)", title: "S", artist: "A", artworkID: nil, isPlayable: false) }
 
     private func shoot(_ name: String, player: Bool, size: CGSize = CGSize(width: 402, height: 874), style: UIUserInterfaceStyle = .light,
                        text: UIContentSizeCategory = .large, covers: Int = 3, offered: [String] = ["apple_music", "spotify", "tidal", "soundcloud"]) async throws {
-        let store = DulcetPresentationStore(source: DulcetDeterministicDataSource(initialState: .nowPlaying))
+        let store = player ? DulcetPresentationStore(source: DulcetDeterministicDataSource(initialState: .nowPlaying)) : DulcetPresentationStore(source: HomePlaying())
         let root: AnyView = player
             ? AnyView(DulcetNowPlayingSheet(store: store, onClose: {}).environment(store))
             : AnyView(DulcetRootView(store: store))

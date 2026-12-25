@@ -26,7 +26,8 @@ private final class LookRadioReader: DulcetLibraryReading, DulcetRadioReading, D
     func readStreamingServices() async -> DulcetStreamingPage? { services }
     func orderStreamingServices(_ ids: [String]) async -> DulcetStreamingPage? { services }
     func disconnectStreamingService(_ id: String) async -> DulcetStreamingPage? { services }
-    func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep? { nil }
+    func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep? { step }
+    var step: DulcetStreamingStep?
     func sendPlayedElsewhere(_ artists: [String: Double], songs: [DulcetPlayedElsewhere.Loved]) async -> Bool { true }
     func readStationFinds(_ station: String) async -> DulcetStationFinds? { nil }
     var streamingNotesKey: String { "look" }
@@ -122,8 +123,9 @@ private struct LookRadioApp {
 
 @MainActor
 final class ServicesLookTests: XCTestCase {
-    private func shoot(_ name: String, style: UIUserInterfaceStyle = .light, text: UIContentSizeCategory = .large) async throws {
+    private func shoot(_ name: String, style: UIUserInterfaceStyle = .light, text: UIContentSizeCategory = .large, step: DulcetStreamingStep? = nil) async throws {
         let app = LookRadioApp()
+        app.reader.step = step
         app.reader.connections.last?(DulcetReaderConnection(epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil))
         try await Task.sleep(for: .seconds(1))
         let services = try XCTUnwrap(app.session.streamingServices)
@@ -136,6 +138,8 @@ final class ServicesLookTests: XCTestCase {
         window.traitOverrides.preferredContentSizeCategory = text
         window.rootViewController = controller
         window.makeKeyAndVisible()
+        try await Task.sleep(for: .seconds(1))
+        if let step { services.connect(step.service) }
         try await Task.sleep(for: .seconds(2))
         let format = UIGraphicsImageRendererFormat(); format.scale = 2
         let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
@@ -148,6 +152,20 @@ final class ServicesLookTests: XCTestCase {
         try await shoot("services")
         try await shoot("services-dark", style: .dark)
         try await shoot("services-ax", text: .accessibilityLarge)
+        try await shoot("services-xxxl", text: .extraExtraExtraLarge)
+    }
+
+    func testSpotifysSteps() async throws {
+        let key = DulcetStreamingStep(id: "s", service: "spotify", kind: .form, title: "Your Spotify Key",
+            text: "Spotify gives everyone with Premium a key of their own. Choose Generate API Key on its page, copy the key and paste it here. By connecting you accept Spotify's terms for it.",
+            url: nil, code: nil, developerToken: nil, progress: nil, error: nil,
+            fields: [.init(id: "k", kind: .secret, label: "API key", help: nil, link: URL(string: "https://developer.spotify.com/dashboard/soloist"), linkTitle: "Get the Key",
+                           isRequired: true, isAdvanced: false, value: nil, error: nil, options: [])])
+        try await shoot("key", step: key)
+        try await shoot("key-dark", style: .dark, step: key)
+        try await shoot("key-ax", text: .accessibilityLarge, step: key)
+        try await shoot("pair", step: .init(id: "s", service: "spotify", kind: .wait, title: "Choose the Player in Spotify", text: "Open Spotify on this phone, play a song, tap the devices button and choose Music Assistant Pairing.",
+            url: nil, code: nil, developerToken: nil, progress: nil, error: nil, fields: []))
     }
 }
 #endif
