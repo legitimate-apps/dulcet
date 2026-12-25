@@ -931,7 +931,7 @@ public final class DulcetLibrarySession {
                     "reachable again after \(Self.milliseconds(since: held.since)) ms unreachable; the reader stayed online")
             }
             let recovers = regained || (pathChanged && lastReachable == true)
-                || (returningFromBlip && (surfaceFailedDuringHeldLoss || recoveryRetry != nil
+                || (returningFromBlip && (surfaceFailedDuringHeldLoss || recoveryRetry != nil || serverIdentityRejected
                     || connectionFailure?.isTransportFailure == true))
             guard lastReachable != true || recovers else { return }
             lastReachable = true

@@ -194,7 +194,8 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
             } message: {
                 Text(DulcetStrings.serverReplacementBody(downloadCount: store.pendingDownloadRemovalCount ?? 0))
             }
-            .onChange(of: store.librarySession?.readerGeneration) { _, _ in store.resetReaderNavigation() }
+            // The same account's pages read again by themselves when its reader is made anew; another account's are other pages.
+            .onChange(of: store.librarySession?.account?.providerInstanceID) { _, _ in store.resetReaderNavigation() }
             // Foreground is "not in the background": an inactive app -- another window in
             // front, a system sheet -- still shows its library and keeps it current (§16.14).
             .onAppear {

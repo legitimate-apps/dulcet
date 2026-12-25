@@ -719,6 +719,9 @@ func afterAnotherServerAnsweredTheNextNetworkIsAskedAgainWithoutEncryptionOnly()
         #expect(count == 0)
         reachability.report(reachable: true, pathChanged: true)
         #expect(count == asked)
+        reachability.report(reachable: false)
+        reachability.report(reachable: true)
+        #expect(count == asked * 2, "a short gap between two networks")
     }
 }
 
