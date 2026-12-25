@@ -1454,7 +1454,7 @@ private struct DulcetSearchResultIdentity: View {
             .accessibilityIdentifier("dulcet.search.top.\(place)")
             DulcetSearchRestButton(result: result)
             if let addTarget { DulcetMyLibraryButton(target: addTarget, style: .inline, itemTitle: result.displayTitle) }
-            DulcetMacRowMore(title: result.displayTitle, pair: DulcetTrackRowSurface.plate.secondaryPair, identifier: "dulcet.search.more.\(place)") {
+            DulcetRowMore(title: result.displayTitle, pair: DulcetTrackRowSurface.plate.secondaryPair, identifier: "dulcet.search.more.\(place)") {
                 menuItems
             }
         }

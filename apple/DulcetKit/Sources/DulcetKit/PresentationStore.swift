@@ -157,6 +157,10 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case myLibrarySection(DulcetMyLibrarySection)
     /// The same section of everything on the server.
     case serverSection(DulcetMyLibrarySection)
+#if os(iOS)
+    /// What My Library has of an artist, opened from its list of artists.
+    case libraryArtist(DulcetProviderItemID)
+#endif
 #if !os(tvOS)
     case wishlist
     case discover(DulcetDiscoverDestination)

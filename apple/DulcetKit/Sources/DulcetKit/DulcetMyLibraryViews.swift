@@ -353,7 +353,7 @@ struct DulcetMyLibraryCollection: View {
         case .artists:
 #if os(iOS)
             ForEach(library.artists) { artist in
-                DulcetReaderListRow(item: artist, showsCounts: false, isSeparated: true)
+                DulcetReaderListRow(item: artist, showsCounts: false, isSeparated: true, opens: .libraryArtist(artist.id))
             }
 #else
             tiles(library.artists)
@@ -416,7 +416,7 @@ struct DulcetMyLibrarySectionPage: View {
         } else {
 #if os(iOS)
             DulcetPadArtistColumns(isArtists: section == .artists, list: "mine", artists: store.librarySession?.myLibrary.artists ?? [],
-                                   holdsAll: true, title: title) { picked }
+                                   isMyLibrary: true, title: title) { picked }
 #else
             picked
 #endif

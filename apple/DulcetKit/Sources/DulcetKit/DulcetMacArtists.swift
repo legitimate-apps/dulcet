@@ -18,8 +18,8 @@ struct DulcetMacArtistColumns: View {
                              left: store.sidebarMemory?.artist, onShow: { store.sidebarMemory?.artist = $0 }) { artist, choose in
             DulcetMacArtistRow(artist: artist, onPress: choose)
         } page: { id in
-            if isMyLibrary, let artist = artists.first(where: { $0.id == id }) {
-                DulcetMacLibraryArtistPage(artist: artist)
+            if isMyLibrary {
+                DulcetLibraryArtistPage(id: id, listTitle: title)
             } else {
                 DulcetReaderArtistPage(id: id, listTitle: title)
             }
@@ -85,7 +85,6 @@ struct DulcetMacListAndPage<Row: View, Page: View>: View {
             let found = DulcetMacTypedWords(text).find(in: items)
             List(found, selection: $chosen) { item in
                 row(item) { chosen = item.id }
-                    .typeSelectEquivalent(Text(verbatim: item.displayTitle))
                     .contextMenu { DulcetReaderItemMenuItems(item: item) }
             }
             .listStyle(.inset)
@@ -94,7 +93,13 @@ struct DulcetMacListAndPage<Row: View, Page: View>: View {
                 DulcetMacListKeepsPlace(ids: found.map(\.id), rowHeight: rowContentHeight + DulcetMetrics.macInsetListRowMargins,
                                         shows: order + "\n" + text)
             }
-            .dulcetMacTypingGoesToList()
+            // Not the table's own search: it starts under the marked row, and a page opening between two letters
+            // could leave it on another artist than the page beside it.
+            .dulcetMacTyping { typed in
+                guard let named = DulcetMacAlbumNames.album(typed, in: found) else { return }
+                chosen = named
+                proxy.scrollTo(named)
+            }
             .overlay { if found.isEmpty { DulcetMacNothingFound() } }
             .scrollContentBackground(.hidden)
             .accessibilityLabel(title)

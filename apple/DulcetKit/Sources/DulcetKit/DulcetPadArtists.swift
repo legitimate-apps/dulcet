@@ -27,8 +27,8 @@ struct DulcetPadArtistColumns<Names: View>: View {
     /// Which list this is, for coming back to the artist chosen in it.
     let list: String
     let artists: [DulcetReaderItem]
-    /// `artists` is the whole list, not only what has been read of it so far.
-    var holdsAll = false
+    /// Its artists are all there from the start; the server's are read as they are needed.
+    var isMyLibrary = false
     let title: String
     @ViewBuilder let names: () -> Names
     @State private var choice = DulcetPadChoice()
@@ -46,7 +46,7 @@ struct DulcetPadArtistColumns<Names: View>: View {
                         Divider().ignoresSafeArea()
                         Group {
                             if let chosen = choice.chosen {
-                                DulcetReaderArtistPage(id: chosen, listTitle: title).id(chosen)
+                                page(chosen).id(chosen)
                             } else {
                                 Color.dulcetWindow
                             }
@@ -59,7 +59,7 @@ struct DulcetPadArtistColumns<Names: View>: View {
                     guard beside, choice.chosen == nil, let first = artists.first?.id else { return }
                     guard let left = DulcetPadChoice.left[list], left != first,
                           left.providerInstanceID == first.providerInstanceID,
-                          !holdsAll || artists.contains(where: { $0.id == left })
+                          !isMyLibrary || artists.contains(where: { $0.id == left })
                     else { choice.chosen = first; return }
                     choice.chosen = left
                     choice.returnsTo = left
@@ -70,6 +70,15 @@ struct DulcetPadArtistColumns<Names: View>: View {
             .background(Color.dulcetWindow)
         } else {
             names()
+        }
+    }
+
+    /// My Library's artists open on what the person has of them; the server's on everything there is.
+    @ViewBuilder private func page(_ id: DulcetProviderItemID) -> some View {
+        if isMyLibrary {
+            DulcetLibraryArtistPage(id: id, listTitle: title)
+        } else {
+            DulcetReaderArtistPage(id: id, listTitle: title)
         }
     }
 }
