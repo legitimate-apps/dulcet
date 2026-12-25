@@ -755,9 +755,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return opening - Int64(here) > Self.openingLength(lighter) + Int64(speed) * 125
     }
 
-    private func automaticRead(_ track: DulcetTrack, attempt: String, quality: StreamingQuality) -> DulcetQualityRead {
+    /// `fromTheTop`: a song that goes on elsewhere needs of its beginning only what opens it.
+    private func automaticRead(_ track: DulcetTrack, attempt: String, quality: StreamingQuality, fromTheTop: Bool = true) -> DulcetQualityRead {
         let read = DulcetQualityRead(attempt: attempt, track: track, quality: quality)
-        if engine.beginsInOneLot, quality != .original {
+        if engine.beginsInOneLot, quality != .original, fromTheTop {
             read.openingLength = Self.openingLength(quality)
         }
         read.sample = { [weak self, weak read] kbps, total in
@@ -828,7 +829,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard inHand > 0, (duration - until) * (Double(rate) / Double(speed) - 1) > inHand,
               inHand < 10 + 6_000 / Double(speed) else { return }
         let quality = measuredQuality(read.track, speed: speed)
-        let ahead = automaticRead(read.track, attempt: read.attempt, quality: quality)
+        let ahead = automaticRead(read.track, attempt: read.attempt, quality: quality, fromTheTop: false)
         lighterAhead = .init(session: session.playbackSessionId, read: ahead)
         guard downloadController?.offlinePlaybackAsset(for: read.track, preferredQualityWireName: quality.wireName,
             allowLowerQualityFallback: false, asksForAtmos: false) == nil else { return }
@@ -2468,7 +2469,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         if automatic {
             Self.log.notice("quality opening=\(Self.kbps(requestedQuality), privacy: .public) speed=\(self.recentSpeed(within: .seconds(300)), privacy: .public) pages=\(ConnectionNetworkEvents.shared.paceKbps(), privacy: .public) rate=\(self.sourceRates[track.id] ?? 0, privacy: .public)")
-            currentRead = automaticRead(track, attempt: directive.attemptId, quality: requestedQuality)
+            currentRead = automaticRead(track, attempt: directive.attemptId, quality: requestedQuality,
+                                        fromTheTop: startPosition(directive) <= 0)
         }
         stereoOnceItems.remove(track.id)
         atmosAttempt = nil

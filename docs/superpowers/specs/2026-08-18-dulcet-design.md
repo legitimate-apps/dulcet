@@ -2074,7 +2074,8 @@ song that is thrown away gives up what it waits for (§28, 2026-12-23).
 **CarPlay and AirPlay speakers get a song's beginning in one lot.** Their output starts at once when it finds six
 seconds of music, and else takes in twelve to fourteen first. While the sound goes there, the player gets at most one
 second at a song's opening or after a jump, enough to open it, then nothing until six and a half are here, and then all
-of them together; what comes later goes to it as it arrives. A light version's first read brings them. The song
+of them together; what comes later goes to it as it arrives. A light version's first read brings them; in one that goes on in
+the middle of a song it stays at 32 KiB, enough to open the file. The song
 prepared behind the current one is kept at one second the same way, until its turn or until the current one has less
 than 20 seconds left, since the two then run into each other. Once a song is heard, or the sound goes elsewhere, nothing
 is kept back (§28, 2026-12-25).
