@@ -1208,6 +1208,51 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertNotEqual(retry, next)
     }
 
+    func testRemotePauseKeepsTheUnheardSongPausedUntilPlayAfterTheNetworkReturns() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads())
+        let clock = VirtualRecoveryClock()
+        fixture.controller.routeRecoveryNow = { clock.now }
+        var cancelled = false
+        fixture.controller.routeRecoverySleep = { delay in
+            if delay > 0 {
+                defer { cancelled = Task.isCancelled }
+                try await Task.sleep(for: .seconds(120))
+            }
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.send(.next)
+        let session = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+        XCTAssertEqual(session.rawId, "b")
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering)
+        let router = try XCTUnwrap(fixture.engine.remoteRouter)
+        let id = DulcetPlaybackSessionID(session.playbackSessionId)
+        XCTAssertTrue(router.handleRemotePlaybackCommand(.pause(sessionID: id)))
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused)
+        clock.advance(milliseconds: 3_600_000)
+        fixture.controller.setNetworkAvailable(true)
+        await fixture.waitFor { cancelled }
+        XCTAssertTrue(cancelled)
+        fixture.controller.publish(fixture.queue.snapshot())
+        let paused = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying)
+        XCTAssertEqual(paused.current.id, fixture.tracks[1].id)
+        XCTAssertEqual(paused.elapsed, .zero)
+        XCTAssertEqual(paused.phase, .paused)
+        XCTAssertFalse(paused.isPlaying)
+        XCTAssertFalse(paused.progressBegan)
+        XCTAssertNil(fixture.controller.currentPresentation.failure)
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+        let handOvers = fixture.engine.handOvers.count
+        XCTAssertTrue(router.handleRemotePlaybackCommand(.play(sessionID: id)))
+        let retry = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertEqual(fixture.session(ofPrepare: retry), session.playbackSessionId)
+        XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [true])
+    }
+
     /// The same while the first try still runs, once the phone itself has found no network.
     func testNextDuringTheFirstSignInWaitsWithNoNetworkToo() async throws {
         let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads(), configuresAccount: false)

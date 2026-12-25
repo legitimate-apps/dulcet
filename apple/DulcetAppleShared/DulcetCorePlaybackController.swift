@@ -182,6 +182,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var attemptStartedByRecovery: String?
     private var routeRecoveryDelayMilliseconds: Int64 = 2_000
     private var heldRouteFailureAttempt: String?
+    private var pausedRouteAttempt: String?
     /// Automatic recovery episodes route recovery has started for one queue entry, and the
     /// position the last one failed at. Progress resets the outage recovery clock, so a song that
     /// fails again at the same place (a stall the watchdog reports, a decoder that hangs) would
@@ -1796,6 +1797,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             setPlaybackPaused(false)
             routePlaybackWanted = true
             if session.phase == Self.failedPhase { return retryCurrentEntry() }
+            pausedRouteAttempt = nil
             // The core hears the person's Play as they press it (§12.12 rule 4): before the engine
             // is ready the engine reports nothing, and a failure can come before Ready.
             _ = queueClient.recordPlayRequested(playbackSessionId: sessionID)
@@ -1840,18 +1842,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // A skip names its entry while the media opens, with Pause on offer; the engine has no
             // item yet and would refuse a pause, and the start would then play regardless. The
             // pending start takes the Pause instead: the entry opens paused, and Play starts it.
-            if holdPendingStart(session) { return }
+            if pauseRouteRecovery(session) || holdPendingStart(session) { return }
             guard queueClient.acceptsCommand(
                 playbackSessionId: sessionID,
                 requiresSeekable: false
             ) else { return }
             routePlaybackWanted = false
-            if let recovery = routeRecoveryTask {
-                recovery.cancel()
-                routeRecoveryTask = nil
-                engine.withdrawPausedSelection(for: .init(session.attemptId))
-                publishFailure()
-            }
             execute(.pause(commandID: commandID("pause")))
             _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
             publishBeforeFirstProgress(session)
@@ -1957,6 +1953,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let directive = transition.startDirective, directive.shouldAutoPlay {
             artworkFetchGate?.beginOpening(id: directive.attemptId)
         }
+        if recoveringHeldRoute { resetRouteRecoveryClock() }
         publishPreparing()
         start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe,
             preservingRouteRecovery: recoveringHeldRoute)
@@ -2878,7 +2875,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               let track = catalog[DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)]
         else { return }
         engine.presentWaitingSelection(systemSelection(track, snapshot: snapshot, session: session,
-            position: session.positionMilliseconds), attemptID: .init(session.attemptId), silencing: true)
+            position: presentedElapsed(session).playbackMilliseconds), attemptID: .init(session.attemptId), silencing: true)
 #endif
     }
 
@@ -2961,11 +2958,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // still names. After a recovery restart that failed before the engine prepared it, the
         // engine's item is the original failed attempt, and the guard below would drop it.
         if isSystemPause(event) {
-            let presentedFailure = withdrawPlayForSystemPause(event.attemptID)
+            if withdrawPlayForSystemPause(event.attemptID) { return }
             // A failed attempt is over. The core would read an interruption as the attempt
             // being paused, taking it out of Failed so Try Again had nothing to retry.
             if event.attemptID.rawValue == lastFailedAttemptID { return }
-            if presentedFailure { _ = record(event); return }
         }
         if let preload, event.attemptID.rawValue == preload.attemptID,
            handlePreloadedAttemptEvent(event, preload: preload) {
@@ -3106,16 +3102,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             heldRouteFailureAttempt = event.attemptID.rawValue
             scheduleRouteRecovery(attemptID: event.attemptID.rawValue, error: recoveryError)
-            if !failedAfterProgress { presentWaitingEntry() }
+            presentWaitingEntry()
         } else if let recoveryError,
                   (recoveryError == .transport || recoveryError == .tlsUntrusted) {
             if hasExhaustedRecoveryEpisodesForCurrentEntry() {
                 retryLimitReachedForCurrentTrack = true
             }
             routePlaybackWanted = false
-            routeRecoveryTask?.cancel(); routeRecoveryTask = nil
-            routeRecoveryBegan = nil; routeRecoveryDelayMilliseconds = 2_000
-            routeRecoveryError = .transport
+            resetRouteRecoveryClock()
             askWhetherServerAnswers()
             engine.withdrawPausedSelection(for: event.attemptID)
         } else if recoveryError == .authentication {
@@ -4264,6 +4258,24 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         publish(queueClient.snapshot())
     }
 
+    /// Keep the failed attempt for the core's same-session retry. A decoder Pause here would
+    /// address either that finished attempt or the song before it.
+    private func pauseRouteRecovery(_ session: ApplePlaybackCoreSessionDto) -> Bool {
+        guard heldRouteFailureAttempt != nil else { return false }
+        if session.phase == Self.failedPhase {
+            guard heldRouteFailureAttempt == session.attemptId,
+                  routeRecoveryTask != nil || pausedRouteAttempt == session.attemptId else { return false }
+        }
+        resetRouteRecoveryClock()
+        clearCurrentEntryRecoveryBudget()
+        pausedRouteAttempt = session.attemptId
+        routePlaybackWanted = false
+        engine.setWaitingSelectionPlaying(false)
+        guard session.phase == Self.failedPhase else { return false }
+        publishPreparing()
+        return true
+    }
+
     /// A Pause while the current entry's media is still opening: the start will not play it.
     private func holdPendingStart(_ session: ApplePlaybackCoreSessionDto) -> Bool {
         // A failed or stopped attempt keeps its pending start (only Ready consumes it), but
@@ -4280,7 +4292,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
         engine.setWaitingSelectionPlaying(false)
         routePlaybackWanted = false
-        routeRecoveryTask?.cancel(); routeRecoveryTask = nil
         restoredPausedSessions.insert(session.playbackSessionId)
         publishPreparing()
         return true
@@ -4351,6 +4362,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         cancelAutoplay(clearRetry: false)
         artworkFetchGate?.endAll()
         let session = queueClient.snapshot().snapshot?.currentSession
+        if let session, pauseRouteRecovery(session) { return true }
         if let session, session.attemptId != engineAttempt?.rawValue, holdPendingStart(session) { return false }
         if let session {
             pendingStarts[session.attemptId]?.shouldAutoPlay = false
@@ -4361,11 +4373,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             localMediaPlaybackIntent = (session.attemptId, false)
             publishPreparing()
         }
-        guard let recovery = routeRecoveryTask else { return false }
-        recovery.cancel(); routeRecoveryTask = nil
-        engine.withdrawPausedSelection(for: heldRouteFailureAttempt.map { .init($0) } ?? engineAttempt)
-        publishFailure()
-        return true
+        return false
     }
 
     private func completePendingStart(
@@ -4589,7 +4597,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // the spinner they produced could never resolve.
         switch session.phase {
         case "Failed":
-            if heldRouteFailureAttempt == session.attemptId, routeRecoveryTask != nil, routePlaybackWanted {
+            if heldRouteFailureAttempt == session.attemptId,
+               pausedRouteAttempt == session.attemptId || (routeRecoveryTask != nil && routePlaybackWanted) {
                 publishPreparing()
             } else {
                 publishFailure()
@@ -4937,13 +4946,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             canRecoverRoute(attemptID: attemptId, error: recoveryError)
         let unavailableOffset = (heldRouteFailureAttempt != nil || stereoReplacementAttempt == attemptId)
             && errorKind.hasPrefix("capabilityUnsupported:")
-        if unavailableOffset { heldRouteFailureAttempt = attemptId; routePlaybackWanted = false }
+        if unavailableOffset { heldRouteFailureAttempt = attemptId; routePlaybackWanted = false; pausedRouteAttempt = nil }
         let transition = (recoverable || unavailableOffset) ? queueClient.recordRouteFailedBeforeStart(attemptId: attemptId, errorKind: errorKind)
             : queueClient.recordFailedBeforeStart(attemptId: attemptId, errorKind: errorKind)
         if recoverable {
             heldRouteFailureAttempt = attemptId
             scheduleRouteRecovery(attemptID: attemptId, error: recoveryError)
-            if routeRecoveryTask == nil {
+            if routeRecoveryTask == nil, pausedRouteAttempt != attemptId {
                 engine.withdrawPausedSelection(for: .init(attemptId))
             }
             presentWaitingEntry()
@@ -4956,9 +4965,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 retryLimitReachedForCurrentTrack = true
             }
             routePlaybackWanted = false
-            routeRecoveryTask?.cancel(); routeRecoveryTask = nil
-            routeRecoveryBegan = nil; routeRecoveryDelayMilliseconds = 2_000
-            routeRecoveryError = .transport
+            resetRouteRecoveryClock()
             askWhetherServerAnswers()
         }
         // The server didn't take this account: one look at the connection says why, in the account.
@@ -4975,10 +4982,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func resetRouteRecovery() {
+        resetRouteRecoveryClock()
+        heldRouteFailureAttempt = nil
+    }
+
+    private func resetRouteRecoveryClock() {
         routeRecoveryTask?.cancel(); routeRecoveryTask = nil
         routeRecoveryBegan = nil; routeRecoveryDelayMilliseconds = 2_000
         routeRecoveryError = .transport
-        heldRouteFailureAttempt = nil
+        pausedRouteAttempt = nil
     }
 
     private func effectiveRouteRecoveryBudgetMilliseconds(for error: DulcetPlaybackFailure) -> Int64 {
@@ -5048,7 +5060,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let enrolled = routeRecoveryConnectionsEnrolledOverride ?? wireClient.connectionsEnrolled
         let continuingQueue = routePlaybackWanted && boundaryTransportRecoveryAttempt == attemptID
         let recoverable = enrolled ? (error == .transport || error == .tlsUntrusted)
-            : error == .transport && (afterProgress || continuingQueue || routeRecoveryBegan != nil)
+            : error == .transport && (afterProgress || continuingQueue || heldRouteFailureAttempt != nil)
         let allowedByEpisodeCap = routeRecoveryBegan != nil || !hasExhaustedRecoveryEpisodesForCurrentEntry()
         let withinBudget = routeRecoveryElapsedMilliseconds() < effectiveRouteRecoveryBudgetMilliseconds(for: error)
         return recoverable && hasIdentityAuthority &&

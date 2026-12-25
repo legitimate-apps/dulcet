@@ -2912,8 +2912,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         default: break
         }
         guard let current else {
-            if case .routeChanged(_, _, becomingNoisy: true) = event {
+            switch event {
+            case .routeChanged(_, _, becomingNoisy: true):
                 outputLostWithoutItem?()
+            case .interruptionBegan, .externalPlaybackBegan:
+                if pendingPausedSelection?.waits == true { outputLostWithoutItem?() }
+            default: break
             }
             if case .externalPlaybackBegan = event, pendingPausedSelection != nil {
                 stop(reason: .user, withdrawsSystemEntry: .immediately)
