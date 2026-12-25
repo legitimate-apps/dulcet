@@ -315,10 +315,18 @@ class ApiUserData(private val ctx: ServerContext) {
             val stored=JsonObject(body+j("startedAt" to stamp(started),"recordedAt" to stamp(now)))
             execute("INSERT INTO api_play_id VALUES (?)",id)
             execute("INSERT INTO api_play VALUES (?,?,?,?,?,?)",p.user.id,id,track,started,stored.toString(),now)
-            execute("INSERT OR IGNORE INTO annotation(user_id,item_type,item_id) VALUES (?,'song',?)",p.user.id,track)
-            execute("UPDATE annotation SET play_count=play_count+1,played=MAX(COALESCE(played,0),?) WHERE user_id=? AND item_type='song' AND item_id=?",started,p.user.id,track)
+            countPlay(p.user.id,track,started)
             journal("play",id,p.user.id,"upsert")
             j("id" to id,"status" to "recorded")
+        }
+    }
+
+    /** Counts a submitted play on the song, its album and its artist, shared by `/rest` and `/dulcet/v1`. */
+    internal fun Db.Session.countPlay(userId:String,trackId:String,at:Long,albumId:String?=null,artistId:String?=null) {
+        val parent=if(albumId!=null && artistId!=null) albumId to artistId else single("SELECT album_id,artist_id FROM track WHERE id=?",trackId) { it.string("album_id") to it.string("artist_id") }
+        for((type,itemId) in listOfNotNull("song" to trackId,parent?.let { "album" to it.first },parent?.let { "artist" to it.second })) {
+            execute("INSERT OR IGNORE INTO annotation(user_id,item_type,item_id) VALUES (?,?,?)",userId,type,itemId)
+            execute("UPDATE annotation SET play_count=play_count+1,played=MAX(COALESCE(played,0),?) WHERE user_id=? AND item_type=? AND item_id=?",at,userId,type,itemId)
         }
     }
 
@@ -345,8 +353,15 @@ class ApiUserData(private val ctx: ServerContext) {
     internal fun deletePlay(p:Principal,id:String) = db.write {
         val row=single("SELECT track_id,started_at FROM api_play WHERE user_id=? AND id=? AND payload IS NOT NULL",p.user.id,id) { it.string("track_id") to it.long("started_at") } ?: return@write
         execute("DELETE FROM api_play WHERE user_id=? AND id=?",p.user.id,id)
-        val latest=single("SELECT MAX(started_at) AS at FROM api_play WHERE user_id=? AND track_id=? AND payload IS NOT NULL",p.user.id,row.first) { it.longOrNull("at") }
-        execute("UPDATE annotation SET play_count=MAX(play_count-1,0),played=CASE WHEN played=? THEN ? ELSE played END WHERE user_id=? AND item_type='song' AND item_id=?",row.second,latest,p.user.id,row.first)
+        val parent=single("SELECT album_id,artist_id FROM track WHERE id=?",row.first) { it.string("album_id") to it.string("artist_id") }
+        fun uncount(type:String,itemId:String,latest:Long?) {
+            execute("UPDATE annotation SET play_count=MAX(play_count-1,0),played=CASE WHEN played=? THEN ? ELSE played END WHERE user_id=? AND item_type=? AND item_id=?",row.second,latest,p.user.id,type,itemId)
+        }
+        uncount("song",row.first,single("SELECT MAX(started_at) AS at FROM api_play WHERE user_id=? AND track_id=? AND payload IS NOT NULL",p.user.id,row.first) { it.longOrNull("at") })
+        if(parent!=null) {
+            uncount("album",parent.first,single("SELECT MAX(a.played) AS at FROM annotation a JOIN track t ON t.id=a.item_id WHERE a.user_id=? AND a.item_type='song' AND t.album_id=? AND a.played>0",p.user.id,parent.first) { it.longOrNull("at") })
+            uncount("artist",parent.second,single("SELECT MAX(a.played) AS at FROM annotation a JOIN track t ON t.id=a.item_id WHERE a.user_id=? AND a.item_type='song' AND t.artist_id=? AND a.played>0",p.user.id,parent.second) { it.longOrNull("at") })
+        }
         journal("play",id,p.user.id,"delete")
     }
 
