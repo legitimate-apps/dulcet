@@ -65,6 +65,7 @@ import com.legitimateapps.dulcet.library.playPlaylist
 import com.legitimateapps.dulcet.library.queuePlaylistTrack
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.StreamingServicesOwner
 import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
@@ -122,6 +123,7 @@ internal fun PhoneApp(
     restoredAccount: Boolean = false,
     /** The account's My Library; the session's own unless a test seats one. */
     myLibrary: MyLibrarySession? = null,
+    streamingOwner: StreamingServicesOwner? = null,
 ) {
     val context = LocalContext.current
     val preferences = remember { runCatching { context.getSharedPreferences("dulcet.ui", 0) }.getOrNull() }
@@ -147,7 +149,7 @@ internal fun PhoneApp(
         }
     }
     com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId)
-    val library = remember(account) { LibrarySession(context, account, foreground, restoredAccount) }
+    val library = remember(account, streamingOwner) { LibrarySession(context, account, foreground, restoredAccount, streamingOwner) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // over the server's; without it, Library is the server's one list.
     val myLibrarySession = myLibrary ?: library.myLibrary

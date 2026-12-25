@@ -92,16 +92,19 @@ public class LibrarySession internal constructor(
     private val reader: AndroidLibraryReader,
     private val connectivity: ConnectivityManager?,
     private val savedAccountId: String? = null,
+    private val streamingOwner: StreamingServicesOwner? = null,
 ) : AutoCloseable {
     /**
      * [foreground]: whether the host is in the foreground now ([hostInForeground]), for the process's
      * reader if this creates it. [start] and [stop] report every change after that.
      * [restoredAccount]: paints a saved account from the device before [start] reconnects it.
      */
-    public constructor(context: Context, account: SearchAccount, foreground: Boolean, restoredAccount: Boolean = false) : this(
+    public constructor(context: Context, account: SearchAccount, foreground: Boolean, restoredAccount: Boolean = false,
+        streamingOwner: StreamingServicesOwner? = null) : this(
         AndroidLibraryReader.forAccount(context, account.toReaderAccount(), foreground),
         context.applicationContext.getSystemService(ConnectivityManager::class.java),
         account.providerInstanceId.takeIf { restoredAccount },
+        streamingOwner,
     )
 
     private val mutableDepth = MutableStateFlow<com.legitimateapps.dulcet.core.LibraryDepthState?>(null)
@@ -287,11 +290,12 @@ public class LibrarySession internal constructor(
     /** The Radio page (spec §29.4), read through this session's reader. Closed with this session. */
     public val radio: RadioSession get() = radioSession ?: RadioSession(reader).also { radioSession = it }
 
-    private var streamingSession: StreamingServicesSession? = null
+    private val streaming = streamingOwner ?: StreamingServicesOwner()
+    private val refreshRadio: () -> Unit = { radioSession?.refresh(online = true) }
+    init { streaming.attach(reader, refreshRadio) }
 
-    /** The person's streaming services (spec §29.11). Closed with this session. */
-    public val streamingServices: StreamingServicesSession
-        get() = streamingSession ?: StreamingServicesSession(reader) { radioSession?.refresh(online = true) }.also { streamingSession = it }
+    /** The person's streaming services (spec §29.11). */
+    public val streamingServices: StreamingServicesSession get() = streaming.services()
 
     internal val isClosed: Boolean get() = closed
 
@@ -692,7 +696,8 @@ public class LibrarySession internal constructor(
         myLibrarySession?.close()
         discoverWishlistSession?.close()
         radioSession?.close()
-        streamingSession?.close()
+        if (streamingOwner == null) streaming.close()
+        else if (streaming.radioChanged === refreshRadio) streaming.radioChanged = null
         outcomeRegistration.close()
         playlistRegistration.close()
         playlistQuestions.close()

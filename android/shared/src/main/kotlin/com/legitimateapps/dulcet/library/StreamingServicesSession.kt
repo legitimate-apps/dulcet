@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.library
 
+import androidx.compose.runtime.mutableStateMapOf
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidStreamingServices
 import com.legitimateapps.dulcet.core.AndroidStreamingStepOutcome
@@ -20,6 +21,29 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
+/** Held by the account view model while the activity and its library screens are recreated. */
+public class StreamingServicesOwner : AutoCloseable {
+    private var session: StreamingServicesSession? = null
+    private var reader: AndroidLibraryReader? = null
+    internal var radioChanged: (() -> Unit)? = null
+
+    internal fun attach(current: AndroidLibraryReader, refresh: () -> Unit) {
+        if (reader !== current) close()
+        reader = current
+        radioChanged = refresh
+    }
+
+    internal fun services(): StreamingServicesSession =
+        session ?: StreamingServicesSession(checkNotNull(reader)) { radioChanged?.invoke() }.also { session = it }
+
+    override fun close() {
+        session?.close()
+        session = null
+        reader = null
+        radioChanged = null
+    }
+}
+
 /** The person's streaming services on this server (spec §29.11), and the one being connected. Main thread only. */
 public class StreamingServicesSession internal constructor(
     reader: AndroidLibraryReader,
@@ -30,6 +54,7 @@ public class StreamingServicesSession internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watching: Job? = null
     private var arriving: Job? = null
+    public val typed: MutableMap<String, String> = mutableStateMapOf()
     private val mutableState = MutableStateFlow(State())
     public val state: StateFlow<State> = mutableState.asStateFlow()
 
@@ -85,6 +110,7 @@ public class StreamingServicesSession internal constructor(
     public fun dismissProblem() { mutableState.value = mutableState.value.copy(problem = null) }
 
     private fun end(problem: StreamingProblem? = null) {
+        typed.clear()
         watching?.cancel(); watching = null
         mutableState.value = mutableState.value.copy(connecting = null, step = null, sending = false, problem = problem)
     }
@@ -125,6 +151,8 @@ public class StreamingServicesSession internal constructor(
             "done" -> { end(); refresh(); awaitNewSongs() }
             "failed" -> end(StreamingProblem.Refused(now.error))
             else -> {
+                val previous = mutableState.value.step
+                if (previous == null || previous.id != now.id || previous.fields != now.fields) typed.clear()
                 mutableState.value = mutableState.value.copy(step = now, sending = false)
                 return now.type == "form"
             }
@@ -140,7 +168,7 @@ public class StreamingServicesSession internal constructor(
         }
     }
 
-    override fun close() { scope.cancel() }
+    override fun close() { end(); scope.cancel() }
 
     private companion object {
         const val STEP_READ_MILLIS = 2_000L

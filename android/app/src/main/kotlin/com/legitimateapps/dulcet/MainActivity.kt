@@ -177,7 +177,7 @@ internal fun AccountConnectScreen(
         }
         CompositionLocalProvider(LocalAccountActions provides actions) {
             androidx.compose.runtime.key(storedAccount.providerInstanceId) {
-                PhoneApp(storedAccount, searchDependencies, requests, restoredAccount = true)
+                PhoneApp(storedAccount, searchDependencies, requests, restoredAccount = true, streamingOwner = viewModel.streaming)
             }
         }
         return
