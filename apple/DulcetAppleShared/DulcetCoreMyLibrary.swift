@@ -102,31 +102,34 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
         func date(_ milliseconds: KotlinLong?) -> Date? {
             milliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
         }
+        func mapAlbum(_ album: AppleMyLibraryAlbum) -> DulcetReaderItem {
+            item(kind: "album", id: album.rawId, title: album.title, artist: album.artistName, artistID: album.artistRawId,
+                 year: album.year > 0 ? Int(album.year) : nil, artwork: album.artworkKey,
+                 songCount: album.songCount >= 0 ? Int(album.songCount) : nil, playability: album.playability)
+        }
+        func mapArtist(_ artist: AppleMyLibraryArtist) -> DulcetReaderItem {
+            item(kind: "artist", id: artist.rawId, title: artist.name, artwork: artist.artworkKey,
+                 albumCount: artist.albumCount >= 0 ? Int(artist.albumCount) : nil)
+        }
+        func mapSong(_ song: AppleMyLibrarySong) -> DulcetReaderItem {
+            item(kind: "track", id: song.rawId, title: song.title, artist: song.artistName, artistID: song.artistRawId,
+                 album: song.albumTitle, albumID: song.albumRawId, artwork: song.artworkKey,
+                 duration: song.durationMilliseconds >= 0 ? song.durationMilliseconds : nil,
+                 sourceContainer: song.sourceContainer, playability: song.playability,
+                 hasAtmosMix: song.atmos,
+                 trackGainDb: song.trackGainDb?.doubleValue,
+                 trackPeak: song.trackPeak?.doubleValue,
+                 genre: song.genre, playCount: song.playCount >= 0 ? song.playCount : nil,
+                 lastPlayed: date(song.playedAtEpochMillis))
+        }
         var library = DulcetMyLibrarySnapshot(
             availability: DulcetMyLibraryAvailability(rawValue: publication.availability) ?? .unknown,
             syncState: publication.syncState,
             error: publication.errorKind.map { DulcetReaderErrorKind(coreName: $0) },
             lastReadAt: publication.lastReadAtEpochMillis > 0 ? Date(timeIntervalSince1970: Double(publication.lastReadAtEpochMillis) / 1000) : nil,
-            albums: publication.albums.map {
-                item(kind: "album", id: $0.rawId, title: $0.title, artist: $0.artistName, artistID: $0.artistRawId,
-                     year: $0.year > 0 ? Int($0.year) : nil, artwork: $0.artworkKey,
-                     songCount: $0.songCount >= 0 ? Int($0.songCount) : nil, playability: $0.playability)
-            },
-            artists: publication.artists.map {
-                item(kind: "artist", id: $0.rawId, title: $0.name, artwork: $0.artworkKey,
-                     albumCount: $0.albumCount >= 0 ? Int($0.albumCount) : nil)
-            },
-            songs: publication.songs.map {
-                item(kind: "track", id: $0.rawId, title: $0.title, artist: $0.artistName, artistID: $0.artistRawId,
-                     album: $0.albumTitle, albumID: $0.albumRawId, artwork: $0.artworkKey,
-                     duration: $0.durationMilliseconds >= 0 ? $0.durationMilliseconds : nil,
-                     sourceContainer: $0.sourceContainer, playability: $0.playability,
-                     hasAtmosMix: $0.atmos,
-                     trackGainDb: $0.trackGainDb?.doubleValue,
-                     trackPeak: $0.trackPeak?.doubleValue,
-                     genre: $0.genre, playCount: $0.playCount >= 0 ? $0.playCount : nil,
-                     lastPlayed: date($0.playedAtEpochMillis))
-            },
+            albums: publication.albums.map(mapAlbum),
+            artists: publication.artists.map(mapArtist),
+            songs: publication.songs.map(mapSong),
             savedSongCounts: publication.memberSongCounts.mapValues { $0.intValue },
             showsEverything: publication.showsEverything,
             canChooseShows: publication.canChooseShows,
@@ -136,6 +139,9 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                 artists: Int(publication.serverArtistCount), albums: Int(publication.serverAlbumCount),
                 songs: Int(publication.serverSongCount), genres: Int(publication.serverGenreCount),
                 playlists: Int(publication.serverPlaylistCount)))
+        library.allAlbums = publication.allAlbums?.map(mapAlbum)
+        library.allArtists = publication.allArtists?.map(mapArtist)
+        library.allSongs = publication.allSongs?.map(mapSong)
         for album in publication.albums {
             library.albumsAddedAt[album.rawId] = date(album.addedAtEpochMillis)
         }

@@ -42,6 +42,13 @@ public struct DulcetMyLibrarySnapshot: Sendable {
     public var albums: [DulcetReaderItem]
     public var artists: [DulcetReaderItem]
     public var songs: [DulcetReaderItem]
+    /// Unfiltered collections when a category filter hid items; nil means `albums`/`artists`/`songs` are unfiltered.
+    public var allAlbums: [DulcetReaderItem]? = nil
+    public var allArtists: [DulcetReaderItem]? = nil
+    public var allSongs: [DulcetReaderItem]? = nil
+    public var unfilteredAlbums: [DulcetReaderItem] { allAlbums ?? albums }
+    public var unfilteredArtists: [DulcetReaderItem] { allArtists ?? artists }
+    public var unfilteredSongs: [DulcetReaderItem] { allSongs ?? songs }
     /// How many songs of each album are saved, by the album's id. `songs` also lists music that is only
     /// downloaded here, so counting it would call a downloaded album saved whole.
     public var savedSongCounts: [String: Int]

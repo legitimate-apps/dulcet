@@ -602,6 +602,10 @@ internal data class MyLibrarySnapshot(
     val serverTotals: ServerLibraryTotals? = null,
     /** Albums that were not added themselves and have every song in the library, as [CacheAlbumRecord.songCount] counts them. */
     val wholeAlbums: Set<String> = emptySet(),
+    /** Unfiltered collections before category filters are applied, for counts and artist pages. */
+    val allAlbums: List<MyLibraryAlbum> = albums,
+    val allArtists: List<MyLibraryArtist> = artists,
+    val allSongs: List<MyLibrarySong> = songs,
 ) {
     /**
      * The albums to say an artist has. The server's count is of its whole discography; offline
@@ -609,7 +613,7 @@ internal data class MyLibrarySnapshot(
      */
     fun albumCountFor(artist: MyLibraryArtist): Int? =
         if (syncState == MyLibrarySyncState.Offline) {
-            albums.count { album -> album.record.credits.any { it.artistRawId == artist.record.rawId } }
+            allAlbums.count { album -> album.record.credits.any { it.artistRawId == artist.record.rawId } }
         } else artist.record.albumCount
 
     fun membership(kind: CacheItemKind, rawId: String, albumRawId: String? = null): MyLibraryMembership = when {
@@ -1396,6 +1400,9 @@ internal class MyLibrary(
             albumSongs = albumSongs,
             takenOutSongs = library.takenOut,
             serverTotals = serverTotals.takeIf { availability == MyLibraryAvailability.Available },
+            allAlbums = albums,
+            allArtists = artists,
+            allSongs = songs,
         )
     }
 
