@@ -23,7 +23,7 @@ class ApiFilteredPageTest {
                 (if (type == "artist") listOf(mapOf("role" to "composer"), mapOf("q" to "o", "role" to "artist"))
                 else listOf(mapOf("genreId" to genre), mapOf("genreId" to "gen_none"), mapOf("year" to "2003..2005"), mapOf("year" to "2004", "q" to "love"),
                     mapOf("artistId" to "ar1"), mapOf("artistId" to "ar1", "role" to "composer"), mapOf("sort" to "-addedAt", "q" to "love"), mapOf("sort" to "artist", "q" to "o"),
-                    mapOf("sort" to "releaseDate", "year" to "2001..2009"), mapOf("sort" to "-playCount", "q" to "song"))) +
+                    mapOf("sort" to if (type == "album") "releaseDate" else "album", "year" to "2001..2009"), mapOf("sort" to "-playCount", "q" to "song"))) +
                 listOf(mapOf("scope" to "library"), mapOf("scope" to "favorites"), mapOf("scope" to "library", "q" to "o"), mapOf("sourceId" to "1", "q" to "love"), mapOf("sourceId" to "2"))
             val differences = ArrayList<String>()
             for (user in listOf(reader, guest)) for (type in listOf("track", "album", "artist")) for (params in searches(type)) {
@@ -48,7 +48,10 @@ class ApiFilteredPageTest {
             for ((type, params) in listOf("track" to mapOf("q" to "zzz"), "track" to mapOf("q" to "love"), "track" to mapOf("genreId" to genre), "track" to mapOf("scope" to "favorites"),
                 "track" to mapOf("year" to "2003"), "album" to mapOf("q" to "o"), "album" to mapOf("scope" to "library"), "artist" to mapOf("q" to "o"))) {
                 val statements = AtomicInteger()
-                ctx.db.workObserver = object : Db.WorkObserver { override fun statement(sql: String) { statements.incrementAndGet() } }
+                ctx.db.workObserver = object : Db.WorkObserver {
+                    override fun transaction(write: Boolean) {}
+                    override fun statement(sql: String) { statements.incrementAndGet() }
+                }
                 val shown = try { ctx.apiCatalog.page(type, principal(reader), params + ("limit" to "10")).ids().size } finally { ctx.db.workObserver = null }
                 println("FILTERED_PAGE $type $params items=$shown statements=${statements.get()}")
                 assertTrue(statements.get() <= 20 + 25 * shown, "$type $params took ${statements.get()} statements for $shown items")
