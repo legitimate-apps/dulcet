@@ -137,9 +137,9 @@ struct DulcetMacAllRow: View {
 
     var body: some View {
         HStack(spacing: DulcetSpacing.xs) {
+            // In the row's own colour, which turns white on the selection.
             Image(systemName: symbol)
                 .font(.title2)
-                .dulcetForeground(.secondaryTextOnWindow)
                 .frame(width: DulcetMetrics.macArtistRowArtworkSize)
                 .accessibilityHidden(true)
             Text(title).font(.body).lineLimit(1)
@@ -167,12 +167,11 @@ struct DulcetMacAllArtistsPage: View {
     private var mine: some View {
         GeometryReader { geometry in
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
-            let session = store.librarySession
-            let songs = session.map(DulcetLibraryArtistAlbum.songsByAlbum) ?? [:]
+            let found = store.librarySession.map { DulcetLibraryArtistAlbum.albumsByArtist(in: $0) } ?? [:]
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: DulcetSpacing.xl) {
                     ForEach(artists) { artist in
-                        if let albums = session.map({ DulcetLibraryArtistAlbum.albums(of: artist.id, in: $0, songs: songs) }), !albums.isEmpty {
+                        if let albums = found[artist.id], !albums.isEmpty {
                             DulcetAlbumsHeader(title: artist.displayTitle, identifier: "dulcet.artists.all") { shuffle in
                                 store.playMyLibraryArtist(artist, albums, shuffle: shuffle)
                             } menu: {

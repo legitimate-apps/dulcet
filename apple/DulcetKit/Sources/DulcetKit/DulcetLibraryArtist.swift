@@ -204,16 +204,28 @@ struct DulcetLibraryArtistAlbum: Identifiable {
     /// The artist's albums, newest first, and the albums of others that have songs of theirs.
     @MainActor static func albums(of artist: DulcetProviderItemID, in session: DulcetLibrarySession?) -> [Self] {
         guard let session else { return [] }
-        return albums(of: artist, in: session, songs: songsByAlbum(in: session))
+        return albums(of: artist, among: session.myLibrary.albums, in: session, songs: songsByAlbum(in: session))
     }
 
     @MainActor static func songsByAlbum(in session: DulcetLibrarySession) -> [DulcetProviderItemID: [DulcetReaderItem]] {
         Dictionary(grouping: session.myLibrary.songs.filter { $0.albumID != nil }) { $0.albumID! }
     }
 
-    @MainActor static func albums(of artist: DulcetProviderItemID, in session: DulcetLibrarySession,
-                                  songs: [DulcetProviderItemID: [DulcetReaderItem]]) -> [Self] {
-        session.myLibrary.albums.compactMap { album -> Self? in
+    /// Every artist's albums at once, for a page that has them all: each header looks through its own, not the whole library.
+    @MainActor static func albumsByArtist(in session: DulcetLibrarySession) -> [DulcetProviderItemID: [Self]] {
+        let songs = songsByAlbum(in: session)
+        var found: [DulcetProviderItemID: [DulcetReaderItem]] = [:]
+        for album in session.myLibrary.albums {
+            for artist in Set([album.artistID].compactMap { $0 } + (songs[album.id] ?? []).compactMap(\.artistID)) {
+                found[artist, default: []].append(album)
+            }
+        }
+        return Dictionary(uniqueKeysWithValues: found.map { ($0, albums(of: $0, among: $1, in: session, songs: songs)) })
+    }
+
+    @MainActor private static func albums(of artist: DulcetProviderItemID, among albums: [DulcetReaderItem], in session: DulcetLibrarySession,
+                                          songs: [DulcetProviderItemID: [DulcetReaderItem]]) -> [Self] {
+        albums.compactMap { album -> Self? in
             let isTheirs = album.artistID == artist
             if isTheirs, let target = album.favouriteTarget, session.myLibraryMembership(target) == .added {
                 return Self(item: album, songs: nil)
