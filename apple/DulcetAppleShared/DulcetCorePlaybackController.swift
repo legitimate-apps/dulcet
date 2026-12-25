@@ -3242,7 +3242,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// album, a short track, a stop point, crossfade off -- is gapless, and is sent only to undo
     /// an overlap already sent for this attempt.
     private func sendCrossfadeIfChanged(_ snapshot: ApplePlaybackQueueSnapshotDto) {
-        guard let session = snapshot.currentSession else { return }
+        // A sleep stop publishes the new selection before the engine has installed its item.
+        guard let session = snapshot.currentSession, session.phase != "Created" else { return }
         let milliseconds = snapshot.crossfadeIntoNextMilliseconds
         let previous = sentCrossfade
         if previous?.attemptID == session.attemptId, previous?.milliseconds == milliseconds { return }
