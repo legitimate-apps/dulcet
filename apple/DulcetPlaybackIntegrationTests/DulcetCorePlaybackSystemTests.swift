@@ -2450,7 +2450,13 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
-    func testAutomaticDefersCompetingPreloadUntilTheBoundaryWindow() async throws {
+    func testAutomaticDefersCompetingPreloadUntilTheSongIsHereOrTheBoundaryWindow() async throws {
+        for isHere in [true, false] {
+            try await preloadWaits(isHere: isHere)
+        }
+    }
+
+    private func preloadWaits(isHere: Bool) async throws {
         let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -2465,7 +2471,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.engine.count("preload"), 0)
-        fixture.emit(.positionChanged(attemptID: first, mediaPosition: 105, monotonicTime: .init(uptimeNanoseconds: 105_000_000_000)))
+        if isHere { fixture.engine.linkRoom = .all }
+        let position: TimeInterval = isHere ? 20 : 105
+        fixture.emit(.positionChanged(attemptID: first, mediaPosition: position,
+            monotonicTime: .init(uptimeNanoseconds: UInt64(position) * 1_000_000_000)))
         _ = try await fixture.waitForPreload(rawID: "b")
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
     }
@@ -6454,6 +6463,7 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     private var heldSeeks: [(DulcetPlaybackCommandID, DulcetPlaybackCommandCompletion)] = []
     var holdPreloadCompletions = false
     var holdStopCompletions = false
+    var linkRoom = DulcetPlaybackLinkRoom.ample
     /// As the engine does when it no longer holds the prepared song, or not in a state to play it.
     var refusesTakeOver = false
     /// The prepared songs whose first bytes are here. One that a test reports ready is among them.

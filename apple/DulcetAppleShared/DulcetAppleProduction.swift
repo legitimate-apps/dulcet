@@ -187,6 +187,7 @@ enum DulcetAppleProduction {
                     nil
                     #endif
                 }(),
+                artworkFetchGate: artworkFetcher.artworkFetchGate,
                 offlineLibraryHydration: {
                     #if os(macOS) || os(iOS)
                     (downloads as? DulcetCoreDownloadController)?.missingAutomaticDownloadDetails()
@@ -1083,13 +1084,15 @@ final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
     private let downloadRootPath: String?
     private let offlineLibraryChanged: @MainActor () -> Void
     private let offlineLibraryHydration: @MainActor () -> AppleOfflineLibraryHydrationDto?
+    private let artworkFetchGate: DulcetArtworkFetchGate?
 
     /// `readsDownloads`: whether this device keeps downloads, so the reader marks a track whose
     /// file is on the device as downloaded and lets it play offline (§14.5). tvOS keeps none.
     init(databaseName: String = "dulcet.db", readsDownloads: Bool = false,
-         downloadRootPath: String? = nil,
+         downloadRootPath: String? = nil, artworkFetchGate: DulcetArtworkFetchGate? = nil,
          offlineLibraryHydration: @escaping @MainActor () -> AppleOfflineLibraryHydrationDto? = { nil },
          offlineLibraryChanged: @escaping @MainActor () -> Void = {}) {
+        self.artworkFetchGate = artworkFetchGate
         self.offlineLibraryHydration = offlineLibraryHydration
         self.databaseName = databaseName
         self.readsDownloads = readsDownloads
@@ -1110,7 +1113,8 @@ final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
             foreground: foreground,
             readsDownloads: readsDownloads,
             downloadRootPath: downloadRootPath
-        ), offlineLibraryHydration: offlineLibraryHydration, offlineLibraryChanged: offlineLibraryChanged)
+        ), artworkFetchGate: artworkFetchGate, offlineLibraryHydration: offlineLibraryHydration,
+           offlineLibraryChanged: offlineLibraryChanged)
     }
 }
 
@@ -1125,6 +1129,7 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     var playlistClient: AppleLibraryPlaylistClient?
     var lyricsClient: AppleLibraryLyricsClient?
     var discoverAdapter: DulcetCoreDiscover?
+    let artworkFetchGate: DulcetArtworkFetchGate?
     var myLibraryClient: AppleMyLibraryClient?
     var myLibraryPublication: AppleMyLibraryPublication?
     var myLibraryCoreSubscription: AppleMyLibrarySubscription?
@@ -1135,13 +1140,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     var attemptedOfflineHydration = Set<String>()
     var automaticMembershipSignature: [String]?
 
-    init(serverID: String, client: AppleLibraryReaderClient,
+    init(serverID: String, client: AppleLibraryReaderClient, artworkFetchGate: DulcetArtworkFetchGate? = nil,
          offlineLibraryHydration: @escaping @MainActor () -> AppleOfflineLibraryHydrationDto? = { nil },
          offlineLibraryChanged: @escaping @MainActor () -> Void = {}) {
         self.offlineLibraryHydration = offlineLibraryHydration
         self.offlineLibraryChanged = offlineLibraryChanged
         self.myLibraryServerID = serverID
         self.client = client
+        self.artworkFetchGate = artworkFetchGate
     }
 
     func subscribeWindow(
