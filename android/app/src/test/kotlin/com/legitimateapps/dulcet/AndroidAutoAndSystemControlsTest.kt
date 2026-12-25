@@ -151,10 +151,11 @@ class AndroidAutoAndSystemControlsTest {
         val (service, client) = startCar()
         val controller = assertNotNull(service.playback)
         val accountId = assertNotNull(AndroidAccountCredentialStore(context).activeAccountId())
-        client.play()
+        client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
         shadowOf(Looper.getMainLooper()).idle()
         controller.playQueue(listOf(AndroidTrack(accountId, "good-1", "Good", "Artist", "Album", durationMilliseconds = 40_000)),
             0, AndroidQueueSource.Album, "Album", "alb-0")
+        client.play()
         settleOnMain(200, advanceMainByMillis = 10, pollMillis = 10)
         assertTrue(controller.state.value.let { it.needsReconnect && it.playWhenReady }, "the song should wait for the server: ${controller.state.value}")
         assertEquals(0, server.requests.get(), "nothing is asked without a network")
