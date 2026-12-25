@@ -1786,6 +1786,40 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun jumpingToAnUnavailableOrMissingQueueEntryLeavesCurrentTrackPlaying() {
+        val file = java.io.File.createTempFile("dulcet-jump-local", ".wav")
+        val downloads = object : AndroidLocalPlaybackSource {
+            override fun isLocallyPlayable(rawId: String) = rawId == "down"
+            override suspend fun localPlan(rawId: String) = if (rawId != "down") null else LocalPlaybackPlan(
+                DownloadId("download:down"), DownloadIdentity(OWNER, "down", DownloadIdentity.ORIGINAL_PROFILE),
+                AudioContainer.Wav, 44, file.path)
+        }
+        try {
+            Fixture(localPlans = downloads).use { f ->
+                f.controller.playQueue(album("down", "net"), 0, AndroidQueueSource.Album, "Album", "album-id")
+                assertTrue(f.probe.requested)
+                f.probe.state = androidx.media3.common.Player.STATE_READY
+                f.probe.events()
+                f.controller.setNetworkAvailable(false)
+                val secondId = f.controller.state.value.queue[1].queueEntryId
+
+                assertFalse(f.controller.jumpTo(secondId), "Jumping to a non-downloaded entry offline must be refused")
+                assertTrue(f.probe.requested, "Current downloaded track must keep playing")
+                assertTrue(f.controller.state.value.playWhenReady)
+                assertEquals(0, f.controller.state.value.currentIndex)
+                assertEquals("Ready", f.controller.state.value.phase)
+                assertNull(f.controller.state.value.error)
+
+                assertFalse(f.controller.jumpTo("missing-entry"), "Jumping to a removed entry must be refused")
+                assertTrue(f.probe.requested, "Current track must keep playing after jumping to a missing entry")
+                assertEquals(0, f.controller.state.value.currentIndex)
+                assertEquals("Ready", f.controller.state.value.phase)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun anUnplayableFormatIsTranscodedAndItsStreamIsNotSeekable() {
         Fixture(loadSong = { id -> song(id, suffix = "wma") }).use { f ->
             f.controller.playSong(OWNER, "wma-song", "Legacy format")

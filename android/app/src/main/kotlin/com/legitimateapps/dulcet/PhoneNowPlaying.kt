@@ -860,8 +860,15 @@ internal interface UpNextActions {
     fun clearUpcoming(): Boolean
 }
 
-private class ControllerUpNextActions(private val controller: AndroidPlaybackController) : UpNextActions {
-    override fun jumpTo(queueEntryId: String) = controller.jumpTo(queueEntryId)
+private class ControllerUpNextActions(
+    private val controller: AndroidPlaybackController,
+    private val context: android.content.Context,
+) : UpNextActions {
+    override fun jumpTo(queueEntryId: String) {
+        if (!controller.jumpTo(queueEntryId) && controller.state.value.queue.any { it.queueEntryId == queueEntryId }) {
+            android.widget.Toast.makeText(context, SharedR.string.library_plays_on_reconnect, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     override fun moveEntry(queueEntryId: String, toIndex: Int) = controller.moveEntry(queueEntryId, toIndex)
     override fun removeEntry(queueEntryId: String) = controller.removeEntry(queueEntryId)
     override fun clearUpcoming() = controller.clearUpcoming()
@@ -873,9 +880,10 @@ private fun UpNextSheet(account: SearchAccount, state: AndroidPlaybackState, pla
     // At the largest fonts the sheet opens expanded: at a half peek it would show a single row.
     val expanded = LocalDensity.current.fontScale >= 1.5f
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = expanded)
+    val context = LocalContext.current
     PhoneModalBottomSheet(onDismissRequest = dismiss, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.testTag("player.upnext")) {
-        UpNextList(account, state, remember(playback) { ControllerUpNextActions(playback) }, autoplay = (playback::setAutoplay).takeIf { state.station == null },
+        UpNextList(account, state, remember(playback, context) { ControllerUpNextActions(playback, context) }, autoplay = (playback::setAutoplay).takeIf { state.station == null },
             request = { track, tag -> SongRequestButton(wishlist, track, tag) })
     }
 }

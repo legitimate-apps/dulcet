@@ -1306,10 +1306,13 @@ public class AndroidPlaybackController internal constructor(
     }
 
     /** Plays the Up Next entry the user picked. Addressed by entry identity, never by row index. */
-    public fun jumpTo(queueEntryId: String) {
-        if (!live() || refuseForeignQueue()) return
+    public fun jumpTo(queueEntryId: String): Boolean {
+        if (!live() || refuseForeignQueue()) return false
+        val result = queue.jumpTo(QueueEntryId(queueEntryId))
+        if (result.startDirective == null) return false
         wantsPlay = true
-        transition(queue.jumpTo(QueueEntryId(queueEntryId)))
+        transition(result)
+        return true
     }
 
     /**
