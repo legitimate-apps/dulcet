@@ -250,8 +250,8 @@ class ApiMedia(private val ctx:ServerContext) {
             val value=decode(call.parameters["grant"]!!);val id=value["id"]!!.jsonPrimitive.content;val user=value["user"]!!.jsonPrimitive.content
             value to if(value["kind"]!!.jsonPrimitive.content=="artwork") artwork(user,id) to null else null to source(id,user)
         } }
-        val parent=value["parent"]!!.jsonPrimitive.content;val kind=value["kind"]!!.jsonPrimitive.content;val expires=value["expires"]!!.jsonPrimitive.long
-        val stillIn={ expires>System.currentTimeMillis() && activeGrant(parent,kind) }
+        val parent=value["parent"]!!.jsonPrimitive.content;val kind=value["kind"]!!.jsonPrimitive.content
+        val stillIn={ activeGrant(parent,kind) }
         file.second?.let { ctx.wholeSongs.read(it.path);serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.openSongs,stillIn=stillIn) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
     }
     /** The folders that the covers are from which [userId] is shown on this playlist. */
