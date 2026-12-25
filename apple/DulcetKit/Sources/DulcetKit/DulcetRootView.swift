@@ -1927,6 +1927,11 @@ private struct DulcetStateSurface: View {
     /// Nobody has signed in to a server here, and this section has nothing to show before that.
     private var asksForServer: Bool {
         guard store.librarySession?.mode == DulcetLibraryReaderMode.none else { return false }
+        // Between two saved servers, and with one that is only being connected, nothing is open for a moment either.
+        switch snapshot.accountConnection {
+        case .saved, .connecting, .connected: return false
+        case .idle, .failed: break
+        }
 #if os(tvOS)
         return [.listenNow, .browse, .radio, .search].contains(shown)
 #else
