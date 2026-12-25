@@ -54,7 +54,7 @@ public final class DulcetNetworkLocalNetworkAccessProbe: DulcetLocalNetworkAcces
     }
 
     /// Where a typed address leads. Without a scheme HTTPS is tried first, as the connector does.
-    static func endpoint(of serverURL: String) -> (host: String, port: NWEndpoint.Port)? {
+    nonisolated static func endpoint(of serverURL: String) -> (host: String, port: NWEndpoint.Port)? {
         let typed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: typed.contains("://") ? typed : "https://" + typed),
               let host = components.host, !host.isEmpty,
