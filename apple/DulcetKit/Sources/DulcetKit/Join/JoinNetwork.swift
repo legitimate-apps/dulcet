@@ -314,10 +314,15 @@ public final class JoinBeacon: @unchecked Sendable {
         lock.unlock()
         gone.forEach { $0.close() }
         guard room else { new.close(); return }
-        new.whenClosed { [weak self, weak new] in self?.keep { $0 !== new } }
+        // Closing it here as well would throw away what the other side said last, its "no" for one.
+        new.whenClosed { [weak self, weak new] in self?.forget(new) }
         // One is in: nobody else has business here now.
         new.whenProven { [weak self, weak new] in self?.keep { $0 === new } }
         Task { do { try await new.start(); found.yield(new) } catch { new.close() } }
+    }
+    private func forget(_ one: JoinConnection?) {
+        lock.lock(); defer { lock.unlock() }
+        open.removeAll { $0.connection === one }
     }
     private func keep(_ wanted: (JoinConnection) -> Bool) {
         lock.lock()

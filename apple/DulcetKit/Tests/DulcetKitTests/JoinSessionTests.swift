@@ -47,8 +47,8 @@ struct JoinSessionTests {
 
     private let phone = JoinDevice(kind: .phone, name: "iPhone")
 
-    /// A new phone and a signed-in device with the code already typed right.
-    private func proven() async throws -> (beacon: JoinBeacon, joiner: JoinSession, helper: JoinSession) {
+    /// A new phone with somebody at its door.
+    private func met() async throws -> (beacon: JoinBeacon, into: JoinConnection, out: JoinConnection) {
         // Its port is made up and may be taken: the app starts anew then, and so does this.
         var started: (beacon: JoinBeacon, port: UInt16)?
         for _ in 0..<5 where started == nil {
@@ -58,7 +58,13 @@ struct JoinSessionTests {
         let (beacon, port) = try #require(started)
         let out = try await JoinConnection.open(.hostPort(host: "127.0.0.1", port: #require(.init(rawValue: port))), allowLoopback: true)
         var arrivals = beacon.connections.makeAsyncIterator()
-        let joiner = JoinSession(role: .joiner, me: phone, app: JoinDevice.app, channel: try #require(await arrivals.next()))
+        return (beacon, try #require(await arrivals.next()), out)
+    }
+
+    /// A new phone and a signed-in device with the code already typed right.
+    private func proven() async throws -> (beacon: JoinBeacon, joiner: JoinSession, helper: JoinSession) {
+        let (beacon, into, out) = try await met()
+        let joiner = JoinSession(role: .joiner, me: phone, app: JoinDevice.app, channel: into)
         let helper = JoinSession(role: .helper, me: .init(kind: .tv, name: "Apple TV"), app: JoinDevice.app, channel: out), screen = JoinScreen(.code)
         let showing = Task {
             _ = try await helper.meet(); try await helper.answer(.init(shows: .helper, by: .code))
@@ -86,6 +92,15 @@ struct JoinSessionTests {
         #expect(request.serverURL == "https://music.example.com", "No plain address beside an https one")
         #expect(request.username == "sam" && request.password == "its own key")
         #expect(try await helped.value == .signedIn)
+    }
+
+    /// Whoever says no hangs up in the same breath.
+    @Test func whatWasSaidLastIsHeardAfterTheOtherSideHungUp() async throws {
+        let (beacon, into, out) = try await met(); defer { beacon.stop() }
+        try await out.send(Data("no".utf8))
+        out.close()
+        await withCheckedContinuation { gone in into.whenClosed { gone.resume() } }
+        #expect(try await into.receive() == Data("no".utf8))
     }
 
     @Test func aNoHandsNothingOver() async throws {
