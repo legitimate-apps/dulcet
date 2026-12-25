@@ -3072,7 +3072,7 @@ struct DulcetReaderFavouritesView: View {
 #if !os(tvOS)
         if !playable.isEmpty {
             DulcetTrackCollectionActions(tracks: playable, sourceName: DulcetStrings.readerFavorites,
-                                         identifier: "dulcet.favourites")
+                                         identifier: "dulcet.favourites", isOverList: true)
                 .padding(.bottom, DulcetSpacing.md)
         }
 #endif
@@ -3100,7 +3100,7 @@ struct DulcetReaderFavouritesView: View {
         if !tracks.isEmpty {
             header(DulcetStrings.readerSongs)
             ForEach(Array(tracks.enumerated()), id: \.element.element.id) { position, entry in
-                DulcetReaderTrackRow(item: entry.element, index: position + 1, showsIndex: false) { track in
+                DulcetReaderTrackRow(item: entry.element, index: position + 1, showsIndex: false, showsLibraryQuickAction: true) { track in
                     store.playReaderTracks(
                         playable,
                         startingAt: track,

@@ -535,7 +535,7 @@ struct DulcetListenNowShelfPage: View {
     private var handedOverRows: some View {
         let items = handedOver
         return ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-            DulcetReaderTrackRow(item: item, index: index + 1) { track in
+            DulcetReaderTrackRow(item: item, index: index + 1, showsLibraryQuickAction: true) { track in
                 store.playReaderTracks(items.compactMap(\.playableTrack), startingAt: track,
                     sourceKind: .library, sourceID: nil, sourceName: shelf.title)
             }
@@ -548,7 +548,7 @@ struct DulcetListenNowShelfPage: View {
     private func shelfRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel, width: CGFloat) -> some View {
         if window.items.first?.kind == .track {
             ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                DulcetReaderTrackRow(item: item, index: index + 1) { track in
+                DulcetReaderTrackRow(item: item, index: index + 1, showsLibraryQuickAction: true) { track in
                     store.playReaderTracks(window.playableTracks, startingAt: track,
                         sourceKind: .library, sourceID: nil, sourceName: shelf.title)
                 }
