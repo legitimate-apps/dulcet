@@ -36,7 +36,8 @@ class SavedServerIdentityTest {
         assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", ServerIdentityPolicy.identity("dulcet", "elsewhere")))
         assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", ServerIdentityPolicy.identity("dulcet")))
         assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", ServerIdentityPolicy.identity("Navidrome", "home")))
-        assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", key = "a password"))
+        assertEquals(JoinedAddress.Another, at("https://music.example", "https://other.example", key = ""))
+        assertEquals(JoinedAddress.Same, at("https://music.example", "https://music.example", key = ""), "The password is typed here")
     }
 
     @Test fun differentProductsAndChangedDulcetHistoriesAreReplacementsInBothDirections() {

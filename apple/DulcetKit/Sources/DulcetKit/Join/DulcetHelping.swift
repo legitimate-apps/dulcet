@@ -45,7 +45,11 @@ final class DulcetHelping {
     @ObservationIgnored private let me = JoinDevice.this
     @ObservationIgnored private let screen = JoinScreen(.code)
     @ObservationIgnored private var search: Task<Void, Never>?
-    @ObservationIgnored private var meetings: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var meetings: [JoinFinder.Found: Task<Void, Never>] = [:]
+    /// Whose first page is open and who has no place: the longest waiting first. Whoever had a turn goes to the end, so that names nobody
+    /// answers for don't keep a real device out.
+    @ObservationIgnored private var waiting: [JoinFinder.Found] = []
+    private static let most = 8, mostPerAddress = 2
     @ObservationIgnored private var work: Task<Void, Never>?
     /// The one being let in; nobody else gets a turn until that is over.
     @ObservationIgnored private var current: JoinSession?
@@ -96,7 +100,7 @@ final class DulcetHelping {
         search?.cancel(); search = nil
         // Its digits go with the page, or their count of wrong tries would start again with them.
         screen.discard()
-        meetings.values.forEach { $0.cancel() }; meetings = [:]
+        meetings.values.forEach { $0.cancel() }; meetings = [:]; waiting = []
         found = []
         // How it ended stays on the page.
         switch step { case .done, .failed: break; default: back() }
@@ -122,23 +126,33 @@ final class DulcetHelping {
         }
     }
     private func see(_ all: Set<JoinFinder.Found>) {
-        for (id, meeting) in meetings where !all.contains(where: { $0.id == id }) { meeting.cancel(); meetings[id] = nil }
-        for one in all where meetings[one.id] == nil {
-            guard let way = JoinSession.Way.code(helper: me.kind, joiner: one.kind) else { continue }
-            meetings[one.id] = Task { [weak self] in
+        for (one, meeting) in meetings where !all.contains(one) { meeting.cancel(); meetings[one] = nil }
+        waiting.removeAll { !all.contains($0) }
+        waiting += all.filter { meetings[$0] == nil && !waiting.contains($0) }
+        meetSome()
+    }
+    private func meetSome() {
+        for one in waiting {
+            guard let way = JoinSession.Way.code(helper: me.kind, joiner: one.kind), meetings.count < Self.most,
+                  meetings.keys.count(where: { $0.address == one.address }) < Self.mostPerAddress else { continue }
+            waiting.removeAll { $0 == one }
+            meetings[one] = Task { [weak self] in
+                await self?.meet(one, way)
+                try? await Task.sleep(for: .seconds(2))
                 // Its page is still open: a broken connection is made again.
-                while !Task.isCancelled { await self?.meet(one, way); try? await Task.sleep(for: .seconds(2)) }
+                guard !Task.isCancelled, let self else { return }
+                meetings[one] = nil; waiting.append(one); meetSome()
             }
         }
     }
     private func meet(_ one: JoinFinder.Found, _ way: JoinSession.Way) async {
-        guard let connection = try? await JoinConnection.open(one.endpoint) else { return }
-        let session = JoinSession(role: .helper, me: me, app: JoinDevice.app, channel: connection), place = connection.place ?? one.id
+        guard let connection = try? await JoinConnection.open(address: one.address, port: one.port) else { return }
+        let session = JoinSession(role: .helper, me: me, app: JoinDevice.app, channel: connection), place = one.address
         defer { session.close() }
         guard !sentAway.contains(place), let device = try? await session.meet() else { return }
         if way.shows == .helper { return await show(to: device, session, way, at: place) }
         // It shows a code or a QR; the person picks it when it's theirs.
-        let new = NewDevice(id: one.id, device: device, session: session)
+        let new = NewDevice(id: "\(one.address) \(one.port)", device: device, session: session)
         withAnimation { found.append(new) }
         await withTaskCancellationHandler { await withCheckedContinuation { gone in connection.whenClosed { gone.resume() } } } onCancel: {
             Task { @MainActor [weak self] in if self?.current !== session { session.close() } }

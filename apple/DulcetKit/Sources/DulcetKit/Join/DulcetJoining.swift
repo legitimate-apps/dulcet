@@ -83,6 +83,8 @@ final class DulcetJoining {
     private(set) var isAway = false
 
     @ObservationIgnored let serving: any DulcetJoinServing
+    /// Where an account that came over goes, beside what is saved here.
+    @ObservationIgnored var beside: (DulcetAccountConnectRequest) async -> DulcetJoinedAccount = { .init($0) }
     /// Whoever is in goes on from here, once.
     @ObservationIgnored var arrived: (JoinArrival) -> Void = { _ in }
     @ObservationIgnored private let me = JoinDevice.this
@@ -198,9 +200,13 @@ final class DulcetJoining {
     func signIn(_ session: JoinSession) async throws -> JoinArrival {
         taken = true; code.discard(); qr.discard()
         do {
-            let arrival = try await session.signIn(as: me, with: serving)
-            if case .password = arrival { taken = false; step = .waiting }
-            return arrival
+            switch try await session.signIn(as: me, with: serving) {
+            case .signedIn(let new): return .signedIn(await beside(new.joined))
+            case .password(let new):
+                let account = await beside(new.joined)
+                taken = false; step = .waiting
+                return .password(account)
+            }
         } catch { taken = false; throw error }
     }
 

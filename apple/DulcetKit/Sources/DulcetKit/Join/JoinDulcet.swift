@@ -61,9 +61,9 @@ public struct DulcetOwnDevice: Identifiable, Equatable, Sendable {
 
 /// How a new device ended up.
 enum JoinArrival: Sendable {
-    case signedIn(DulcetAccountConnectRequest)
+    case signedIn(DulcetJoinedAccount)
     /// Address and name came over; the password is asked for, after "Is this your server?".
-    case password(DulcetAccountConnectRequest)
+    case password(DulcetJoinedAccount)
 }
 
 extension JoinSession {
@@ -83,7 +83,7 @@ extension JoinSession {
             guard let url = offer.urls.first else { throw Failure.notUnderstood }
             // The helper may have hung up already; what came over stays.
             try? await finish(signedIn: true)
-            return .password(.init(serverURL: url, username: offer.user, password: "", allowLocalHTTP: Self.isPlain(url)))
+            return .password(.init(.init(serverURL: url, username: offer.user, password: "", allowLocalHTTP: Self.isPlain(url))))
         }
         let new: any DulcetNewDeviceAsking, code: String
         do { (new, code) = try await reach(offer, me, with: serving) } catch {
@@ -101,7 +101,7 @@ extension JoinSession {
         do {
             let request = try await new.finish(username: offer.user)
             try? await finish(signedIn: true)
-            return .signedIn(request)
+            return .signedIn(.init(request))
         } catch {
             try? await finish(signedIn: false)
             guard error as? DulcetDeviceProblem == .closed else { throw error }

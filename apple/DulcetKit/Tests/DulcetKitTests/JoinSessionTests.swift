@@ -75,7 +75,8 @@ struct JoinSessionTests {
         try await Task.sleep(for: .milliseconds(400))
         #expect(server.asked.isEmpty, "The right code alone hands nothing over")
         answer.continuation.yield(true)
-        guard case .signedIn(let request) = try await joining.value else { Issue.record("Not signed in"); return }
+        guard case .signedIn(let account) = try await joining.value else { Issue.record("Not signed in"); return }
+        let request = account.request
         #expect(request.serverURL == "https://music.example.com", "No plain address beside an https one")
         #expect(request.username == "sam" && request.password == "its own key")
         #expect(try await helped.value == .signedIn)
@@ -103,7 +104,8 @@ struct JoinSessionTests {
         let (beacon, joiner, helper) = try await proven(), server = Server(), me = phone; defer { beacon.stop() }
         let joining = Task { try await joiner.signIn(as: me, with: server) }
         #expect(try await helper.letIn(username: "sam", addresses: ["http://172.16.0.5:4533"], instanceID: nil, access: server) { _ in true } == .askedForPassword)
-        guard case .password(let request) = try await joining.value else { Issue.record("No password asked for"); return }
+        guard case .password(let account) = try await joining.value else { Issue.record("No password asked for"); return }
+        let request = account.request
         #expect(request.serverURL == "http://172.16.0.5:4533" && request.username == "sam" && request.password.isEmpty && request.allowLocalHTTP)
         #expect(server.asked.isEmpty)
     }
@@ -132,6 +134,17 @@ struct JoinSessionTests {
         let last = screen.show()!
         #expect(screen.attempt(last) { 1 } == 1)
         #expect(screen.attempt(last) { 1 } == nil, "Works once")
+    }
+
+    @Test func aFoundNameLeadsOnlyToDevicesAtHome() throws {
+        func found(_ address: String, port: UInt16 = 50_123) -> JoinFinder.Found? {
+            JoinBeacon.name(.tablet, port: port, random: Data([1, 2, 3, 4]), address: address).flatMap(JoinFinder.Found.init(name:))
+        }
+        let one = try #require(found("172.16.0.40"))
+        #expect(one.kind == .tablet && one.address == "172.16.0.40" && one.port == 50_123)
+        #expect(JoinFinder.Found(name: JoinBeacon.name(.tablet, port: 50_123, random: Data([4, 3, 2, 1]), address: "172.16.0.40")! + " (2)") == one, "Repeated by a router")
+        #expect(found("172.16.0.40", port: 631) == nil && found("8.8.8.8") == nil && found("127.0.0.1") == nil && found("fe80::1") == nil)
+        #expect(JoinFinder.Found(name: "0a0b0c0d") == nil && JoinFinder.Found(name: "Printer") == nil)
     }
 
     @Test func theSquareHoldsNoServerAndLeadsHomeOnly() throws {

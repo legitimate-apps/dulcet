@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 /// One answer to one question, whichever callback comes first and whenever somebody waits for it.
-private final class JoinAnswer<T: Sendable>: @unchecked Sendable {
+final class JoinAnswer<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var result: Result<T, Error>?, waiting: CheckedContinuation<T, Error>?
     func give(_ new: Result<T, Error>) {
@@ -51,9 +51,10 @@ public final class JoinConnection: JoinChannel, @unchecked Sendable {
         try await connection.start()
         return connection
     }
+    /// A new device never listens lower, so a made-up code or name can't send us to a router or a printer.
+    static let lowestPort: UInt16 = 32_768
     public static func open(address: String, port: UInt16) async throws -> JoinConnection {
-        // A new device never listens lower, so a made-up code can't send us to a router or a printer.
-        guard port >= 32_768, let port = NWEndpoint.Port(rawValue: port) else { throw Failure.notAtHome }
+        guard port >= lowestPort, let port = NWEndpoint.Port(rawValue: port) else { throw Failure.notAtHome }
         return try await open(.hostPort(host: .init(address), port: port))
     }
 
@@ -201,9 +202,8 @@ public final class JoinBeacon: @unchecked Sendable {
     }
     private func name(at address: String?) {
         named = address
-        let random = JoinExchange.newBytes(4)
-        // Without an address an iPhone still finds it.
-        let name = address.flatMap { Self.name(kind, port: port, random: random, address: $0) } ?? random.joinHex
+        // Nobody could come here without an address at home.
+        guard let name = address.flatMap({ Self.name(kind, port: port, random: JoinExchange.newBytes(4), address: $0) }) else { listener.service = nil; return }
         listener.service = .init(name: name, type: Self.service, txtRecord: NWTXTRecord(["v": "1", "k": kind.rawValue]))
     }
     /// Says where the device is, in hex: version and kind, port, four random bytes, address. Before Android 14 an app can't take back
@@ -282,7 +282,24 @@ public final class JoinBeacon: @unchecked Sendable {
 
 /// The signed-in device: sees new devices on the home network.
 public final class JoinFinder: @unchecked Sendable {
-    public struct Found: Hashable, Sendable { public let id: String, kind: JoinKind, endpoint: NWEndpoint }
+    public struct Found: Hashable, Sendable {
+        public let kind: JoinKind, address: String, port: UInt16
+        /// What a name says; nil for whatever isn't one of ours, or doesn't lead to a device at home. The system adds a number to a
+        /// name that is already there.
+        init?(name: String) {
+            guard name.utf8.count <= 63, let hex = name.wholeMatch(of: /([0-9a-f]+)(?: \(\d{1,3}\)|-\d{1,3})?/)?.1,
+                  let b = Data(joinHex: String(hex)), b.count == 11 || b.count == 23, b[0] >> 4 == 1, Int(b[0] & 15) < JoinTicket.kinds.count else { return nil }
+            let port = UInt16(b[1]) << 8 | UInt16(b[2]), raw = Data(b.dropFirst(7))
+            let host: NWEndpoint.Host? = raw.count == 4 ? IPv4Address(raw).map { .ipv4($0) } : IPv6Address(raw).map { .ipv6($0) }
+            guard port >= JoinConnection.lowestPort, let host, JoinConnection.atHome(host) else { return nil }
+            switch host {
+            case .ipv4(let at) where !at.isLinkLocal: address = "\(at)"
+            case .ipv6(let at) where !at.isLinkLocal: address = "\(at)"
+            default: return nil
+            }
+            kind = JoinTicket.kinds[Int(b[0] & 15)]; self.port = port
+        }
+    }
     /// `refused`: the person didn't allow the local network, or hasn't answered yet.
     public enum State: Equatable, Sendable { case found(Set<Found>), refused }
     /// Ends when the system stops looking; the app then starts a new one.
@@ -296,10 +313,7 @@ public final class JoinFinder: @unchecked Sendable {
         let (states, state) = AsyncStream.makeStream(of: State.self, bufferingPolicy: .bufferingNewest(1))
         self.states = states
         browser.browseResultsChangedHandler = { results, _ in
-            state.yield(.found(Set(results.prefix(16).compactMap { result in
-                guard case .service(let name, _, _, _) = result.endpoint, case .bonjour(let text) = result.metadata, text["v"] == "1" else { return nil }
-                return Found(id: name, kind: text["k"].flatMap(JoinKind.init) ?? .computer, endpoint: result.endpoint)
-            })))
+            state.yield(.found(Set(results.lazy.compactMap { if case .service(let name, _, _, _) = $0.endpoint { Found(name: name) } else { nil } }.prefix(256))))
         }
         browser.stateUpdateHandler = { new in
             switch new {

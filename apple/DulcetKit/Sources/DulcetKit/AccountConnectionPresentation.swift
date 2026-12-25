@@ -700,8 +700,9 @@ public protocol DulcetSavedServerManaging: AnyObject {
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
     var quietReconnectServerName: String? { get }
     func addServer()
-    /// Whoever signs in again gets back into what they have here, also when the other device knows their server by another address.
-    func besideSaved(_ joined: DulcetAccountConnectRequest) -> DulcetJoinedAccount
+    /// Whoever signs in again gets back into what they have here, also when the other device knows their server by another address. Unless
+    /// the saved address is no good any more: then they come in by the one that just worked, beside what is here.
+    func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount
     /// A key that is about to be tried here, at the address that gave it. If it isn't kept, it ends there.
     func willTry(_ joined: DulcetAccountConnectRequest)
     func selectSavedServer(_ id: String)
@@ -1025,10 +1026,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             librarySession.onConnectionEnvironmentChanged = { [weak self] foreground, reachable in
                 guard let self else { return }
                 if foreground && !self.reconnectForeground { self.reconnectRetryDelay = .seconds(2) }
+                let wasHere = self.reconnectForeground && self.reconnectReachable
                 self.reconnectForeground = foreground
                 self.reconnectReachable = reachable
                 self.playbackController?.setNetworkAvailable(reachable)
                 if !foreground || !reachable { self.cancelReconnectRetry() }
+                if !wasHere { self.tryRefusedKeyAgain() }
             }
             // The device library opens before any network work starts.
             librarySession.open(
@@ -1043,9 +1046,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         if restoredForReader == nil {
             librarySession?.onConnectionEnvironmentChanged = { [weak self] foreground, reachable in
                 guard let self else { return }
+                let wasHere = self.reconnectForeground && self.reconnectReachable
                 self.reconnectForeground = foreground
                 self.reconnectReachable = reachable
                 self.playbackController?.setNetworkAvailable(reachable)
+                if !wasHere { self.tryRefusedKeyAgain() }
             }
         }
         playbackController?.setAuthenticationFailureHandler { [weak self] in self?.signInRefused() }
@@ -1154,6 +1159,18 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               currentSnapshot.accountConnection != .connecting else { return }
         cancelReconnectRetry()
         submit(currentSnapshot.accountForm, inPlace: true, automatic: true, quiet: quietly)
+    }
+
+    /// On an open network anybody can make a server seem to say that this device was removed. So over plain HTTP its own key is tried
+    /// once more whenever somebody comes back here, or the network does.
+    private func tryRefusedKeyAgain() {
+        let form = currentSnapshot.accountForm
+        guard activeAccountIsRefused, reconnectForeground, reconnectReachable, pendingConnection == nil, accountRemovalStatus == .idle,
+              let saved = try? credentialStore?.load(), saved.holdsDeviceKey, !saved.serverURL.lowercased().hasPrefix("https://"),
+              // Not over something that was typed meanwhile.
+              form.password.isEmpty, form.serverURL == saved.serverURL, form.username == saved.username else { return }
+        savedReconnectEnabled = true
+        submit(saved, inPlace: true, automatic: true, quiet: true)
     }
 
     private func retrySavedReconnect(after failure: DulcetAccountFailurePresentation) {
@@ -1462,7 +1479,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let checkedLately = keyChecked.map { $0.duration(to: .now) <= .seconds(60) } ?? false
         // Not while another server is being picked or typed in: there it would be taken for that one.
         let canCheck = saved != nil && (hasOwnKey || readingLibrary) && !checkedLately && switchingToServerID == nil && !addingServer
-        if readingLibrary, !canCheck { return }
+        // Asked a moment ago, and it got in: this refusal is about something else.
+        if !canCheck, readingLibrary || (checkedLately && currentSnapshot.accountConnection.isConnected) { return }
         cancelReconnectRetry()
         // Signing in once more tells whether this device was removed or only has to sign in again.
         if canCheck, let saved {
@@ -1529,7 +1547,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         publish(state: .accountConnectIdle, form: .empty, status: .idle)
     }
 
-    public func besideSaved(_ joined: DulcetAccountConnectRequest) -> DulcetJoinedAccount {
+    public func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount {
         guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return .init(joined) }
         // The one that is open first.
         let ids = store.savedProviderInstanceIDs.filter { $0 == providerInstanceID } + store.savedProviderInstanceIDs.filter { $0 != providerInstanceID }
@@ -1542,9 +1560,20 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         func first(_ address: DulcetJoinedAddress) -> DulcetAccountConnectRequest? { here.first { $0.address == address }?.saved }
         if first(.same) != nil { return .init(joined) }
         if let saved = first(.saved) {
-            return .init(joined, request: .init(serverURL: saved.serverURL, username: joined.username, password: joined.password, allowLocalHTTP: saved.allowLocalHTTP))
+            // A saved address without http or https in front means https, and may fall back to plain http only where the new one is plain too.
+            let back = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: joined.username, password: joined.password,
+                                                   allowLocalHTTP: saved.allowLocalHTTP && joined.allowLocalHTTP)
+            if await getsIn(back) { return .init(joined, request: back) }
         }
-        return .init(joined, isAnother: !ids.isEmpty, staysAt: first(.savedIsPlain)?.serverURL)
+        return .init(joined, isAnother: !ids.isEmpty, staysAt: (first(.saved) ?? first(.savedIsPlain))?.serverURL)
+    }
+    /// Whether an account signs in as it is. The connector sends a device's own key only to the server that gave it.
+    private func getsIn(_ request: DulcetAccountConnectRequest) async -> Bool {
+        let answer = JoinAnswer<Bool>()
+        let operation = connector.connect(request) { if case .connected = $0 { answer.give(.success(true)) } else { answer.give(.success(false)) } }
+        let limit = Task { try await Task.sleep(for: .seconds(10)); answer.give(.success(false)); operation.cancel() }
+        defer { limit.cancel() }
+        return (try? await answer.wait()) ?? false
     }
     public func willTry(_ joined: DulcetAccountConnectRequest) { remember(joined) }
 
@@ -1821,7 +1850,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         reconnectRetryRunsQuietly = quiet
         if inPlace {
             // The refusal it answers no longer applies; the status says what is happening now.
-            publishInPlace(status: .connecting, form: request)
+            publishInPlace(status: .connecting, form: quiet ? currentSnapshot.accountForm : request)
         } else {
             publish(state: .accountConnecting, form: request, status: .connecting)
         }

@@ -17,7 +17,7 @@ struct DulcetAccountJoining: ViewModifier {
     let isSignedOut: Bool
     let askForPassword: @MainActor () -> Void
     @Environment(\.scenePhase) private var scenePhase
-    @State private var offered: DulcetAccountConnectRequest?
+    @State private var offered: DulcetJoinedAccount?
 
     private var account: String? {
         if case let .connected(account) = store.snapshot.accountConnection { account.normalizedServerURL + "\n" + (account.canonicalUsername ?? "") } else { nil }
@@ -35,27 +35,27 @@ struct DulcetAccountJoining: ViewModifier {
                 await model.look()
             }
             .onAppear {
+                model.joining.beside = { await store.besideSaved($0) }
                 model.joining.arrived = { arrival in
                     model.page = nil
                     model.joining.stop()
                     // Somebody signed in here with a password while the other device was asking.
                     let isIn = store.snapshot.accountConnection.isConnected
                     switch arrival {
-                    case .signedIn(let request):
-                        if isIn { model.end(request); return }
+                    case .signedIn(let account):
+                        if isIn { model.end(account.joined); return }
                         // Somebody just said yes to this device; whatever else is being tried here comes second.
                         store.cancelAccountConnection()
-                        let here = store.besideSaved(request)
-                        model.staysAt = here.staysAt
-                        store.signIn(here)
-                    case .password(let request): if !isIn { offered = request }
+                        model.staysAt = account.staysAt
+                        store.signIn(account)
+                    case .password(let account): if !isIn { offered = account }
                     }
                 }
             }
-            .alert(DulcetStrings.joinYourServer, isPresented: Binding(get: { offered != nil }, set: { if !$0 { offered = nil } }), presenting: offered) { request in
-                Button(DulcetStrings.joinYourServerYes) { store.fillIn(request); askForPassword() }
+            .alert(DulcetStrings.joinYourServer, isPresented: Binding(get: { offered != nil }, set: { if !$0 { offered = nil } }), presenting: offered) { account in
+                Button(DulcetStrings.joinYourServerYes) { if account.isAnother { store.addServer() }; store.fillIn(account.request); askForPassword() }
                 Button(DulcetStrings.joinNo, role: .cancel) {}
-            } message: { Text($0.serverURL) }
+            } message: { Text($0.request.serverURL) }
 #if os(iOS)
             // Everywhere else the window says it: here that lies under this sheet.
             .modifier(DulcetJoinNotice(model: model))

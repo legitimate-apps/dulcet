@@ -67,9 +67,10 @@ public object SavedServerPolicy {
         joinedUrl: String, username: String, deviceKey: String): JoinedAddress {
         val instance = DeviceKey.of(deviceKey)?.instanceId
         return when {
-            savedUsername != username || instance == null -> JoinedAddress.Another
+            savedUsername != username -> JoinedAddress.Another
             savedServerEndpointMatches(savedUrl, joinedUrl) -> JoinedAddress.Same
-            !ServerIdentityPolicy.isDulcetServer(savedServerIdentity) || ConnectionEnrollmentStore.lineage(savedServerIdentity) != instance ->
+            // Without a key nothing says yet which server that is.
+            instance == null || !ServerIdentityPolicy.isDulcetServer(savedServerIdentity) || ConnectionEnrollmentStore.lineage(savedServerIdentity) != instance ->
                 JoinedAddress.Another
             isPlain(savedUrl) && !isPlain(joinedUrl) -> JoinedAddress.SavedIsPlain
             else -> JoinedAddress.Saved

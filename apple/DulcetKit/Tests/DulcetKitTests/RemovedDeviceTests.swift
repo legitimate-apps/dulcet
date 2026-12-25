@@ -76,9 +76,31 @@ struct RemovedDeviceTests {
         #expect(credentials.savedProviderInstanceIDs.count == 2)
     }
 
+    /// On an open network anybody can make a server seem to say so. Over HTTPS nobody can, and it counts.
+    @Test(arguments: ["http://192.0.2.5:4533", "https://music.example.invalid"])
+    func aRemovalThatMayBeForgedIsAskedAboutAgain(_ address: String) throws {
+        let credentials = SavedServerMemoryCredentials(), session = DulcetLibrarySession(factory: nil)
+        let saved = DulcetAccountConnectRequest(serverURL: address, username: "sam", password: self.saved.password, allowLocalHTTP: true)
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "")
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+            connector: connector, credentialStore: credentials, downloadController: downloads, librarySession: session))
+        if connector.requests.isEmpty { store.submitAccountConnection() }
+        fail(.deviceRemoved)
+        let before = connector.requests.count, again = address.hasPrefix("http:") ? 1 : 0
+        func comeBack() { session.onConnectionEnvironmentChanged?(false, true); session.onConnectionEnvironmentChanged?(true, true) }
+        comeBack()
+        #expect(connector.requests.count == before + again && store.accountPassword.isEmpty)
+        if again == 1 { #expect(connector.requests.last == saved); fail(.deviceRemoved) }
+        #expect(store.readerConnectionIndicator()?.cause == .deviceRemoved)
+        store.accountPassword = "typed"
+        comeBack()
+        #expect(connector.requests.count == before + again && store.accountPassword == "typed")
+    }
+
     /// The other device may know the same server by another address: the music here must neither go nor seem gone.
-    @Test(arguments: [DulcetJoinedAddress.saved, .savedIsPlain, .another])
-    func signingInAgainThroughAnotherDeviceKeepsTheMusic(_ address: DulcetJoinedAddress) async throws {
+    @Test(arguments: [(DulcetJoinedAddress.saved, true), (.saved, false), (.savedIsPlain, true), (.another, true)])
+    func signingInAgainThroughAnotherDeviceKeepsTheMusic(_ address: DulcetJoinedAddress, savedAddressWorks: Bool) async throws {
+        let isBack = address == .saved && savedAddressWorks
         let credentials = SavedServerMemoryCredentials()
         try credentials.save(saved, providerInstanceID: "here", serverIdentity: "home")
         let policy = DulcetAccountIdentityPolicy(samePrincipal: { $0 == $2 && $1 == $3 }, isReplacement: { _, _ in false }, joinedAddress: { _, identity, _ in
@@ -92,9 +114,16 @@ struct RemovedDeviceTests {
         if connector.requests.isEmpty { store.submitAccountConnection() }
         fail(.deviceRemoved)
         let new = DulcetAccountConnectRequest(serverURL: "https://music.home.example", username: "sam", password: "dulcet_dk_2.key@home", allowLocalHTTP: false)
-        let place = store.besideSaved(new)
-        #expect(place.request.serverURL == (address == .saved ? saved.serverURL : new.serverURL) && place.request.password == new.password)
-        #expect(place.isAnother == (address != .saved) && place.staysAt == (address == .savedIsPlain ? saved.serverURL : nil))
+        let looking = Task { await store.besideSaved(new) }
+        if address == .saved {
+            while connector.requests.last?.password != new.password { await Task.yield() }
+            #expect(connector.requests.last?.serverURL == saved.serverURL)
+            if savedAddressWorks { connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: "sam"))) }
+            else { fail(.transportUnreachable) }
+        }
+        let place = await looking.value
+        #expect(place.request.serverURL == (isBack ? saved.serverURL : new.serverURL) && place.request.password == new.password)
+        #expect(place.isAnother == !isBack && place.staysAt == (isBack || address == .another ? nil : saved.serverURL))
         // Something else answers at the saved address by now.
         store.signIn(place)
         fail(.serverIdentityChanged)
@@ -102,7 +131,7 @@ struct RemovedDeviceTests {
         store.signIn(place)
         connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: place.request.serverURL, canonicalUsername: "sam")))
         #expect(store.pendingDownloadRemovalCount == nil && downloads.removeAccountDataCount == 0, "Nobody is asked to give up music")
-        #expect(credentials.savedProviderInstanceIDs.count == (address == .saved ? 1 : 2))
+        #expect(credentials.savedProviderInstanceIDs.count == (isBack ? 1 : 2))
         #expect(try credentials.load()?.password == new.password)
     }
 
