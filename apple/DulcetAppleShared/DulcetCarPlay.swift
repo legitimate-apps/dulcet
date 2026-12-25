@@ -639,12 +639,12 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let next = Shown(items: page, header: window?.header, first: first, more: more)
         guard next != shown else { return }
         shown = next
-        show(next, of: items, whole: whole, playing: store.snapshot.nowPlaying?.current.id)
+        show(next, of: items, window: window, whole: whole, playing: store.snapshot.nowPlaying?.current.id)
         // The reader reads no further than a page behind what is on screen.
         if !whole, folder == nil { model.showsRows(first ..< first + page.count) }
     }
 
-    private func show(_ page: Shown, of items: [DulcetReaderItem], whole: Bool, playing: DulcetProviderItemID?) {
+    private func show(_ page: Shown, of items: [DulcetReaderItem], window: DulcetLibraryWindow?, whole: Bool, playing: DulcetProviderItemID?) {
         guard let owner else { return }
         tracks = [:]
         pictures = []
@@ -667,7 +667,12 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                     defer { completion() }
                     guard let self, let owner = self.owner else { return }
                     guard row.kind == .track else { return owner.open(row, downloaded: self.model.query.isDownloaded) }
-                    do { try await owner.startPlaying { try $0.play(row, at: page.first + offset, among: items, of: page.header, named: self.title, inSongs: self.model.query == .songs) } }
+                    do {
+                        try await owner.startPlaying {
+                            try $0.play(row, at: page.first + offset, among: items, of: page.header, named: self.title,
+                                        inSongs: !whole && self.model.query == .songs, in: window, query: whole ? nil : self.model.query)
+                        }
+                    }
                     catch { owner.show(error) }
                 }
             }
