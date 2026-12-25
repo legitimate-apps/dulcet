@@ -72,7 +72,8 @@ internal suspend fun ApplicationCall.reply(answer:CachedResponse) {
 internal suspend fun ApplicationCall.receiveBody() {
     if(receivedKey !in attributes) attributes.put(receivedKey,try { Result.success(bodyText()) } catch(e:ApiProblem) { Result.failure(e) })
 }
-private val largeBodySlots = Semaphore(4)
+private val largeBodySlots = Semaphore(8)
+private val largeBodyPeers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 private const val SMALL_BODY_BYTES = 65536
 internal sealed interface BodyRead {
     data class Ok(val text: String) : BodyRead
@@ -84,6 +85,7 @@ internal sealed interface BodyRead {
 internal fun ApplicationRequest.hasBody() = HttpHeaders.ContentLength in headers || HttpHeaders.TransferEncoding in headers
 internal suspend fun <T> ApplicationCall.withBodyLimited(
     maxBytes: Int,
+    peer: String? = null,
     timeoutMillis: Long? = null,
     authenticated: () -> Boolean = { false },
     use: suspend (BodyRead) -> T,
@@ -92,12 +94,14 @@ internal suspend fun <T> ApplicationCall.withBodyLimited(
     val length = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
     if (length != null && length > maxBytes) return use(BodyRead.TooLarge)
     val timeoutMs = timeoutMillis ?: if (maxBytes <= SMALL_BODY_BYTES || (length != null && length <= SMALL_BODY_BYTES)) 15_000L else 60_000L
+    val peerKey = peer ?: attributes.getOrNull(contextKey)?.config?.clientAddresses?.bucketKey(this) ?: request.local.remoteAddress
     var acquired = false
     var proven: Boolean? = null
     fun admitLarge(): Boolean {
         if (acquired) return true
         if (proven ?: authenticated().also { proven = it }) return true
-        if (!largeBodySlots.tryAcquire()) return false
+        if (!largeBodyPeers.add(peerKey)) return false
+        if (!largeBodySlots.tryAcquire()) { largeBodyPeers.remove(peerKey); return false }
         acquired = true
         return true
     }
@@ -125,7 +129,10 @@ internal suspend fun <T> ApplicationCall.withBodyLimited(
         }
         use(read)
     } finally {
-        if (acquired) largeBodySlots.release()
+        if (acquired) {
+            largeBodyPeers.remove(peerKey)
+            largeBodySlots.release()
+        }
     }
 }
 internal suspend fun ApplicationCall.readBodyLimited(maxBytes: Int, authenticated: () -> Boolean = { false }): BodyRead =

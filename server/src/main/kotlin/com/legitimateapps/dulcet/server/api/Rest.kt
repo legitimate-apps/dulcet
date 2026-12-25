@@ -201,6 +201,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             return true
         }
         if (!merge(call.request.queryString())) { call.respond(HttpStatusCode.BadRequest); return }
+        val peer = clientAddresses.bucketKey(call)
         val key = call.request.headers[io.ktor.http.HttpHeaders.Authorization]
         var body: String? = null
         if (call.request.httpMethod == HttpMethod.Post && call.request.hasBody()) {
@@ -212,7 +213,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             }
             val limit = if (directory || lyricSearch) 65536 else MAX_REST_BODY
             // Hold any large-body slot until form decoding completes so expanded fields stay bounded too.
-            val ok = call.withBodyLimited(limit, timeoutMillis = bodyTimeoutMillis, authenticated = { auth?.deviceKey(key) is DeviceKey.Good }) { read ->
+            val ok = call.withBodyLimited(limit, peer = peer, timeoutMillis = bodyTimeoutMillis, authenticated = { auth?.deviceKey(key) is DeviceKey.Good }) { read ->
                 when (read) {
                     is BodyRead.Ok -> if (form) {
                         if (!merge(read.text)) { call.respond(HttpStatusCode.BadRequest); false } else true
@@ -241,7 +242,6 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             return
         }
         val reply: Node = try {
-            val peer = clientAddresses.bucketKey(call)
             suspend fun answer(): Reply {
                 val device = if (method in open) null else device(merged, key)
                 val user = device?.user ?: if (method in open) anonymous else authenticate(merged, peer)
