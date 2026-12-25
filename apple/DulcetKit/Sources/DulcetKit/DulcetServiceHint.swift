@@ -20,6 +20,9 @@ import SwiftUI
     /// The second song has been on for its moment, or a third came: what is found now can be shown at once.
     @ObservationIgnored private var isTime = false
     @ObservationIgnored private var hasAnswer = false
+    /// How long it has been on the screen, and since when it is there now.
+    @ObservationIgnored private var seen: TimeInterval = 0
+    @ObservationIgnored private var seenSince: Date?
     @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var renewing: Task<Void, Never>?
@@ -37,6 +40,8 @@ import SwiftUI
         guard key != nil, let now, now != entry else { return }
         entry = now
         heard += 1
+        // Whoever leaves it alone has their cover back with the next song.
+        if isShown, seen + (seenSince.map { Date.now.timeIntervalSince($0) } ?? 0) >= 10 { isShown = false }
         look()
         waiting?.cancel()
         guard !isShown, heard > 1 else { return }
@@ -71,15 +76,21 @@ import SwiftUI
 
     private func show() {
         guard brings, isDue(), services?.isOffered == true, services?.connections.isEmpty == true, isInFront() else { return }
-        isShown = true
+        isShown = true; seen = 0; seenSince = .now
         keep { $0.shown = .now }
     }
 
     /// Set by the view: on the lock screen and in the car there is nobody to look at it.
     @ObservationIgnored var isInFront: @MainActor () -> Bool = { true }
 
+    func wentAway() {
+        if let seenSince { seen += Date.now.timeIntervalSince(seenSince) }
+        seenSince = nil
+    }
+
     /// Songs passed while the app was away: whoever comes back to the station sees it then.
     func cameToFront() {
+        if isShown, seenSince == nil { seenSince = .now }
         guard station != nil, !isShown, heard > 1 else { return }
         look()
         waiting?.cancel()
@@ -161,7 +172,7 @@ struct DulcetServiceHintWatch: ViewModifier {
             }
             .onChange(of: isActive, initial: true) { _, active in
                 hint.isInFront = { active }
-                if active { hint.cameToFront() }
+                if active { hint.cameToFront() } else { hint.wentAway() }
             }
             .onChange(of: store.librarySession?.streamingServices?.connections.filter(\.isWorking).map(\.id) ?? []) { old, new in
                 if !Set(new).subtracting(old).isEmpty { hint.connected() }

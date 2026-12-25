@@ -118,8 +118,7 @@ struct DulcetStreamingServicesPage: View {
     private func needs(_ service: String) -> String? {
         guard let kind = services.kinds[service] else { return nil }
         let words = [kind.needs, kind.isTried ? nil : DulcetStrings.streamingUntested].compactMap { $0 }
-        // Each on its own line: beside the button there is no room for both.
-        return words.isEmpty ? nil : words.joined(separator: "\n")
+        return words.isEmpty ? nil : words.joined(separator: " · ")
     }
 
     private func offered(_ service: String) -> some View {

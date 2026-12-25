@@ -10,8 +10,8 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
 
     companion object {
         private const val PREFIX = "service-"
-        private const val PAID = "Needs a subscription"
-        private const val PREMIUM = "Needs Premium"
+        private const val PAID = "Subscription"
+        private const val PREMIUM = "Premium"
 
         val ALL = listOf(
             ServiceKind("apple_music", "Apple Music", "#FA2E4A", PAID, tried = true),
