@@ -343,10 +343,8 @@ struct DulcetAccountConnectionView: View {
                 moveFocus(to: .primaryAction)
             case let (_, .failed(failure)):
                 let target = DulcetAccountConnectionFocus.after(failure.kind, fieldsShown: Self.showsFieldsOnFailure)
-#if !os(macOS)
                 // The field takes the cursor once it is no longer disabled, and has come up to its place.
                 if target == .password { DispatchQueue.main.async { moveFocus(to: target) }; return }
-#endif
                 moveFocus(to: target)
             case (_, .connected):
                 moveFocus(to: nil)
@@ -870,9 +868,13 @@ struct DulcetAccountConnectionView: View {
 #elseif os(macOS)
         // A Mac form submits from a default push button at its bottom trailing edge, as the
         // system's account sign-in forms do; the window's toolbar stays the pane picker.
-        VStack(spacing: 0) {
-            nativeAccountForm
-            if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+        if settingsPaneHeight == nil, !store.snapshot.accountConnection.isConnected {
+            macSignInPage
+        } else {
+            VStack(spacing: 0) {
+                nativeAccountForm
+                if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+            }
         }
 #else
         nativeAccountForm
@@ -880,6 +882,28 @@ struct DulcetAccountConnectionView: View {
     }
 
 #if os(macOS)
+    /// All the window shows until somebody is signed in.
+    private var macSignInPage: some View {
+        GeometryReader { window in
+            ScrollView {
+                VStack(spacing: DulcetSpacing.md) {
+                    DulcetAppIcon(size: DulcetMetrics.macSignInIconSize)
+                    Text(DulcetStrings.accountConnectTitle)
+                        .font(.title.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("dulcet.account-connect.title")
+                    VStack(spacing: 0) {
+                        nativeAccountForm.scrollContentBackground(.hidden)
+                        macPrimaryActionBar
+                    }
+                }
+                .frame(width: DulcetMetrics.macSignInWidth)
+                .padding(.bottom, DulcetSpacing.xl)
+                .frame(maxWidth: .infinity, minHeight: window.size.height)
+            }
+        }
+    }
+
     private var macPrimaryActionBar: some View {
         HStack(spacing: DulcetSpacing.sm) {
             if isConnecting {
@@ -1095,8 +1119,10 @@ struct DulcetAccountConnectionView: View {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 if showsLocalHTTPConsent { Text(DulcetStrings.allowLocalHTTPHint) }
 #if os(macOS)
-                Text(DulcetStrings.accountShortFooter)
-                    .accessibilityIdentifier("dulcet.account-connect.title")
+                if settingsPaneHeight != nil {
+                    Text(DulcetStrings.accountShortFooter)
+                        .accessibilityIdentifier("dulcet.account-connect.title")
+                }
 #endif
             }
         }

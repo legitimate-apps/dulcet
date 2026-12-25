@@ -1110,6 +1110,12 @@ public final class DulcetPresentationStore {
         return session.mode != .none
     }
 
+    /// Nobody is signed in and nothing is saved: the Mac's window is the sign-in page alone, without a sidebar.
+    var showsOnlySignIn: Bool {
+        guard selectedDestination == .settings, !readerOwnsLibrary else { return false }
+        switch snapshot.accountConnection { case .idle, .connecting, .failed: return true; case .saved, .connected: return false }
+    }
+
     /// Opens a page from anywhere: from a destination with its own stack -- Library, and Search
     /// where it keeps pages -- it is pushed there; from elsewhere -- the player, Discover, a
     /// search result where Search keeps none -- Library comes forward showing it on top of the
