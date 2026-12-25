@@ -682,7 +682,7 @@ struct DulcetPlaybackSettingsPage: View {
             DulcetSoundCheckSection()
             DulcetCrossfadeSection(store: store, inForm: true)
 #if os(iOS)
-            Section { DulcetSiriRow() }
+            if DulcetSiriRow.isAllowedToAsk { Section { DulcetSiriRow() } }
 #endif
         }
 #if os(macOS)
