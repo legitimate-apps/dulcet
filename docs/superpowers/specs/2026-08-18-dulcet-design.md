@@ -3565,8 +3565,10 @@ and reconciliation against a changed server item. The platform owns the **execut
   the app stages up to 50 Wi-Fi-only requests in Background URLSession, which can start those
   transfers during suspension. Further requests can stage as slots open and the app runs. The
   staging limit applies only while the network is restricted. Restored tasks and resumed
-  requests must match the current policy. Wi-Fi-only downloads restart without opaque resume
-  data. With no network, known tracks and albums with known songs can still queue a download.
+  requests must match the current policy. A task made of resume data keeps the limits of the request
+  it was cut from (OBSERVED on macOS 27), so a Wi-Fi-only download goes on where it stopped, and one
+  whose allowance has changed since begins anew. With no network, known tracks and albums with known
+  songs can still queue a download.
 - **Credential change mid-flight** invalidates outstanding tasks; the reconciler re-issues them.
 - **Server-side change** (duration or size changed since download) is detected at the next sync and
   marks the file stale; stale files still play but are flagged for re-download. **Revision 104:**
@@ -8935,7 +8937,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 **2026-12-25 — A download that was cut off goes on where it stopped (§14.5).** OBSERVED on macOS with a server that hangs up
 after half of a file: without an `ETag` the download task ended without resume data and had to begin again, with one it went
-on at that byte. Dulcet Server sent a mark only with the MP3s it makes, so an original began again after every cut.
+on at that byte. Dulcet Server sent a mark only with the MP3s it makes, so an original began again after every cut. The app dropped
+what was loaded besides: with every download limited to Wi-Fi, which is the setting it comes with, and after a second cut. It keeps
+both now; an account with several addresses still begins anew, because the kept request names the old one.
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
