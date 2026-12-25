@@ -6,7 +6,7 @@ import com.legitimateapps.dulcet.server.discover.CacheKey
 import com.legitimateapps.dulcet.server.discover.DiscoverCache
 import com.legitimateapps.dulcet.server.discover.KnownSongs
 import com.legitimateapps.dulcet.server.discover.UpstreamResponse
-import javax.imageio.ImageIO
+import com.legitimateapps.dulcet.server.media.Artwork
 
 /**
  * Photos from Deezer, for artists held here only. Whose photo it is was settled when the server asked for the artist's
@@ -17,11 +17,11 @@ internal class DeezerArtistImages(private val known: KnownSongs, private val cac
     override val knowsLibraryArtists: Boolean get() = true
     override suspend fun artistImage(artist: ArtistRef, reach: Reach): RemoteImage? {
         val photo = known.photo(artist.libraryId, artist.musicBrainzId) ?: return null
-        return cachedImage(cache, CacheKey(imagesUrl, "/artist-photo", mapOf("picture" to photo)), "deezer:$photo") { fetch(photo) }?.takeUnless { isOneColour(it.bytes) }
+        return cachedImage(cache, CacheKey(imagesUrl, "/artist-photo", mapOf("picture" to photo)), "deezer:$photo") { fetch(photo) }?.takeUnless { Artwork.tooLargePixels(it.bytes) || isOneColour(it.bytes) }
     }
     /** Some artists there have a plain black square for a picture. An album cover says more. */
     private fun isOneColour(bytes: ByteArray): Boolean {
-        val image = runCatching { ImageIO.read(bytes.inputStream()) }.getOrNull() ?: return false
+        val image = Artwork.decodeImage(bytes) ?: return false
         val seen = (0 until 32).flatMap { y -> (0 until 32).map { x -> image.getRGB(x * image.width / 32, y * image.height / 32) } }
         return listOf(16, 8, 0).all { shift -> seen.maxOf { it shr shift and 255 } - seen.minOf { it shr shift and 255 } < 12 }
     }

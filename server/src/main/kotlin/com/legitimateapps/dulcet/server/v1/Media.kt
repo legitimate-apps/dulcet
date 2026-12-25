@@ -27,7 +27,6 @@ import com.legitimateapps.dulcet.server.db.Db
 import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import javax.imageio.ImageIO
 
 class ApiMedia(private val ctx:ServerContext) {
     private companion object { const val RETRY_NANOS=60_000_000_000L; const val KEPT_SOURCES=100_000 }
@@ -102,7 +101,7 @@ class ApiMedia(private val ctx:ServerContext) {
     /** The picture kept for this file as it is, whoever it was read for. */
     internal fun picture(key:String):ByteArray? {
         val art=known[key] ?: ctx.db.read { single("SELECT artwork_id,mime FROM api_artwork_source WHERE key=?",key) { Art(it.string("artwork_id"),it.string("mime")) } } ?: return null
-        return runCatching { Files.readAllBytes(artRoot.resolve(art.id)) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        return Artwork.readBounded(artRoot.resolve(art.id))
     }
     /** Reads a picture nobody has asked for, for [saveAhead]; null when the file has none. Throws when it can't be read or kept. */
     internal fun readAhead(original:Artwork.Original):Art? = original.loadOrThrow()?.takeIf { it.contentType.startsWith("image/") }?.let(::store)
@@ -288,10 +287,17 @@ class ApiMedia(private val ctx:ServerContext) {
     private suspend fun serveArt(call:ApplicationCall,id:String,size:Int,mime:String) {
         val source=artRoot.resolve(id)
         if(!nonEmpty(source)) throw ApiProblem(404,"not-found")
-        var bytes=Files.readAllBytes(source)
+        var bytes=Artwork.readBounded(source) ?: run {
+            val fallback=ctx.artwork.placeholder(size.takeIf { it>0 })
+            serveFile(call,source,ContentType.parse(fallback.contentType),"private, max-age=${Artwork.STAND_IN_CACHE_SECONDS}",bytes=fallback.bytes)
+            return
+        }
         var type=mime
-        if(size>0) {
-            val original=ImageIO.read(ByteArrayInputStream(bytes)) ?: throw ApiProblem(500,"server-error")
+        if(Artwork.tooLargePixels(bytes)) {
+            val fallback=ctx.artwork.placeholder(size.takeIf { it>0 })
+            bytes=fallback.bytes;type=fallback.contentType
+        } else if(size>0) {
+            val original=Artwork.decodeImage(bytes) ?: throw ApiProblem(500,"server-error")
             if(original.width>size||original.height>size) { bytes=Artwork.encodeJpeg(Artwork.scale(original,size));type="image/jpeg" }
         }
         val tag="\"${ctx.journal.instanceId}.${hash(bytes)}\""
