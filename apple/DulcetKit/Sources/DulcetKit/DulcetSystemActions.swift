@@ -129,8 +129,9 @@ public final class DulcetSystemActions {
 
     /// Shortcuts names the kind apart from the name.
     public func play(kind: DulcetSpokenRequest.Kind, name: String) async throws {
+        let choice = store?.notePlaybackChoice()
         guard let match = try await find(name, kind: kind) else { throw Failure.notFound }
-        try await play(match)
+        try await play(match, after: choice)
     }
 
     /// A song tapped in a list plays that list from there, as it does in the app: the rest of the

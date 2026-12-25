@@ -376,9 +376,10 @@ extension DulcetSystemActions {
         case .favourites: try await playFavourites(shuffle: shuffle, next: next)
         case .similar: try await playSimilar(next: next)
         case let .music(requests):
+            let choice = next == nil ? store?.notePlaybackChoice() : nil
             guard let match = try await find(requests) else { throw Failure.notFound }
             if let next { return try await add(match, next: next) }
-            return try await play(match, shuffle: shuffle, repeats: repeats)
+            return try await play(match, shuffle: shuffle, repeats: repeats, after: choice)
         }
         if next == nil { await setRepeat(repeats) }
     }
@@ -391,6 +392,13 @@ extension DulcetSystemActions {
     /// My Library first, then the Server Library; without the server only what is on this device.
     /// After `searchLimit` the best there is by then is the answer.
     public func find(_ requests: [DulcetSpokenRequest]) async throws -> DulcetSpokenMatch? {
+        let choice = store?.playbackChoice
+        let match = try await searchMusic(requests)
+        if let choice, store?.playbackChoice != choice { throw CancellationError() }
+        return match
+    }
+
+    private func searchMusic(_ requests: [DulcetSpokenRequest]) async throws -> DulcetSpokenMatch? {
         let deadline = ContinuousClock.now + Self.searchLimit
         let session = try await readySession(patience: 0)
         let looking = DulcetSpokenLooking(requests, session: session, deadline: deadline)
@@ -478,9 +486,12 @@ extension DulcetSystemActions {
     }
 
     public func play(_ match: DulcetSpokenMatch, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil) async throws {
+        try await play(match, shuffle: shuffle, repeats: repeats, after: store?.notePlaybackChoice())
+    }
+
+    func play(_ match: DulcetSpokenMatch, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil, after choice: Int?) async throws {
         // Asking for an artist every morning shouldn't start with the same song every morning.
         let shuffle = shuffle || match.kind == .artist || match.kind == .genre
-        let choice = store?.notePlaybackChoice()
         var songs = try await songs(of: match, startingQueue: true)
         Self.log.notice("start stage spoken songs \(songs.first.count, privacy: .public)")
         try enqueue(songs.first, kind: match.source, name: match.title, id: match.sourceID, shuffle: shuffle, after: choice)

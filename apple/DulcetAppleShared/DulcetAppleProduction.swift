@@ -395,6 +395,7 @@ enum DulcetAppleProduction {
         }
         accountSource.onArtworkReplaced = { [weak playbackController] in playbackController?.systemArtworkWasReplaced($0) }
         let store = DulcetPresentationStore(source: accountSource)
+        playbackController.onRemotePlaybackChoice = { [weak store] in store?.notePlaybackChoice() }
         store.onPendingPlaybackChoice = { [weak playbackController] in playbackController?.stopWaitingForAutoplay() }
         DulcetSystemActions.shared.store = store
         store.keepQueueGoing(in: .standard)

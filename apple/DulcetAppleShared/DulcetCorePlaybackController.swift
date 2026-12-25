@@ -329,6 +329,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// Fences event/completion tasks already dispatched by a retired account's engine work.
     private var mediaBindingGeneration: UInt64 = 0
     private var artworkAccessGeneration: UInt64 = 0
+    var onRemotePlaybackChoice: (@MainActor () -> Void)?
     private lazy var remoteBridge = DulcetCoreRemoteCommandBridge { [weak self] command in
         self?.handleRemoteCommand(command) == true
     }
@@ -5210,6 +5211,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             let candidate: Int64 = (scheduled >= 0 && scheduled < steadyInterval) ? scheduled : steadyInterval
             delay = min(candidate, remaining)
         }
+        // Leave time for the last probe to wake before the deadline.
+        if delay == remaining, remaining > 1_000 { delay -= 1_000 }
         Self.log.notice("retry schedule delay_ms=\(delay, privacy: .public) elapsed_ms=\(elapsed, privacy: .public) remaining_ms=\(remaining, privacy: .public) network=\(self.networkAvailable, privacy: .public) server=\(self.serverAvailable, privacy: .public)")
         guard delay >= 0, remaining > 0 else { return expireRouteRecovery(attemptID: attemptID) }
         routeRecoveryDelayMilliseconds = min(30_000, routeRecoveryDelayMilliseconds * 2)
@@ -5223,7 +5226,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 engine.withdrawPausedSelection(for: .init(attemptID))
                 return
             }
-            guard routeRecoveryElapsedMilliseconds() < effectiveRouteRecoveryBudgetMilliseconds(for: error) else {
+            guard routeRecoveryElapsedMilliseconds() <= effectiveRouteRecoveryBudgetMilliseconds(for: error) else {
                 return expireRouteRecovery(attemptID: attemptID)
             }
             guard networkAvailable else {
@@ -5393,8 +5396,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func handleRemoteCommand(_ command: DulcetRemotePlaybackCommand) -> Bool {
         if autoplayWait?.session.playbackSessionId == command.sessionID.rawValue {
             switch command {
-            case .pause, .toggle: stopWaitingForAutoplay()
-            case .play: send(.play)
+            case .pause, .toggle:
+                onRemotePlaybackChoice?()
+                stopWaitingForAutoplay()
+            case .play:
+                onRemotePlaybackChoice?()
+                send(.play)
             default: return false
             }
             return true
@@ -5406,24 +5413,24 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 return false
             }()
         ) else { return false }
+        let intent: DulcetPlaybackControlIntent
         switch command {
-        case .play:
-            send(.play)
-        case .pause:
-            send(.pause)
-        case .toggle:
-            send(.toggle)
-        case .next:
-            send(.next)
+        case .play: intent = .play
+        case .pause: intent = .pause
+        case .toggle: intent = .toggle
+        case .next: intent = .next
         case .previous:
             guard let session = queueClient.snapshot().snapshot?.currentSession,
                   previousAction(for: session) != "none" else { return false }
-            send(.previous)
+            intent = .previous
         case let .seek(_, position):
             send(.seek(.milliseconds(position.playbackMilliseconds)))
+            return true
         case .rating, .favourite:
             return false
         }
+        onRemotePlaybackChoice?()
+        send(intent)
         return true
     }
 

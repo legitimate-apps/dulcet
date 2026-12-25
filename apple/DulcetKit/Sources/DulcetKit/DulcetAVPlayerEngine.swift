@@ -89,6 +89,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             }
         }
     }
+    private var handingOver = false
     private var metadataRefills: [(loaderID: UUID, start: PaddedFLAC.MetadataRefill)] = []
     private var preloaded: PlayerItemContext? {
         didSet {
@@ -877,6 +878,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 // not this skip's to replace.
                 completion(.rejected(commandID: commandID, reason: .invalidState))
                 return
+            }
+            handingOver = true
+            defer {
+                handingOver = false
+                settleMetadataRefills()
             }
             keepsOpeningSilence = playing && pendingPausedSelection.map { $0.waits && $0.isPlaying } == true
             stop(reason: .user, withdrawsSystemEntry: .handOver)
@@ -1768,7 +1774,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func settleMetadataRefills() {
-        guard !metadataRefills.isEmpty else { return }
+        guard !handingOver, !metadataRefills.isEmpty else { return }
         let currentID = current?.loaderID
         let waitsForNext = preloaded?.loader.isWhole == false
         let waitsForCurrent = current.map {
