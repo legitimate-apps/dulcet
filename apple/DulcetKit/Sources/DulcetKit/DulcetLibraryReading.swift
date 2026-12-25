@@ -901,7 +901,7 @@ public final class DulcetLibrarySession {
         guard foreground != self.foreground else { return }
         self.foreground = foreground
         self.isAppInFront = foreground
-        if foreground { endRecoveryRetries() }
+        if foreground { restartRecoveryWait() }
         if isInFrontInCar { limitReadingAhead() }
         reader?.setForeground(foreground)
         onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
@@ -1102,11 +1102,16 @@ public final class DulcetLibrarySession {
     private static let failedWindowReconnectRearmLimit = 1
     private var failedWindowReconnectRearms = 0
 
-    private func endRecoveryRetries() {
+    /// The next wait is short again; the tries kept for music behind a locked screen stay.
+    private func restartRecoveryWait() {
         recoveryRetry?.cancel()
         recoveryRetry = nil
         recoveryDelay = .seconds(1)
         recoveryElapsed = .zero
+    }
+
+    private func endRecoveryRetries() {
+        restartRecoveryWait()
         backgroundRecoveryRetries = 0
         failedWindowReconnectRearms = 0
     }

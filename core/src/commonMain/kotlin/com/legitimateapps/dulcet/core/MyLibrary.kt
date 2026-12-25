@@ -1253,6 +1253,7 @@ internal class MyLibrary(
 
     internal fun preferencesChanged() {
         reader.checkConfined()
+        publishedOnline = reader.online
         changedSoon()
     }
 
