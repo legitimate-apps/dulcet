@@ -509,7 +509,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private fun caller(call:ApplicationCall):String = ctx.config.clientAddresses.bucketKey(call)
     private fun limited(call:ApplicationCall,client:String) {
         if(client.length>2048) throw OAuthFailure("invalid_client")
-        checkBuckets(call,listOf("client:${caller(call)}:$client"))
+        checkBuckets(call,listOf("client:${caller(call)}:${sha(client)}"))
     }
     private fun bump(key:String):Int {
         val now=clock()

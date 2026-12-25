@@ -22,6 +22,7 @@ import io.ktor.http.HttpMethod
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.ApiAuth
 import com.legitimateapps.dulcet.server.v1.DeviceKey
+import com.legitimateapps.dulcet.server.v1.hash
 import com.legitimateapps.dulcet.server.v1.hasBody
 import com.legitimateapps.dulcet.server.v1.readTextLimited
 import kotlinx.coroutines.runBlocking
@@ -295,7 +296,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         val salt = one("s")
         val password = one("p")
         if (blocked(peer)) throw SubsonicError.wrongCredentials
-        val account = name.lowercase()
+        val account = hash(name.lowercase())
         // Not as a wrong password: an app would ask its person to sign in again.
         if (besieged(peer, account)) throw SubsonicError(0, "Too many attempts, try again in a minute")
         val outcome = when {
