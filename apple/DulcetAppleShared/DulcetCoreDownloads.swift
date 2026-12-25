@@ -1847,7 +1847,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let rejected = tasks.filter { task in
             guard let address = task.restoredDownloadAddress,
                   client.allowsRestoredRequest(url: address) else { return true }
-            if let stamp = task.downloadTaskStamp {
+            let stamp = task.downloadTaskStamp
+            if client.connectionsEnrolled {
+                // Reject unstamped tasks from older app versions on enrolled accounts right away
+                // so they do not download whole only to be refused at delivery.
+                guard let stamp, stamp.credentialGeneration == credentialGeneration,
+                      let recorded = stamp.serverIdentity, !recorded.isEmpty,
+                      recorded == currentIdentity else { return true }
+            } else if let stamp {
                 if let gen = stamp.credentialGeneration, gen != credentialGeneration { return true }
                 if let recorded = stamp.serverIdentity, recorded != currentIdentity { return true }
             }
@@ -2416,6 +2423,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard generation == reconciliationGeneration, remoteEligible, !identityRejected,
               let identifier = task.downloadIdentifier, client?.ownsDownloadTask(downloadIdentifier: identifier) == true else {
             framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
+            if generation == reconciliationGeneration, !identityRejected,
+               client?.ownsDownloadTask(downloadIdentifier: downloadIdentifier) == true {
+                pauseDownloadForWiFi(identifier: downloadIdentifier)
+                scheduleNextDownload()
+            }
             finishBackgroundEventsIfReady()
             return
         }
@@ -2423,11 +2435,15 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             guard client?.isPreparedRequestCurrent(routeBaseUrl: base,
                 routeGeneration: routeGenerationsByTaskIdentifier[task.taskIdentifier] ?? -1) == true else {
                 framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
+                pauseDownloadForWiFi(identifier: downloadIdentifier)
+                scheduleNextDownload()
                 finishBackgroundEventsIfReady()
                 return
             }
         } else if client?.allowsRestoredRequest(url: address) != true {
             framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
+            pauseDownloadForWiFi(identifier: downloadIdentifier)
+            scheduleNextDownload()
             finishBackgroundEventsIfReady()
             return
         }
@@ -2460,17 +2476,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 // A file that arrived whole across a route switch (such as Wi-Fi to mobile)
                 // still belongs to this account if its saved address and identity fit.
                 guard routeCurrent || restoredDeliveryFitsAccount(secured, client: client) else {
-                    return removeSecuredDownload(secured)
+                    return requeueRefusedSecuredDownload(secured, identifier: identifier)
                 }
             } else {
                 // Restored across a process restart: keep if its saved address, credentials
-                // generation and server identity still fit; otherwise delete without costing a retry.
+                // generation and server identity still fit; otherwise requeue without costing a retry.
                 guard restoredDeliveryFitsAccount(secured, client: client) else {
-                    return removeSecuredDownload(secured)
+                    return requeueRefusedSecuredDownload(secured, identifier: identifier)
                 }
             }
         } else if restoredDeliveryMismatchesAccount(secured, client: client) {
-            return removeSecuredDownload(secured)
+            return requeueRefusedSecuredDownload(secured, identifier: identifier)
         }
         if secured.contentLength.flatMap(Int64.init) == nil, secured.framingVerified != true {
             let outcome = client.recordFailure(downloadIdentifier: identifier,
@@ -2517,6 +2533,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             else { deliver() }
         }
         return false
+    }
+
+    private func requeueRefusedSecuredDownload(_ secured: DulcetSecuredDownload, identifier: String) -> Bool {
+        let removed = removeSecuredDownload(secured)
+        pauseDownloadForWiFi(identifier: identifier)
+        scheduleNextDownload()
+        return removed
     }
 
     private func restoredDeliveryAddress(_ secured: DulcetSecuredDownload) -> String? {
