@@ -1280,7 +1280,8 @@ programs stay separate: they know this contract, and nothing in it is about one 
 | GET, PUT, DELETE `/admin/connections/lidarr`, POST `/admin/connections/lidarr/test` | admin |
 
 **A job is an album.** Two people who ask for the same album make one job, and a wish for a song becomes a
-job for its album with the song named in it. A wish for an artist never becomes a job: it would mean
+job for its album with the song named in it (`song.musicbrainzRecordingId` may be absent when MusicBrainz does
+not know the recording). A wish for an artist never becomes a job: it would mean
 everything they ever made. A job says what is wanted, never by whom.
 
 **From a wish to the music.** `waiting` until a program takes the job, `working` while it has it, then
