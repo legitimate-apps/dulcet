@@ -4813,6 +4813,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             start(directive, presentsPausedSelection: directive.shouldAutoPlay == false)
         } else {
             engine.withdrawPausedSelection(for: .init(attemptId))
+            // The song before it may still sound, and the screen and Pause are already about this one.
+            if transition.errorKind == nil { execute(.stop(commandID: commandID("start-failed"))) }
             publishFailure()
         }
     }
