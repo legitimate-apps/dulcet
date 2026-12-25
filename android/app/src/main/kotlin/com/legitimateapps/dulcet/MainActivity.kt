@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.joinWorks
 import com.legitimateapps.dulcet.join.here
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -87,6 +88,7 @@ class MainActivity : ComponentActivity() {
         // A recreated activity has already acted on its launch intent; only a fresh one reads it.
         if (savedInstanceState == null) {
             requests.accept(intent)
+            follow(intent)
         }
         setContent {
             DulcetTheme {
@@ -101,6 +103,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         requests.accept(intent)
+        follow(intent)
+    }
+
+    /** Opened again from the recent apps, the link of back then counts for nothing. */
+    private fun follow(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        JoinLink.read(intent.dataString)?.takeIf { joinWorks || it is JoinLink.Server }?.let { joining.link.value = it }
     }
 }
 
@@ -124,6 +133,16 @@ internal fun AccountConnectScreen(
             dismissButton = { androidx.compose.material3.TextButton(onClick = { viewModel.replacement.answer(false) },
                 modifier = Modifier.testTag("account.replacement.cancel")) { Text(stringResource(R.string.cancel)) } })
     }
+    state.plainOffer?.let { address ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { viewModel.answerPlainOffer(false) },
+            modifier = Modifier.testTag("account.plainOffer"),
+            title = { Text(stringResource(SharedR.string.plain_offer_title)) },
+            text = { Text(stringResource(SharedR.string.plain_offer_body, address.removePrefix("http://"))) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.answerPlainOffer(true) },
+                modifier = Modifier.testTag("account.plainOffer.connect")) { Text(stringResource(SharedR.string.plain_offer_confirm)) } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { viewModel.answerPlainOffer(false) },
+                modifier = Modifier.testTag("account.plainOffer.cancel")) { Text(stringResource(R.string.cancel)) } })
+    }
     val signOutCallbacks = remember(viewModel) { viewModel.signOut.callbacks() }
     val context = LocalContext.current
     // Re-read on every sign-out step too: a finished sign-out may leave the form state unchanged.
@@ -137,6 +156,7 @@ internal fun AccountConnectScreen(
         SigningOutSurface(signOut, signOutCallbacks)
         return
     }
+    if (joining != null) JoinLinked(joining, viewModel, storedAccount?.normalizedBaseUrl, adding)
     if (storedAccount != null && !adding) {
         val actions = remember(storedAccount) {
             AccountActions(
@@ -184,6 +204,43 @@ internal fun AccountConnectScreen(
         onCancelAdding = if (adding) viewModel::cancelAdding else null,
         onJoin = if (joining != null && joinWorks) ({ joinOpen = true }) else null,
     )
+}
+
+/** What a link brought, as far as the account comes into it. [signedInAt] is the server that is open here. */
+@Composable
+private fun JoinLinked(joining: JoinViewModel, account: AccountConnectViewModel, signedInAt: String?, adding: Boolean) {
+    val link by joining.link.collectAsStateWithLifecycle()
+    val done = { joining.link.value = null }
+    val signInFirst = stringResource(SharedR.string.join_add_sign_in_first, joining.helping.me.kind.here(LocalContext.current))
+    when (val now = link) {
+        is JoinLink.NewDevice -> LaunchedEffect(now, signedInAt) {
+            if (signedInAt == null) {
+                joining.notice.value = signInFirst
+                done()
+            } else if (adding) account.cancelAdding()
+        }
+        // Nobody is asked about an address that only leads home: it stands in the form, and nothing is sent yet.
+        is JoinLink.Server -> if (signedInAt == null && JoinLink.isAtHome(now.address)) {
+            LaunchedEffect(now) {
+                account.updateServerUrl(now.address)
+                done()
+            }
+        } else if (signedInAt != null && JoinLink.isSame(now.address, signedInAt)) {
+            LaunchedEffect(now) { done() }
+        } else androidx.compose.material3.AlertDialog(
+            onDismissRequest = done,
+            modifier = Modifier.testTag("join.server"),
+            title = { Text(stringResource(SharedR.string.join_your_server)) },
+            text = { Text(now.address) },
+            confirmButton = { androidx.compose.material3.TextButton({
+                if (signedInAt != null) account.addServer()
+                account.updateServerUrl(now.address)
+                done()
+            }, Modifier.testTag("join.server.yes")) { Text(stringResource(SharedR.string.join_your_server_yes)) } },
+            dismissButton = { androidx.compose.material3.TextButton(done, Modifier.testTag("join.server.no")) { Text(stringResource(SharedR.string.join_no)) } },
+        )
+        null -> Unit
+    }
 }
 
 /** What has to be said over whichever page is there: how letting somebody in ended after its page was left, and where the music stayed. */

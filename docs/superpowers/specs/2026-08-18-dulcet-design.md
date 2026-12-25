@@ -11986,6 +11986,31 @@ this doesn't hold back. An id is public: this protects from a stranger's machine
 stand there, not from one that copies the id. Whoever does that gets a device's own key, good until
 it is removed, or the token of a password, which can be sent again. Only `https` prevents that.
 
+**2026-12-25 — A new server at home is found by its bare address, and somebody is asked before going on without encryption.**
+A server that was just set up at home answers on port 4533 without `https`. An address typed without
+`http://` is still tried over `https` first. When that hasn't answered after 1.5 seconds, or has
+failed, the same address gets one unsigned `GET /rest/ping.view` without a name, on port 80 and then
+4533 unless a port was typed; `https` gets 4.5 seconds more at most once music has answered there.
+Only an answer in the Subsonic form counts, and only then the app asks once: "Connect without
+encryption?", with the address, and that others on this network could get into the account. Cancel
+leaves the form as it was; nothing signed goes out before the answer. This is for private addresses
+and names that only a home network knows, and for an address that a person has just typed: never for
+a saved account, a reconnect, a device's own key, a bad certificate or a public name. A redirect
+from `http` to `https` on the same machine is followed, to another machine it is not. The switch
+"Allow HTTP on this local network" stays for whoever types `http://`.
+
+**2026-12-25 — Links into the apps: a new device's code, and a server's address.**
+The square on a new device's screen is `https://getdulcet.com/join/#q1.…`, so that a phone's ordinary
+camera opens Dulcet with it. It is read like the app's own scan: a connection to private addresses
+only, and "Let … in?" with the device's name before anything is handed over. Signed out, the app says
+to sign in first and drops the code. What stands behind `#` is never sent to the website; the page
+there, for whoever doesn't have the app or has a system that didn't open it, has one button that
+hands the code on (`dulcet://join/#q1.…`). The first form of the square, `dulcet-join:q1.…`, is still
+read. `dulcet://server/#u=…` comes from the first page of somebody's own server and only fills in the
+address; name and password are typed. An address that doesn't lead home, or any while somebody is
+signed in, is shown in full first: "Is this your server?" The development apps use `dulcet-dev://`.
+An address link opened again from Android's list of recent apps counts for nothing.
+
 **2026-10-21 — Preserve media across authenticated saved-username confirmation.**
 A successful reconnect with the exact saved username and password may confirm a different username
 spelling through authenticated `getUser`. When the stable provider instance, submitted endpoint

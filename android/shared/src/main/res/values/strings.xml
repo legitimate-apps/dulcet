@@ -363,6 +363,9 @@
     <string name="offline_cache_limit">Cache limit: %1$s</string>
     <string name="offline_clear_cache">Clear cache</string>
     <string name="account_add_server">Add server</string>
+    <string name="plain_offer_title">Connect without encryption?</string>
+    <string name="plain_offer_body">%1$s has no encrypted connection. Others on this network could listen in and get into your account. Connect only if this is your server at home.</string>
+    <string name="plain_offer_confirm">Connect</string>
     <string name="account_replacement_title">Replace this server?</string>
     <string name="account_replacement_body">The server at this address has changed. Replacing it removes %1$d downloads from this device, along with its saved library and queue. Cancel keeps your account unchanged.</string>
     <string name="account_replacement_confirm">Replace server</string>

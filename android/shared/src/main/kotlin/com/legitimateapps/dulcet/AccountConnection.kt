@@ -9,7 +9,8 @@ import java.net.URI
 /** What connecting an account ended in. Carries no credential and no URL beyond the saved server's. */
 public sealed interface AccountConnectOutcome {
     public data class Connected(val serverName: String, val normalizedBaseUrl: String) : AccountConnectOutcome
-    public data class Failed(val error: DomainError) : AccountConnectOutcome
+    /** [plainHttpAddress] as in [AccountConnectionResult.Failed]. */
+    public data class Failed(val error: DomainError, val plainHttpAddress: String? = null) : AccountConnectOutcome
     public data object PersistenceFailed : AccountConnectOutcome
     /** The caller withdrew the attempt (cancelled, or replaced it) before it finished. Nothing was saved. */
     public data object Superseded : AccountConnectOutcome
@@ -76,7 +77,7 @@ private suspend fun connectAndSave(
     // cancelled or replaced must never leave credentials behind, even when the server accepted them.
     if (!stillWanted()) return AccountConnectOutcome.Superseded
     return when (result) {
-        is AccountConnectionResult.Failed -> AccountConnectOutcome.Failed(result.error)
+        is AccountConnectionResult.Failed -> AccountConnectOutcome.Failed(result.error, result.plainHttpAddress)
         is AccountConnectionResult.Connected -> {
             val serverName = result.account.serverType.ifBlank {
                 runCatching { URI(result.account.normalizedBaseUrl).host }
