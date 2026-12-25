@@ -822,3 +822,10 @@ private struct DulcetGlassCapsule: ViewModifier {
     }
 }
 #endif
+
+extension DulcetPresentationStore {
+    /// "Couldn't play …", for as long as the player stands still because of it.
+    public var playbackFailureWords: String? {
+        snapshot.playbackFailed ? DulcetNowPlayingBar.failureAnnouncement(for: snapshot.playbackFailure ?? .undescribed) : nil
+    }
+}

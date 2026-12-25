@@ -1381,6 +1381,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         _ = configureOfflineDelivery()
         if resolveOperation != nil || startingTrackLookup != nil, let activeDirectiveIdentity {
             pendingStarts[activeDirectiveIdentity] = nil
+            engine.withdrawPausedSelection(for: .init(activeDirectiveIdentity))
         }
         if let activeDirectiveIdentity { engine.withdrawPausedSelection(for: .init(activeDirectiveIdentity)) }
         activeDirectiveIdentity = nil

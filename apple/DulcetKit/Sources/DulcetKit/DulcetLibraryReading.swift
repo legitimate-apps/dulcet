@@ -847,7 +847,14 @@ public final class DulcetLibrarySession {
         guard inFront != isInFrontInCar else { return }
         isInFrontInCar = inFront
         onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
-        if inFront, mode == .deviceOnly { onSavedReconnectRequested?() }
+        if !inFront {
+            if !canRetryConnection() { endRecoveryRetries() }
+        } else if mode == .deviceOnly {
+            onSavedReconnectRequested?()
+        } else if connectionFailure?.isTransportFailure == true {
+            // What failed while nobody looked: with the phone locked nothing else would ask again.
+            reconnect()
+        }
     }
 
     /// The app's foreground state; call it on every change (§16.14).
@@ -1062,7 +1069,7 @@ public final class DulcetLibrarySession {
     /// Playback gave up on a server the library last heard from. One answer settles whether it is
     /// gone; without it, playback would stay on device files until the network path changed.
     public func checkConnectionAfterPlaybackFailure() {
-        guard foreground else { return }
+        guard isForeground else { return }
         scheduleRecoveryRetry()
     }
 
@@ -1129,7 +1136,7 @@ public final class DulcetLibrarySession {
         if wantsPlaybackConnectionRecovery?() != true {
             backgroundRecoveryRetries = 0
         }
-        return foreground || backgroundRecoveryRetries > 0
+        return isForeground || backgroundRecoveryRetries > 0
     }
 
     private func scheduleRecoveryRetry(after slow: Duration? = nil) {
@@ -1145,7 +1152,8 @@ public final class DulcetLibrarySession {
         recoveryRetryWait = wait
         // A server can restart on the same path. Leave time within the five-second recovery
         // target for the reconnect and revalidation even when earlier retries all failed.
-        if slow == nil { recoveryDelay = min(recoveryDelay * 2, .seconds(3)) }
+        // In the car behind a locked phone the music needs what a weak line carries.
+        if slow == nil { recoveryDelay = min(recoveryDelay * 2, isInFrontInCar && !foreground ? .seconds(12) : .seconds(3)) }
         recoveryRetry = delays.schedule(after: wait) { [weak self] in
             guard let self else { return }
             self.recoveryRetry = nil
@@ -1153,8 +1161,8 @@ public final class DulcetLibrarySession {
             if self.heldUnreachable != nil { self.surfaceFailedDuringHeldLoss = true }
             guard self.readerGeneration == generation, self.canRetryConnection(), !self.serverIdentityRejected,
                   self.lastReachable == true, self.heldUnreachable == nil, self.mode == .connected else { return }
-            if !self.foreground { self.backgroundRecoveryRetries -= 1 }
-            self.reachabilityLog("server retry while foreground=\(self.foreground)")
+            if !self.isForeground { self.backgroundRecoveryRetries -= 1 }
+            self.reachabilityLog("server retry while foreground=\(self.foreground) car=\(self.isInFrontInCar)")
             self.performReconnect()
         }
     }
@@ -1937,14 +1945,15 @@ public final class DulcetLibraryWindowModel {
         anchorRequest = DulcetListAnchorRequest(id: id, sequence: -scrollsAsked, isChosen: true)
     }
 
-    /// A table says at once which rows it shows, and holds its own place when rows arrive above them.
-    func showsRows(_ rows: Range<Int>) {
+#endif
+
+    /// A table, or a page in the car, says at once which rows it shows, and holds its own place when rows arrive above them.
+    public func showsRows(_ rows: Range<Int>) {
         guard let items = window?.items else { return }
         visible = Dictionary(rows.clamped(to: items.indices).map { (items[$0].id, VisibleRow(index: $0, views: 1)) },
                              uniquingKeysWith: { first, _ in first })
         scheduleViewport()
     }
-#endif
 
     func rowMoved(id: DulcetProviderItemID?, to frame: CGRect?) {
         guard let id else { return }

@@ -605,6 +605,7 @@ enum DulcetStrings {
     static let crossfadeTitle = text("settings.crossfade.title", "Crossfade")
     static let crossfadeOff = text("settings.crossfade.off", "Off")
     static let equalizer = text("settings.equalizer", "EQ")
+    static let siri = text("settings.siri", "Siri")
     static let soundCheck = text("settings.soundCheck", "Sound Check")
     static let soundCheckFootnote = text("settings.soundCheckFootnote", "Evens out volume between songs.")
     static let dolbyAtmos = text("settings.dolbyAtmos.title", "Dolby Atmos")

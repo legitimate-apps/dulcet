@@ -5396,7 +5396,8 @@ is being rested, it takes as long as those do.
 Nothing watches or asks in the background, and a server held to be away is not held so there: songs play
 on behind a locked phone, and what isn't on the device would stay unplayable long after the line is back.
 A phone locked with the car's screen in front counts as the background here; only a saved sign-in that isn't
-through yet is tried for the car's screen as well (§28, 2026-12-25). The return to the foreground asks at once, and so does a new network path, which drops the pings that went out over the old one.
+through yet, and a reconnect that failed, are tried again for the car's screen as well, after 1, 2, 4, 8 and then every
+12 s (§28, 2026-12-25). The return to the foreground asks at once, and so does a new network path, which drops the pings that went out over the old one.
 The figures are ASSUMED. OBSERVED by `aSilentLineIsNoticedAndASlowOneIsNot` (core, virtual time) and on
 an iPhone simulator behind a proxy that holds every byte back.
 
@@ -9010,8 +9011,11 @@ behind a locked phone, the saved sign-in was therefore not used until a tap need
 stayed empty. The car's screen now counts for that sign-in and its retries. It doesn't count for what the reader watches: in
 front, a server that is silent is held to be away and its songs unplayable, which in the car would end the music in every
 dead spot. The silent file that keeps the app awake while a song waits played once, 150 s; it goes round now until the engine
-ends it, and a Pause ends it also while the song waits for the sign-in or for its file. Found by reading the code; not tried
-in a car.
+ends it, and a Pause ends it also while the song waits for the sign-in or for its file. A reconnect that failed after a dead
+spot was never tried again behind a locked phone with nothing playing, so the car's lists stayed on "Can't reach your server";
+it goes on now while the car shows the app, and is made at once when the app comes back to the car's screen. Without the server
+an album or artist plays what is downloaded of it, also when its page was never opened, and Shuffle turns to the downloads when
+nothing of My Library is on the device. Found by reading the code; not tried in a car.
 
 **2026-12-25 — A read on a connection that went silent is asked once more (§16.14).** A phone that goes from Wi-Fi to a mast
 can keep connections that bring nothing any more and are never closed, while the server takes new ones. OBSERVED on macOS
@@ -9085,6 +9089,15 @@ come by itself without a word; it now asks first, with the number of songs and t
 OBSERVED on an iPhone: signing in with a new password queued all 188 finished songs again and loaded 8 GB anew; finished files now
 stay (§15). And an album's Download passed over songs that had come by themselves, so one of them went when Automatic Downloads was
 turned off; it now asks for every song, and what it names is the listener's own.
+
+**2026-12-25 — Siri plays music by name (§12.11, §22.3).** "Play Johnny Cash in Dulcet" starts the nearest match
+without asking back: My Library first, then the Server Library, and without the server what is on the device. Apple
+names two ways and asks for both (developer.apple.com/forums/thread/833920): the App Intents audio schemas for a Siri
+with Apple Intelligence (iOS 27, macOS 27), and SiriKit's `INPlayMediaIntent`, handled in the iOS app, for the others.
+SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported`, `INSupportedMediaCategories` and
+`NSSiriUsageDescription`, so §22.3's allowlist has these three. `INAlternativeAppNames` lets the DEV app answer to
+"Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled; an album and a
+playlist play in their order. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
