@@ -309,9 +309,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(requested.isEmpty() || !SCOPES.containsAll(requested)) throw ApiProblem(422,"invalid-request")
             // What somebody who reads along could take over is no more than a device's own key may do. This session ends within the hour; a device let in with it stays until somebody removes it.
             if(proof!=null && !DEVICE_SCOPES.containsAll(requested)) throw ApiProblem(403,"permission-denied")
-            limitedUser(call,username.lowercase())
+            checkAccountAttempt(call,username)
             val fresh=proof!=null && synchronized(challenges) { challenges.remove(proof.first) }?.let { it>clock() } ?: false
-            val proven=(if(proof==null) ctx.users.authenticateDulcet(username,password) else if(fresh) ctx.users.authenticateProof(username,proof.first,proof.second) else null) as? AuthOutcome.Ok ?: throw ApiProblem(401,"unauthenticated")
+            val proven=(if(proof==null) ctx.users.authenticateDulcet(username,password) else if(fresh) ctx.users.authenticateProof(username,proof.first,proof.second) else null) as? AuthOutcome.Ok ?: run {
+                recordAccountFailure(call,username)
+                throw ApiProblem(401,"unauthenticated")
+            }
             val result=db.write {
                 val user=ctx.users.stillProven(proven)?.takeIf { call.configuredRoute()?.visible(it)!=false } ?: throw ApiProblem(401,"unauthenticated")
                 if(!allowed(user,requested)) throw ApiProblem(403,"permission-denied")
@@ -460,12 +463,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         }
         with(route.whole(ctx)) {
             get("/me/device-requests/{code}") {
-                val p=principal(call);requireScopes(p,*LETS_IN);checkBuckets(call,listOf("let-in:${p.user.id}"))
+                val p=principal(call);requireScopes(p,*LETS_IN);checkBuckets(call,listOf("let-in:${ctx.config.clientAddresses.resolve(call)}:${p.user.id}"))
                 val r=db.read { deviceRequest(this,"user_code",call.parameters["code"]!!) }?.takeIf { it.grantId==null && !it.refused && (it.userId==null || it.userId==p.user.id) } ?: throw ApiProblem(404,"not-found")
                 call.send(j("name" to r.name,"kind" to r.kind,"expiresAt" to ts(r.expires),"scopes" to DEVICE_SCOPES.sorted()))
             }
             post("/me/device-requests/{code}") {
-                val p=principal(call);requireScopes(p,*LETS_IN);checkBuckets(call,listOf("let-in:${p.user.id}"))
+                val p=principal(call);requireScopes(p,*LETS_IN);checkBuckets(call,listOf("let-in:${ctx.config.clientAddresses.resolve(call)}:${p.user.id}"))
                 val yes=(call.body()["approve"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: throw ApiProblem(400,"invalid-request")
                 db.write {
                     // Nobody lets a device in with more than they have themselves.
@@ -502,24 +505,45 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     }
     private fun limited(call:ApplicationCall,client:String) {
         if(client.length>2048) throw OAuthFailure("invalid_client")
-        checkBuckets(call,listOf("client:$client"))
+        checkBuckets(call,listOf("client:${ctx.config.clientAddresses.resolve(call)}:$client"))
+    }
+    private fun bump(key:String):Int {
+        val now=clock()
+        val value=rate.compute(key) { _,old -> if(old==null || old.first+60_000<=now) now to 1 else old.first to old.second+1 }!!
+        if(rate.size>4096) rate.entries.removeIf { it.value.first+60_000<now }
+        return value.second
+    }
+    private fun currentCount(key:String):Int {
+        val now=clock()
+        return rate[key]?.takeIf { it.first+60_000>now }?.second ?: 0
     }
     private fun checkBuckets(call:ApplicationCall,keys:List<String>) {
-        val now=clock()
         keys.forEach { key ->
-            val value=rate.compute(key) { _,old -> if(old==null || old.first+60_000<=now) now to 1 else old.first to old.second+1 }!!
-            if(value.second>30) {
+            if(bump(key)>30) {
                 call.response.headers.append(HttpHeaders.RetryAfter,"60")
                 throw ApiProblem(429,"rate-limited")
             }
         }
-        if(rate.size>4096) rate.entries.removeIf { it.value.first+60_000<now }
     }
     private fun limitedUser(call:ApplicationCall,user:String) {
-        val now=clock()
-        val key="user:"+sha(user)
-        val value=rate.compute(key) { _,old -> if(old==null || old.first+60_000<=now) now to 1 else old.first to old.second+1 }!!
-        if(value.second>30) { call.response.headers.append(HttpHeaders.RetryAfter,"60");throw ApiProblem(429,"rate-limited") }
+        checkBuckets(call,listOf("user:${ctx.config.clientAddresses.resolve(call)}:${sha(user)}"))
+    }
+    // Count only failed guesses per account; a clean address with the right password is still let in.
+    private fun checkAccountAttempt(call:ApplicationCall,user:String) {
+        val peer=ctx.config.clientAddresses.resolve(call); val u=sha(user.lowercase())
+        val ipFails=currentCount("fail-ip-user:$peer:$u")
+        if(ipFails>=30 || (ipFails>0 && currentCount("fail-user:$u")>=30)) {
+            call.response.headers.append(HttpHeaders.RetryAfter,"60")
+            throw ApiProblem(429,"rate-limited")
+        }
+    }
+    private fun recordAccountFailure(call:ApplicationCall,user:String) {
+        val peer=ctx.config.clientAddresses.resolve(call); val u=sha(user.lowercase())
+        bump("fail-ip-user:$peer:$u")
+        if(bump("fail-user:$u")>=30) {
+            call.response.headers.append(HttpHeaders.RetryAfter,"60")
+            throw ApiProblem(429,"rate-limited")
+        }
     }
     private fun issuer(call:ApplicationCall):String {
         call.configuredRoute()?.let { return it.base }
@@ -583,8 +607,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(pending.expires<=clock() || pending.used || !validConsentCookie(call,pending.browserHash)) throw OAuthFailure("invalid_request")
             val suffix="state=${encode(pending.state!!)}&iss=${encode(issuer(call))}"
             if(f["approve"]!="yes") { db.write { execute("DELETE FROM api_authorization WHERE id=?",rid) };call.respondRedirect("${pending.redirect}${if(pending.redirect!!.contains('?')) "&" else "?"}error=access_denied&$suffix");return@oauth }
-            limitedUser(call,(f["username"] ?: "").lowercase())
-            val proven=ctx.users.authenticateDulcet(f["username"] ?: "",f["password"] ?: "") as? AuthOutcome.Ok ?: throw OAuthFailure("access_denied")
+            val username=f["username"] ?: ""
+            checkAccountAttempt(call,username)
+            val proven=ctx.users.authenticateDulcet(username,f["password"] ?: "") as? AuthOutcome.Ok ?: run {
+                recordAccountFailure(call,username)
+                throw OAuthFailure("access_denied")
+            }
             val cid=id();val code="${cid}.${entropy()}"
             db.write {
                 val user=ctx.users.stillProven(proven) ?: throw OAuthFailure("access_denied")
@@ -667,10 +695,15 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             val a=db.read { single("SELECT id FROM api_authorization WHERE user_code=? AND scopes<>'$DEVICE_REQUEST'",code) { authorization(this,it.string("id"))!! } } ?: throw OAuthFailure("access_denied")
             requireIssuer(a.id,call)
             if(a.expires<=clock() || a.attempts>=5 || a.used || !validConsentCookie(call,a.browserHash)) throw OAuthFailure("access_denied")
-            limitedUser(call,(f["username"] ?: "").lowercase())
-            val proven=ctx.users.authenticateDulcet(f["username"] ?: "",f["password"] ?: "") as? AuthOutcome.Ok
             if(f["approve"]!="yes") { db.write { execute("UPDATE api_authorization SET attempts=5 WHERE id=?",a.id) };throw OAuthFailure("access_denied") }
-            if(proven==null) { db.write { execute("UPDATE api_authorization SET attempts=attempts+1 WHERE id=?",a.id) };throw OAuthFailure("access_denied") }
+            val username=f["username"] ?: ""
+            checkAccountAttempt(call,username)
+            val proven=ctx.users.authenticateDulcet(username,f["password"] ?: "") as? AuthOutcome.Ok
+            if(proven==null) {
+                db.write { execute("UPDATE api_authorization SET attempts=attempts+1 WHERE id=?",a.id) }
+                recordAccountFailure(call,username)
+                throw OAuthFailure("access_denied")
+            }
             db.write {
                 val user=ctx.users.stillProven(proven) ?: throw OAuthFailure("access_denied")
                 if(!allowed(user,a.scopes)) throw OAuthFailure("invalid_scope")
