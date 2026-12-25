@@ -696,6 +696,8 @@ public protocol DulcetSavedServerManaging: AnyObject {
     var savedServers: [DulcetSavedServer] { get }
     /// The server won't have the sign-in of the account in use here. What is kept of it can still be given up.
     var offersSignOutWhileRefused: Bool { get }
+    /// Whether the active saved account can be signed out (connected, offline or refused).
+    var canSignOut: Bool { get }
     func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool
     var pendingDownloadRemovalCount: Int? { get }
     /// How many downloads of the account in use would leave with it, as far as it can be read.
@@ -1535,6 +1537,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         return failure.kind == .invalidCredentials || failure.kind == .deviceRemoved
     }
     public var offersSignOutWhileRefused: Bool { accountRemovalStatus == .idle && activeAccountIsRefused }
+
+    /// The active account is saved (connected, offline or refused), and not mid-way to another server.
+    private var hasRemovableAccount: Bool {
+        guard accountRemovalStatus == .idle, !addingServer,
+              switchingToServerID == nil || switchingToServerID == providerInstanceID else { return false }
+        if case .connected = currentSnapshot.accountConnection { return true }
+        return savedServerName != nil
+    }
+    public var canSignOut: Bool { hasRemovableAccount }
 
     public var savedServers: [DulcetSavedServer] {
         guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return [] }
@@ -3198,7 +3209,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     private func removeAccount() {
         cancelLocalNetworkWatch()
-        if case .connected = currentSnapshot.accountConnection {} else if !activeAccountIsRefused { return }
+        guard hasRemovableAccount else { return }
         let connectedStatus = currentSnapshot.accountConnection
         accountRemovalStatus = .removing
         publishAccountRemovalState(

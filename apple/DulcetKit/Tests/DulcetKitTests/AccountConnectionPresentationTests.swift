@@ -1244,6 +1244,33 @@ func accountRemovalCancellationRecoversBeforeUncooperativeCleanupReturns() async
     #expect(store.selectedDestination == .library)
 }
 
+@Test @MainActor
+func savedAccountCanSignOutWhileOffline() async throws {
+    let connector = ControlledAccountConnector()
+    let credentials = InstanceCredentialStore(
+        persisted: DulcetAccountConnectRequest(
+            serverURL: "https://music.example.invalid",
+            username: "listener",
+            password: "fixture-password",
+            allowLocalHTTP: false
+        ),
+        providerInstanceID: "provider-offline-signout"
+    )
+    let downloads = ControlledDownloadController()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+        connector: connector,
+        credentialStore: credentials,
+        downloadController: downloads
+    ))
+    #expect(!store.snapshot.accountConnected)
+    #expect(store.canSignOut)
+    store.removeAccount()
+    try await awaitAccountRemovalSettled(store)
+    #expect(downloads.removeAccountDataCount == 1)
+    #expect((try? credentials.load()) == nil)
+    #expect(!store.canSignOut)
+}
+
 @Test(arguments: [false, true], [false, true]) @MainActor
 func recoveryAfterDownloadCleanupRestoresConfigurationBeforeKeepAccount(cancelExplicitly: Bool, delayedObservation: Bool) async throws {
     let connector = ControlledAccountConnector()
