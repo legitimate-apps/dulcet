@@ -3689,7 +3689,8 @@ recent library addition, with explicit download requests ahead of automatic work
 Explicit and automatic retention are independent reasons on the same `(server_id, raw_id,
 transcode_profile)` identity. Existing downloads retain explicit ownership. An explicit Download
 also upgrades an automatic or cached file. Where a shell offers Remove Download, it releases explicit
-ownership and retains a file still owned automatically. Removing library membership, or switching Automatic
+ownership and retains a file still owned automatically. On Apple removal cancels in-memory requests
+immediately and releases stored ownership once the download store opens. Removing library membership, or switching Automatic
 Downloads off, releases only automatic ownership; explicit files remain. The current and preloaded
 items remain protected until their playback ownership ends. A removal result names the exact task
 identities the executor cancels; it never authorizes a directory-wide delete.
