@@ -1971,9 +1971,9 @@ func aTrackFromAReaderScreenIsDownloadedAsItself() {
     #expect(downloads.requestedTracks.map(\.id) == [track.id])
 }
 
-/// A stale or programmatic Download tap cannot bypass a saved account's Reconnect boundary.
+/// A saved offline account can queue track downloads for when the server answers; signed out cannot.
 @Test @MainActor
-func aSavedLaunchDownloadTapDoesNotRequestADownload() {
+func aSavedLaunchDownloadTapQueuesForActiveAccountOnly() {
     let downloads = ControlledDownloadController()
     let store = DulcetPresentationStore(source: DulcetAccountDataSource(
         connector: ControlledAccountConnector(),
@@ -1984,9 +1984,19 @@ func aSavedLaunchDownloadTapDoesNotRequestADownload() {
         ),
         downloadController: downloads
     ))
+    let track = fixtureLibraryAlbum().tracks[0]
     #expect(downloads.configuredAccount != nil, "control: downloads are configured at saved launch")
-    store.requestDownload(fixtureLibraryAlbum().tracks[0])
-    #expect(downloads.requestedTracks.isEmpty, "Download needs an explicit connection")
+    store.requestDownload(track)
+    #expect(downloads.requestedTracks.map(\.id) == [track.id])
+
+    let signedOutDownloads = ControlledDownloadController()
+    let signedOutStore = DulcetPresentationStore(source: DulcetAccountDataSource(
+        connector: ControlledAccountConnector(),
+        credentialStore: MemoryCredentialStore(persisted: nil),
+        downloadController: signedOutDownloads
+    ))
+    signedOutStore.requestDownload(track)
+    #expect(signedOutDownloads.requestedTracks.isEmpty)
 }
 
 /// Where a track's download stands is the controller's answer. A row is drawn again when its own

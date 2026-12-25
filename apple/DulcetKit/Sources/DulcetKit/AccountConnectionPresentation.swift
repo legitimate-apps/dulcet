@@ -1290,17 +1290,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 shuffle: false
             ))
         case let .downloadTrack(id):
-            guard currentSnapshot.accountConnection.isConnected,
+            guard providerInstanceID != nil,
                   let track = libraryAlbums.lazy.flatMap(\.tracks).first(where: { $0.id == id }),
                   downloadController?.downloadsEnabled == true else { return }
             downloadController?.requestDownload(track)
         case let .downloadNow(track):
-            guard currentSnapshot.accountConnection.isConnected,
+            guard providerInstanceID != nil,
                   track.availability == .playable,
                   downloadController?.downloadsEnabled == true else { return }
             downloadController?.downloadNow(track)
         case let .requestDownload(track):
-            guard currentSnapshot.accountConnection.isConnected,
+            guard providerInstanceID != nil,
                   track.availability == .playable,
                   downloadController?.downloadsEnabled == true else { return }
             downloadController?.requestDownload(track)
