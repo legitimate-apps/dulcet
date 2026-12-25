@@ -3183,7 +3183,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     private func removeAccount() {
         cancelLocalNetworkWatch()
-        if case .connected = currentSnapshot.accountConnection {} else if !activeAccountIsRefused { return }
+        // A guest of the demo has nothing to lose with it, and gets to their own server without a connection to ours.
+        let isDemoGuest = savedServers.contains { $0.isActive && DulcetDemoMusic.isGuest(serverURL: $0.serverURL, username: $0.username) }
+        if case .connected = currentSnapshot.accountConnection {} else if !activeAccountIsRefused, !isDemoGuest { return }
         let connectedStatus = currentSnapshot.accountConnection
         accountRemovalStatus = .removing
         publishAccountRemovalState(

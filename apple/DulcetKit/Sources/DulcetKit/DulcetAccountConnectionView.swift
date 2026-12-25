@@ -1092,7 +1092,7 @@ struct DulcetAccountConnectionView: View {
                     Label(DulcetStrings.demoName, systemImage: "music.note").font(.headline).accessibilityIdentifier("dulcet.account-connect.title")
                     Group {
                         if isConnecting {
-                            ProgressView(DulcetStrings.connecting).dulcetForeground(.secondaryTextOnWindow)
+                            ProgressView(DulcetStrings.connecting).controlSize(.small).dulcetForeground(.secondaryTextOnWindow)
                             Button(DulcetStrings.cancel) { store.cancelAccountConnection(); store.emptyDemoFields() }
                         } else {
                             Button(DulcetStrings.tryAgain) { store.submitAccountConnection() }
