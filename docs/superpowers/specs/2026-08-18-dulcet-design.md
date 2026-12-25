@@ -2242,8 +2242,11 @@ Listing route and interruption events is not a policy. The normative policy:
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
   meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
   redirect, validation failure, or TLS/certificate error (`NSURLError` server-certificate family
-  and `secureConnectionFailed`) is never asked again at the byte-range layer, an uncached
-  progressive transcode is never asked again, and a stream that has answered no read fails at once.
+  and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcode without such
+  a tag is never asked again, and a stream that has answered no read fails at once. A connection cut during the
+  handshake is a loss, not a certificate error. A server that answers a range with the whole file because its tag
+  changed is asked once more without the tag: at the same length the song goes on with the new one, at another length
+  it is reopened at its place.
   A loss that outlasts the loader's budget or fails on a progressive stream hands off to route
   recovery: it restarts the entry at the confirmed position (a transcode at that position only
   with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, or was reached by
