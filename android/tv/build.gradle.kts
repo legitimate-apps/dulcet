@@ -13,7 +13,8 @@ extensions.configure<ApplicationExtension> {
         applicationId = "com.legitimateapps.dulcet.tv"
         minSdk = libs.versions.android.min.sdk.get().toInt()
         targetSdk = libs.versions.android.target.sdk.get().toInt()
-        versionCode = 1
+        // A published build says its number, so that a newer one is told from an older one: -Pdulcet.versionCode=…
+        versionCode = providers.gradleProperty("dulcet.versionCode").orNull?.toInt() ?: 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
