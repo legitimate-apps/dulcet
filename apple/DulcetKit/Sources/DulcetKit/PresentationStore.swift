@@ -1110,9 +1110,12 @@ public final class DulcetPresentationStore {
         return session.mode != .none
     }
 
-    /// Nobody is signed in and nothing is saved: the Mac's window is the sign-in page alone, without a sidebar.
-    var showsOnlySignIn: Bool {
-        guard selectedDestination == .settings, !readerOwnsLibrary else { return false }
+    /// The Mac's window is then the sign-in page alone, without a sidebar.
+    var showsOnlySignIn: Bool { selectedDestination == .settings && hasNoAccount }
+
+    /// Nobody is signed in and nothing is saved.
+    var hasNoAccount: Bool {
+        guard !readerOwnsLibrary else { return false }
         switch snapshot.accountConnection { case .idle, .connecting, .failed: return true; case .saved, .connected: return false }
     }
 
