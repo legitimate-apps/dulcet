@@ -1966,8 +1966,13 @@ internal class PlaylistEditor(
                 }
             }
             if (fields.isNotEmpty()) putDetails(id, fields)
-            // Verified against the list just read back — the songs sent, less any the server dropped.
-            if (latest.songs != createSongs) outbox.put(PendingPlaylistRow.Entries(id, cachedEntries(id) ?: createSongs, latest.songs, emptyList(), false, 0, 0))
+            // Verified against the list just read back, so any songs the server dropped from the
+            // first part do not keep the rest from being appended.
+            if (latest.songs != createSongs) {
+                val base = cachedEntries(id) ?: createSongs
+                val target = if (latest.songs.startsWith(createSongs)) base + latest.songs.drop(createSongs.size) else latest.songs
+                if (target != base) outbox.put(PendingPlaylistRow.Entries(id, base, target, emptyList(), false, 0, 0))
+            }
             true
         }
         askedAgain.forEach { outcome ->

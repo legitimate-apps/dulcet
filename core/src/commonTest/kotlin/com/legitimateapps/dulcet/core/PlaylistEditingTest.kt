@@ -756,6 +756,21 @@ class PlaylistEditingTest {
         assertEquals("Draft", created.comment)
         assertEquals(0L, session.playlists.pendingCount())
     }
+
+    @Test
+    fun aLongNewPlaylistAppendsRemainingSongsWhenOneInTheFirstPartIsGone() = playlistTest { env ->
+        val session = env.session(formPost = false)
+        val songs = (1..600).map { "song-$it" }
+        env.server.songs -= "song-5"
+        assertNotNull(session.playlists.create("Long", songs).localId)
+        advanceUntilIdle()
+        val created = env.server.playlists.single()
+        assertEquals(songs - "song-5", created.entries)
+        assertEquals(1, env.server.count("createPlaylist"))
+        assertTrue(env.server.count("updatePlaylist") >= 1)
+        assertTrue(env.outcomes.none { it is PlaylistEditOutcome.NotSaved })
+        assertEquals(0L, session.playlists.pendingCount())
+    }
 }
 
 // ---- Harness -------------------------------------------------------------------------------------------
