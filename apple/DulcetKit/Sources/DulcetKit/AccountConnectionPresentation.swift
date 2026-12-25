@@ -1033,11 +1033,13 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             librarySession.onSavedReconnectRequested = { [weak self] in self?.requestSavedReconnect() }
             librarySession.onConnectionEnvironmentChanged = { [weak self] foreground, reachable in
                 guard let self else { return }
-                if foreground && !self.reconnectForeground { self.reconnectRetryDelay = .seconds(2) }
+                let returnedToFront = foreground && !self.reconnectForeground
+                if returnedToFront { self.reconnectRetryDelay = .seconds(2) }
                 let wasHere = self.reconnectForeground && self.reconnectReachable
                 self.reconnectForeground = foreground
                 self.reconnectReachable = reachable
                 self.playbackController?.setNetworkAvailable(reachable)
+                if returnedToFront && reachable { self.playbackController?.drainPendingPlays() }
                 if !foreground || !reachable { self.cancelReconnectRetry() }
                 if !wasHere { self.looksAgainAfterRefusal() }
             }
@@ -1054,10 +1056,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         if restoredForReader == nil {
             librarySession?.onConnectionEnvironmentChanged = { [weak self] foreground, reachable in
                 guard let self else { return }
+                let returnedToFront = foreground && !self.reconnectForeground
                 let wasHere = self.reconnectForeground && self.reconnectReachable
                 self.reconnectForeground = foreground
                 self.reconnectReachable = reachable
                 self.playbackController?.setNetworkAvailable(reachable)
+                if returnedToFront && reachable { self.playbackController?.drainPendingPlays() }
                 if !wasHere { self.looksAgainAfterRefusal() }
             }
         }
