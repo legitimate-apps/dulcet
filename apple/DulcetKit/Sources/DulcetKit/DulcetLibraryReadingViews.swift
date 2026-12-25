@@ -277,7 +277,7 @@ struct DulcetReaderUnavailableView: View {
     private var connection: DulcetConnectionIndicator? {
 #if os(iOS)
         let indicator = store.readerConnectionIndicator(serverReadFailed: reason.isConnectionFailure)
-        return reason.isConnectionFailure || indicator?.isRefused == true ? indicator : nil
+        return reason.isConnectionFailure || indicator?.opensAccount == true ? indicator : nil
 #else
         nil
 #endif
@@ -368,9 +368,9 @@ struct DulcetConnectionStatus: View {
             if let indicator, shows(indicator) {
                 let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
                 let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
-                    retryIdentifier: retryIdentifier, retryTitle: indicator.isRefused ? DulcetStrings.signInAgain : DulcetStrings.tryAgain,
+                    retryIdentifier: retryIdentifier, retryTitle: indicator.actionTitle,
                     floats: accountBannerStyle == .floating,
-                    retry: indicator.isRefused ? { if let store { openAccount(store) } } : indicator.offersRetry ? retry : nil)
+                    retry: indicator.opensAccount ? { if let store { openAccount(store) } } : indicator.offersRetry ? retry : nil)
                 if let accountBannerStyle {
                     status.modifier(DulcetAccountBannerFrame(style: accountBannerStyle)).transition(.opacity)
                 } else { status }

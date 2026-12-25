@@ -235,6 +235,7 @@ enum DulcetStrings {
     static let reconnect = text("action.reconnect", "Reconnect")
     static let tryAgain = text("action.tryAgain", "Try Again")
     static let signInAgain = text("action.signInAgain", "Sign In Again")
+    static let learnMore = text("action.learnMore", "Learn More")
     static let connectionSettings = text("action.connectionSettings", "Review Connection Settings")
     static let openCertificateHelp = text("action.certificateHelp", "Open CA Installation Guide")
     static let openLocalNetworkSettings = text("action.localNetworkSettings", "Open Settings")
@@ -842,6 +843,7 @@ enum DulcetStrings {
     }
     static let readerPageSignInRefused = text("reader.page.signInRefused", "Your sign-in wasn\u{2019}t accepted")
     static let readerPageDeviceRemoved = text("reader.page.deviceRemoved", "This device was removed")
+    static let readerPageDifferentServer = text("reader.page.differentServer", "A different server answered")
     static let readerPageServerUnreachable = text("reader.page.serverUnreachable", "Can\u{2019}t reach your server")
     static let readerErrorUnreachable = text("reader.error.unreachable", "couldn\u{2019}t reach your server")
     static let readerErrorTimeout = text("reader.error.timeout", "your server didn\u{2019}t answer in time")
