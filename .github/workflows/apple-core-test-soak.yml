@@ -99,6 +99,32 @@ jobs:
           distribution: temurin
           java-version: ${{ steps.pins.outputs.jdk }}
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+      - name: HTTP/2 server behind a line that goes silent
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tools/h2-silent
+          cat > ca.cnf <<'EOF'
+          [req]
+          distinguished_name=dn
+          x509_extensions=v3
+          prompt=no
+          [dn]
+          CN=Practice root
+          [v3]
+          basicConstraints=critical,CA:TRUE
+          keyUsage=critical,keyCertSign
+          EOF
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 90 -config ca.cnf
+          openssl req -newkey rsa:2048 -nodes -keyout k.pem -out leaf.csr -subj /CN=localhost
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > leaf.ext
+          openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 80 -sha256 -extfile leaf.ext -out c.pem
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem
+          go build -o srv srv.go
+          nohup ./srv > srv.log 2>&1 &
+          nohup python3 silent.py 47444 127.0.0.1:47443 silent.log > /dev/null 2>&1 &
+          echo "H2_PROXY=$!" >> "$GITHUB_ENV"; echo "H2_URL=https://localhost:47444" >> "$GITHUB_ENV"
+          sleep 2; curl -sS -m 5 https://localhost:47444/ ; echo
       - name: Repeat the filtered tests
         shell: bash
         run: |
@@ -309,3 +335,8 @@ jobs:
             core/build/test-results/tvosSimulatorArm64Test
           if-no-files-found: error
           retention-days: 14
+      - name: Times
+        if: always()
+        run: |
+          cat tools/h2-silent/silent.log | tail -40
+          grep -rhoE "H2 (first|tap|next|after|TIMES).{0,200}" core/build/test-results/macosArm64Test "$RUNNER_TEMP" 2>/dev/null | sort | uniq -c | head -40
