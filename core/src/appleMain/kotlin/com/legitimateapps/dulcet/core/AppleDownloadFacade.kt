@@ -235,6 +235,20 @@ public object AppleMediaBindingClient {
         } finally { opened.close() }
     } catch (_: Throwable) { -1 }
 
+    /** Counts unsent favourites, ratings, playlist edits, wishes and plays directly from the database. Negative means unavailable. */
+    public fun pendingChangeCount(databaseName: String, providerInstanceId: String): Long = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try {
+            val mutations = opened.database.protectedReservedDataQueries
+                .selectPendingMutations(providerInstanceId).executeAsList().size.toLong()
+            val wishes = opened.database.wishlistQueries.countPending(providerInstanceId).executeAsOne()
+            val now = (platform.Foundation.NSDate().timeIntervalSince1970 * 1000).toLong()
+            val plays = PersistentScrobbleOutbox(opened.database, OutboxWallClock { now })
+                .pending(ServerId(providerInstanceId)).size.toLong()
+            mutations + wishes + plays
+        } finally { opened.close() }
+    } catch (_: Throwable) { -1L }
+
     /** The caller retires playback and every writer before invoking this account-scoped removal. */
     public fun removeAccountData(databaseName: String, downloadRootPath: String, providerInstanceId: String): Boolean =
         withPolicy(databaseName, downloadRootPath) { policy -> policy.removeAccountData(providerInstanceId); true }

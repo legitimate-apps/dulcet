@@ -703,6 +703,10 @@ public protocol DulcetSavedServerManaging: AnyObject {
     var canSignOut: Bool { get }
     func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool
     var pendingDownloadRemovalCount: Int? { get }
+    /// Unsent changes of the account a sign-in or server replacement would remove, when any exist or could not be counted.
+    var pendingReplacementChanges: DulcetSignOutOffer? { get }
+    /// Counts unsent changes for the active account directly from storage when no reader is open.
+    func pendingAccountChangeCount() -> Int64?
     /// How many downloads of the account in use would leave with it, as far as it can be read.
     var downloadsOfAccount: Int { get }
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
@@ -715,7 +719,14 @@ public protocol DulcetSavedServerManaging: AnyObject {
     func willTry(_ joined: DulcetAccountConnectRequest)
     func selectSavedServer(_ id: String)
     func confirmServerReplacement()
+    func sendChangesThenConfirmReplacement()
     func cancelServerReplacement()
+}
+
+public extension DulcetSavedServerManaging {
+    var pendingReplacementChanges: DulcetSignOutOffer? { nil }
+    func pendingAccountChangeCount() -> Int64? { 0 }
+    func sendChangesThenConfirmReplacement() {}
 }
 
 @MainActor
@@ -785,6 +796,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private let libraryQuestionAnswered: @MainActor (String) -> Void
     private let identityPolicy: DulcetAccountIdentityPolicy
     private let countAccountDownloads: (@MainActor (String) -> Int?)?
+    private let countAccountPendingChanges: (@MainActor (String) -> Int64?)?
     private let removeSavedAccountData: (@MainActor (String) async -> Bool)?
     private let prepareSavedServerRoutes: (@MainActor (String) -> Void)?
     private var addingServer = false
@@ -795,6 +807,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var questionedServerID: String?
     private var preSubmissionSnapshot: DulcetSnapshot?
     public private(set) var pendingDownloadRemovalCount: Int?
+    public private(set) var pendingReplacementChanges: DulcetSignOutOffer?
+    private var replacementOfferSequence = 0
     public var downloadsOfAccount: Int { downloadController?.downloadCountToRemove ?? 0 }
     private let providerInstanceIDFactory: @MainActor () -> String
     /// The library reader for the account, when this app reads its library through one (§16.18).
@@ -952,6 +966,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         libraryQuestionAnswered: @escaping @MainActor (String) -> Void = { _ in },
         identityPolicy: DulcetAccountIdentityPolicy = .exact,
         countAccountDownloads: (@MainActor (String) -> Int?)? = nil,
+        countAccountPendingChanges: (@MainActor (String) -> Int64?)? = nil,
         removeSavedAccountData: (@MainActor (String) async -> Bool)? = nil,
         prepareSavedServerRoutes: (@MainActor (String) -> Void)? = nil
     ) {
@@ -963,6 +978,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         self.libraryQuestionAnswered = libraryQuestionAnswered
         self.identityPolicy = identityPolicy
         self.countAccountDownloads = countAccountDownloads
+        self.countAccountPendingChanges = countAccountPendingChanges
         self.removeSavedAccountData = removeSavedAccountData
         self.prepareSavedServerRoutes = prepareSavedServerRoutes
         self.reconnectDelays = reconnectDelays
@@ -1733,12 +1749,53 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         } catch { return false }
     }
 
+    public func pendingAccountChangeCount() -> Int64? {
+        guard let providerInstanceID, let countAccountPendingChanges else { return 0 }
+        return countAccountPendingChanges(providerInstanceID)
+    }
+
     public func confirmServerReplacement() {
         let continuation = pendingConnection
         pendingConnection = nil
         questionedServerID = nil
         pendingDownloadRemovalCount = nil
+        pendingReplacementChanges = nil
         continuation?()
+    }
+
+    public func sendChangesThenConfirmReplacement() {
+        guard pendingConnection != nil,
+              let offer = pendingReplacementChanges,
+              let session = librarySession,
+              session.reader != nil,
+              session.account?.providerInstanceID == questionedServerID else { return }
+        let sendGeneration = generation
+        replacementOfferSequence += 1
+        pendingReplacementChanges = DulcetSignOutOffer(
+            id: replacementOfferSequence,
+            pendingCount: offer.pendingCount,
+            phase: .sending
+        )
+        publishInPlace(status: currentSnapshot.accountConnection, form: currentSnapshot.accountForm)
+        session.submitPendingChanges { [weak self] reached in
+            guard let self, self.generation == sendGeneration,
+                  self.pendingReplacementChanges?.phase == .sending else { return }
+            session.pendingChangeCount { [weak self] pending in
+                guard let self, self.generation == sendGeneration,
+                      self.pendingReplacementChanges?.phase == .sending else { return }
+                if reached, pending.count == 0 {
+                    self.confirmServerReplacement()
+                } else {
+                    self.replacementOfferSequence += 1
+                    self.pendingReplacementChanges = DulcetSignOutOffer(
+                        id: self.replacementOfferSequence,
+                        pendingCount: pending.count,
+                        phase: reached ? .asking(online: true) : .sendFailed
+                    )
+                    self.publishInPlace(status: self.currentSnapshot.accountConnection, form: self.currentSnapshot.accountForm)
+                }
+            }
+        }
     }
 
     public func cancelServerReplacement() {
@@ -1747,6 +1804,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         if let questionedServerID { libraryQuestionAnswered(questionedServerID) }
         questionedServerID = nil
         pendingDownloadRemovalCount = nil
+        pendingReplacementChanges = nil
         switchingToServerID = nil
         addingServer = false
         generation += 1
@@ -1909,11 +1967,37 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     DulcetAccountErrorContext(kind: .localPersistenceFailed, serverName: account.serverName))), form: request)
                 return
             }
-            pendingDownloadRemovalCount = count
-            pendingConnection = commit
-            questionedServerID = retiringID
-            // The question is global chrome, including an automatic reconnect from Library.
-            publishInPlace(status: .saved(serverName: savedServerName ?? account.serverName), form: request)
+            let canSend = !replacement && librarySession?.reader != nil
+                && librarySession?.account?.providerInstanceID == retiringID
+                && librarySession?.isOnline == true
+            func presentReplacementQuestion(_ pendingChanges: Int64?) {
+                pendingDownloadRemovalCount = count
+                pendingConnection = commit
+                questionedServerID = retiringID
+                if pendingChanges == nil || (pendingChanges ?? 0) > 0 {
+                    replacementOfferSequence += 1
+                    pendingReplacementChanges = DulcetSignOutOffer(
+                        id: replacementOfferSequence,
+                        pendingCount: pendingChanges,
+                        phase: .asking(online: canSend)
+                    )
+                } else {
+                    pendingReplacementChanges = nil
+                }
+                // The question is global chrome, including an automatic reconnect from Library.
+                publishInPlace(status: .saved(serverName: savedServerName ?? account.serverName), form: request)
+            }
+            if let session = librarySession, session.reader != nil,
+               session.account?.providerInstanceID == retiringID {
+                session.pendingChangeCount { [weak self] pending in
+                    guard let self, self.generation == acceptedGeneration else { return }
+                    presentReplacementQuestion(pending.count)
+                }
+            } else if let countAccountPendingChanges {
+                presentReplacementQuestion(countAccountPendingChanges(retiringID))
+            } else {
+                presentReplacementQuestion(0)
+            }
         } else { commit() }
     }
 
