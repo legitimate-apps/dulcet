@@ -2009,7 +2009,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 sourceDisplayName: addition.sourceDisplayName, mode: "playLater"
             ), keptHeard: Int32(clamping: keptHeard)))
         case let .move(entryID, toIndex):
-            guard let coreIndex = coreIndex(forPresentedIndex: toIndex) else { return false }
+            guard let coreIndex = coreIndex(forPresentedIndex: toIndex),
+                  let snapshot = queueClient.snapshot().snapshot else { return false }
+            let current = Int(snapshot.currentIndex)
+            if current >= 0 {
+                let from = snapshot.entries.firstIndex { $0.queueEntryId == entryID.rawValue }
+                if (from != nil && from! <= current) || coreIndex <= current { return false }
+            }
             return applyEdit(queueClient.moveEntry(
                 queueEntryId: entryID.rawValue,
                 toIndex: Int32(coreIndex)

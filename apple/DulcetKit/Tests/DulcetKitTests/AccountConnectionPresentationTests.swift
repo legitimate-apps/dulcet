@@ -3783,7 +3783,7 @@ func theSearchCommandAsksTheFieldForFocusUntilTheFieldTakesIt() {
 private final class EditingPlaybackController: DulcetPlaybackControlling, DulcetQueueEditing {
     private(set) var edits: [DulcetQueueEditIntent] = []
     var refusesEdits = false
-    let currentPresentation: DulcetPlaybackPresentation = .unavailable
+    var currentPresentation: DulcetPlaybackPresentation = .unavailable
     func setPresentationHandler(_ handler: @escaping @MainActor (DulcetPlaybackPresentation) -> Void) {}
     func configure(account: DulcetPlaybackAccount) {}
     func restorePersistedQueue(with tracks: [DulcetTrack], catalogCoverage: DulcetLibraryCatalogCoverage) {}
@@ -4114,6 +4114,45 @@ func aRefusedQueueEditIsCountedOnTheSnapshot() {
     store.editQueue(.clearUpcoming)
     #expect(store.snapshot.refusedQueueEdits == 2)
     #expect(editing.edits.count == 3)
+}
+
+@Test @MainActor
+func aMoveAtOrBeforeTheCurrentSongIsIgnoredWithoutARefusalNotice() {
+    let editing = EditingPlaybackController()
+    let tracks = ["a", "b", "c", "d"].map { raw in
+        DulcetTrack(
+            id: DulcetProviderItemID(providerInstanceID: "fixture", rawID: raw),
+            title: raw.uppercased(), credits: [], albumTitle: nil, duration: .seconds(60),
+            mediaSourceID: nil, artwork: DulcetArtwork(seed: raw, palette: .indigoCoral)
+        )
+    }
+    let entries = tracks.enumerated().map { DulcetQueueEntry(id: .init("e-\($0)"), track: $1) }
+    editing.currentPresentation = DulcetPlaybackPresentation(
+        status: .ready,
+        nowPlaying: DulcetNowPlaying(
+            current: tracks[1], queue: tracks, currentIndex: 1, elapsed: .zero, isPlaying: true,
+            outputName: "Speaker", volume: 1,
+            audioFormat: DulcetAudioFormat(codec: "FLAC", sampleRateKilohertz: 44.1),
+            queueEntries: entries, currentEntryIndex: 1
+        )
+    )
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+        connector: ControlledAccountConnector(),
+        playbackController: editing
+    ))
+
+    store.editQueue(.move(.init("e-1"), toIndex: 2))
+    store.editQueue(.move(.init("e-0"), toIndex: 2))
+    store.editQueue(.move(.init("e-2"), toIndex: 1))
+    #expect(editing.edits.isEmpty)
+    #expect(store.snapshot.refusedQueueEdits == 0)
+
+    store.editQueue(.move(.init("e-3"), toIndex: 2))
+    #expect(editing.edits == [.move(.init("e-3"), toIndex: 2)])
+
+    editing.refusesEdits = true
+    store.editQueue(.move(.init("e-3"), toIndex: 2))
+    #expect(store.snapshot.refusedQueueEdits == 0)
 }
 
 // MARK: - A late local-network grant connects where the person is
