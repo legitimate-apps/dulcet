@@ -11,6 +11,7 @@ public final class DulcetSystemActions {
 
     public enum Failure: LocalizedError {
         case connect, nothingPlaying, notFound, noFavourites, ambiguous, unavailable, changedAccount
+        case notInLibrary(String, canRequest: Bool), alreadyHere(String), notFoundAnywhere(String), notRequestable(String), requestFailed(String)
         public var errorDescription: String? {
             switch self {
             case .connect: "Open Dulcet and connect your music server first."
@@ -20,6 +21,11 @@ public final class DulcetSystemActions {
             case .ambiguous: "Several items have that name. Choose one in Dulcet."
             case .unavailable: "That music or action is unavailable right now. Open Dulcet to try again."
             case .changedAccount: "The active account changed. Try again."
+            case let .notInLibrary(title, canRequest): "“\(title)” isn't in your library.\(canRequest ? " You can request it." : "")"
+            case let .alreadyHere(title): "“\(title)” is already on your server."
+            case let .notFoundAnywhere(title): "“\(title)” was requested, but it couldn't be found."
+            case let .notRequestable(title): "Your server doesn't take a request for “\(title)”."
+            case let .requestFailed(title): "“\(title)” couldn't be requested. Try again."
             }
         }
     }
@@ -34,9 +40,39 @@ public final class DulcetSystemActions {
     public func favouriteCurrent() async throws {
         _ = try await readySession()
         guard let store, let session = store.librarySession else { throw Failure.connect }
-        guard let (target, favourite) = store.playingTrackFavourite else { throw Failure.nothingPlaying }
+        guard let (target, favourite) = store.playingTrackFavourite else {
+            guard let track = store.snapshot.nowPlaying?.current, track.streamed != nil else { throw Failure.nothingPlaying }
+            let request = DulcetPlayingRequest(store: store)
+            request.follow()
+            defer { request.end() }
+            throw Failure.notInLibrary(track.title, canRequest: request.state == .open)
+        }
         // "Add" is idempotent, unlike the lock screen's toggle.
         if !favourite, !session.setFavourite(target, favourite: true) { throw Failure.unavailable }
+    }
+
+    /// Asks for the new song that plays, as its arrow in the player does. Answers with its title.
+    public func requestCurrent() async throws -> String {
+        _ = try await readySession()
+        guard let store else { throw Failure.connect }
+        guard let track = store.snapshot.nowPlaying?.current else { throw Failure.nothingPlaying }
+        guard track.streamed != nil else { throw Failure.alreadyHere(track.title) }
+        let request = DulcetPlayingRequest(store: store)
+        request.follow()
+        defer { request.end() }
+        var hasAsked = false
+        for _ in 0..<80 { // Siri gives up on an answer that takes longer.
+            switch request.state {
+            case .asked: return track.title
+            case .here: throw Failure.alreadyHere(track.title)
+            case .unavailable: throw Failure.notFoundAnywhere(track.title)
+            case .open where !hasAsked, .failed where !hasAsked: hasAsked = true; request.ask()
+            case .failed: throw Failure.requestFailed(track.title)
+            case .open, nil: break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw hasAsked ? Failure.requestFailed(track.title) : Failure.notRequestable(track.title)
     }
 
     /// `patience`: how many twentieths of a second it may take. `known`: the session, where it may still be connecting.
