@@ -5457,29 +5457,6 @@ private extension DulcetPlaybackObservationStatus {
     }
 }
 
-private extension DulcetNowPlaying {
-    /// `queue` becomes the rows' tracks, so the current track's index in it is its row index.
-    func withQueueRows(_ rows: [DulcetQueueEntry], currentEntryIndex: Int) -> Self {
-        .init(sessionID: sessionID, current: current, queue: rows.map(\.track), currentIndex: currentEntryIndex,
-              sourceDisplayName: sourceDisplayName, source: source, elapsed: elapsed, isPlaying: isPlaying,
-              outputName: outputName, volume: volume, audioFormat: audioFormat, phase: phase,
-              seekability: seekability, progressBegan: progressBegan, repeatMode: repeatMode,
-              shuffleEnabled: shuffleEnabled, canGoNext: canGoNext, canGoPrevious: canGoPrevious,
-              queueEntries: rows, currentEntryIndex: currentEntryIndex,
-              autoplayActive: autoplayActive, sleepTimer: sleepTimer)
-    }
-
-    func withPreviousAvailability(_ available: Bool) -> Self {
-        .init(sessionID: sessionID, current: current, queue: queue, currentIndex: currentIndex,
-              sourceDisplayName: sourceDisplayName, source: source, elapsed: elapsed, isPlaying: isPlaying,
-              outputName: outputName, volume: volume, audioFormat: audioFormat, phase: phase,
-              seekability: seekability, progressBegan: progressBegan, repeatMode: repeatMode,
-              shuffleEnabled: shuffleEnabled, canGoNext: canGoNext, canGoPrevious: available,
-              queueEntries: queueEntries, currentEntryIndex: currentEntryIndex,
-              autoplayActive: autoplayActive, sleepTimer: sleepTimer)
-    }
-}
-
 // The same metadata copy serves screen publications and a queue restored before any screen
 // opens its reader. It lives with playback so the standalone integration host also uses it.
 extension DulcetReaderItem {

@@ -796,8 +796,8 @@ public struct DulcetSearchFailure: Sendable, Hashable {
 public struct DulcetNowPlaying: Sendable, Hashable {
     public let sessionID: DulcetPlaybackSessionID?
     public let current: DulcetTrack
-    public let queue: [DulcetTrack]
-    public let currentIndex: Int
+    public private(set) var queue: [DulcetTrack]
+    public private(set) var currentIndex: Int
     public let sourceDisplayName: String?
     /// Where the current entry was played from, kind and id, when the player knows.
     public let source: DulcetPlaybackSource?
@@ -821,12 +821,12 @@ public struct DulcetNowPlaying: Sendable, Hashable {
     public let repeatMode: DulcetRepeatMode
     public let shuffleEnabled: Bool
     public let canGoNext: Bool
-    public let canGoPrevious: Bool
+    public private(set) var canGoPrevious: Bool
     /// The queue with its entry identities, aligned with each other: a track may appear twice,
     /// so an edit must name the entry, never the track. Empty where the source has no identities.
-    public let queueEntries: [DulcetQueueEntry]
+    public private(set) var queueEntries: [DulcetQueueEntry]
     /// Index of the current entry within `queueEntries`, or nil when none is current.
-    public let currentEntryIndex: Int?
+    public private(set) var currentEntryIndex: Int?
     /// Whether AutoPlay can add music now: it is on, and Shuffle and Repeat are off (§14.8).
     public let autoplayActive: Bool
     /// The sleep timer that is set, if one is (§12.13).
@@ -885,6 +885,22 @@ public struct DulcetNowPlaying: Sendable, Hashable {
         self.autoplayActive = autoplayActive
         self.sleepTimer = sleepTimer
         self.stationID = stationID
+    }
+
+    /// `queue` becomes the rows' tracks, so the current track's index in it is its row index.
+    public func withQueueRows(_ rows: [DulcetQueueEntry], currentEntryIndex: Int) -> Self {
+        var copy = self
+        copy.queue = rows.map(\.track)
+        copy.currentIndex = currentEntryIndex
+        copy.queueEntries = rows
+        copy.currentEntryIndex = currentEntryIndex
+        return copy
+    }
+
+    public func withPreviousAvailability(_ available: Bool) -> Self {
+        var copy = self
+        copy.canGoPrevious = available
+        return copy
     }
 
 }
