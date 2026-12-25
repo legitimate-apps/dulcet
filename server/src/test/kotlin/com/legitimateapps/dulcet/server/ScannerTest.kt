@@ -76,6 +76,20 @@ class ScannerTest {
     }
 
     @Test
+    fun moreNewSongsThanOneWriteTakesComeInParts() {
+        Fixtures.track(music.resolve("First/01.mp3"), tags = mapOf("title" to "First", "album" to "First"))
+        val shown = mutableListOf<Long>()
+        val scanner = com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe), rehearsedChanges = 4,
+            afterCatalogCommit = { shown += ctx.db.read { assertNull(string("SELECT value FROM meta WHERE key = 'first_import'")); long("SELECT COUNT(*) FROM track") } })
+        scanner.scan()
+        shown.clear()
+        for (album in 1..3) for (song in 1..2) Fixtures.track(music.resolve("New $album/0$song.mp3"), 0.2 + album * 0.02 + song * 0.01, tags = mapOf("title" to "$album $song", "album" to "New $album"))
+        assertEquals(ScanResultCounts(6, 0, 0, 1), counts(scanner.scan()!!))
+        assertEquals(listOf(3L, 7L), shown, "two of six, then the four that fit into one write")
+        assertEquals(ScanResultCounts(0, 0, 0, 7), counts(scanner.scan()!!))
+    }
+
+    @Test
     fun aSongThatMovesDuringAFirstImportKeepsItsIdAndTheParts() {
         seed()
         val shown = mutableListOf<Long>()
