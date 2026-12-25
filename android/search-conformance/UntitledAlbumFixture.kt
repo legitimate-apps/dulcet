@@ -2,15 +2,12 @@ package com.legitimateapps.dulcet.search.conformance
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.os.Looper
 import com.legitimateapps.dulcet.core.AndroidLibraryItemsState
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
 import com.legitimateapps.dulcet.core.AndroidLibraryQuery
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.library.toReaderAccount
 import com.legitimateapps.dulcet.search.SearchAccount
-import java.util.concurrent.TimeUnit
-import org.robolectric.Shadows.shadowOf
 
 /**
  * Reproduce an album already seen with absent titles as well as its untitled server response.
@@ -23,12 +20,12 @@ fun seedUntitledAlbum(context: Context, account: SearchAccount, server: Loopback
     var publication: AndroidLibraryPublication? = null
     val window = reader.openWindow(AndroidLibraryQuery.Album(albumId)) { publication = it }
     try {
-        awaitFixture { publication?.let { it.itemsState == AndroidLibraryItemsState.Present && it.items.size == 3 } == true }
+        waitOnMain("untitled album fixture publication", pollMillis = 5) {
+            publication?.let { it.itemsState == AndroidLibraryItemsState.Present && it.items.size == 3 } == true
+        }
     } finally {
         window.close()
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        awaitFixture { closed }
+        closeLibraryReader()
     }
     SQLiteDatabase.openDatabase(context.getDatabasePath("dulcet.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
         listOf("", "   ", null).forEachIndexed { index, title ->
@@ -37,15 +34,6 @@ fun seedUntitledAlbum(context: Context, account: SearchAccount, server: Loopback
         }
     }
     server.albumSongTitles = listOf("", "   ", null)
-}
-
-private fun awaitFixture(condition: () -> Boolean) {
-    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-    while (!condition()) {
-        check(System.nanoTime() < deadline) { "Timed out preparing the untitled album fixture" }
-        shadowOf(Looper.getMainLooper()).idle()
-        Thread.sleep(5)
-    }
 }
 
 /** Valid one-second mono PCM WAV, consumed by the production validating Media3 data source. */

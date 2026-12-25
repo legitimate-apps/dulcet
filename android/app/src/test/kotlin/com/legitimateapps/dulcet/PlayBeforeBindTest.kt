@@ -1,7 +1,6 @@
 package com.legitimateapps.dulcet
 
 import android.content.Context
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
@@ -9,14 +8,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
+import androidx.compose.ui.test.performScrollToNode
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidQueueInsertion
 import com.legitimateapps.dulcet.core.AndroidQueueSource
@@ -28,8 +25,10 @@ import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchPresenter
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.settleOnMain
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import com.legitimateapps.dulcet.ui.DroppedAdditionsNotice
-import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -40,7 +39,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
 
@@ -67,13 +65,7 @@ class PlayBeforeBindTest {
 
     @After fun close() {
         controllers.forEach { it.close() }
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
         context.getSharedPreferences("dulcet.ui", 0).edit().clear().commit()
@@ -213,19 +205,9 @@ class PlayBeforeBindTest {
         compose.waitForIdle()
     }
 
-    private fun settle() {
-        repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
-        compose.waitForIdle()
-    }
+    private fun settle() = settleOnMain(200, compose = compose)
 
     private fun await(what: String, condition: () -> Boolean) {
-        try {
-            compose.waitUntil(30_000) {
-                shadowOf(Looper.getMainLooper()).idle()
-                runCatching(condition).getOrDefault(false)
-            }
-        } catch (timeout: Throwable) {
-            throw AssertionError("Timed out waiting for $what; requests=${server.endpoints()}", timeout)
-        }
+        waitOnMain(what, compose = compose, detail = { "requests=${server.endpoints()}" }, condition = condition)
     }
 }
