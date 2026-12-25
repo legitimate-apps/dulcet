@@ -163,8 +163,13 @@ internal sealed interface MutationOutcome {
     val target: LibraryEntityRef
     val field: MutationField
 
-    /** The server acknowledged the change; its value is now the published value. */
-    data class Saved(override val target: LibraryEntityRef, override val field: MutationField, val value: Int) : MutationOutcome
+    /** The change settled at [value]. [sent] is false when nothing was written to the server. */
+    data class Saved(
+        override val target: LibraryEntityRef,
+        override val field: MutationField,
+        val value: Int,
+        val sent: Boolean = true,
+    ) : MutationOutcome
 
     /**
      * The server refused the change (the item no longer exists; this user may not change it), or it
@@ -661,7 +666,7 @@ internal class LibraryFavourites(
             // Synchronously, before any send is launched: the tap's publication carries the change.
             changed(setOf(target.rawId), field)
             if (record == MutationRecord.CompactedAway) {
-                emit(MutationOutcome.Saved(target, field, value))
+                emit(MutationOutcome.Saved(target, field, value, sent = false))
             } else if (reader.canSend) {
                 // Not merely online: a change made while a reconnect runs is sent too, by that
                 // reconnect's flush or right behind it (the flush lock orders them). Never while the
@@ -669,7 +674,7 @@ internal class LibraryFavourites(
                 launchFlush(reader.scope)
             }
         } else if (record == MutationRecord.Unchanged) {
-            emit(MutationOutcome.Saved(target, field, value))
+            emit(MutationOutcome.Saved(target, field, value, sent = false))
         }
         return record
     }
@@ -780,7 +785,7 @@ internal class LibraryFavourites(
                     outbox.removeIfUnchanged(change)
                     adopted += 1
                     changed(setOf(change.target.rawId), change.field)
-                    emit(MutationOutcome.Saved(change.target, change.field, change.value))
+                    emit(MutationOutcome.Saved(change.target, change.field, change.value, sent = false))
                 }
                 is DeliveryDecision.ServerWins -> {
                     outbox.removeIfUnchanged(change)

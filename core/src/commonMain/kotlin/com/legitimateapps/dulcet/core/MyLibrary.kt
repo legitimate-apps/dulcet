@@ -689,7 +689,7 @@ internal class MyLibrary(
             if (outcome.field == MutationField.InLibrary) {
                 // What was tapped shows already. That it arrived can wait a moment, that it was refused can't.
                 if (outcome is MutationOutcome.Saved) changedSoon() else changed()
-                if (outcome is MutationOutcome.Saved) readAfterWrite(outcome)
+                if (outcome is MutationOutcome.Saved && outcome.sent) readAfterWrite(outcome)
             }
         }
         reader.myLibraryFailedAgain = { if (lastError?.automaticRetryFloorMillis() != null) refresh() }

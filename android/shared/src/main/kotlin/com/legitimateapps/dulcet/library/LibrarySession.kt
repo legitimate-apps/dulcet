@@ -337,7 +337,7 @@ public class LibrarySession internal constructor(
             // epoch never covers (§16.11), so a list read live earlier in this session no longer
             // says what the server holds: the next favourites list opened reads it again.
             if (outcome.field == AndroidLibraryChangeField.Favourite &&
-                (outcome is AndroidLibraryChangeOutcome.Saved || outcome is AndroidLibraryChangeOutcome.Superseded)) {
+                ((outcome is AndroidLibraryChangeOutcome.Saved && outcome.sent) || outcome is AndroidLibraryChangeOutcome.Superseded)) {
                 favouritesGeneration += 1
             }
             latestOutcomes.update { it + (LibraryOutcomeKey(outcome.target, outcome.field) to outcome) }
