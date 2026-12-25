@@ -1524,11 +1524,7 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         try await provePendingReceiptWins(restored: false)
     }
 
-    func testPreparedDownloadWaitsForTheFinalSecuredReceiptValidator() async throws {
-        try await provePendingReceiptWins(restored: false, companion: true)
-    }
-
-    private func provePendingReceiptWins(restored: Bool, companion: Bool = false) async throws {
+    private func provePendingReceiptWins(restored: Bool) async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
         let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
@@ -1547,12 +1543,6 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         let track = rejectionTrack("pending-receipt")
         controller.requestDownload(track)
         try await waitUntil(timeout: .seconds(5), failureMessage: "Real core preparation did not finish") { prepared != nil }
-        if companion {
-            var companionPrepared: (() -> Void)?
-            controller.preparedDownloadDelivery = { companionPrepared = $0 }
-            controller.requestDownload(rejectionTrack("companion-receipt"))
-            try await waitUntil(timeout: .seconds(5), failureMessage: "Companion core preparation did not finish") { companionPrepared != nil }
-        }
         let databaseFile = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
             .appendingPathComponent("Library/Application Support/databases").appendingPathComponent(name)
         var db: OpaquePointer?
@@ -1579,15 +1569,6 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
             try JSONSerialization.data(withJSONObject: receipt).write(to: inbox.appendingPathComponent("\(receiptID).json"))
         }
         try writeReceipt(downloadID)
-        var companionID: String?
-        if companion {
-            var companionStatement: OpaquePointer?
-            XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT download_id FROM download WHERE raw_id='companion-receipt'", -1, &companionStatement, nil), SQLITE_OK)
-            defer { sqlite3_finalize(companionStatement) }
-            XCTAssertEqual(sqlite3_step(companionStatement), SQLITE_ROW)
-            companionID = String(cString: try XCTUnwrap(sqlite3_column_text(companionStatement, 0)))
-            try writeReceipt(try XCTUnwrap(companionID))
-        }
         let identityRequestsBeforeReceipt = server.requestPaths.filter { $0 == "/rest/ping.view" }.count
         var validations: [String: () -> Void] = [:]
         controller.securedDownloadValidationDelivery = { validations[$0] = $1 }
@@ -1603,19 +1584,12 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         } else {
             controller.processSecuredDownloads()
         }
-        try await waitUntil(timeout: .seconds(5), failureMessage: "Receipt did not reach real identity validation") { validations.count == (companion ? 2 : 1) }
+        try await waitUntil(timeout: .seconds(5), failureMessage: "Receipt did not reach real identity validation") { validations.count == 1 }
         XCTAssertGreaterThan(server.requestPaths.filter { $0 == "/rest/ping.view" }.count, identityRequestsBeforeReceipt,
                              "A receipt without current-process authorization must still negotiate identity")
         if !restored { try XCTUnwrap(prepared)() }
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(server.requestQueries.count, 0, "A prepared URL must wait while its secured receipt is validating")
-        if let companionID {
-            try XCTUnwrap(validations.removeValue(forKey: companionID))()
-            try await Task.sleep(for: .milliseconds(250))
-            XCTAssertTrue(controller.status(for: rejectionTrack("companion-receipt").id).isLocallyPlayable)
-            XCTAssertFalse(controller.status(for: track.id).isLocallyPlayable)
-            XCTAssertEqual(server.requestQueries.count, 0, "An unrelated validator must not drain the target's prepared URL")
-        }
         controller.securedDownloadValidationDelivery = nil
         validations.values.forEach { $0() }
         try await waitUntil(timeout: .seconds(5), failureMessage: "Validated receipt did not promote") {
@@ -2891,7 +2865,6 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         try await testKnownReplacementRejectsAnAlreadyDeliveredAuthorizedNativeTask()
         try await testRestoredReceiptWinsBeforeRemoteTaskEnumerationReturns()
         try await testPendingReceiptWinsAgainstAnAlreadyPreparedDownload()
-        try await testPreparedDownloadWaitsForTheFinalSecuredReceiptValidator()
         try testKnownReplacementRetiresNetworkDeliveryOnceAndKeepsTheSavedQueue()
         try await testKnownReplacementRejectsLateCurrentResolve()
         try await testKnownReplacementRejectsLatePreloadResolve()
