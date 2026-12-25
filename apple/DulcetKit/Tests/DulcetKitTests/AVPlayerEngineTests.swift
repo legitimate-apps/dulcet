@@ -2051,7 +2051,8 @@ private struct CrossfadeFixture {
                      "Preparation must not start or consume the incoming track")
         // A read cut off by the takeover gives the item a fresh asset, one step below the queued one.
         let queuedURL = try #require(await MainActor.run { (discardedQueuedIncoming.asset as? AVURLAsset)?.url })
-        try #require(prepared.loaderURL?.absoluteString.hasPrefix(queuedURL.absoluteString) == true,
+        try #require(prepared.loaderURL?.host() == queuedURL.host() && prepared.loaderURL?.query() == queuedURL.query() &&
+                     prepared.loaderURL?.path().hasPrefix(queuedURL.path()) == true,
                      "Preparation must keep the queued item's loader")
         try #require(!events.containsProgressBegan && !events.snapshot.contains {
             if case .advancedToPreloaded = $0 { true } else { false }
