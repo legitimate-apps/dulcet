@@ -108,7 +108,7 @@ struct DulcetServiceHintCard: View {
     }
 
     private func row(covers: Int) -> some View {
-        HStack(spacing: DulcetSpacing.sm) {
+        HStack(spacing: DulcetSpacing.xs) {
             fan(covers, size: DulcetMetrics.serviceHintSmallCoverSize, overlap: DulcetMetrics.serviceHintSmallCoverOverlap)
             words(wraps: false)
             connectButton
@@ -193,7 +193,7 @@ struct DulcetServiceHintCard: View {
     }
 }
 
-/// The hint on the player's cover, as wide as the cover less a margin and never taller; past its edges on a very small one.
+/// The hint on the player's cover, as wide as the cover less a margin, up to a card's width, and never taller; past its edges on a very small one.
 struct DulcetServiceHintOnCover: ViewModifier {
     let size: CGFloat
     let scale: CGFloat
@@ -208,6 +208,9 @@ struct DulcetServiceHintOnCover: ViewModifier {
             ZStack(alignment: .bottom) {
                 if isShown {
                     DulcetServiceHintCard(place: .player)
+                        // The player opens from a small cover, and the version that fitted there stayed.
+                        .id(size)
+                        .frame(maxWidth: DulcetMetrics.serviceHintMaxWidth)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
@@ -230,7 +233,8 @@ struct DulcetPageBottomNotices: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let isShown = store.serviceHint.isShown && store.showsNowPlayingBar
+        // Where the player is a page of its own, the hint is on its cover.
+        let isShown = store.serviceHint.isShown && store.showsNowPlayingBar && store.selectedDestination != .nowPlaying
         VStack(spacing: 0) {
             DulcetPlaybackNoticeRegion { DulcetPlaybackNoticeStack(notices: notices) }
             if isShown {
