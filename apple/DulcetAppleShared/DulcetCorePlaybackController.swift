@@ -19,6 +19,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     /// What the song that plays leaves of the link for covers and for the song behind it.
     var linkRoom: DulcetPlaybackLinkRoom { get }
     var isLinkSlow: Bool { get }
+    func spareLink(while wanted: @escaping @Sendable () -> Bool)
     /// Up to where in the song that plays the music is here.
     var loadedUntil: TimeInterval { get }
     /// Whether the engine holds that prepared song open, so that Next can use it (`takeOverPreloaded`).
@@ -31,6 +32,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
 extension DulcetCorePlaybackEngine {
     var linkRoom: DulcetPlaybackLinkRoom { .ample }
     var isLinkSlow: Bool { false }
+    func spareLink(while wanted: @escaping @Sendable () -> Bool) {}
     var loadedUntil: TimeInterval { 0 }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     @discardableResult func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool { true }
@@ -402,6 +404,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return bytes != 0 && bytes != arrived
         }
         self.artworkFetchGate?.isLinkSlow = { [weak engine] in engine?.isLinkSlow == true }
+        engine.spareLink { [weak covers = self.artworkFetchGate] in covers?.isBusy == true }
         installEngineListener()
         engine.setRemoteCommandRouter(remoteBridge)
         soundCheckChanges = NotificationCenter.default.publisher(for: DulcetSoundCheckSetting.didChange)

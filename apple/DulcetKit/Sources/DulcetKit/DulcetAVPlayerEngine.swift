@@ -1609,6 +1609,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// And up to where in it the music was here without a gap.
     public var loadedUntil: TimeInterval { room.withLock { $0.loadedUntil } }
 
+    private let spares = OSAllocatedUnfairLock<@Sendable () -> Bool>(initialState: { false })
+    /// While `wanted` says so, or in Low Data Mode, no more of the next song is read in advance than its beginning.
+    public func spareLink(while wanted: @escaping @Sendable () -> Bool) { spares.withLock { $0 = wanted } }
+
     private func noteLinkRoom(_ context: PlayerItemContext, at position: TimeInterval) {
         let end = context.item.loadedTimeRanges.lazy.map(\.timeRangeValue)
             .first { $0.start.seconds <= position + 0.1 && $0.end.seconds > position }?.end.seconds ?? position
@@ -1626,7 +1630,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 ($0.isSeeking || !$0.readyEmitted || $0.buffering)
         } ?? false
         preloaded.loader.setHeld(waits)
-        if !waits, let current, current.progressBegan, current.loader.leavesRoom { preloaded.loader.readOn() }
+        if !waits, let current, current.progressBegan, current.loader.leavesRoom {
+            preloaded.loader.readOn(whole: !current.loader.hasPendingRequests && !DulcetLowDataMode.isOn && !spares.withLock { $0 }())
+        }
     }
 
     private func durationChanged(_ context: PlayerItemContext) {
