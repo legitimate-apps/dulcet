@@ -241,7 +241,7 @@ class ApiUserData(private val ctx: ServerContext) {
         val legacy=legacyType(type)
         val annotation=single("SELECT starred,rating,play_count,played FROM annotation WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,legacy,id) { r ->
             val rating=r.int("rating"); val exact=single("SELECT value FROM api_rating WHERE user_id=? AND item_id=? AND legacy_value=?",p.user.id,id,rating) { it.int("value") }
-            j("favoritedAt" to r.longOrNull("starred")?.let(::stamp),"rating" to (exact ?: (rating*2).takeIf { it>0 }),"playCount" to r.long("play_count"),"lastPlayedAt" to r.longOrNull("played")?.let(::stamp))
+            j("favoritedAt" to r.longOrNull("starred")?.let(::stamp),"rating" to (exact ?: (rating*2).takeIf { it>0 }),"playCount" to r.long("play_count"),"lastPlayedAt" to r.longOrNull("played")?.takeIf { it>0 }?.let(::stamp))
         } ?: j("favoritedAt" to null,"rating" to null,"playCount" to 0,"lastPlayedAt" to null)
         val added=single("SELECT added FROM library_item WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,legacy,id) { it.long("added") }
         JsonObject(annotation+j("itemId" to id,"itemType" to type,"libraryAddedAt" to added?.let(::stamp),"revision" to ctx.journal.revision("itemState",id,p.user.id)))
@@ -256,7 +256,7 @@ class ApiUserData(private val ctx: ServerContext) {
 
     /** As [p] is shown it; whoever calls has made sure that they may see it. */
     private fun playlist(id:String,p:Principal):JsonObject? = db.read { single("""SELECT p.*,u.name AS owner_name,(SELECT display_name FROM api_profile WHERE user_id=p.owner_id) AS owner_display,(SELECT COUNT(*) FROM playlist_track WHERE playlist_id=p.id) AS item_count,
-            (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=?""",id) { r ->
+            (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=?""",id) { r ->
             val may=ctx.access.playlists.allowed(p.user.id,id); val public=r.bool("public")
             j("id" to id,"type" to "playlist","name" to r.string("name"),"description" to r.stringOrNull("comment"),"owner" to JsonObject(j("id" to r.string("owner_id"),"name" to r.string("owner_name"))+(r.stringOrNull("owner_display")?.let { j("displayName" to it) } ?: j())),"visibility" to if(public) "public" else "private","readOnly" to (PlaylistAction.ChangeSongs !in may),
                 "sharedWithMe" to (PlaylistAction.Leave in may),"permissions" to j("editDetails" to (PlaylistAction.ChangeDetails in may),"changeVisibility" to ((if(public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may),"delete" to (PlaylistAction.Delete in may),"editRules" to ctx.smartPlaylists.mayEditRules(p.user.id,id)),"smart" to ctx.smartPlaylists.isSmart(id),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id)).let { row -> ctx.apiMedia.artworkRef(id,p)?.let { JsonObject(row+j("artwork" to it)) } ?: row }.let { row -> ctx.access.playlists.people(p.user.id,id).takeIf { it.isNotEmpty() }?.let { people -> JsonObject(row+j("peopleCount" to people.size,"people" to people.take(5).map { one -> JsonObject(j("id" to one.id,"name" to one.account)+(one.display?.let { j("displayName" to it) } ?: j())) })) } ?: row }
@@ -315,10 +315,18 @@ class ApiUserData(private val ctx: ServerContext) {
             val stored=JsonObject(body+j("startedAt" to stamp(started),"recordedAt" to stamp(now)))
             execute("INSERT INTO api_play_id VALUES (?)",id)
             execute("INSERT INTO api_play VALUES (?,?,?,?,?,?)",p.user.id,id,track,started,stored.toString(),now)
-            execute("INSERT OR IGNORE INTO annotation(user_id,item_type,item_id) VALUES (?,'song',?)",p.user.id,track)
-            execute("UPDATE annotation SET play_count=play_count+1,played=MAX(COALESCE(played,0),?) WHERE user_id=? AND item_type='song' AND item_id=?",started,p.user.id,track)
+            countPlay(p.user.id,track,started)
             journal("play",id,p.user.id,"upsert")
             j("id" to id,"status" to "recorded")
+        }
+    }
+
+    /** Counts a submitted play on the song, its album and its artist, shared by `/rest` and `/dulcet/v1`. */
+    internal fun Db.Session.countPlay(userId:String,trackId:String,at:Long,albumId:String?=null,artistId:String?=null) {
+        val parent=if(albumId!=null && artistId!=null) albumId to artistId else single("SELECT album_id,artist_id FROM track WHERE id=?",trackId) { it.string("album_id") to it.string("artist_id") }
+        for((type,itemId) in listOfNotNull("song" to trackId,parent?.let { "album" to it.first },parent?.let { "artist" to it.second })) {
+            execute("INSERT OR IGNORE INTO annotation(user_id,item_type,item_id) VALUES (?,?,?)",userId,type,itemId)
+            execute("UPDATE annotation SET play_count=play_count+1,played=MAX(COALESCE(played,0),?) WHERE user_id=? AND item_type=? AND item_id=?",at,userId,type,itemId)
         }
     }
 
@@ -345,8 +353,15 @@ class ApiUserData(private val ctx: ServerContext) {
     internal fun deletePlay(p:Principal,id:String) = db.write {
         val row=single("SELECT track_id,started_at FROM api_play WHERE user_id=? AND id=? AND payload IS NOT NULL",p.user.id,id) { it.string("track_id") to it.long("started_at") } ?: return@write
         execute("DELETE FROM api_play WHERE user_id=? AND id=?",p.user.id,id)
-        val latest=single("SELECT MAX(started_at) AS at FROM api_play WHERE user_id=? AND track_id=? AND payload IS NOT NULL",p.user.id,row.first) { it.longOrNull("at") }
-        execute("UPDATE annotation SET play_count=MAX(play_count-1,0),played=CASE WHEN played=? THEN ? ELSE played END WHERE user_id=? AND item_type='song' AND item_id=?",row.second,latest,p.user.id,row.first)
+        val parent=single("SELECT album_id,artist_id FROM track WHERE id=?",row.first) { it.string("album_id") to it.string("artist_id") }
+        fun uncount(type:String,itemId:String,latest:Long?) {
+            execute("UPDATE annotation SET play_count=MAX(play_count-1,0),played=CASE WHEN played=? THEN ? ELSE played END WHERE user_id=? AND item_type=? AND item_id=?",row.second,latest,p.user.id,type,itemId)
+        }
+        uncount("song",row.first,single("SELECT MAX(started_at) AS at FROM api_play WHERE user_id=? AND track_id=? AND payload IS NOT NULL",p.user.id,row.first) { it.longOrNull("at") })
+        if(parent!=null) {
+            uncount("album",parent.first,single("SELECT MAX(a.played) AS at FROM annotation a JOIN track t ON t.id=a.item_id WHERE a.user_id=? AND a.item_type='song' AND t.album_id=? AND a.played>0",p.user.id,parent.first) { it.longOrNull("at") })
+            uncount("artist",parent.second,single("SELECT MAX(a.played) AS at FROM annotation a JOIN track t ON t.id=a.item_id WHERE a.user_id=? AND a.item_type='song' AND t.artist_id=? AND a.played>0",p.user.id,parent.second) { it.longOrNull("at") })
+        }
         journal("play",id,p.user.id,"delete")
     }
 
@@ -595,8 +610,10 @@ class ApiUserData(private val ctx: ServerContext) {
     private fun playlistName(body:JsonObject):String=text(body,"name").also { if(it.length !in 1..200) throw ApiProblem(400,"invalid-request") }
     private fun visibility(body:JsonObject):String=(if("visibility" in body) text(body,"visibility") else "private").also { if(it !in setOf("private","public")) throw ApiProblem(400,"invalid-request") }
     private fun requireScope(p:Principal,scope:String) = requireScopes(p,scope)
-    /** Null for an id never issued, and for a playlist [p] may not know about. */
-    private fun itemType(id:String,p:Principal):String? = db.read { listOf("track","album","artist","playlist").firstOrNull { long("SELECT COUNT(*) FROM $it WHERE id=?",id)>0 } }?.takeIf { it!="playlist" || ctx.access.playlists.may(p.user.id,id,PlaylistAction.Read) }
+    /** Null for an id never issued, and for an item or playlist [p] may not know about. */
+    private fun itemType(id:String,p:Principal):String? = db.read { listOf("track","album","artist","playlist").firstOrNull { long("SELECT COUNT(*) FROM $it WHERE id=?",id)>0 } }?.takeIf {
+        if(it=="playlist") ctx.access.playlists.may(p.user.id,id,PlaylistAction.Read) else ctx.access.canReadCatalog(p.user.id,it,id)
+    }
     private fun legacyType(type:String)=if(type=="track") "song" else type
     private fun apiType(type:String)=if(type=="song") "track" else type
     private fun Db.Session.journal(type:String,id:String,user:String,op:String) { execute("INSERT INTO api_journal(type,id,user_id,op,at) VALUES (?,?,?,?,?)",type,id,user,op,System.currentTimeMillis()) }

@@ -521,11 +521,15 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         log.info("created admin user from DULCET_ADMIN_USER")
     }
     if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
-    fun sweepTranscodes() {
-        runCatching { ctx.mp3Cache.sweep(ctx.transcodeCache) }
-            .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
-    }
-    sweepTranscodes()
+    val transcodeSweep = Thread({
+        try {
+            while (!Thread.currentThread().isInterrupted) {
+                runCatching { ctx.mp3Cache.sweep(ctx.transcodeCache) }
+                    .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
+                Thread.sleep(5 * 60_000L)
+            }
+        } catch (_: InterruptedException) {}
+    }, "transcode-sweep").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     // Reserve the scan synchronously before any measurement can be admitted.
     if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
     ctx.lyricsSearch.request()
@@ -543,7 +547,6 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         Thread({
             while (true) {
                 Thread.sleep(ctx.config.watchSeconds * 1000)
-                sweepTranscodes()
                 runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.toString()) }
             }
         }, "rescan").apply { isDaemon = true }.start()
@@ -559,7 +562,7 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
     }, "artwork-sweep").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     log.info("Dulcet Server {} on {}:{}, music {}", SERVER_VERSION, ctx.config.bind, ctx.config.port, ctx.config.musicFolder.fileName)
     try { embeddedServer(CIO, port = ctx.config.port, host = ctx.config.bind) { dulcetModule(ctx) }.start(wait = true) }
-    finally { artworkSweep.interrupt() }
+    finally { transcodeSweep.interrupt(); artworkSweep.interrupt() }
 }
 
 private fun userCommand(

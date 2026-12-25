@@ -10135,9 +10135,9 @@ components:
         song:
           type: [object, 'null']
           description: The song that was asked for, when it wasn't the whole album.
-          required: [musicbrainzRecordingId, title]
+          required: [title]
           properties:
-            musicbrainzRecordingId: {type: string, format: uuid}
+            musicbrainzRecordingId: {type: string, format: uuid, description: Absent when MusicBrainz does not know the recording.}
             title: {type: string}
         reference: {type: [string, 'null'], description: The worker's own name for it.}
         note: {type: [string, 'null']}

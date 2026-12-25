@@ -297,7 +297,7 @@ private fun albumList(ctx: ServerContext, call: Call, container: String, legacy:
         "newest" -> "al.created DESC, al.sort_name COLLATE NOCASE, al.id"
         "highest" -> { where = "a.rating > 0"; "a.rating DESC, al.sort_name COLLATE NOCASE, al.id" }
         "frequent" -> { where = "a.play_count > 0"; "a.play_count DESC, al.id" }
-        "recent" -> { where = "a.played IS NOT NULL"; "a.played DESC, al.id" }
+        "recent" -> { where = "a.played > 0"; "a.played DESC, al.id" }
         "alphabeticalByName" -> "al.name_order, al.id"
         "alphabeticalByArtist" -> "al.artist_order, al.year, al.name_order, al.id"
         "starred" -> { where = "a.starred IS NOT NULL"; "al.name_order, al.id" }
@@ -310,7 +310,7 @@ private fun albumList(ctx: ServerContext, call: Call, container: String, legacy:
         }
         "byGenre" -> {
             val genre = call.param("genre") ?: throw SubsonicError.missing("genre")
-            where = "al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON g.track_id = t.id WHERE g.genre = ?)"
+            where = "al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON g.track_id = t.id WHERE g.genre = ? AND ${ctx.access.catalogPredicate(call.user.id, "track", "t")})"
             args.add(genre)
             "al.name_order, al.id"
         }

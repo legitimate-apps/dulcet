@@ -146,11 +146,14 @@ class DeviceKeysTest {
         val unknown = "dulcet_dk_${java.util.UUID.randomUUID()}.${key.substringAfter('.')}"
         for (other in listOf(unknown, key.dropLast(1) + if (key.last() == 'A') 'B' else 'A', "dulcet_dk_nonsense"))
             assertEquals(44 to "sign-in-again", client.restWith(other, "ping").reason(), "A server set back to an older copy may not know it")
+        val pat = client.send("POST", "/me/tokens", client.session("sam", "sam-password", setOf("account", "catalog:read")), j("name" to "script", "scopes" to listOf("catalog:read"), "expiresInDays" to 7)).json().text("secret")
         val account = client.session("sam", "sam-password", setOf("account"))
         client.send("POST", "/me/password", account, j("currentPassword" to "sam-password", "newPassword" to "another-password", "keepTokens" to true))
         assertEquals("ok", client.restWith(key, "ping").text("status"), "Kept when asked to")
+        assertEquals(200, client.send("GET", "/capabilities", pat).status.value, "API-created personal token survives keepTokens")
         client.send("POST", "/me/password", account, j("currentPassword" to "another-password", "newPassword" to "a-third-password"))
         assertEquals(44 to "sign-in-again", client.restWith(key, "ping").reason(), "A new password isn't a removal: nothing may be deleted for it")
+        assertEquals(401, client.send("GET", "/capabilities", pat).status.value)
     }
 
     @Test fun aDevicesKeyNeverReachesWhatTakesThePassword() = world { ctx ->
