@@ -673,8 +673,9 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     /// Play and Shuffle for an album, artist or playlist, and Shuffle for a list of songs.
     private func playRows(_ page: Shown, items: [DulcetReaderItem], owner: DulcetCarPlaySceneDelegate) -> [CPListItem] {
         guard let header = page.header, [.album, .artist, .playlist].contains(header.kind) else { return [] }
+        let downloaded = model.query.isDownloaded
         let start: (Bool) -> @MainActor () async throws -> Void = { [weak owner] shuffle in
-            { try await owner?.startPlaying { try await $0.play(header, shuffle: shuffle) } }
+            { try await owner?.startPlaying { try await $0.play(header, shuffle: shuffle, downloaded: downloaded) } }
         }
         guard #available(iOS 26.4, *) else {
             return [owner.action("Play", symbol: "play.fill", perform: start(false)), owner.action("Shuffle", symbol: "shuffle", perform: start(true))]

@@ -3672,6 +3672,26 @@ func aSongTappedInAListPlaysTheListFromThere() throws {
     #expect(source.queues.count == 2)
 }
 
+/// In the car without a signal: an album whose page was never opened with the server is known only by its downloads.
+@Test @MainActor
+func anAlbumKnownOnlyByItsDownloadsPlaysWithoutTheServer() async throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let source = SystemActionTestSource(session)
+    let actions = DulcetSystemActions(store: DulcetPresentationStore(source: source))
+    let reader = try #require(factory.made.first)
+    let album = item("album", "album-1", title: "Album")
+    let request = Task { try await actions.play(album) }
+    for _ in 0..<200 where reader.windows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(reader.windows.last).publish(window([], freshness: .cached(.offline, asOf: nil)))
+    for _ in 0..<200 where reader.windows.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(reader.windows.last).publish(window([item("track", "a", title: "A")], freshness: .cached(.offline, asOf: nil)))
+    try await request.value
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a"])
+    #expect(source.queues.last?.sourceID == album.id)
+}
+
 @Test @MainActor
 func systemSurfaceRejectsAnAccountChangeWhileResolving() async throws {
     let factory = RecordingReaderFactory()

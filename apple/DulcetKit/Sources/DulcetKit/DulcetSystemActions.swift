@@ -131,9 +131,13 @@ public final class DulcetSystemActions {
         try enqueue(tracks, kind: kind, name: header?.displayTitle ?? name, id: kind == .library ? nil : header?.id, startingAt: start)
     }
 
-    public func play(_ item: DulcetReaderItem, shuffle: Bool = false) async throws {
+    /// `downloaded`: from a list of what is on the device, so an album is its downloaded songs and waits for nobody.
+    public func play(_ item: DulcetReaderItem, shuffle: Bool = false, downloaded: Bool = false) async throws {
         guard item.id.providerInstanceID == store?.librarySession?.account?.providerInstanceID else { throw Failure.changedAccount }
         switch item.kind {
+        case .album where downloaded:
+            let session = try await readySession(patience: 0)
+            try enqueue(try await window(.downloadedAlbum(rawID: item.id.rawID), in: session).playableTracks, kind: .album, name: item.displayTitle, id: item.id, shuffle: shuffle)
         case .album: try await playContainer(.album(rawID: item.id.rawID), name: item.displayTitle, kind: .album, id: item.id, shuffle: shuffle)
         case .playlist: try await playContainer(.playlist(rawID: item.id.rawID), name: item.displayTitle, kind: .playlist, id: item.id, shuffle: shuffle)
         case .artist: try await playArtist(try await window(.artist(rawID: item.id.rawID)), name: item.displayTitle, id: item.id, shuffle: shuffle)
@@ -152,8 +156,10 @@ public final class DulcetSystemActions {
             guard session.readerGeneration == generation else { throw Failure.changedAccount }
             try await Task.sleep(for: .milliseconds(50))
         }
-        if session.myLibrary.availability == .available, !session.myLibrary.songs.isEmpty {
-            try enqueue(session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack), kind: .library, name: DulcetStrings.myLibraryTitle, id: nil, shuffle: true)
+        let own = session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
+        // Without the server and with none of them on the device it is what else is downloaded.
+        if session.myLibrary.availability == .available, !own.isEmpty {
+            try enqueue(own, kind: .library, name: DulcetStrings.myLibraryTitle, id: nil, shuffle: true)
             return
         }
         guard session.myLibrary.availability != .unknown else { throw Failure.unavailable }
@@ -231,18 +237,32 @@ public final class DulcetSystemActions {
                store?.snapshot.accountConnection != .connecting || patience.map({ turn >= $0 }) == true { return session }
             try await Task.sleep(for: .milliseconds(50))
         }
+        // The server doesn't answer: what is on the device plays all the same.
+        if let session = store?.librarySession, session.reader != nil { return session }
         throw Failure.connect
     }
 
     func playContainer(_ query: DulcetLibraryQuery, name: String, kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID, shuffle: Bool = false) async throws {
-        let publication = try await window(query)
-        try enqueue(publication.playableTracks, kind: kind, name: name, id: id, shuffle: shuffle)
+        var tracks: [DulcetTrack] = []
+        do { tracks = try await window(query).playableTracks } catch Failure.unavailable {}
+        // An album that was never opened with the server is known only by its downloads.
+        if tracks.isEmpty, case let .album(rawID) = query { tracks = try await window(.downloadedAlbum(rawID: rawID)).playableTracks }
+        try enqueue(tracks, kind: kind, name: name, id: id, shuffle: shuffle)
     }
 
     private func playArtist(_ artist: DulcetLibraryWindow, name: String, id: DulcetProviderItemID, shuffle: Bool = false) async throws {
         var tracks: [DulcetTrack] = []
+        var asksServer = true
         for album in artist.items where album.kind == .album {
-            tracks += try await window(.album(rawID: album.id.rawID)).playableTracks
+            if asksServer {
+                do {
+                    let songs = try await window(.album(rawID: album.id.rawID))
+                    if songs.itemsState != .unavailable { tracks += songs.playableTracks; continue }
+                } catch Failure.unavailable {}
+                // One album without an answer is enough: the others are asked of the device, not each for fifteen seconds.
+                asksServer = false
+            }
+            do { tracks += try await window(.downloadedAlbum(rawID: album.id.rawID)).playableTracks } catch Failure.unavailable {}
         }
         try enqueue(tracks, kind: .artist, name: name, id: id, shuffle: shuffle)
     }
