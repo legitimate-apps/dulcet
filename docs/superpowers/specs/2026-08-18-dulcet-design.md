@@ -2063,7 +2063,7 @@ the network makes it ask anew. The wait ends when the player says so or when the
 song that is thrown away gives up what it waits for (§28, 2026-12-23).
 
 Covers come after the audible song too. While it opens or waits for bytes, no further cover is asked for, as long as
-bytes for it keep coming; when none came for 4 s the covers go on, or for 12 s where a song opens on a slow link. That
+bytes for it keep coming; when none came for 4 s the covers go on two at a time, or for 12 s where a song opens on a slow link. That
 is a link that needs 2 s or more for half a megabyte. There they also wait while what the listener has in hand is less
 than the next piece takes, half a megabyte at least, and 2 s; with more in hand they come two at a time until the song
 is complete. The playing song's own cover goes before all others, and as soon as the next piece, 64 KB and 2 s are in
@@ -8904,6 +8904,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — Covers go on two at a time when an opening song brings nothing (§12.8).** They wait for a song that is opening, and
+go on when nothing came for it for 4 s. OBSERVED on an iPhone 11 Pro Max at 780 kbit/s: seven of them at once then kept its first
+bytes away for 22 s.
 
 **2026-12-25 — Faster Apple pull-request checks (§21.5, §21.6).** In run 51718198971 `apple-platform`
 took 58 minutes and `apple-release-compile` 43: `apple-platform` linked `DulcetCore` twice (the
