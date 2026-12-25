@@ -54,9 +54,14 @@ internal object DulcetSizes {
     val hintCoverOverlap = 15.dp
     val hintCoverRing = 2.dp
     /** The hint's words beside the covers get at least this, or a cover goes. */
-    val hintWords = 116.dp
+    val hintWords = 110.dp
     val hintMaxWidth = 420.dp
-    val hintClose = 28.dp
+    val hintClose = 48.dp
+    val hintCloseDisc = 28.dp
+    val hintCloseSymbol = 16.dp
+    /** On a cover narrower than the first, the hint stands past its edges, as wide as the second. */
+    val hintSmallestCover = 240.dp
+    val hintWidthPastCover = 300.dp
     /** The minimum size of anything a finger presses. */
     val touchTarget = 48.dp
     /** Every Material glyph, including a row's status glyph and its reserved box. */
