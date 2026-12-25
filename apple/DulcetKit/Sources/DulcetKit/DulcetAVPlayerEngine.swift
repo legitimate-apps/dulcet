@@ -2071,6 +2071,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         heldPreload.withLock { $0?.attemptID == attemptID ? $0?.loader : nil }?.latestContentInformation != nil
     }
 
+    public func holdsWholePreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool {
+        heldPreload.withLock { $0?.attemptID == attemptID ? $0?.loader : nil }?.isWhole == true
+    }
+
     private func promotePreloaded(
         outgoing: PlayerItemContext, incoming: PlayerItemContext, retainingTail: Bool
     ) {

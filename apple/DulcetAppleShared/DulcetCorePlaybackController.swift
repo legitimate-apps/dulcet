@@ -29,6 +29,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     /// Whether the engine holds that prepared song open, so that Next can use it (`takeOverPreloaded`).
     /// An engine that can't take a prepared song over on request always says no.
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
+    func holdsWholePreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
     @discardableResult func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool
     func leaveGroup()
 }
@@ -40,6 +41,7 @@ extension DulcetCorePlaybackEngine {
     func spareLink(while wanted: @escaping @Sendable () -> Bool) {}
     var loadedUntil: TimeInterval { 0 }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
+    func holdsWholePreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     @discardableResult func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool { true }
     func leaveGroup() {}
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
@@ -105,6 +107,8 @@ private struct DulcetPreloadInFlight {
     /// The current item has ended naturally and the core holds that end for this preload: the
     /// engine is handing over to it, and `AdvancedToPreloaded` is on its way.
     var endHeld = false
+    /// The current song ran dry while this partial preload was held; check quality once buffering ends.
+    var recheckAfterBuffering = false
 }
 
 @MainActor
@@ -914,8 +918,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The last three windows all say that the next song was asked for as the wrong thing. If they are its own
     /// (`byItself`), it has the whole link: a lighter one is then worth it while there is time to open that, and as long
     /// as less than half of the song is here. A better one is not: what is here plays through the next dead spot.
+    private func isWholePreload(_ next: DulcetPreloadInFlight) -> Bool {
+        next.isStreamCache || (next.inEngine && engine.holdsWholePreload(DulcetPlaybackAttemptID(next.attemptID)))
+    }
+
     private func reconsiderSuccessor(byItself: Bool) {
-        guard let next = preload, !next.endHeld, next.qualityRead != nil,
+        guard let next = preload, !next.endHeld, !isWholePreload(next), next.qualityRead != nil,
               nextStreamingQuality == .automatic, sourceRates[next.track.id] != nil,
               let choice = successorChoice, choice.id == next.track.id, !choice.replaced else { return }
         if byItself {
@@ -2919,12 +2927,26 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 if fallBackToOriginal(read.attempt, error: error.coreName) { return }
                 if case .failedBeforeStart(_, .transport) = event { noteOpeningTransportFailure(read.attempt) }
             case .buffering:
-                // A song that runs dry may need a lighter successor. One that waits at the place the
-                // listener jumped to says nothing of the kind, and the engine keeps the link for it.
-                if let next = preload, !next.endHeld, next.qualityRead != nil, jumpWithoutMusic != read.attempt {
-                    discardPreload(next, reason: "buffering")
+                // Keep a prepared next song paused while this one runs dry; once buffering ends,
+                // replace a partial one only if the quality rule now chooses a lighter version.
+                if let next = preload, !next.endHeld, next.qualityRead != nil,
+                   jumpWithoutMusic != read.attempt, !isWholePreload(next) {
+                    self.preload?.recheckAfterBuffering = true
                 }
-            case .bufferingEnded: requestPreloadIfNeeded()
+            case .bufferingEnded:
+                if let next = preload, next.recheckAfterBuffering {
+                    self.preload?.recheckAfterBuffering = false
+                    if !next.endHeld, !isWholePreload(next), let currentQuality = next.qualityRead?.quality {
+                        let chosen = measuredQuality(next.track)
+                        if Self.kbps(chosen) < Self.kbps(currentQuality) {
+                            successorChoice = (session.playbackSessionId, next.track.id, chosen, true)
+                            discardPreload(next, reason: "buffering")
+                            requestPreloadIfNeeded()
+                        }
+                    }
+                } else {
+                    requestPreloadIfNeeded()
+                }
             default: break
             }
         }

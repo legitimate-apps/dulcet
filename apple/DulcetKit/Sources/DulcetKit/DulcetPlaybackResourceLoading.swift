@@ -2450,6 +2450,12 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         return !contexts.isEmpty
     }
 
+    var isWhole: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !readsNetwork || hasWhole
+    }
+
     public init(
         resource: any DulcetPlaybackResourceLoading,
         attemptID: DulcetPlaybackAttemptID,
@@ -2841,6 +2847,10 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 self.hand(data.prefix(responseLength), to: context)
                 if context.nextOffset >= information.contentLength ||
                     (!context.requestsToEnd && context.nextOffset >= context.requestedEndExclusive) {
+                    if context.startOffset == 0 && context.nextOffset >= information.contentLength &&
+                        information.contentLength > 0 {
+                        self.lock.withLock { self.hasWhole = true }
+                    }
                     self.complete(context)
                 } else {
                     self.loadNextChunk(context)
@@ -2894,6 +2904,10 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 case let .loaded(_, information):
                     if context.nextOffset >= information.contentLength ||
                        (!context.requestsToEnd && context.nextOffset >= context.requestedEndExclusive) {
+                        if context.startOffset == 0 && context.nextOffset >= information.contentLength &&
+                            information.contentLength > 0 {
+                            self.lock.withLock { self.hasWhole = true }
+                        }
                         self.complete(context)
                     } else { self.loadNextChunk(context) }
                 }
