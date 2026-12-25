@@ -236,6 +236,9 @@ extension DulcetMetrics {
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
     /// The Mac's page of people is as high as what is on it, up to this.
     static let macPeopleSheetMaxHeight: CGFloat = 640
+    /// Get Info on the Mac.
+    static let macSongInfoWidth: CGFloat = 420
+    static let macSongInfoCover: CGFloat = 88
     /// The rules of a smart playlist on the Mac: one rule to a line.
     static let macRulesSheetSize = CGSize(width: 600, height: 560)
     /// In a rule, a number of up to six digits, before Dynamic Type scaling, and what is typed into on iPhone and iPad.

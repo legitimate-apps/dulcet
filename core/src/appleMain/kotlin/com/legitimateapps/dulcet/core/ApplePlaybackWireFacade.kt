@@ -39,6 +39,22 @@ public class AppleRemotePlaybackPlanDto internal constructor(
     override fun toString(): String = "AppleRemotePlaybackPlanDto(<redacted>)"
 }
 
+/** A song and its file as the server describes them: 0 or null when it does not say. */
+public class AppleSourceSong internal constructor(song: SourceSong) {
+    public val bitRateKbps: Int = song.bitRateKbps ?: 0
+    public val sampleRateHz: Int = song.sampleRateHz ?: 0
+    public val bitDepth: Int = song.bitDepth ?: 0
+    public val channels: Int = song.channels ?: 0
+    public val sizeBytes: Long = song.sizeBytes ?: 0L
+    public val year: Int = song.year ?: 0
+    public val plays: Long = song.plays ?: 0L
+    public val genre: String? = song.genre
+    public val composer: String? = song.composer
+    public val comment: String? = song.comment
+    public val addedAtEpochMillis: Long = song.addedAtEpochMillis ?: 0L
+    public val playedAtEpochMillis: Long = song.playedAtEpochMillis ?: 0L
+}
+
 public class ApplePlaybackResolutionOutcomeDto internal constructor(
     public val plan: AppleRemotePlaybackPlanDto?,
     public val errorKind: String?,
@@ -132,6 +148,14 @@ public class ApplePlaybackWireClient(
         completion: (Int) -> Unit,
     ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(scope) {
         completion(wireClient.sourceBitRateKbps(rawId) ?: 0)
+    }
+
+    /** What Get Info shows of a song beyond what the device knows. Null without an answer. */
+    public fun startSourceSong(
+        rawId: String,
+        completion: (AppleSourceSong?) -> Unit,
+    ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(scope) {
+        completion(wireClient.sourceSong(rawId)?.let(::AppleSourceSong))
     }
 
     public fun startResolve(

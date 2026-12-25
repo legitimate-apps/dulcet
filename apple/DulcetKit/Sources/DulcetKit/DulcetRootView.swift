@@ -115,6 +115,7 @@ public struct DulcetRootView: View {
         .environment(store)
         .background(DulcetMacSpaceKey(store: store))
         .modifier(DulcetMacPlaylistDialogs(store: store))
+        .modifier(DulcetMacSongInfoSheet(store: store))
         .modifier(DulcetJoinNotice(model: store.joining))
         .dulcetPlainWindowToolbar()
         .tint(.dulcetAccent)

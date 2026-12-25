@@ -1701,6 +1701,8 @@ struct DulcetReaderTrackRow: View {
     let index: Int
     var showsIndex = true
     var showsAlbum = true
+    /// Go to Album in its menu, where the album is another page. Unset, it goes with the album's name in the row.
+    var offersAlbum: Bool? = nil
     var showsArtist = true
     var showsArtwork = true
 #if os(iOS)
@@ -1750,7 +1752,12 @@ struct DulcetReaderTrackRow: View {
                 }
 #if os(tvOS)
                 .dulcetTrackContextMenu(track: withDownloadState(track), queueAddition: queueAddition,
-                    offersAlbum: showsAlbum, publishedRating: item.rating)
+                    offersAlbum: offersAlbum ?? showsAlbum, publishedRating: item.rating)
+#elseif os(macOS)
+                .contextMenu {
+                    DulcetTrackMenuItems(track: withDownloadState(track), onPlay: nil, queueAddition: queueAddition, offersAlbum: offersAlbum ?? showsAlbum,
+                                         publishedRating: item.rating, onDownload: downloadAction(track), onNavigate: {}, unavailableOffline: true)
+                }
 #else
                 .contextMenu {
                     DulcetTrackDownloadMenuItem(state: store.downloadState(for: track), onDownload: downloadAction(track))
@@ -1766,7 +1773,7 @@ struct DulcetReaderTrackRow: View {
                         track: withDownloadState(track),
                         onPlay: { onPlay(track) },
                         queueAddition: queueAddition,
-                        offersAlbum: showsAlbum,
+                        offersAlbum: offersAlbum ?? showsAlbum,
                         publishedRating: item.rating,
                         onDownload: downloadAction(track)
                     )
@@ -1876,6 +1883,7 @@ struct DulcetReaderTrackRow: View {
         .showingDuration(showsDuration)
         .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil, onlyAdds: libraryQuickActionOnlyAdds)
         .showingAdder(showsAdder, item.addedBy)
+        .offeringAlbum(offersAlbum)
 #if os(macOS)
         return row.inMacList(macList)
 #else

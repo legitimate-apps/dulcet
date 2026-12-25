@@ -755,6 +755,23 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         cachedFormat = nil
     }
 
+#if os(macOS)
+    /// What the server says of a song, for Get Info. Nothing comes back without a server or an answer.
+    func readSongFile(_ id: DulcetProviderItemID, _ done: @escaping @MainActor (DulcetSongFile) -> Void) {
+        guard networkAvailable, serverAvailable, id.providerInstanceID == account?.providerInstanceId, let wireClient else { return }
+        _ = wireClient.startSourceSong(rawId: id.rawID) { song in
+            guard let song else { return }
+            func date(_ milliseconds: Int64) -> Date? { milliseconds > 0 ? Date(timeIntervalSince1970: Double(milliseconds) / 1_000) : nil }
+            let file = DulcetSongFile(
+                bitRateKbps: Int(song.bitRateKbps), sampleRateHz: Int(song.sampleRateHz), bitDepth: Int(song.bitDepth),
+                channels: Int(song.channels), sizeBytes: song.sizeBytes, year: Int(song.year), plays: song.plays,
+                genre: song.genre, composer: song.composer, comment: song.comment,
+                added: date(song.addedAtEpochMillis), lastPlayed: date(song.playedAtEpochMillis))
+            Task { @MainActor in done(file) }
+        }
+    }
+#endif
+
     func noteSourceRate(_ rate: Int32, for id: DulcetProviderItemID) {
         if rate > 0 { sourceRates[id] = rate }
     }
@@ -5503,18 +5520,6 @@ private extension DulcetAudioContainer {
         case .ogg: .ogg
         case .adtsAAC: .adtsaac
         case .other: .other
-        }
-    }
-
-    var displayName: String {
-        switch self {
-        case .mp3: "MP3"
-        case .mp4: "M4A"
-        case .wav: "WAV"
-        case .flac: "FLAC"
-        case .ogg: "Ogg"
-        case .adtsAAC: "AAC"
-        case .other: DulcetPlaybackStrings.unknownAudioFormat
         }
     }
 }
