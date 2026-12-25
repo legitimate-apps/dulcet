@@ -237,7 +237,16 @@ internal abstract class ReaderHandle(
      * Whether a reconnect's revalidation of this screen issues a read. Defaults to
      * [needsRevalidation].
      */
-    internal open fun readsOnReconnect(): Boolean = needsRevalidation()
+    protected open fun readsOnReconnect(): Boolean = needsRevalidation()
+
+    /** A screen whose stored state can't be read counts as read: the revalidation will run, and will say what failed. */
+    internal fun willReadOnReconnect(): Boolean = try {
+        readOwed || readsOnReconnect()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        true
+    }
 
     /**
      * The reader has just come back online and is about to revalidate every screen in turn
@@ -251,7 +260,7 @@ internal abstract class ReaderHandle(
     fun prepareForReconnect() {
         if (closed) return
         val coming = try {
-            readOwed || owesMore() || readsOnReconnect()
+            owesMore() || willReadOnReconnect()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
@@ -358,7 +367,8 @@ internal abstract class ReaderHandle(
      */
     override fun refresh() {
         reader.checkConfined()
-        if (reader.online) launchRead { performRevalidate(RevalidateCause.Refresh) }
+        // Asked for while the reader is still coming back: its reconnect owes the read, however new the list is.
+        if (reader.online) launchRead { performRevalidate(RevalidateCause.Refresh) } else readOwed = true
     }
 
     override fun close() {

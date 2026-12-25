@@ -914,7 +914,7 @@ internal class LibraryReader(
                     coroutineScope {
                         revalidated.forEach { handle ->
                             val owed = handle.query.serverList in owedNow
-                            if (owed || handle.readsOnReconnect()) readByStep3 += handle.query.serverList
+                            if (owed || handle.willReadOnReconnect()) readByStep3 += handle.query.serverList
                             launch {
                                 lanes.withPermit {
                                     handle.revalidate(if (owed) RevalidateCause.Refresh else RevalidateCause.Reconnect)
