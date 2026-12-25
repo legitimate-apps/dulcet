@@ -8,12 +8,13 @@ import Foundation
 
 /// The core's artwork trim inputs, handed from its completion -- which runs on the main thread --
 /// to the main-actor caller awaiting it. Immutable, and only ever read on the main thread.
-private struct MainThreadStatuses: @unchecked Sendable {
-    let value: [AppleDownloadStatusOutcomeDto]?
-}
-
 private struct MainThreadArtworkInputs: @unchecked Sendable {
     let value: ArtworkCacheInputs?
+}
+
+/// The same for the download states of many songs.
+private struct MainThreadStatuses: @unchecked Sendable {
+    let value: [AppleDownloadStatusOutcomeDto]?
 }
 
 struct DulcetDownloadedAssetTarget: Sendable, Hashable {

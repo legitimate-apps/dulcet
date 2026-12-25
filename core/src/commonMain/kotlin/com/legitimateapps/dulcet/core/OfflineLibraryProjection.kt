@@ -216,6 +216,13 @@ internal data class OfflineLibraryHydration(
  */
 internal data class OfflineLibraryPlan(val needsReconcile: Boolean, val hydration: OfflineLibraryHydration?)
 
+/** What a server's download states are told from, read together. */
+internal class DownloadsRead(
+    val rowsByItem: Map<String, List<DownloadRecord>>,
+    val cacheOnly: Set<DownloadIdentity>,
+    val meteredOverrides: Set<String>,
+)
+
 /**
  * Decides, with reads only, whether the My Library reconcile would change anything, and what the
  * detail warm-up still needs. It runs off the main thread on a connection of its own, so a library
@@ -224,12 +231,6 @@ internal data class OfflineLibraryPlan(val needsReconcile: Boolean, val hydratio
  * the caller runs it again on every change it is told about, and the reconcile itself stays the
  * authority: this only decides whether to call it.
  */
-internal class DownloadsRead(
-    val rowsByItem: Map<String, List<DownloadRecord>>,
-    val cacheOnly: Set<DownloadIdentity>,
-    val meteredOverrides: Set<String>,
-)
-
 internal class OfflineLibraryReconcilePlanner(private val database: DulcetDatabase) {
     private val projection = OfflineLibraryProjection(database)
 
