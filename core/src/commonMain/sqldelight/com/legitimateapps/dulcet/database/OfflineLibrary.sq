@@ -42,6 +42,10 @@ setCacheBudget:
 UPDATE offline_library_settings SET cache_budget_bytes = ? WHERE server_id = ?;
 selectRetention:
 SELECT * FROM offline_media_retention WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
+selectDeferredRemovals:
+SELECT server_id, raw_id, transcode_profile FROM offline_media_retention
+WHERE explicit_download = 0 AND automatic_download = 0 AND added_rank = ?;
+
 selectServerRetentions:
 SELECT * FROM offline_media_retention WHERE server_id = ?;
 upsertRetention:

@@ -47,6 +47,7 @@ func strictParameters(_ request: URLRequest) -> NWParameters {
 __PARAMETERS__
     return parameters
 }
+''' + source[source.index('private extension URL {'):source.index('private extension URLSessionTask {')] + r'''
 struct DulcetProviderItemID { let rawID: String }
 enum DulcetDownloadState: String { case downloading, downloaded, stale }
 struct ApplePreparedDownloadDto {
@@ -66,7 +67,7 @@ struct ApplePreparedDownloadDto {
     func ownsDownloadTask(downloadIdentifier: String) -> Bool { downloadIdentifier == "same-download-id" }
     func allowsRestoredRequest(url: String) -> Bool { true }
     func isRestoredRequestOnCurrentRoute(url: String) -> Bool { true }
-    func resumeData(downloadIdentifier: String, wallClockMilliseconds: Int64) -> (errorKind: String?, data: NSData?) {
+    func resumeData(downloadIdentifier: String, routeBaseUrl: String, wallClockMilliseconds: Int64) -> (errorKind: String?, data: NSData?) {
         (nil, useResumeData ? NSData(data: Data([1])) : nil)
     }
 }
@@ -102,6 +103,7 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     var downloadTaskStamp: DownloadTaskStamp? { taskDescription.flatMap(DownloadTaskStamp.decode) }
     var downloadIdentifier: String? { downloadTaskStamp?.downloadIdentifier }
     var restoredDownloadAddress: String? { downloadTaskStamp?.routeBaseURL ?? originalRequest?.url?.absoluteString }
+    var currentRequest: URLRequest? { originalRequest }
     let originalRequest: URLRequest?
     let configuration: URLSessionConfiguration
     init(request: URLRequest, configuration: URLSessionConfiguration) {
@@ -194,6 +196,7 @@ enum DulcetMediaTransport {
     }
     func scheduleRetry(at: Int64) { scheduledRetry = true }
     func routePolicyFailure(_ error: Error?, downloadIdentifier: String, resumeData: Data? = nil) {
+        let routeBaseURL: String? = nil
         let task = (countOfBytesReceived: Int64(1), taskIdentifier: 1)
 __REFUSAL__
     }
@@ -211,7 +214,7 @@ __REFUSAL__
     var framingVerificationSessions: [UUID: FramingVerification] = [:]
     init(_ configuration: URLSessionConfiguration) { sessionConfiguration = configuration }
     func requiresWiFi(_ identifier: String) -> Bool { wifiOnly }
-    func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil, receivedBytes: Int64 = 0) { pausedForWiFi = true; keptData = resumeData }
+    func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil, routeBaseURL: String? = nil, receivedBytes: Int64 = 0) { pausedForWiFi = true; keptData = resumeData }
     func status(for item: DulcetProviderItemID) -> DulcetDownloadState { .downloading }
     func publish(_ state: DulcetDownloadState, for item: DulcetProviderItemID) {}
     func scheduleNextDownload() { scheduledNext = true }

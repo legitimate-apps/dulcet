@@ -41,7 +41,7 @@ class AppleDownloadFacadeCacheTest {
             assertEquals(DownloadState.Downloading, policy.record(row.downloadId)?.state)
             policy.recordResumeData(row.downloadId, byteArrayOf(1, 2, 3), 1)
             ConnectionRouteRegistry.publish(anchor, RouteLease(anchor.normalizedBaseUrl, "fixture", "fixture", 1, 1))
-            val restart = client.resumeData(row.downloadId.value, 2)
+            val restart = client.resumeData(row.downloadId.value, anchor.normalizedBaseUrl, 2)
             assertNull(restart.errorKind); assertNull(restart.data); assertTrue(restart.restartFromZero)
             assertNull(policy.record(row.downloadId)?.platformResumeData)
             assertEquals(DownloadState.Downloading, policy.record(row.downloadId)?.state,
