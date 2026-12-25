@@ -56,8 +56,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         class Remote(val key: String, val image: Image) : Source
         /** A playlist's picture, put together from these. */
         class Several(val covers: List<Source>) : Source
-        /** Sources to try in order when the first is missing or too large. */
-        class Fallback(val options: List<Source>) : Source
+        /** Primary source, with further sources queried only when the primary cannot be used. */
+        class Fallback(val first: Source, val more: () -> List<Source>) : Source
     }
 
     /** Where a picture is, known without reading it. [key] changes when the picture may have. */
@@ -86,7 +86,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         is Source.Embedded -> stamp(source.path)?.let { "embedded|$it" }
         // All are asked for at once: a request waits for files a few times only.
         is Source.Several -> source.covers.map { runCatching { key(it) } }.mapNotNull { it.getOrThrow() }.takeIf { it.isNotEmpty() }?.let { "several|" + hash(it.joinToString("\n")) }
-        is Source.Fallback -> source.options.mapNotNull(::key).takeIf { it.isNotEmpty() }?.joinToString("\n")
+        is Source.Fallback -> key(source.first) ?: source.more().firstNotNullOfOrNull(::key)
     }
 
     /**
@@ -128,9 +128,9 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     }
 
     private fun picture(source: Source, size: Int?): Image? {
-        val original = runCatching { load(source) }.getOrNull() ?: return null
+        val (chosen, original) = runCatching { loadWithSource(source) }.getOrNull() ?: return null
         val bucket = size?.let(::bucketSize) ?: 0
-        return if (bucket <= 0) original else resized(source, original, bucket)
+        return if (bucket <= 0) original else resized(chosen, original, bucket)
     }
 
     private data class Found(val source: Source?, val cacheSeconds: Long?, val ofPlaylist: Boolean)
@@ -163,47 +163,61 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
 
     private fun exists(table: String, id: String): Boolean = db.read { long("SELECT COUNT(*) FROM $table WHERE id = ?", id) > 0 }
 
+    private fun albumEmbeddedSources(albumId: String, artTrackId: String?, user: com.legitimateapps.dulcet.server.auth.User?, skip: Path? = null): List<Source> {
+        val list = ArrayList<Source>()
+        artTrackId?.let { trackId ->
+            if (user == null || access.canReadCatalog(user.id, "track", trackId)) trackPath(trackId)?.takeIf { it != skip }?.let { list += Source.Embedded(it) }
+        }
+        if (user != null) {
+            db.read { query("SELECT t.id FROM track t WHERE t.album_id=? AND t.has_embedded_art=1 AND ${access.catalogPredicate(user.id,"track","t")} ORDER BY t.id LIMIT 3", albumId) { it.string("id") } }
+                .mapNotNull { trackPath(it)?.takeIf { p -> p != skip }?.let(Source::Embedded) }.filterNot { it in list }.let(list::addAll)
+        }
+        return list
+    }
+
     private fun albumSource(albumId: String, user: com.legitimateapps.dulcet.server.auth.User? = null): Source? {
         val row = db.read { single("SELECT folder_art, art_track_id FROM album WHERE id = ?", albumId) { it.stringOrNull("folder_art") to it.stringOrNull("art_track_id") } } ?: return null
-        val options = ArrayList<Source>()
         row.first?.let { art ->
             val directory = Path.of(art).parent?.toString().orEmpty()
             if(user == null || db.read { long("SELECT COUNT(*) FROM track t WHERE t.album_id=? AND t.parent_dir=? AND ${access.catalogPredicate(user.id,"track","t")}",albumId,directory)>0 })
-                options += Source.FolderFile(musicFolder.resolve(art))
+                return Source.Fallback(Source.FolderFile(musicFolder.resolve(art))) { albumEmbeddedSources(albumId, row.second, user) }
         }
-        row.second?.let { trackId -> if(user == null || access.canReadCatalog(user.id,"track",trackId)) trackPath(trackId)?.let { options += Source.Embedded(it) } }
-        if (options.size < 2 && user != null) {
-            db.read { query("SELECT t.id FROM track t WHERE t.album_id=? AND t.has_embedded_art=1 AND ${access.catalogPredicate(user.id,"track","t")} ORDER BY t.id LIMIT 2",albumId) { it.string("id") } }
-                .mapNotNull { trackPath(it)?.let(Source::Embedded) }.filterNot { it in options }.let(options::addAll)
+        row.second?.let { trackId ->
+            if(user == null || access.canReadCatalog(user.id,"track",trackId)) trackPath(trackId)?.let { path ->
+                return Source.Fallback(Source.Embedded(path)) { albumEmbeddedSources(albumId, null, user, skip = path) }
+            }
         }
-        return when (options.size) { 0 -> null; 1 -> options[0]; else -> Source.Fallback(options) }
+        if(user != null) {
+            val found = db.read { query("SELECT t.id FROM track t WHERE t.album_id=? AND t.has_embedded_art=1 AND ${access.catalogPredicate(user.id,"track","t")} ORDER BY t.id LIMIT 3",albumId) { it.string("id") } }
+                .mapNotNull { trackPath(it)?.let(Source::Embedded) }
+            if (found.isNotEmpty()) return if (found.size == 1) found[0] else Source.Fallback(found[0]) { found.drop(1) }
+        }
+        return null
     }
 
     private fun trackSource(trackId: String, user: com.legitimateapps.dulcet.server.auth.User? = null): Source? {
         val row = db.read { single("SELECT path, has_embedded_art, album_id FROM track WHERE id = ?", trackId) { Triple(it.string("path"), it.bool("has_embedded_art"), it.string("album_id")) } } ?: return null
-        val album = albumSource(row.third, user)
-        if (!row.second) return album
-        val own = Source.Embedded(musicFolder.resolve(row.first))
-        return if (album == null) own else Source.Fallback(listOf(own) + if (album is Source.Fallback) album.options else listOf(album))
+        if (row.second) return Source.Fallback(Source.Embedded(musicFolder.resolve(row.first))) { listOfNotNull(albumSource(row.third, user)) }
+        return albumSource(row.third, user)
     }
+
+    private fun artistAlbumSources(artistId: String, user: com.legitimateapps.dulcet.server.auth.User?, skipAlbum: String? = null): List<Source> =
+        db.read { query("SELECT album_id FROM album_artist WHERE artist_id = ?", artistId) { it.string("album_id") } }
+            .filter { it != skipAlbum && (user == null || access.canReadCatalog(user.id, "album", it)) }
+            .asSequence().mapNotNull { albumSource(it, user) }.take(4).toList()
 
     /** The artist's source and how long a client may keep it: a library file indefinitely, a Connections photo a
      * day (the tool may replace it), and a stand-in (album cover or placeholder) briefly, so a photo that arrives
      * later is not hidden behind it and a client can tell it is not the artist's own picture. */
     private fun artistSource(artistId: String, user: com.legitimateapps.dulcet.server.auth.User? = null): Pair<Source?, Long?> {
-        val albums = db.read { query("SELECT album_id FROM album_artist WHERE artist_id = ?", artistId) { it.string("album_id") } }.filter { user == null || access.canReadCatalog(user.id,"album",it) }
         val artistImage = db.read {
             single("SELECT t.parent_dir FROM track t JOIN album_artist aa ON aa.album_id = t.album_id WHERE aa.artist_id = ? AND ${if(user==null) "1" else access.catalogPredicate(user.id,"track","t")} ORDER BY t.id LIMIT 1", artistId) { it.string("parent_dir") }
         }?.takeIf(String::isNotEmpty)?.let { dir -> artistFolderImage(musicFolder.resolve(dir).parent) }
-        val fallback = albums.mapNotNull { albumSource(it, user) }.take(4)
-        val remote = if (artistImage == null) remoteArtistImage(artistId) else null
-        val options = buildList {
-            artistImage?.let { add(Source.FolderFile(it)) }
-            remote?.let { add(it) }
-            addAll(fallback)
-        }
-        val cache = when { artistImage != null -> null; remote != null -> REMOTE_CACHE_SECONDS; else -> STAND_IN_CACHE_SECONDS }
-        return (when (options.size) { 0 -> null; 1 -> options[0]; else -> Source.Fallback(options) }) to cache
+        if (artistImage != null) return Source.Fallback(Source.FolderFile(artistImage)) { listOfNotNull(remoteArtistImage(artistId)) + artistAlbumSources(artistId, user) } to null
+        remoteArtistImage(artistId)?.let { return Source.Fallback(it) { artistAlbumSources(artistId, user) } to REMOTE_CACHE_SECONDS }
+        val albums = db.read { query("SELECT album_id FROM album_artist WHERE artist_id = ?", artistId) { it.string("album_id") } }.filter { user == null || access.canReadCatalog(user.id,"album",it) }
+        val first = albums.firstNotNullOfOrNull { albumId -> albumSource(albumId, user)?.let { albumId to it } }
+        return first?.let { (albumId, source) -> Source.Fallback(source) { artistAlbumSources(artistId, user, skipAlbum = albumId) } } to STAND_IN_CACHE_SECONDS
     }
 
     private fun artistFolderImage(folder: Path?): Path? {
@@ -246,6 +260,11 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
 
     private fun trackPath(trackId: String): Path? = db.read { string("SELECT path FROM track WHERE id = ?", trackId) }?.let(musicFolder::resolve)
 
+    private fun loadWithSource(source: Source): Pair<Source, Image>? = when (source) {
+        is Source.Fallback -> loadWithSource(source.first) ?: source.more().firstNotNullOfOrNull(::loadWithSource)
+        else -> load(source)?.let { source to it }
+    }
+
     private fun load(source: Source): Image? = when (source) {
         is Source.FolderFile -> com.legitimateapps.dulcet.server.musicFile(musicFolder, source.path)?.let { file ->
             keptImage(identity(file)) ?: readBounded(file)?.let { Image(it, sniff(it)) }
@@ -253,7 +272,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         is Source.Embedded -> com.legitimateapps.dulcet.server.musicFile(musicFolder, source.path)?.let(::embeddedImage)?.takeUnless { tooLargePixels(it.bytes) }
         is Source.Remote -> source.image.takeUnless { it.bytes.size > MAX_IMAGE_BYTES || tooLargePixels(it.bytes) }
         is Source.Several -> together(source)
-        is Source.Fallback -> source.options.firstNotNullOfOrNull(::load)
+        is Source.Fallback -> load(source.first) ?: source.more().firstNotNullOfOrNull(::load)
     }
 
     /**
@@ -264,7 +283,11 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         val covers = source.covers.mapNotNull { cover -> key(cover)?.let { it to cover } }
         val drawn = cacheFolder.resolve("art/playlists").resolve(hash(covers.joinToString("\n") { it.first }) + ".jpg")
         readIfPresent(drawn)?.let { shown(drawn); return Image(it, "image/jpeg") }
-        val images = covers.map { (key, cover) -> cover to ((if (cover is Source.Embedded) alreadyRead(key.removePrefix("embedded|")) else load(cover)) ?: return null) }
+        val images = covers.map { (key, cover) ->
+            val primary = unwrap(cover)
+            val loaded = (if (primary is Source.Embedded) alreadyRead(key.removePrefix("embedded|"))?.let { primary to it } else loadWithSource(cover)) ?: return null
+            loaded
+        }
         // One at a time: a list of playlists asks for all of them at once. And from the copies the apps ask for, since
         // reading four whole covers can take a second.
         val bytes = synchronized(drawing) {
@@ -394,15 +417,18 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         return bytes.takeIf { it.isNotEmpty() && process.exitValue() == 0 }
     }
 
+    private tailrec fun unwrap(source: Source): Source = if (source is Source.Fallback) unwrap(source.first) else source
+
     private fun resized(source: Source, original: Image, size: Int): Image {
         val clamped = bucketSize(size)
         if (clamped <= 0) return original
-        val stamp = when (source) {
-            is Source.FolderFile -> "${source.path}|${runCatching { Files.getLastModifiedTime(source.path).toMillis() }.getOrDefault(0)}"
-            is Source.Embedded -> "${source.path}|${runCatching { Files.getLastModifiedTime(source.path).toMillis() }.getOrDefault(0)}|embedded"
-            is Source.Remote -> "remote|${source.key}"
+        val leaf = unwrap(source)
+        val stamp = when (leaf) {
+            is Source.FolderFile -> "${leaf.path}|${runCatching { Files.getLastModifiedTime(leaf.path).toMillis() }.getOrDefault(0)}"
+            is Source.Embedded -> "${leaf.path}|${runCatching { Files.getLastModifiedTime(leaf.path).toMillis() }.getOrDefault(0)}|embedded"
+            is Source.Remote -> "remote|${leaf.key}"
             is Source.Several -> "several"
-            is Source.Fallback -> "fallback|${key(source).orEmpty()}"
+            is Source.Fallback -> "several"
         }
         val key = MessageDigest.getInstance("SHA-256").run { update(stamp.toByteArray()); digest(original.bytes) }.take(16).joinToString("") { "%02x".format(it) }
         val folder = cacheFolder.resolve("art").resolve(key.take(2))
