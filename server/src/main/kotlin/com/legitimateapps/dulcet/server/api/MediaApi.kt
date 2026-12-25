@@ -37,6 +37,9 @@ import java.nio.file.StandardCopyOption
 
 private data class Media(val id: String, val path: Path, val suffix: String, val contentType: String, val bitrate: Int, val codec: String?, val channels: Int?, val sampleRate: Int?, val bitDepth: Int?, val duration: Double = 0.0)
 
+/** A long song in studio quality fits. */
+private const val FLAC_ROOM = 512L * 1024 * 1024
+
 /** stream, download, getCoverArt, getTranscodeDecision, getTranscodeStream, getLyrics, getLyricsBySongId. */
 fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
 
@@ -94,21 +97,20 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         val stamp = transcodeStamp(media.path, identity, format, bitrate, channels)
         if (legacy && format == OutputFormat.MP3 && channels == null && bitrate in Mp3Layout.rates &&
             media.duration > 0 && media.duration <= Int.MAX_VALUE) {
-            val blocks = withContext(Dispatchers.IO) {
+            val served = withContext(Dispatchers.IO) {
                 val layout = Mp3Layout(bitrate, media.duration)
                 val encoder = ctx.transcoder.mp3Version(prefetch)
                 val key = transcodeKey("$stamp|$encoder")
                 val tag = "cbr2-$key-${layout.length}"
                 val path = cacheRoot.resolve(key.take(2)).resolve("$tag.blocks")
-                try {
+                val blocks = try {
                     Files.createDirectories(path.parent)
-                    ctx.mp3Cache.File(media.path, path, layout, identity) to "\"$tag\""
-                } catch (_: java.io.IOException) { null }
+                    ctx.mp3Cache.File(media.path, path, layout, identity)
+                } catch (_: java.io.IOException) { return@withContext false }
+                blocks.use { serveMp3(call, it, "\"$tag\"", prefetch) }
+                true
             }
-            if (blocks != null) {
-                withContext(Dispatchers.IO) { blocks.first.use { serveMp3(call, it, blocks.second, prefetch) } }
-                return
-            }
+            if (served) return
         }
         val (key, cached) = transcodeFile(cacheRoot, media.path, identity, format, bitrate, channels)
         withContext(Dispatchers.IO) {
@@ -120,9 +122,11 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 catch (_: java.io.IOException) {}
                 if (serveReady()) return@withContext
             } else if (ctx.transcoder.awaitMaking(cached) && serveReady()) return@withContext
-            val temporary = if (!readyDir) null else try { Files.createTempFile(cached.parent, key, ".part") } catch (_: java.io.IOException) { null }
-            // Only ffmpeg can write a FLAC's length into the header of the file it keeps.
+            // Only ffmpeg can write a FLAC's length into the header of the file it keeps, and it stops altogether when that file has no room left.
             val alone = format == OutputFormat.FLAC
+            // Some drives say 0 when they can't tell.
+            val room = !alone || runCatching { Files.getFileStore(cached.parent).usableSpace }.getOrDefault(0L) !in 1 until FLAC_ROOM
+            val temporary = if (!readyDir || !room) null else try { Files.createTempFile(cached.parent, key, ".part") } catch (_: java.io.IOException) { null }
             val process = try {
                 ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch, file = temporary.takeIf { alone })
             } catch (error: Exception) { temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
