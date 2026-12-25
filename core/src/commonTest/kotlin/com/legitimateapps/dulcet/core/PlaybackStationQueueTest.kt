@@ -89,6 +89,20 @@ class PlaybackStationQueueTest {
     }
 
     @Test
+    fun aPageCrossingTheEndOfAStationKeepsTheNextLapWithoutPlayingASongTwiceInARow() {
+        val player = Fixture().controller()
+        player.replaceAndStart(station(1..25))
+        repeat(16) { player.next() }
+        val ask = assertNotNull(player.takeAutoplayRequest())
+        // Five remaining songs finish the first lap, followed by the start of the next lap,
+        // with song-30 repeating across the lap boundary.
+        val page = items(26..30) + items(30..30) + items(1..19)
+        val after = player.appendStationPage(ask.key, page, returned = 25).snapshot
+        assertEquals(names(1..30) + names(1..19), after.rawIds())
+        assertEquals(50, assertNotNull(after.station).nextOffset)
+    }
+
+    @Test
     fun aStationTheServerNoLongerHasEndsAndAutoplayTakesOver() {
         val player = Fixture().controller()
         player.setAutoplay(true)
