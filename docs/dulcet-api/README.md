@@ -618,6 +618,10 @@ play (`ignored`). A play of a track the server does not hold answers `unknownTra
 play from history and counts; its id stays recorded, so a late retry of the same play is still a
 `duplicate` and does not bring it back.
 
+Plays reported over `/rest` with `scrobble` stand in the same history. Their `id` is made from the
+user, the track and `time`, so one that is sent again counts once there too. `scrobble` can't say how
+much was heard: `listenedMs` is the track's length.
+
 **Now playing.** `PUT /me/now-playing` is a heartbeat with device, track, state and position, and a
 time to live (default two minutes). It never changes a play count. `GET /now-playing` lists the
 user's active devices, plus other users who turned on `settings.shareNowPlaying` (off by default).

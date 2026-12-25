@@ -32,6 +32,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.net.http.HttpClient
@@ -225,21 +226,23 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
      * Places [offset] until [offset]+[size] of a [station] that also has new songs: about every other
      * one, or all of them in Discovery. [mine] answers with that many of the library's first songs for
      * it, [artists] with those an artist's or a genre's station is about. It opens with a song of the
-     * library's, so nobody waits for a service when they press play. The first page of a station whose
-     * songs are still being looked for is short, so the app soon asks for the next one. While there
+     * library's, so nobody waits for a service when they press play. As long as a station's first new
+     * songs are still being looked for its pages are short, a single song where the first page is out and
+     * none is found yet, so the app soon asks for the next and the new ones come right after what it has. While there
      * are too few new songs to have, Discovery too goes on with the library's between them.
      */
     fun station(userId: String, station: String, session: String, seed: Long, offset: Int, size: Int, artists: () -> List<TasteArtist>, mine: (Int) -> List<String>): List<String> {
         if (finder == null || !connected(userId)) return mine(offset + size).drop(offset)
         val all = station == "discovery"
-        val pool = if (all || station == "you") "" else station
+        val pool = pool(station)
         if (pool.isEmpty()) finder.refresh(userId) else finder.refresh(userId, pool, artists = artists)
         val key = listOf(userId, station, session)
         val songs = order(key)
         return synchronized(songs) {
             if (songs.size < offset + size) {
-                val found = if (quiet(userId)) emptyList() else finder.picks(userId, pool)
-                val end = offset + if (offset == 0 && found.isEmpty() && finder.searching(userId, pool)) minOf(size, FIRST) else size
+                val quiet = quiet(userId)
+                val found = if (quiet) emptyList() else finder.picks(userId, pool)
+                val end = offset + if (!quiet && found.size < size && finder.searching(userId, pool)) minOf(size, if (offset == 0 || found.isNotEmpty()) FIRST else 1) else size
                 val by = found.associate { it.id to it.artist }
                 val given = songs.filterTo(HashSet(), ::isId)
                 val lately = songs.takeLast(8).mapNotNullTo(HashSet(), by::get)
@@ -262,6 +265,20 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
             }
             songs.drop(offset).take(size)
         }
+    }
+
+    /** Where the new songs of a [station] are kept: the person's own two share theirs. */
+    private fun pool(station: String) = if (station == "you" || station == "discovery") "" else station
+
+    /**
+     * Gives the search for a [station]'s first new songs a moment to find one. For the pages after the
+     * first, which the app asks for at once while it has songs left to play: without the moment they
+     * would be the library's alone, and the first new song of a new station an hour away.
+     */
+    suspend fun awaitFirst(userId: String, station: String) {
+        val finder = finder ?: return
+        if (!connected(userId) || quiet(userId)) return
+        withTimeoutOrNull(FIRST_MILLIS) { while (finder.searching(userId, pool(station)) && finder.picks(userId, pool(station)).isEmpty()) delay(FIRST_LOOK_MILLIS) }
     }
 
     /** Song elements for [ids] in their order, library songs and service songs side by side. */
@@ -499,6 +516,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         private const val IDLE_NANOS = 600_000_000_000L
         private const val AHEAD = 2
         private const val FIRST = 5
+        private const val FIRST_MILLIS = 8_000L
+        private const val FIRST_LOOK_MILLIS = 250L
         private const val KEEP_MILLIS = 90L * 86_400_000
         private const val LOOK_MILLIS = 60_000L
         /** After a power cut Music Assistant takes longer to start than this server. */

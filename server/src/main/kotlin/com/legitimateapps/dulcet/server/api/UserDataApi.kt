@@ -83,7 +83,13 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                         ?: return@forEachIndexed
                     if (submission) {
                         val at = times.getOrNull(index) ?: now
-                        for ((type, itemId) in listOf("song" to id, "album" to track.first, "artist" to track.second)) {
+                        val playlist = playlistContext?.let { context ->
+                            string("""SELECT p.id FROM playlist p JOIN playlist_track pt ON pt.playlist_id=p.id
+                                WHERE p.id=? AND pt.track_id=? AND ${ctx.access.playlists.readable(call.user.id, "p")} LIMIT 1""",
+                                context, id)
+                        }
+                        val isNew = with(ctx.apiUserData) { keepReportedPlay(call.user.id, id, times.getOrNull(index), client, playlist) }
+                        if (isNew) for ((type, itemId) in listOf("song" to id, "album" to track.first, "artist" to track.second)) {
                             ensureAnnotation(call.user.id, type, itemId)
                             execute(
                                 "UPDATE annotation SET play_count = play_count + 1, played = MAX(COALESCE(played, 0), ?) WHERE user_id = ? AND item_type = ? AND item_id = ?",
@@ -93,11 +99,6 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                         // Optional dulcetHome context accompanies an actual submitted play. A
                         // deleted/private playlist or an unrelated queued song drops only this
                         // context, preserving ordinary REST scrobble delivery and its response.
-                        val playlist = playlistContext?.let { context ->
-                            string("""SELECT p.id FROM playlist p JOIN playlist_track pt ON pt.playlist_id=p.id
-                                WHERE p.id=? AND pt.track_id=? AND ${ctx.access.playlists.readable(call.user.id, "p")} LIMIT 1""",
-                                context, id)
-                        }
                         if (playlist != null) {
                             ensureAnnotation(call.user.id, "playlist", playlist)
                             // MAX makes ranking stable on durable retries, without claiming a

@@ -125,6 +125,28 @@ class RadioSourceTest {
         assertTrue(server.asked.none { it.first == "getDulcetStation" })
     }
 
+    @Test fun createStationIsMadeFromPlainRequestsWhereTheServersRadioHasNoneForTheArtist() = runTest {
+        val server = Server { endpoint, _ -> when (endpoint) {
+            "getOpenSubsonicExtensions" -> """"openSubsonicExtensions":[{"name":"dulcetRadio","versions":[1]}]"""
+            "getArtist" -> """"artist":{"id":"ar-Blur","name":"Blur","album":[]}"""
+            "getSimilarSongs2" -> """"similarSongs2":{"song":[${(100..130).joinToString { song(it, "Other${it % 5}") }}]}"""
+            else -> null
+        } }
+        val started = server.source().start(RadioStation("ar-Blur", "Blur", "artist", StationSource.Artist.storageValue), "Blur Station", 12)
+        assertTrue(server.asked.any { it.first == "getDulcetStation" })
+        assertEquals(StationSource.Artist, started.station.source)
+        assertEquals(12, started.songs.size)
+    }
+
+    @Test fun createStationPlaysShortSongsWhereThereIsNothingElse() = runTest {
+        val server = Server { endpoint, _ -> when (endpoint) {
+            "getArtist" -> """"artist":{"id":"ar-Blur","name":"Blur","album":[]}"""
+            "getSimilarSongs2" -> """"similarSongs2":{"song":[${(1..6).joinToString { song(it, "Other$it", duration = 30) }}]}"""
+            else -> null
+        } }
+        assertEquals(6, server.source().start(RadioStation("ar-Blur", "Blur", "artist", StationSource.Artist.storageValue), "Blur Station", 12).songs.size)
+    }
+
     @Test fun upNextNamesStationsThatAreNotAlreadyNames() {
         assertEquals("Gorillaz Station", stationQueueTitle("Gorillaz", "artist"))
         assertEquals("1990s Station", stationQueueTitle("1990s", "decade"))

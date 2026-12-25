@@ -27,6 +27,7 @@ import json
 import os
 import plistlib
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -82,6 +83,26 @@ def boot(phase: str, udid: str) -> bool:
           f"exit={status.returncode} seconds={time.monotonic() - started:.1f} "
           f"budget_seconds={BOOT_TIMEOUT_SECONDS}", flush=True)
     return status.returncode == 0
+
+
+def signal_push_service(phase: str, wanted: signal.Signals) -> None:
+    """Pause the simulators' push service on a hosted runner, or let it go on before a shutdown.
+
+    A simulator there has no push identity, so apsd asks for one again and again, and what it logs keeps
+    the simulator's and the Mac's diagnosticd busy: in run 51744618059 the three used one of the runner's
+    3 CPUs for the whole job (docs/investigations/2026-10-26-apsd-pressure-experiment.md has the A/B/A).
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    listing = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=60).stdout
+    pids = [int(line.split(None, 1)[0]) for line in listing.splitlines()
+            if ".simruntime/" in line and line.split(" -", 1)[0].rstrip().endswith("/ApplePushService.framework/apsd")]
+    for pid in pids:
+        try:
+            os.kill(pid, wanted)
+        except ProcessLookupError:
+            pass
+    print(f"SIMULATOR PUSH phase={phase} signal={wanted.name} pids={pids}", flush=True)
 
 
 def devices(devices_json: str | None) -> dict:
@@ -251,6 +272,8 @@ def main() -> int:
               f"pressure={'yes' if args.settle_pressure else 'no'}")
         return 0
 
+    if to_shut:
+        signal_push_service(args.phase, signal.SIGCONT)
     for udid in to_shut:
         # A device left booted is reported below as isolated=false; --require-isolation makes
         # that fail the phase. A shutdown that does not return in time leaves the same state.
@@ -263,6 +286,7 @@ def main() -> int:
     if keep:
         if not boot(args.phase, keep):
             return 1
+        signal_push_service(args.phase, signal.SIGSTOP)
         # Boot completion can precede background migration/widget startup. In run
         # 40575992017 boot succeeded in 104.5s, but all service RPCs were unavailable
         # while host load rose past 630. Admit cheap host metrics first, then start

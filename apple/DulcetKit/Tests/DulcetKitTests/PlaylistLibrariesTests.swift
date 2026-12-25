@@ -14,12 +14,12 @@ private func playlist(_ rawID: String = "p1", songs: Int? = 42, owner: String = 
 }
 
 private let theirs = DulcetPlaylistStanding(ownerName: "Sam", inMyLibrary: false, inServerLibrary: true, isKeepable: true)
-private let mine = DulcetPlaylistStanding(ownerName: "Alex", isOwn: true, inServerLibrary: true, mayPublish: true, mayDelete: true)
+private let mine = DulcetPlaylistStanding(ownerName: "Robin", isOwn: true, inServerLibrary: true, mayPublish: true, mayDelete: true)
 
 @Test func aPlaylistSaysWhoMadeItWhereThatIsNews() {
     #expect(DulcetPlaylistPresentation.line(for: playlist(standing: theirs), in: .server) == "Sam · 42 songs")
     #expect(DulcetPlaylistPresentation.line(for: playlist(standing: theirs), in: .myLibrary) == "Sam · 42 songs")
-    #expect(DulcetPlaylistPresentation.line(for: playlist(standing: mine), in: .server) == "Alex · 42 songs")
+    #expect(DulcetPlaylistPresentation.line(for: playlist(standing: mine), in: .server) == "Robin · 42 songs")
     #expect(DulcetPlaylistPresentation.line(for: playlist(standing: mine), in: .myLibrary) == "42 songs")
     // A server that gives no name for people has the account's.
     #expect(DulcetPlaylistPresentation.line(for: playlist(standing: .init()), in: .server) == "sam · 42 songs")

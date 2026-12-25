@@ -19,11 +19,12 @@ class StreamingQualityTest {
     @Test
     fun onlyAutomaticTakesTheLargestStreamTheLinkCarriesWithHeadroom() {
         val automatic = StreamingQuality.Automatic
-        assertEquals(StreamingQuality.Original, automatic.resolved(2000, 2600))
-        assertEquals(StreamingQuality.Kbps256, automatic.resolved(2000, 2599))
+        assertEquals(StreamingQuality.Original, automatic.resolved(2000, 4000))
+        assertEquals(StreamingQuality.Kbps256, automatic.resolved(2000, 3999))
         val chosen = listOf(410, 409, 308, 307, 205, 204, 10).map { automatic.resolved(2000, it).maxBitRateKbps }
         assertEquals(listOf<Int?>(256, 192, 192, 128, 128, 96, 96), chosen)
         assertEquals(StreamingQuality.Kbps128, automatic.resolved(192, 240))
+        assertEquals(StreamingQuality.Original, automatic.resolved(320, 512), "as small as a lighter one")
         assertEquals(StreamingQuality.Original, automatic.resolved(96, 10), "never encoded up")
         assertEquals(StreamingQuality.Original, automatic.resolved(2000, 0))
         assertEquals(StreamingQuality.Original, automatic.resolved(0, 780))

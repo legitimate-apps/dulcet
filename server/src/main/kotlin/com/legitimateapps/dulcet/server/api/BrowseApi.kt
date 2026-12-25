@@ -95,11 +95,13 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
             fun number(name: String, default: Int, allowed: IntRange) =
                 call.param(name)?.let { it.toIntOrNull()?.takeIf { n -> n in allowed } ?: throw SubsonicError.missing(name) } ?: default
             val artist = call.param("artistId")
+            val offset = number("offset", 0, 0..RadioStations.MAX_OFFSET)
+            if (offset > 0) ctx.serviceSongs.awaitFirst(call.user.id, artist?.let { "artist:$it" } ?: call.required("id"))
             val page = ctx.radio.station(
                 call.user.id, if (artist == null) call.required("id") else null, artist, call.required("session").also { if (it.length > 200) throw SubsonicError.missing("session") },
-                number("offset", 0, 0..RadioStations.MAX_OFFSET), number("size", 25, 1..50),
+                offset, number("size", 25, 1..50),
             ) ?: throw SubsonicError.notFound("Station")
-            ctx.serviceSongs.remember(call.user.id, page.songs, more = number("offset", 0, 0..RadioStations.MAX_OFFSET) > 0)
+            ctx.serviceSongs.remember(call.user.id, page.songs, more = offset > 0)
             ok { child("dulcetStation") {
                 this["id"] = page.id; this["title"] = page.title; this["session"] = page.session
                 emptyList("song")

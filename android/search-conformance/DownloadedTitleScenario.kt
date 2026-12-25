@@ -139,9 +139,10 @@ class DownloadedTitleScenario(
     }
 
     private fun awaitDownloaded(controller: AndroidDownloadController) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        // Counted: under Robolectric the clock stands still while this thread waits.
+        var looks = 0
         while (controller.statuses.value[RAW_ID]?.state != AndroidDownloadState.Downloaded) {
-            check(System.nanoTime() < deadline) { "Not downloaded: ${controller.statuses.value}" }
+            check(looks++ < 300) { "Not downloaded: ${controller.statuses.value}" }
             Thread.sleep(50)
         }
     }

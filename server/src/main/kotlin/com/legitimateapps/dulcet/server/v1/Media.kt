@@ -236,7 +236,7 @@ class ApiMedia(private val ctx:ServerContext) {
             val value=decode(call.parameters["grant"]!!);val id=value["id"]!!.jsonPrimitive.content;val user=value["user"]!!.jsonPrimitive.content
             value to if(value["kind"]!!.jsonPrimitive.content=="artwork") artwork(user,id) to null else null to source(id,user)
         } }
-        file.second?.let { serveFile(call,it.path,ContentType.parse(it.mime)) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
+        file.second?.let { ctx.wholeSongs.read(it.path);serveFile(call,it.path,ContentType.parse(it.mime)) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
     }
     private fun visibleArtwork(userId:String,id:String):Boolean = ctx.db.read {
         (query("SELECT type,item_id FROM api_artwork_item WHERE artwork_id=?",id) { it.string("type") to it.string("item_id") }+given[id].orEmpty().keys).distinct()

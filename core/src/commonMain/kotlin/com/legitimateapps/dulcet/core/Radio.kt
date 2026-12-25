@@ -107,26 +107,29 @@ internal class RadioSource(
 
     /**
      * Starts [station] with its first [count] songs. A station on the page starts as it is; an
-     * artist's (Create Station) is the server's own where it offers `dulcetRadio`, asked for by the
-     * artist, and otherwise made from plain requests. [title] is what the queue is called.
+     * artist's (Create Station) is the server's own where it offers `dulcetRadio` and has one, asked for
+     * by the artist, and otherwise made from plain requests. [title] is what the queue is called.
      */
     suspend fun start(station: RadioStation, title: String, count: Int): StationStart {
         val source = StationSource.entries.firstOrNull { it.storageValue == station.source }
             ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
-        if (source == StationSource.Artist && offersRadio()) {
-            val session = newStationSession()
-            val body = read("getDulcetStation", mapOf(
-                "artistId" to station.id, "session" to session, "offset" to "0", "size" to "${count.coerceIn(1, MAX_PAGE)}",
-            ))
-            val content = stationContent(body)
-            val id = content.text("id") ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
-            return StationStart(content.objects("song").tracks().distinctBy { it.id }, QueueStation(
-                StationSource.Server, id, title, content.text("session") ?: session, content.places("song"),
-            ))
-        }
+        if (source == StationSource.Artist && offersRadio()) serverStation(station.id, title, count)?.let { return it }
         val first = QueueStation(source, station.id, title, newStationSession(), 0)
         val page = songs(first, emptySet(), count)
         return StationStart(page.songs, first.copy(session = page.session ?: first.session, nextOffset = page.returned))
+    }
+
+    /** The server's own station of an artist; null for one it makes none for, as it does for an artist with hardly any songs. */
+    private suspend fun serverStation(artistId: String, title: String, count: Int): StationStart? {
+        val session = newStationSession()
+        val body = optional("getDulcetStation", mapOf(
+            "artistId" to artistId, "session" to session, "offset" to "0", "size" to "${count.coerceIn(1, MAX_PAGE)}",
+        )) ?: return null
+        val content = stationContent(body)
+        val id = content.text("id") ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
+        return StationStart(content.objects("song").tracks().distinctBy { it.id }, QueueStation(
+            StationSource.Server, id, title, content.text("session") ?: session, content.places("song"),
+        ))
     }
 
     // ---- A server without the extension ----
@@ -220,10 +223,10 @@ internal class RadioSource(
         val name = artist?.text("name")
         val top = name?.let { optional("getTopSongs", mapOf("artist" to it, "count" to "50")) }
             ?.let { songObjects(it, "topSongs") }.orEmpty().tracks()
-        val own = top.ifEmpty { albumSongs(artist) }.filter { it.longEnough() }.distinctBy { it.id }
+        val own = top.ifEmpty { albumSongs(artist) }.longOnes().distinctBy { it.id }
         val similar = optional("getSimilarSongs2", mapOf("id" to artistId, "count" to "${count * RANDOM_FACTOR}"))
             ?.let { songObjects(it, "similarSongs2") }.orEmpty().tracks()
-            .filter { song -> song.longEnough() && own.none { it.id == song.id } }.distinctBy { it.id }
+            .filter { song -> own.none { it.id == song.id } }.longOnes().distinctBy { it.id }
         val ownLeft = own.filter { it.id.rawId !in heard }
         var othersLeft = similar.filter { it.id.rawId !in heard }
         val wanted = count - count / 3
@@ -245,6 +248,9 @@ internal class RadioSource(
         val page = spreadArtists(mixed, after = afterArtist, stopWhenStuck = mixed.mapTo(mutableSetOf()) { it.artistName }.size > 1)
         return StationPage(page, page.size)
     }
+
+    /** Without the interludes, unless there is nothing else: whoever made a station of them hears them. */
+    private fun List<LibraryTrack>.longOnes() = filter { it.longEnough() }.ifEmpty { this }
 
     private suspend fun albumSongs(artist: JsonObject?): List<LibraryTrack> =
         artist?.objects("album").orEmpty().mapNotNull { it.text("id") }.shuffled().take(3).flatMap { album ->

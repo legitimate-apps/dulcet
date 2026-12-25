@@ -24,14 +24,16 @@ public enum class StreamingQuality(
 
     /**
      * Resolve before selecting a cache key or wire hint. An unknown measurement opens the
-     * original, whose first bytes can then correct this choice. Allow 30% headroom for
-     * variable-rate peaks and measurement error. Below that, the largest smaller stream the link
-     * carries, or the smallest one: 60%, because it comes in small pieces, each a trip of its own.
-     * Never up-encode an already smaller source.
+     * original, whose first bytes can then correct this choice. The original needs twice its bitrate:
+     * a song that plays can't change to a lighter version without a stop, and only what the link brings
+     * beyond the bitrate carries it over the holes of a weak one. Below that, the largest smaller stream the
+     * link carries, or the smallest one: 60%, because it comes in small pieces, each a trip of its own.
+     * An original as small as those needs no more than they do. Never up-encode an already smaller source.
      */
     public fun resolved(sourceKbps: Int, speedKbps: Int): StreamingQuality {
         if (this != Automatic) return this
-        if (sourceKbps <= 0 || speedKbps <= 0 || speedKbps * 10L >= sourceKbps * 13L) return Original
+        if (sourceKbps <= 0 || speedKbps <= 0) return Original
+        if (speedKbps * 10L >= sourceKbps * (if (sourceKbps > 320) 20L else 16L)) return Original
         val lighter = listOf(Kbps256, Kbps192, Kbps128, Kbps96).filter { it.maxBitRateKbps!! < sourceKbps }
         return lighter.firstOrNull { speedKbps * 10L >= it.maxBitRateKbps!! * 16L } ?: lighter.lastOrNull() ?: Original
     }
