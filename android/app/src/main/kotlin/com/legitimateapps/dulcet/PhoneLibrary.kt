@@ -1527,7 +1527,7 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
  * at once and sent like a heart's; Done only closes. Tagged `<tag>.rating` and `<tag>.rating.done`.
  */
 @Composable
-private fun RatingDialog(tag: String, rating: TrackRating, close: () -> Unit) {
+internal fun RatingDialog(tag: String, rating: TrackRating, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         title = { Text(stringResource(SharedR.string.library_rating)) },
