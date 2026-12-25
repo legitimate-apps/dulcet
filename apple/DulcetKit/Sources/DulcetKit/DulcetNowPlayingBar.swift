@@ -794,6 +794,7 @@ struct DulcetMacStandingPlayerBar: ViewModifier {
                 let column = store.pageColumn
                 ZStack {
                     if isShown {
+                        DulcetMacClicksBesideBar()
                         DulcetMacPlayerBar(store: store) { store.selectDestination(.nowPlaying) }
                             .modifier(DulcetGlassCapsule())
                             .frame(maxWidth: DulcetMetrics.macPlayerBarMaxWidth)
@@ -806,6 +807,28 @@ struct DulcetMacStandingPlayerBar: ViewModifier {
                 .offset(x: column.minX - origin.x, y: column.maxY - Self.height - origin.y)
                 .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: isShown)
             }
+        }
+    }
+}
+
+/// Hands clicks beside the bar to the page's rows, which show there. A Mac scroll view gives none to what stands in
+/// the room it keeps for the bar.
+private struct DulcetMacClicksBesideBar: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Strip() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class Strip: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let window, let root = window.contentView?.superview, let superview else { return nil }
+            let click = superview.convert(point, to: nil)
+            let strip = convert(bounds, to: nil)
+            guard strip.contains(click) else { return nil }
+            // What stands just above the strip belongs to the page that shows; closed pages are kept in the window too.
+            let above = root.hitTest(NSPoint(x: click.x, y: strip.maxY + 1))
+            var list = above as? NSScrollView ?? above?.enclosingScrollView
+            while let found = list, !found.convert(found.bounds, to: nil).contains(click) { list = found.enclosingScrollView }
+            guard let rows = list?.documentView, let clip = rows.superview else { return nil }
+            return rows.hitTest(clip.convert(click, from: nil))
         }
     }
 }
