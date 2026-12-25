@@ -10,12 +10,16 @@ import com.legitimateapps.dulcet.server.discover.UpstreamNotFound
 import com.legitimateapps.dulcet.server.discover.UpstreamUnavailable
 import com.legitimateapps.dulcet.server.media.replayGain
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -64,7 +68,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     }
 
     private val turn = kotlinx.coroutines.sync.Mutex()
-    private val quick = kotlinx.coroutines.sync.Mutex()
+    private val quick = kotlinx.coroutines.sync.Semaphore(2)
     /** When each search last ended, also one that found nothing. */
     private val searched = ConcurrentHashMap<String, Long>()
     /** Until when a search that failed twice is left alone. */
@@ -138,7 +142,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         if (picks(userId, station).isEmpty()) {
             // The whole search takes minutes, and somebody may be waiting: a few songs by their first artists come ahead of it.
             // Beside the whole one of another station, or whoever listens to this one waits for that.
-            quick.withLock { find(userId, station, artists().take(FIRST_SEEDS), first = true) }
+            quick.withPermit { find(userId, station, artists().take(FIRST_SEEDS), first = true) }
             // What the device says of their taste arrives a moment after the connection.
             delay(SETTLE_MILLIS)
         }
@@ -229,12 +233,17 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         // Found before, and still where the person wants it from: at the service they put first, or found since they last changed them.
         val preferred = services.of(userId).firstOrNull { it.working }?.instance
         val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND cover IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") { it.string("source") to it.string("id") } }.toMap()
-        for (candidate in candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES)) {
+        // The first ones are asked for a few at a time: somebody waits, and not every service has them.
+        for (some in candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).chunked(if (first) FIRST_AT_ONCE else 1)) {
             songs.letPlay()
-            val id = known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) ?: continue
-            kept.add(id to candidate.weight)
-            if (first && kept.size == FIRST_ENOUGH) break
-            if (kept.size % (if (first) 2 else if (own) 10 else 4) == 0) store(userId, station, kept, now)
+            val there = coroutineScope {
+                some.map { candidate -> async { known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) } }.awaitAll()
+            }
+            for ((candidate, id) in some.zip(there)) {
+                kept.add((id ?: continue) to candidate.weight)
+                if (kept.size % (if (first) 2 else if (own) 10 else 4) == 0) store(userId, station, kept, now)
+            }
+            if (first && kept.size >= FIRST_ENOUGH) break
         }
         store(userId, station, kept, now)
         if (kept.size >= if (own) ENOUGH else STATION_ENOUGH) {
@@ -428,6 +437,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         /** Not every service has the first one. */
         private const val FIRST_PER_ARTIST = 3
         private const val FIRST_ENOUGH = 6
+        private const val FIRST_AT_ONCE = 3
         private const val STATION_FIRST_MILLIS = 3_000L
         private const val SETTLE_MILLIS = 10_000L
         const val FIND = "find-"
