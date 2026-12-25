@@ -326,7 +326,7 @@ class ApiUserData(private val ctx: ServerContext) {
         val parent=if(albumId!=null && artistId!=null) albumId to artistId else single("SELECT album_id,artist_id FROM track WHERE id=?",trackId) { it.string("album_id") to it.string("artist_id") }
         for((type,itemId) in listOfNotNull("song" to trackId,parent?.let { "album" to it.first },parent?.let { "artist" to it.second })) {
             execute("INSERT OR IGNORE INTO annotation(user_id,item_type,item_id) VALUES (?,?,?)",userId,type,itemId)
-            execute("UPDATE annotation SET play_count=play_count+1,played=MAX(COALESCE(played,0),?) WHERE user_id=? AND item_type=? AND item_id=?",at,userId,type,itemId)
+            execute("UPDATE annotation SET play_count=play_count+1,played=NULLIF(MAX(COALESCE(played,0),?),0) WHERE user_id=? AND item_type=? AND item_id=?",at,userId,type,itemId)
         }
     }
 

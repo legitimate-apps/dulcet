@@ -683,13 +683,13 @@ class Scanner(
                 ON CONFLICT(user_id,item_id,field) DO UPDATE SET at=MAX(api_state_clock.at,excluded.at)""",replacement,old)
             execute("DELETE FROM api_state_clock WHERE item_id=?",old)
         }
-        execute("""INSERT INTO annotation SELECT user_id, item_type, ?, starred, rating, play_count, played FROM annotation
+        execute("""INSERT INTO annotation SELECT user_id, item_type, ?, starred, rating, play_count, NULLIF(played,0) FROM annotation
             WHERE item_type = ? AND item_id = ?
             ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET
             starred = CASE WHEN annotation.starred IS NULL THEN excluded.starred WHEN excluded.starred IS NULL THEN annotation.starred ELSE MIN(annotation.starred,excluded.starred) END,
             rating = CASE WHEN annotation.rating > 0 THEN annotation.rating ELSE excluded.rating END,
             play_count = annotation.play_count + excluded.play_count,
-            played = MAX(COALESCE(annotation.played,0), COALESCE(excluded.played,0))""", replacement, type, old)
+            played = CASE WHEN NULLIF(annotation.played,0) IS NULL THEN NULLIF(excluded.played,0) WHEN NULLIF(excluded.played,0) IS NULL THEN NULLIF(annotation.played,0) ELSE MAX(annotation.played,excluded.played) END""", replacement, type, old)
         query("SELECT user_id FROM library_item WHERE item_type = ? AND item_id = ?", type, old) { it.string("user_id") }.forEach { libraryReceived(it, replacement, clock()) }
         execute("INSERT INTO library_item(user_id, item_type, item_id, added) SELECT user_id, item_type, ?, added FROM library_item WHERE item_type = ? AND item_id = ? ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET added=MIN(library_item.added,excluded.added)", replacement, type, old)
         execute("DELETE FROM annotation WHERE item_type = ? AND item_id = ?", type, old)
