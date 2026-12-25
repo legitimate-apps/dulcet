@@ -160,8 +160,10 @@ internal class StreamingServicesSource(private val send: suspend (endpoint: Stri
                 val key = ((row as? JsonObject)?.get("key") as? JsonPrimitive)?.content ?: return@mapNotNull null
                 val song = row["song"] as? JsonObject ?: return@mapNotNull null
                 val id = (song["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                // Only what a service plays belongs here; anything else would pass for the library's.
-                song.lookupTrack(id).takeIf { it.service != null }?.let { key to it }
+                val title = songs.firstOrNull { it.key == key }?.title
+                // Only what a service plays belongs here; anything else would pass for the library's. Uploads carry
+                // additions such as "(CC-BY)", so it goes by the name the page shows.
+                song.lookupTrack(id).takeIf { it.service != null }?.let { key to if (title.isNullOrBlank()) it else it.copy(title = title) }
             },
             waiting = keys("waiting"), missing = keys("missing"),
             albumFound = (answer["albumFound"] as? JsonPrimitive)?.booleanOrNull,

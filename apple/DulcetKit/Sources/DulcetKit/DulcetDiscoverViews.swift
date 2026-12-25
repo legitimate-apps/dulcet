@@ -273,7 +273,7 @@ struct DulcetDiscoverDetailView: View {
             credit(item)
         } accessory: {
             VStack(spacing: DulcetSpacing.xxs) {
-                if item.kind == "artist" ? ["held", "partlyHeld"].contains(item.availability.status) : item.availability.status == "partlyHeld" && part == nil {
+                if item.kind == "artist" ? ["held", "partlyHeld"].contains(item.availability.status) : item.availability.status == "partlyHeld" && part == nil && playing == nil {
                     Text(DulcetDiscoverItemPresentation(item: item).availabilityText)
                 }
                 if model.row(for: item)?.pending == true { Text(DulcetStrings.discoverWaiting).accessibilityIdentifier("wishlist.pending") }

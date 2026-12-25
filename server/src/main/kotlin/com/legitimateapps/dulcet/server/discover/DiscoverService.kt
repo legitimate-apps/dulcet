@@ -118,9 +118,11 @@ class DiscoverService(private val ctx:ServerContext) {
     /** Songs found by name, each with the album it was found on. */
     private fun openSongs(userId:String,hits:List<OpenHit>):List<DiscoverItem> {
         val albums=ids.registerOpen(hits.map { it.on });val here=ctx.discoverMatcher.openSongs(userId,hits)
-        return hits.indices.map { index -> val song=hits[index].song;val held=here[index]
+        return hits.indices.map { index -> val song=hits[index].song;val on=hits[index].on.item;val held=here[index]
             DiscoverItem(id=unknown("deezer-song:${song.id}"),kind=DiscoverKind.Song,title=song.title,artist=song.artist,
-                externalIds=listOfNotNull(isrcOrNull(song.isrc)?.let { SONG_ISRC to it },hits[index].on.item.externalIds[DEEZER_ALBUM]?.let { DEEZER_ALBUM to it }).toMap(),
+                externalIds=listOfNotNull(isrcOrNull(song.isrc)?.let { SONG_ISRC to it },on.externalIds[DEEZER_ALBUM]?.let { DEEZER_ALBUM to it },
+                    // A collection's artist isn't the song's.
+                    on.externalIds[DEEZER_ARTIST]?.takeIf { SongTitles.sameArtist(song.artist,on.artist.orEmpty()) }?.let { DEEZER_ARTIST to it }).toMap(),
                 artworkId=albums[index].artworkId,wishable=isrcOrNull(song.isrc)!=null,availability=if(held==null)Availability() else Availability("held",listOf(held),"name")) }
     }
     /** An album this person asked for goes by the ids of that wish, so the app knows it again whichever catalogue it came from then. */
