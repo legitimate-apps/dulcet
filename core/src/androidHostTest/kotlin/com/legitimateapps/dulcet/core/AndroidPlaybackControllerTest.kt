@@ -642,6 +642,82 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun anAlbumTappedWhileACheckFindsTheLineGoneWaitsAndThenPlays() {
+        val owner = "provider:line-lost-at-tap:${java.util.UUID.randomUUID()}"
+        kotlinx.coroutines.runBlocking { assertNull(AndroidServerIdentity.validate(owner) { null }) }
+        val contact = object : AndroidServerContact {
+            override fun isChosen() = true
+            override fun isOpen() = AndroidServerIdentity.isVerified(owner)
+            override suspend fun awaitValidation() { AndroidServerIdentity.awaitValidation(owner) }
+            override suspend fun awaitOpen() { AndroidServerIdentity.verified.first { owner in it } }
+        }
+        val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val checks = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate)
+        var reachable = false
+        try {
+            Fixture(accountOwner = owner, serverContact = contact, localPlans = { null }, loadSong = {
+                if (!reachable) throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+                song(it)
+            }).use { f ->
+                checks.launch { AndroidServerIdentity.validate(owner) { answer.await(); DomainError.Transport.Unreachable } }
+                f.controller.playQueue(listOf(AndroidTrack(owner, "first", "First", null, "Album", 40_000)),
+                    0, AndroidQueueSource.Album, "Album", "album")
+                settle(1)
+                assertTrue(f.controller.state.value.queue.isEmpty(), "Control: the tap waits for the check")
+                answer.complete(Unit)
+                settle(1)
+                AndroidPlaybackController.notifyServerAvailable(owner, false)
+                settle(5)
+                assertTrue(contact.isOpen(), "Control: a dead spot leaves a known server open")
+                val waiting = f.controller.state.value
+                assertEquals(listOf("first"), waiting.queue.map { it.track.rawId })
+                assertTrue(waiting.playWhenReady)
+                assertNull(waiting.error)
+                assertTrue(f.prepared.isEmpty())
+                reachable = true
+                AndroidPlaybackController.notifyServerAvailable(owner, true)
+                settle(5)
+                assertEquals(listOf("first"), f.prepared.map { it.itemId.rawId })
+                assertTrue(f.probe.requested)
+            }
+        } finally { answer.complete(Unit); checks.cancel(); AndroidServerIdentity.requireValidation(owner) }
+    }
+
+    @Test fun aSongWaitingForTheFirstContactGivesUpAfterTheOutageLimitAndPlaysWhenAskedAgain() {
+        val owner = "provider:contact-limit:${java.util.UUID.randomUUID()}"
+        val contact = object : AndroidServerContact {
+            override fun isChosen() = true
+            override fun isOpen() = AndroidServerIdentity.isVerified(owner)
+            override suspend fun awaitOpen() { AndroidServerIdentity.verified.first { owner in it } }
+        }
+        val limit = AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
+        fun pass(milliseconds: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(milliseconds))
+        try {
+            Fixture(savedOwner = owner, accountOwner = owner, serverContact = contact, localPlans = { null }).use { f ->
+                assertEquals(listOf("saved-song"), f.controller.state.value.queue.map { it.track.rawId },
+                    "A new controller shows its saved queue before anything is looked up")
+                settle(5)
+                pass(limit + 1_000)
+                assertFalse(f.controller.state.value.playWhenReady)
+                f.controller.play()
+                settle(5)
+                assertTrue(f.controller.state.value.playWhenReady, "Control: the paused wait had no end")
+                pass(limit - 60_000)
+                assertTrue(f.controller.state.value.playWhenReady)
+                pass(120_000)
+                assertFalse(f.controller.state.value.playWhenReady, "Nobody hears a song that starts hours later")
+                assertTrue(f.controller.state.value.needsReconnect)
+                assertTrue(f.prepared.isEmpty())
+                kotlinx.coroutines.runBlocking { assertNull(AndroidServerIdentity.validate(owner) { null }) }
+                settle(5)
+                assertFalse(f.probe.requested, "The server's return does not start it")
+                f.controller.play()
+                settle(5)
+                assertTrue(f.probe.requested)
+            }
+        } finally { AndroidServerIdentity.requireValidation(owner) }
+    }
+
     @Test fun aNewSelectionSupersedesAPlayWaitingForIdentityValidation() {
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         var open = false

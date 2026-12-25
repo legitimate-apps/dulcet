@@ -30,6 +30,7 @@ public object AndroidServerIdentity {
     private val validating = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Int>>(emptyMap())
     /** Waits only for probes already in flight; it never chooses Connect or authenticates by itself. */
     public suspend fun awaitValidation(id: String) { validating.first { (it[id] ?: 0) == 0 } }
+    internal fun isBeingChecked(id: String): Boolean = (validating.value[id] ?: 0) > 0
     /** A background reader may have learned stronger lineage than a legacy credential contains. */
     public fun acceptedIdentity(context: Context, id: String, fallback: String): String {
         val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
