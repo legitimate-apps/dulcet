@@ -119,7 +119,7 @@ class Scanner(
     }
 
     /**
-     * A first import is shown in parts, each [PART_GROWTH] times the one before: reading a large library takes
+     * A first import is shown in parts, each [PART_GROWTH] times as large as the one before: reading a large library takes
      * hours, and until something is written nobody can play anything.
      */
     private fun scanInParts(force: Boolean): ScanResult {
@@ -988,7 +988,7 @@ class Scanner(
         private const val REHEARSED_CHANGES = 2_000
         private const val FIRST_IMPORT = "first_import"
         private const val FIRST_PART = 100
-        private const val PART_GROWTH = 5
+        private const val PART_GROWTH = 2
         private const val WALKS = 3
         private val UNREADABLE_WAITS = listOf(1L, 24L, 7 * 24L).map { it * 60 * 60 * 1000 }
         private val PROBE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
