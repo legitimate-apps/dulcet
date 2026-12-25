@@ -65,6 +65,7 @@ import com.legitimateapps.dulcet.library.queuePlaylistTrack
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
 import com.legitimateapps.dulcet.library.MyLibraryAvailability
@@ -283,10 +284,7 @@ internal fun PhoneApp(
     // A station is made on the server as it plays: without one there is nothing to start.
     val createStation = StationMaker(provider) { artist, title, first ->
         startStation(context, library.radio, AndroidRadioStation.ofArtist(artist, title), plays, first)
-    }.takeIf {
-        connected is LibraryConnectionState.Online ||
-            (connected as? LibraryConnectionState.Failed)?.let { !it.readerOffline && it.error !is DomainError.Auth } == true
-    }
+    }.takeIf { connected.isReading }
     val goTo: (String) -> Unit = { page -> playerOpen = false; if (routes.lastOrNull() != page) routes += page }
     PhoneFrame(account, playbackState, playback, playerOpen, { playerOpen = it },
         places = PlayerPlaces({ goTo("album:$it") }, { goTo("artist:$it") }, createStation),

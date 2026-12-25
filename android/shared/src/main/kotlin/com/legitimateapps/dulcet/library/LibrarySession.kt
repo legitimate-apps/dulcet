@@ -967,12 +967,16 @@ public class LibrarySession internal constructor(
             //   it, with the flush and the epoch read a fresh reader has not had; after the reader's
             //   own retry that is one sequence more than needed (the epoch read, and the visible
             //   screen if it is due), because the facade cannot tell the two apart.
+            // - Failed with the reader still reading: one question went wrong, and the content says the
+            //   server answers again. A refused sign-in stands: an answer already under way doesn't end it.
             // In the background nothing is read (§16.11), and start() reconnects on return.
             if (started && publication.freshness == AndroidLibraryFreshness.Live) {
                 when (val state = connectionState.value) {
                     is LibraryConnectionState.Offline -> setConnection(LibraryConnectionState.Online(serverReportsNoEpoch))
-                    is LibraryConnectionState.Failed -> if (state.readerOffline) reconnect()
-                        else setConnection(LibraryConnectionState.Online(serverReportsNoEpoch))
+                    is LibraryConnectionState.Failed -> when {
+                        state.readerOffline -> reconnect()
+                        state.isReading -> setConnection(LibraryConnectionState.Online(serverReportsNoEpoch))
+                    }
                     else -> Unit
                 }
             }
@@ -1090,6 +1094,11 @@ public sealed interface LibraryConnectionState {
      */
     public data object Closed : LibraryConnectionState
 }
+
+/** Whether the server is asked now: also after a reconnect that went wrong in one question only, never after a refused sign-in. */
+public val LibraryConnectionState.isReading: Boolean
+    get() = this is LibraryConnectionState.Online ||
+        this is LibraryConnectionState.Failed && !readerOffline && error !is DomainError.Auth
 
 /** Whether the reader reads nothing now, and only a reconnect changes that. */
 internal fun LibraryConnectionState.readerOffline(): Boolean =

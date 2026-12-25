@@ -1033,7 +1033,7 @@ public class AndroidPlaybackController internal constructor(
                 if (!downloaded && knownOffline && !shuffle) {
                     android.util.Log.d("DulcetPlayQueue", "refused offline generation=$generation")
                     if (generation == requestGeneration) {
-                        dropHeldAdditions(); wantsPlay = previousWantsPlay; failure = DomainError.Transport.Unreachable; publish()
+                        dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish()
                     }
                     return@launch
                 }
@@ -1082,10 +1082,10 @@ public class AndroidPlaybackController internal constructor(
             // is of a queue nobody is waiting for.
             catch (error: AndroidPlaybackIOException) {
                 android.util.Log.d("DulcetPlayQueue", "failed playback-io current=${generation == requestGeneration}")
-                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = previousWantsPlay; failure = error.error; publish() }
+                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = error.error; publish() }
             } catch (_: Exception) {
                 android.util.Log.d("DulcetPlayQueue", "failed unexpected current=${generation == requestGeneration}")
-                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = previousWantsPlay; failure = DomainError.Transport.Unreachable; publish() }
+                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish() }
             }
         }
     }

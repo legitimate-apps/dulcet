@@ -587,6 +587,7 @@ internal class SystemMediaLibrary(
     private fun isOnline(reader: AndroidLibraryReader): Boolean = isNetworkAvailable() && reader.isServerReachable
 
     internal fun openConnectionForPlayback(onFailed: (DomainError?) -> Unit): Boolean {
+        if (accountId?.let(SavedAccountConnection::isConnected) == true) return true
         val account = try { AndroidAccountCredentialStore(context).load() } catch (_: CredentialStoreException) { return false } ?: return false
         if (account.id in SavedAccountConnection.waitingForReconnect.value) return false
         if (SavedAccountConnection.isConnected(account.id)) return true
