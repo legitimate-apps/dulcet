@@ -50,22 +50,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private val challenges = LinkedHashMap<String, Long>()
     private val verifiedBearers = ConcurrentHashMap<String, Pair<String, Long>>()
     init {
-        db.write {
-            execute("""CREATE TABLE IF NOT EXISTS api_grant(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,kind TEXT NOT NULL,name TEXT NOT NULL,client_id TEXT,verified INTEGER NOT NULL,scopes TEXT NOT NULL,parent_id TEXT REFERENCES api_grant(id),created INTEGER NOT NULL,last_used INTEGER,expires INTEGER,revoked INTEGER NOT NULL DEFAULT 0,password_stamp TEXT NOT NULL,auth_time INTEGER NOT NULL,hint TEXT NOT NULL DEFAULT '')""")
-            execute("""CREATE TABLE IF NOT EXISTS api_credential(id TEXT PRIMARY KEY,grant_id TEXT NOT NULL REFERENCES api_grant(id) ON DELETE CASCADE,kind TEXT NOT NULL,secret_hash TEXT NOT NULL,expires INTEGER NOT NULL,used_at INTEGER,retry_pair BLOB)""")
-            execute("""CREATE TABLE IF NOT EXISTS api_authorization(id TEXT PRIMARY KEY,secret_hash TEXT,client_id TEXT NOT NULL,client_name TEXT NOT NULL,verified INTEGER NOT NULL,redirect_uri TEXT,state TEXT,challenge TEXT,scopes TEXT NOT NULL,user_id TEXT REFERENCES user(id) ON DELETE CASCADE,expires INTEGER NOT NULL,browser_hash TEXT,user_code TEXT UNIQUE,attempts INTEGER NOT NULL DEFAULT 0,poll_at INTEGER NOT NULL DEFAULT 0,interval_sec INTEGER NOT NULL DEFAULT 5,used INTEGER NOT NULL DEFAULT 0)""")
-            if (query("PRAGMA table_info(api_grant)") { it.string("name") }.none { it == "issuance_origin" }) execute("ALTER TABLE api_grant ADD COLUMN issuance_origin TEXT")
-            if (query("PRAGMA table_info(api_authorization)") { it.string("name") }.none { it == "issuer" }) execute("ALTER TABLE api_authorization ADD COLUMN issuer TEXT")
-            // Added to tables that are there, so the server before this one still runs on the same data.
-            for ((table, columns) in listOf("api_grant" to listOf("ended", "device_kind", "let_in_by"), "api_authorization" to listOf("device_kind", "let_in_by", "grant_id"))) {
-                val present = query("PRAGMA table_info($table)") { it.string("name") }
-                (columns - present.toSet()).forEach { execute("ALTER TABLE $table ADD COLUMN $it TEXT") }
-            }
-            execute("""CREATE TABLE IF NOT EXISTS api_profile(user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,display_name TEXT,settings TEXT NOT NULL DEFAULT '{}')""")
-            for((action,ref,op) in listOf(Triple("INSERT","NEW","upsert"),Triple("UPDATE","NEW","upsert"),Triple("DELETE","OLD","delete"))) {
-                execute("CREATE TRIGGER IF NOT EXISTS api_profile_${action.lowercase()} AFTER $action ON api_profile BEGIN INSERT INTO api_journal(type,id,user_id,op,at) VALUES('user',$ref.user_id,$ref.user_id,'$op',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END")
-            }
-        }
+        db.write { install(this) }
         maintenance()
     }
     /** Called by server maintenance; also run on all authentication traffic and startup. */
@@ -730,6 +715,23 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             s.execute("INSERT INTO api_credential(id,grant_id,kind,secret_hash,expires) VALUES(?,?,?,?,?)",cid,gid,kind,preHash ?: SlowHash.hash(secret),expires)
             s.execute("UPDATE api_grant SET hint=? WHERE id=?",secret.take(14),gid)
             return secret
+        }
+        /** The tables for signing in. Also made by the first `user add`, so that a key can be made before the first start. */
+        internal fun install(session: Db.Session) = with(session) {
+            execute("""CREATE TABLE IF NOT EXISTS api_grant(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,kind TEXT NOT NULL,name TEXT NOT NULL,client_id TEXT,verified INTEGER NOT NULL,scopes TEXT NOT NULL,parent_id TEXT REFERENCES api_grant(id),created INTEGER NOT NULL,last_used INTEGER,expires INTEGER,revoked INTEGER NOT NULL DEFAULT 0,password_stamp TEXT NOT NULL,auth_time INTEGER NOT NULL,hint TEXT NOT NULL DEFAULT '')""")
+            execute("""CREATE TABLE IF NOT EXISTS api_credential(id TEXT PRIMARY KEY,grant_id TEXT NOT NULL REFERENCES api_grant(id) ON DELETE CASCADE,kind TEXT NOT NULL,secret_hash TEXT NOT NULL,expires INTEGER NOT NULL,used_at INTEGER,retry_pair BLOB)""")
+            execute("""CREATE TABLE IF NOT EXISTS api_authorization(id TEXT PRIMARY KEY,secret_hash TEXT,client_id TEXT NOT NULL,client_name TEXT NOT NULL,verified INTEGER NOT NULL,redirect_uri TEXT,state TEXT,challenge TEXT,scopes TEXT NOT NULL,user_id TEXT REFERENCES user(id) ON DELETE CASCADE,expires INTEGER NOT NULL,browser_hash TEXT,user_code TEXT UNIQUE,attempts INTEGER NOT NULL DEFAULT 0,poll_at INTEGER NOT NULL DEFAULT 0,interval_sec INTEGER NOT NULL DEFAULT 5,used INTEGER NOT NULL DEFAULT 0)""")
+            if (query("PRAGMA table_info(api_grant)") { it.string("name") }.none { it == "issuance_origin" }) execute("ALTER TABLE api_grant ADD COLUMN issuance_origin TEXT")
+            if (query("PRAGMA table_info(api_authorization)") { it.string("name") }.none { it == "issuer" }) execute("ALTER TABLE api_authorization ADD COLUMN issuer TEXT")
+            // Added to tables that are there, so the server before this one still runs on the same data.
+            for ((table, columns) in listOf("api_grant" to listOf("ended", "device_kind", "let_in_by"), "api_authorization" to listOf("device_kind", "let_in_by", "grant_id"))) {
+                val present = query("PRAGMA table_info($table)") { it.string("name") }
+                (columns - present.toSet()).forEach { execute("ALTER TABLE $table ADD COLUMN $it TEXT") }
+            }
+            execute("""CREATE TABLE IF NOT EXISTS api_profile(user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,display_name TEXT,settings TEXT NOT NULL DEFAULT '{}')""")
+            for((action,ref,op) in listOf(Triple("INSERT","NEW","upsert"),Triple("UPDATE","NEW","upsert"),Triple("DELETE","OLD","delete"))) {
+                execute("CREATE TRIGGER IF NOT EXISTS api_profile_${action.lowercase()} AFTER $action ON api_profile BEGIN INSERT INTO api_journal(type,id,user_id,op,at) VALUES('user',$ref.user_id,$ref.user_id,'$op',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END")
+            }
         }
         internal fun createPersonalToken(db: Db, user: User, scopes: Set<String>, clock: () -> Long = System::currentTimeMillis): String {
             require(scopes.isNotEmpty() && SCOPES.containsAll(scopes) && allowed(user, scopes))

@@ -328,6 +328,8 @@ class AdminCliTest {
 
         // Interactive prompt works on a fresh folder; file I/O errors give a readable message, not a bare path.
         assertEquals(0, cli("user", "add", "anna", "--admin", "--data=$fresh", promptPassword = { "typed-secret" }).code)
+        // A key can be made before the server has ever started.
+        assertTrue(cli("user", "token", "anna", "--data=$fresh").out.startsWith("dulcet_pat_"))
         val blocked = root.resolve("not-a-dir").also { Files.writeString(it, "x") }
         val ioErr = cli("user", "add", "bob", "--data=${blocked.resolve("sub")}", env = mapOf("DULCET_USER_PASSWORD" to "pw"))
         assertEquals(1, ioErr.code)

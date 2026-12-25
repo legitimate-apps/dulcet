@@ -454,7 +454,7 @@ internal fun runCli(
             "scan" -> {
                 val config = Config.load(options, env)
                 val lock = tryServerLock(config.dataFolder)
-                    ?: throw CliException(1, "Dulcet Server is running on ${config.dataFolder}; trigger a scan from the app or API (POST /dulcet/v1/admin/scans or /rest/startScan), or stop the server first.")
+                    ?: throw CliException(1, "Dulcet Server is running on ${config.dataFolder}; it looks for new music by itself, or at once after POST /dulcet/v1/admin/scans or /rest/startScan. To scan from here, stop it first.")
                 lock.use {
                     Db.open(config.dataFolder.resolve("dulcet.db")).use { db ->
                         ServerContext(config, db).use { ctx ->
@@ -591,7 +591,10 @@ private fun userCommand(
                 tryServerLock(dataFolder)?.use {
                     if (!Files.exists(dbFile)) {
                         val vault = PasswordVault.fromDataFolder(dataFolder)
-                        Db.open(dbFile).use { db -> Users(db, vault).create(name, password, isAdmin) }
+                        Db.open(dbFile).use { db ->
+                            db.write { ApiAuth.install(this) }
+                            Users(db, vault).create(name, password, isAdmin)
+                        }
                         out.println("user $name ready")
                         return
                     }
