@@ -418,6 +418,7 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
     serverSongCount = serverTotals?.songs ?: -1,
     serverGenreCount = serverTotals?.genres ?: -1,
     serverPlaylistCount = serverTotals?.playlists ?: -1,
+    // Filters only remove items, so comparing sizes tells whether the unfiltered list differs.
     allAlbums = if (available && allAlbums.size != albums.size) allAlbums.map(::mapAlbum) else null,
     allArtists = if (available && allArtists.size != artists.size) allArtists.map(::mapArtist) else null,
     allSongs = if (available && allSongs.size != songs.size) allSongs.map(::mapSong) else null,

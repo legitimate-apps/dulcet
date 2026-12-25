@@ -661,10 +661,9 @@ public final class DulcetLibrarySession {
         if let library = made as? any DulcetMyLibraryReading {
             myLibrarySubscription = library.subscribeMyLibrary { [weak self] publication in
                 guard let self, self.readerGeneration == generation else { return }
+                let previous = self.myLibrary
                 self.myLibrary = publication
-                self.observeUserState(publication.unfilteredAlbums)
-                self.observeUserState(publication.unfilteredArtists)
-                self.observeUserState(publication.unfilteredSongs)
+                self.observeMyLibraryUserState(publication, previous: previous)
             }
         }
         setupCheck = made.setupFailed { [weak self] failed in
@@ -1272,19 +1271,49 @@ public final class DulcetLibrarySession {
             if item.kind == .album { onArtworkOwnerSeen?(.album(item.id), item.artworkKey) }
             if item.kind == .artist { onArtworkOwnerSeen?(.artist(item.id), item.artworkKey) }
             recordPublishedRating(item.rating, for: item.id)
-            guard let favourite = item.isFavourite, knownFavourites[item.id] != favourite else { continue }
+            guard let favourite = item.isFavourite, knownFavourites[item.id] != favourite,
+                  pendingKind(for: item.id) == nil else { continue }
             knownFavourites[item.id] = favourite
         }
         if !tracks.isEmpty { onTracksSeen?(tracks) }
     }
 
-    private func observeUserState(_ items: [DulcetReaderItem]) {
-        for item in items {
-            recordPublishedRating(item.rating, for: item.id)
-            if let favourite = item.isFavourite, knownFavourites[item.id] != favourite {
-                knownFavourites[item.id] = favourite
+    private func observeMyLibraryUserState(_ publication: DulcetMyLibrarySnapshot, previous: DulcetMyLibrarySnapshot) {
+        let lists: [[DulcetReaderItem]] = [
+            publication.unfilteredAlbums != previous.unfilteredAlbums ? publication.unfilteredAlbums : [],
+            publication.unfilteredArtists != previous.unfilteredArtists ? publication.unfilteredArtists : [],
+            publication.unfilteredSongs != previous.unfilteredSongs ? publication.unfilteredSongs : [],
+        ]
+        guard lists.contains(where: { !$0.isEmpty }) else { return }
+        let pendingFavouriteIDs = Set(pendingFavourites.keys.map {
+            DulcetProviderItemID(providerInstanceID: $0.providerInstanceID, rawID: $0.rawID)
+        })
+        let pendingRatingByID: [DulcetProviderItemID: Set<Int>] = Dictionary(
+            pendingRatings.keys.map { key in
+                (DulcetProviderItemID(providerInstanceID: key.providerInstanceID, rawID: key.rawID), tappedRatings[key] ?? [])
+            },
+            uniquingKeysWith: { $0.union($1) }
+        )
+        var nextFavourites = knownFavourites
+        var nextRatings = knownRatings
+        var favouritesChanged = false
+        var ratingsChanged = false
+        for items in lists {
+            for item in items {
+                if let rating = item.rating, nextRatings[item.id] != rating,
+                   pendingRatingByID[item.id]?.contains(rating) != true {
+                    nextRatings[item.id] = rating
+                    ratingsChanged = true
+                }
+                if let favourite = item.isFavourite, nextFavourites[item.id] != favourite,
+                   !pendingFavouriteIDs.contains(item.id) {
+                    nextFavourites[item.id] = favourite
+                    favouritesChanged = true
+                }
             }
         }
+        if ratingsChanged { knownRatings = nextRatings }
+        if favouritesChanged { knownFavourites = nextFavourites }
     }
 
     func observe(_ rows: [DulcetReaderSearchRow]) {
@@ -1295,7 +1324,8 @@ public final class DulcetLibrarySession {
 #endif
         for row in rows {
             recordPublishedRating(row.rating, for: row.id)
-            guard let favourite = row.isFavourite, knownFavourites[row.id] != favourite else { continue }
+            guard let favourite = row.isFavourite, knownFavourites[row.id] != favourite,
+                  pendingKind(for: row.id) == nil else { continue }
             knownFavourites[row.id] = favourite
         }
     }

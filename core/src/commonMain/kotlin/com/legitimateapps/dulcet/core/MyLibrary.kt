@@ -1296,8 +1296,9 @@ internal class MyLibrary(
                 else -> library.songs[it.rawId] = it.added
             }
         }
+        val allPending = outbox.all()
         val pendingKeys = mutableSetOf<Pair<CacheItemKind, String>>()
-        outbox.all().filter { it.field == MutationField.InLibrary }.forEach { change ->
+        allPending.filter { it.field == MutationField.InLibrary }.forEach { change ->
             pendingKeys += change.target.kind.cacheKind to change.target.rawId
             library.apply(change.target.kind, change.target.rawId, change.value == 1, change.wallClock)
             if (change.target.kind == LibraryEntityKind.Artist) {
@@ -1368,14 +1369,20 @@ internal class MyLibrary(
             MyLibraryArtist(record, id in members[CacheItemKind.Artist].orEmpty(), id in artistPending, rank, addedAt = addedAt(rank))
         }
 
-        val pendingUser = reader.overlay.pending(
-            cache.serverId,
-            buildSet {
-                songs.forEach { add(CacheListMember(CacheItemKind.Track, it.record.rawId)) }
-                albums.forEach { add(CacheListMember(CacheItemKind.Album, it.record.rawId)) }
-                artists.forEach { add(CacheListMember(CacheItemKind.Artist, it.record.rawId)) }
-            },
-        )
+        val pendingUser = if (allPending.any { it.field != MutationField.InLibrary }) {
+            buildMap<CacheListMember, PendingUserState> {
+                allPending.forEach { change ->
+                    if (change.field == MutationField.InLibrary) return@forEach
+                    val member = change.target.member
+                    val current = this[member] ?: PendingUserState()
+                    this[member] = when (change.field) {
+                        MutationField.Starred -> current.copy(starred = change.value == 1)
+                        MutationField.Rating -> current.copy(userRating = change.value)
+                        MutationField.InLibrary -> current
+                    }
+                }
+            }
+        } else emptyMap()
         fun CacheUserState.overlaid(kind: CacheItemKind, rawId: String): CacheUserState {
             val pending = pendingUser[CacheListMember(kind, rawId)] ?: return this
             return copy(starred = pending.starred ?: starred, userRating = pending.userRating ?: userRating)
