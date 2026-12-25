@@ -61,14 +61,15 @@ public struct DulcetRootView: View {
     }
 
 #if os(macOS)
-    @State private var sidebarShown = NavigationSplitViewVisibility.automatic
+    /// The person's own choice. The window remembers how it stood at the end, which is without a sidebar when the player was open.
+    @AppStorage("dulcet.sidebar.hidden") private var hidesSidebar = false
     private var playerFillsWindow: Bool { store.selectedDestination == .nowPlaying }
 
     private var macColumns: some View {
         NavigationSplitView(columnVisibility: Binding(
             // The player takes the whole window, as Music's does; the sidebar is back as it was when it closes.
-            get: { playerFillsWindow ? .detailOnly : sidebarShown },
-            set: { if !playerFillsWindow { sidebarShown = $0 } }
+            get: { playerFillsWindow || hidesSidebar ? .detailOnly : .all },
+            set: { if !playerFillsWindow { hidesSidebar = $0 == .detailOnly } }
         )) {
             DulcetMacSidebar(store: store)
         } detail: {
