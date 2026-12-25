@@ -511,7 +511,7 @@ private struct DulcetPlaylistPageContent: View {
             if let item { DulcetPlaylistUpdateStatus(item: item) }
 #endif
         } actions: {
-            if !playable.isEmpty {
+            if !window.items.isEmpty {
 #if os(iOS)
                 DulcetSongListActions {
                     shuffleButton(window, playable: playable)
@@ -539,7 +539,8 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func playButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack], fillsWidth: Bool = false) -> some View {
-        DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
+        DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: fillsWidth, isCollectionAction: true,
+                               isPlaying: store.playsTarget(playTarget(window))) {
             store.pressPlay(playTarget(window)) {
                 store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
             }
@@ -548,7 +549,7 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func shuffleButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack]) -> some View {
-        DulcetHeaderShuffleAction(isEnabled: true) {
+        DulcetHeaderShuffleAction(isEnabled: !playable.isEmpty) {
             store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
         }
         .accessibilityIdentifier("dulcet.playlist.shuffle")

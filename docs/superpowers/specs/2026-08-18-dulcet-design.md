@@ -5191,6 +5191,7 @@ or "sync".
 |---|---|
 | a list window that was read | its cached pages, `cached(offline)`, with coverage |
 | a list never read (a sort order never chosen, a genre never opened) | the **local view** of the cached entities known to belong in that list, sorted locally and labelled "Available offline"; `unavailable` when there are none. A genre shows its own albums, years theirs, Recently and Most Played those with a known play; when an album was added is not cached, so Newest has no local view |
+| an artist, or a genre's songs, never opened (§28, 2026-12-25) | the artist's albums or the genre's songs other pages brought, coverage `open`: the server may have more. An artist without an entry of its own stands under the name in those credits, in the Artists list too |
 | an album that was opened or looked ahead | its tracks, each with playability |
 | an album seen only in a grid | its cached summary (title, artist, year, artwork if cached), and `unavailable` for the track list — distinguished from an album with no tracks by `detail_complete`, never by `songCount` (§16.11) |
 | downloads | always complete: pinned metadata and artwork |
@@ -8981,6 +8982,12 @@ state was read every five minutes. While the server says that it scans, or that 
 a page open, one `getScanStatus` goes out every 10 s. When its `count` has changed since the pages were read, they and My
 Library's numbers are read again, at most once a minute, and once more when the scan is over. The stamp can't tell: a first
 import writes its songs in parts for hours before it sets one. A `count` that stands still reads nothing.
+
+**2026-12-25 — Without a connection an artist or a genre never opened shows what the device knows of it (§16.14).** OBSERVED in
+the iPhone app with the server gone: an artist opened from the player for the first time said "Can't reach your server" under no
+name, while the Albums list on the same device held that artist's albums, and a genre did the same. Both now show what other pages
+brought, with coverage `open`, until the server's answer is here. While it is asked for the first time they are held back, so that
+its answer moves nothing under a finger.
 
 **2026-12-25 — A read on a connection that went silent is asked once more (§16.14).** A phone that goes from Wi-Fi to a mast
 can keep connections that bring nothing any more and are never closed, while the server takes new ones. OBSERVED on macOS

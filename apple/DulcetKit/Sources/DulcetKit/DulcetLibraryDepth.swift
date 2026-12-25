@@ -801,6 +801,13 @@ struct DulcetArtistTopSongsPage: View {
     }
 }
 
+extension DulcetLibraryWindow {
+    /// An artist's "9 releases": the server's number, or how many the page lists when it lists all of them.
+    var releaseCountLabel: String? {
+        DulcetArtistDiscography.releaseCountLabel(coverage == .open ? [] : items.filter { $0.kind == .album }, publishedCount: header?.albumCount)
+    }
+}
+
 struct DulcetArtistDiscography: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let items: [DulcetReaderItem]

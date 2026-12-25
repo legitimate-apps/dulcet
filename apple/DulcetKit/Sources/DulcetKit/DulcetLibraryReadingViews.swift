@@ -3988,7 +3988,7 @@ struct DulcetReaderArtistPage: View {
                 let playable = topSongs.window?.playableTracks ?? []
                 let hasMusic = !playable.isEmpty || !albums.isEmpty
                 let isPlaying = store.playsTarget(artistTarget)
-                let releases = DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount)
+                let releases = model.window?.releaseCountLabel
                 let play = {
                     store.pressPlay(artistTarget) {
                         store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: false)
@@ -4046,6 +4046,7 @@ struct DulcetReaderArtistPage: View {
                         artistHeader(
                             header,
                             width: width,
+                            releases: window.releaseCountLabel,
                             playable: topSongs.window?.playableTracks ?? [],
                             albums: window.items.filter { $0.kind == .album }
                         )
@@ -4072,7 +4073,7 @@ struct DulcetReaderArtistPage: View {
     /// The shared detail header: the artist's circle, name and album count, then Play and Shuffle.
     /// Pin, Add to My Library and Favorite are in the toolbar's More, as an album's are.
     private func artistHeader(
-        _ header: DulcetReaderItem, width: CGFloat, playable: [DulcetTrack], albums: [DulcetReaderItem]
+        _ header: DulcetReaderItem, width: CGFloat, releases: String?, playable: [DulcetTrack], albums: [DulcetReaderItem]
     ) -> some View {
         let accessibilitySize = dynamicTypeSize.isAccessibilitySize
         let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
@@ -4084,7 +4085,7 @@ struct DulcetReaderArtistPage: View {
         return DulcetDetailHeader(
             title: header.displayTitle,
             titleIdentifier: "dulcet.artist.title",
-            metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+            metadata: releases,
             arrangement: arrangement,
             artworkSize: artworkSize
         ) { size in
@@ -4171,7 +4172,7 @@ private struct DulcetTVArtistDetail: View {
                             if let header {
                                 DulcetTVArtistHero(
                                     title: header.displayTitle,
-                                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+                                    metadata: model.window?.releaseCountLabel,
                                     artwork: header.artwork
                                 ) {
                                     actions(header, playable: topSongs.window?.playableTracks ?? [], albums: albums,
