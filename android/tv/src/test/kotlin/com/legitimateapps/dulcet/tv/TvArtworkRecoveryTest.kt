@@ -3,6 +3,9 @@ package com.legitimateapps.dulcet.tv
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -44,8 +47,10 @@ class TvArtworkRecoveryTest {
 
     private val requests = AtomicInteger()
     private var respond: (Int) -> Pair<Int, ByteArray> = { 200 to png() }
+    @Volatile private var query = ""
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/") { exchange ->
+            query = exchange.requestURI.rawQuery.orEmpty()
             val (status, body) = respond(requests.incrementAndGet())
             exchange.sendResponseHeaders(status, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
@@ -83,6 +88,22 @@ class TvArtworkRecoveryTest {
         assertTrue(advanceUntil(120_000) { painted() != "none" },
             "The placeholder stayed after ${requests.get()} requests; the server was answering from the ninth")
         assertEquals("64", painted())
+    }
+
+    /** Whether the last request was signed with [password], as a salted token. */
+    private fun signedWith(password: String): Boolean {
+        val said = query.split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
+        return said["t"] == java.security.MessageDigest.getInstance("MD5").digest((password + said["s"]).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    @Test fun signingInAgainAsksForTheCoverWithTheNewSignIn() {
+        respond = { if (signedWith("new")) 200 to png() else 401 to ByteArray(0) }
+        var shown by mutableStateOf(account)
+        compose.setContent { Probe("signed-in-again", shown) }
+        assertTrue(advanceUntil(30_000) { ArtworkImages.activity().failed == 1 }, "control: the old sign-in is refused")
+        shown = account.copy(password = "new")
+        assertTrue(advanceUntil(5_000) { painted() != "none" }, "Still asked with the old sign-in after ${requests.get()} requests")
     }
 
     @Test fun aStoredAnswerNoDecoderCanReadIsFetchedAgainNotServedForever() {
@@ -163,8 +184,8 @@ class TvArtworkRecoveryTest {
     }
 
     @Composable
-    private fun Probe(key: String, pixels: Int = 256) {
-        val image = rememberArtwork(account, key, pixels)
+    private fun Probe(key: String, shown: SearchAccount = account, pixels: Int = 256) {
+        val image = rememberArtwork(shown, key, pixels)
         Box(Modifier.testTag("cover").semantics { contentDescription = image?.width?.toString() ?: "none" })
     }
 }
