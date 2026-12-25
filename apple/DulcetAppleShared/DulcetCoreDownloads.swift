@@ -1967,6 +1967,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             request.cachePolicy = .reloadIgnoringLocalCacheData
             prepared.hostHeader.map { request.setValue($0, forHTTPHeaderField: "Host") }
             prepared.authorization.map { request.setValue($0, forHTTPHeaderField: "Authorization") }
+            prepared.rangeHeader.map { request.setValue($0, forHTTPHeaderField: "Range") }
             startTask(
                 prepared: prepared,
                 itemID: DulcetProviderItemID(
@@ -2970,18 +2971,7 @@ private extension DulcetAudioContainer {
         case .flac: .flac
         case .ogg: .ogg
         case .adtsAAC: .adtsaac
-        }
-    }
-
-    init?(coreName: String) {
-        switch coreName {
-        case "Mp3": self = .mp3
-        case "Mp4": self = .mp4
-        case "Wav": self = .wav
-        case "Flac": self = .flac
-        case "Ogg": self = .ogg
-        case "AdtsAac": self = .adtsAAC
-        default: return nil
+        case .other: .other
         }
     }
 }

@@ -1934,6 +1934,13 @@ default. The preference is:
   (`LegacyPlaybackPreference.originalWhenItFits`), never to an explicit hint an adapter or a test
   sets to ask for a transcode. Path A needs no such read, because the server compares the source
   against the `ClientInfo` limits itself.
+- **A format no player knows comes converted (§28, 2026-12-25).** A song whose `suffix` and content type
+  name a format outside §12.6's table, such as WavPack, Monkey's Audio or Windows Media, is
+  `AudioContainer.Other`. It is never asked for as it lies, and its own file is refused if it comes.
+  Where the server promises exact ranges on what it converts (`dulcetMp3Ranges`), `stream` is asked for
+  `format=flac` without a bitrate, and the answer is read like a stored FLAC, by ranges and with jumps.
+  Elsewhere it is MP3 at 320 kbps. A cap, or the light version Automatic chooses, asks for its MP3 as
+  always. Android's player asks for MP3. A song whose format the server doesn't name stays unplayable.
 - **A hint may be ignored.** A Path-B `format` is a hint. A reference server without a working
   transcoder answers it with the original file (trap 28), which played before the cap existed. A
   hinted plan therefore accepts the hinted container first and the source's container second.
@@ -3497,6 +3504,9 @@ and reconciliation against a changed server item. The platform owns the **execut
   MP3" of one track are two rows. Each row holds a stable `downloadId` that is **also** the platform
   task's identifier (`URLSessionTask.taskDescription`, `WorkManager` tag), so a relaunched process can
   map a delivered task back to its row.
+- **A song in a format no player knows (§12.5)** is kept as what the server makes of it: its row and its
+  file's name say FLAC, or MP3 where the server promises no ranges. The first request is a range, so that
+  the server converts the song to its end and the FLAC's header names its length.
 - **Relaunch reconciliation** runs before anything else touches the subsystem: enumerate the platform's
   outstanding tasks, match them to rows, mark rows with no task as interrupted, and mark tasks with no
   row for cancellation. Duplicate delivery after relaunch is harmless because promotion is keyed on the
@@ -8956,6 +8966,11 @@ Listen Now are gone from Apple TV.
 **2026-12-25 — A download that was cut off goes on where it stopped (§14.5).** OBSERVED on macOS with a server that hangs up
 after half of a file: without an `ETag` the download task ended without resume data and had to begin again, with one it went
 on at that byte. Dulcet Server sent a mark only with the MP3s it makes, so an original began again after every cut.
+
+**2026-12-25 — A song in a format the players don't know comes as FLAC (§12.5, §14.5).** OBSERVED in the Apple TV app
+against Dulcet Server: none of an album's WavPack songs played. The app knew no container for them and asked for
+nothing, though the server can convert them. They have a container of their own now, `Other`, and play, jump, are read
+ahead and are kept on the device as the FLAC the server makes. Android's downloads do the same.
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
@@ -15723,7 +15738,7 @@ fresh disposable server before landing; items 11–14 are what that review chang
     the code was right. A reconnect operation that is cancelled stops only its caller's wait, because
     the reconnect may be shared. `pendingCount` counts every queued row, including one this build
     cannot decode, which is never sent and would be lost at sign-out just the same (§14.7). A track's
-    `sourceContainer` crosses as `Mp3`, `Mp4`, `Wav`, `Flac`, `Ogg` or `AdtsAac`, through an exhaustive
+    `sourceContainer` crosses as `Mp3`, `Mp4`, `Wav`, `Flac`, `Ogg`, `AdtsAac` or `Other`, through an exhaustive
     mapping and a pinned table. The seen counts are null for the facade's own `deviceServerFailed`
     (`internalFailure`, `closed`), and the documentation now says so. "No server text" now reads "no
     server *error* text": titles are server text by design. A subscribe on another thread that races a

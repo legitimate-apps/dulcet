@@ -30,8 +30,8 @@ public class AppleRemotePlaybackPlanDto internal constructor(
     public val requestOriginMarker: String get() = corePlan.requestOriginMarker
     public val deliveryProtocol: String get() = corePlan.deliveryProtocol.name
     public val expectedContainer: String get() = corePlan.expectedContainer.name
-    /** Whether the plan consumes a server transcode slot (§12.8). Direct play never does. */
-    public val isTranscoded: Boolean get() = corePlan.isTranscoded()
+    /** Whether the answer is made while it is sent, so no place in it can be asked for. A FLAC the server keeps whole isn't. */
+    public val isTranscoded: Boolean get() = corePlan.isTranscoded() && !corePlan.isKeptWhole()
     public val mediaTimeOffsetMilliseconds: Long get() = corePlan.resolutionRequest.legacyTimeOffset?.inWholeMilliseconds ?: 0
     /** The plan asks for the song's Dolby Atmos mix (§29.4); it plays only once the server sent it. */
     public val isAtmos: Boolean get() = corePlan.parameters["rendition"] == "atmos"
@@ -97,7 +97,7 @@ public class ApplePlaybackWireClient(
     /** Every piece of a song needs an address, and at a change of songs the main thread is busy with the screen. */
     private val addresses = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val wireClient = PlaybackWireClient(account)
-    private val atmosAdvertisement = AtmosAdvertisement { wireClient.readOpenSubsonicExtensionsOrNull() }
+    private val atmosAdvertisement = wireClient.extensions
     private var discovery: Job? = null
     private var mp3Ranges: Boolean? = null
 
