@@ -68,6 +68,7 @@ import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
 import com.legitimateapps.dulcet.library.RadioStartFailure
+import com.legitimateapps.dulcet.library.stationHue
 import com.legitimateapps.dulcet.library.unavailableLine
 import com.legitimateapps.dulcet.library.connectionLine
 import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
@@ -270,19 +271,6 @@ private fun stationGlyph(kind: String) = when (kind) {
 private fun stationBrush(station: AndroidRadioStation): Brush {
     val hue = stationHue(station.kind, station.title)
     return Brush.linearGradient(listOf(Color.hsv(hue * 360, .62f, .86f), Color.hsv((hue + .06f) % 1f * 360, .78f, .52f)))
-}
-
-/** From 0 to 1. A name keeps its color on every device, so this draws the same number as the Apple apps. */
-internal fun stationHue(kind: String, title: String): Float = when (kind) {
-    "you" -> .97f
-    "discovery" -> .61f
-    "unheard" -> .72f
-    "rest" -> .08f
-    else -> {
-        var hash = 2166136261u
-        for (byte in title.lowercase().encodeToByteArray()) hash = (hash xor byte.toUByte().toUInt()) * 16777619u
-        (hash % 360u).toInt() / 360f
-    }
 }
 
 private val PHOTO_SHADE = Brush.verticalGradient(.5f to Color.Transparent, 1f to Color.Black.copy(alpha = .55f))

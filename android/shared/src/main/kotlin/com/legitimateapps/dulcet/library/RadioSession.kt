@@ -78,3 +78,16 @@ public class RadioSession internal constructor(reader: AndroidLibraryReader) : A
 }
 
 public enum class RadioStartFailure { Unread, Empty }
+
+/** From 0 to 1. A name keeps its color on every device, matching the Apple apps. */
+public fun stationHue(kind: String, title: String): Float = when (kind) {
+    "you" -> .97f
+    "discovery" -> .61f
+    "unheard" -> .72f
+    "rest" -> .08f
+    else -> {
+        var hash = 2166136261u
+        for (byte in title.lowercase().encodeToByteArray()) hash = (hash xor byte.toUByte().toUInt()) * 16777619u
+        (hash % 360u).toInt() / 360f
+    }
+}
