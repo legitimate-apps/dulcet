@@ -120,6 +120,7 @@ jobs:
           printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > leaf.ext
           openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 80 -sha256 -extfile leaf.ext -out c.pem
           sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem
+          command -v go >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install go > brew.log 2>&1
           go build -o srv srv.go
           nohup ./srv > srv.log 2>&1 &
           nohup python3 silent.py 47444 127.0.0.1:47443 silent.log > /dev/null 2>&1 &
