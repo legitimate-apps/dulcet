@@ -141,7 +141,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     }
                     .onMove(perform: words.isEmpty && edits != nil ? { move($0, to: $1) } : nil)
                     if rows.isEmpty, !words.isEmpty {
-                        DulcetMacNothingFound().frame(maxWidth: .infinity).listRowSeparator(.hidden).selectionDisabled()
+                        DulcetMacNothingFound(underHeader: true).frame(maxWidth: .infinity).listRowSeparator(.hidden).selectionDisabled()
                     }
                 }
                 .listStyle(.plain)
