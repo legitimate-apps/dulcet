@@ -846,7 +846,9 @@ struct DulcetAccountConnectionView: View {
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
             }
-            if case let .connected(account) = store.snapshot.accountConnection, store.snapshot.accountRemoval != .removing {
+            if store.snapshot.accountRemoval == .failed {
+                Section { accountRemovalFailure }
+            } else if case let .connected(account) = store.snapshot.accountConnection, store.snapshot.accountRemoval != .removing {
                 Section {
                     LabeledContent(DulcetStrings.serverAddress, value: DulcetServerAddressDisplay.text(account.normalizedServerURL))
                     if let user = account.canonicalUsername { LabeledContent(DulcetStrings.username, value: user) }
@@ -1493,7 +1495,7 @@ struct DulcetAccountConnectionView: View {
 
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 Button(DulcetStrings.tryAgain) {
-                    store.removeAccount()
+                    store.retryAccountRemoval()
                 }
                 .buttonStyle(.dulcetProminent)
                 Button(DulcetStrings.keepAccount) {

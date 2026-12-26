@@ -1021,8 +1021,12 @@ public final class DulcetPresentationStore {
         source.send(.setSleepTimer(choice))
     }
 
+    func retryAccountRemoval() {
+        guard snapshot.accountRemoval == .failed else { return }
+        if (source as? any DulcetSavedServerManaging)?.retryFailedReplacement() != true { removeAccount() }
+    }
+
     public func removeAccount() {
-        if (source as? any DulcetSavedServerManaging)?.retryFailedReplacement() == true { return }
         signOutOffer = nil
         signOutOfferSequence += 1
         let attempt = signOutOfferSequence
