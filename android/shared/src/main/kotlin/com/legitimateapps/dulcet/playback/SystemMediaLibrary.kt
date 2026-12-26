@@ -67,7 +67,7 @@ internal class SystemMediaLibrary(
     private val openParents = LinkedHashSet<String>()
     private var accountId: String? = null
     private class SearchResult(val items: List<MediaItem> = emptyList(), val error: SessionError? = null)
-    private val searches = mutableMapOf<Pair<MediaSession.ControllerInfo, String>, SearchResult>()
+    private val searches = mutableMapOf<MediaSession.ControllerInfo, LinkedHashMap<String, SearchResult>>()
     private var session: MediaLibrarySession? = null
     private var reconnectWatch: AutoCloseable? = null
     private var watchedReader: AndroidLibraryReader? = null
@@ -78,6 +78,7 @@ internal class SystemMediaLibrary(
 
     fun attach(mediaSession: MediaLibrarySession) { session = mediaSession }
     fun close() {
+        searches.clear()
         stopReconnectLoop()
         reconnectWatch?.close(); reconnectWatch = null; watchedReader = null; lastReachable = null; session = null; waitingPlayer = null
     }
@@ -425,7 +426,7 @@ internal class SystemMediaLibrary(
     }
 
     override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
-        searches.keys.removeAll { it.first == controller }
+        searches.remove(controller)
     }
 
     private suspend fun search(query: String): SearchResult = try {
@@ -440,10 +441,13 @@ internal class SystemMediaLibrary(
     override fun onSearch(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<Void>> = libraryFuture(params) {
+        val recent = searches.getOrPut(browser) { linkedMapOf() }
         val result = search(query)
-        if (this.session === session) {
+        if (this.session === session && searches[browser] === recent) {
             // Legacy browsers ignore this future and fetch the result only after notification.
-            searches[browser to query] = result
+            recent.remove(query)
+            recent[query] = result
+            if (recent.size > 8) recent.remove(recent.keys.first())
             session.notifySearchResultChanged(browser, query, result.items.size, params)
         }
         result.error?.let { errorResult<Void>(it, params) } ?: LibraryResult.ofVoid(params)
@@ -453,7 +457,7 @@ internal class SystemMediaLibrary(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String,
         page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture(params) {
-        val result = searches[browser to query] ?: search(query)
+        val result = searches[browser]?.get(query) ?: search(query)
         result.error?.let { return@libraryFuture errorResult(it, params) }
         LibraryResult.ofItemList(result.items.page(page, pageSize), params)
     }
@@ -719,7 +723,8 @@ internal class SystemMediaLibrary(
     private fun reader(): AndroidLibraryReader? {
         val account = saved() ?: return null
         if (accountId != account.id) {
-            issued.clear(); pages.clear(); stations.clear(); listed.clear(); searches.clear()
+            issued.clear(); pages.clear(); stations.clear(); listed.clear()
+            if (accountId != null) searches.clear()
             stopReconnectLoop(); reconnectWatch?.close(); reconnectWatch = null; watchedReader = null
             lastReachable = null; accountId = account.id
         }
