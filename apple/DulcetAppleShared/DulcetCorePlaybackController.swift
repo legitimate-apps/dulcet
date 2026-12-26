@@ -4981,7 +4981,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // snapshot is a general refresh, so stop that playback echo before it reaches the source.
         guard presentation != currentPresentation else { return }
         if presentation.status == .failed, currentPresentation.status != .failed {
-            playedUntilFailure = currentPresentation.nowPlaying?.isPlaying ?? true
+            // A song without a name yet shows as preparing only when it is to play.
+            playedUntilFailure = currentPresentation.nowPlaying?.isPlaying ?? (currentPresentation.status == .preparing)
         }
         currentPresentation = presentation
         presentationHandler?(presentation)
