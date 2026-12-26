@@ -1879,7 +1879,8 @@ default. The preference is:
   250 ms. Keep measuring slow transfers. If the first original payload is still short of
   a window two seconds after bytes start arriving, use 131 kb/s as an upper bound for
   the opening decision. A request with no bytes retains normal recovery. Keep the
-  median of the last three current-item windows for 30 seconds, forgetting it on a path change. The choice for a
+  median of the last three current-item windows for 30 seconds, forgetting it when the device moves to another network.
+  A pause and a gap after which the same network is back keep it. The choice for a
   song about to open may use one of the last five minutes: a complete song measures nothing more.
   Before the first song the pages' own answers tell, while they are still coming: the pace since one's first piece, once
   32 KiB and 200 ms have passed, with the other pages and covers that come beside it. It holds for five minutes on the same
@@ -10066,7 +10067,7 @@ a Library that holds what the person added keeps pages of its own.
 A tap starts the selected occurrence in the latest list, including changes beyond the page on screen.
 If it has gone, the list refreshes without starting another song. CarPlay queues at most 500 playable songs
 around the selection, up to 100 before it and up to 499 after it. Lists read the app's own reader windows, so they update in place and say what they are doing:
-a spinner for up to five seconds while reading, "Can't reach your server" when it does not answer,
+a spinner for up to five seconds while reading, "Can't reach your server" when it does not answer, which stays while it tries again,
 and "Connect your music server" only with no account. A withdrawn playlist loses its header and actions
 and shows the same message as on the phone. The Library tab shows what the phone's Library shows, added music or all of it. Rows carry covers (artists
 round), loaded a few at a time and only for a list on screen. An album, artist or playlist opens with its cover, Play and
