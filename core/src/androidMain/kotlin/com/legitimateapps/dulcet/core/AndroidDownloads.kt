@@ -403,7 +403,7 @@ public class AndroidDownloadController internal constructor(
                 if (missingOnReconcile.isNotEmpty()) onDownloadedChanged(missingOnReconcile)
                 scheduleNext()
             }
-        }
+        }.invokeOnCompletion { reconciled.complete(false) }
     }
 
     /** Returns once nothing launched on this controller's scope is left, so a failure has been reported. */
@@ -1245,6 +1245,7 @@ public class AndroidDownloadController internal constructor(
             mutableReachedAccountLimit.value = false
         }
         instances -= this
+        reconciled.complete(false)
         scope.cancel()
         closeNetworkAccess()
         CoroutineScope(database).launch {

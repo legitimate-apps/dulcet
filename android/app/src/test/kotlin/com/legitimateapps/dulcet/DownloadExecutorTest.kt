@@ -83,6 +83,21 @@ class DownloadExecutorTest {
         context.deleteDatabase("dulcet.db")
     }
 
+    @Test fun closingDuringReconciliationReleasesAWaitingWorker(): Unit = runBlocking {
+        val tasks = object : com.legitimateapps.dulcet.core.AndroidDownloadTasks {
+            override suspend fun outstanding(): List<String> = kotlinx.coroutines.awaitCancellation()
+            override fun start(downloadId: String) {}
+            override fun cancel(downloadId: String) {}
+            override fun wakeAt(wallClockMilliseconds: Long) {}
+        }
+        val controller = AndroidDownloadController(context, com.legitimateapps.dulcet.core.PlaybackEndpointAccount(
+            account.id, server.url, "user", "password", true), tasks)
+        val worker = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { controller.runTask("waiting") }
+        controller.close()
+        assertTrue(controller.awaitTasksStopped(2_000))
+        assertEquals(com.legitimateapps.dulcet.core.AndroidDownloadRunOutcome.NotRunnable, worker.await())
+    }
+
     @Test fun aRequestedDownloadRunsAsAWorkManagerTaskAndIsPromoted(): Unit = runBlocking {
         val controller = assertNotNull(AndroidDownloads.controller(context))
         assertTrue(controller.awaitReconciled())
