@@ -30,6 +30,7 @@ final class DulcetQueueFeeder {
         private(set) var passed: [String] = []
         /// The place after them, as the list was when they were read.
         private(set) var offset = 0
+        var firstSongInAlbum: String?
         /// The list's sort and filter as it was started: the page's may change while it plays.
         private(set) var sort: String?
         private(set) var filter: String?
@@ -45,6 +46,7 @@ final class DulcetQueueFeeder {
 
         mutating func move(past rows: [String], to offset: Int) {
             passed = (passed + rows).suffix(DulcetQueueFeeder.rememberedRows)
+            firstSongInAlbum = nil
             self.offset = offset
         }
 
@@ -212,7 +214,11 @@ final class DulcetQueueFeeder {
                 // An album that could not be read is not passed over.
                 if window.itemsState != .present { failed = true }
                 guard read.count == queries.count, !failed else { return }
-                self?.take(queries.indices.flatMap { read[$0] ?? [] }, of: run, in: session, turn: mine, goOn: goOn)
+                var tracks = queries.indices.flatMap { read[$0] ?? [] }
+                if let first = self?.feed?.place.firstSongInAlbum, let index = tracks.firstIndex(where: { $0.id.rawID == first }) {
+                    tracks.removeFirst(index)
+                }
+                self?.take(tracks, of: run, in: session, turn: mine, goOn: goOn)
             }
         }
     }
@@ -347,13 +353,14 @@ extension DulcetQueueFeeder {
         defaults.set(data, forKey: Self.key)
     }
 
-    func encoded() -> Data? {
+    func encoded(shared: [DulcetTrack] = [], remaining: ArraySlice<DulcetListenRows.Row> = []) -> Data? {
         guard let feed, !sharing || !feed.ended else { return nil }
         var stored = Stored(kind: "shuffle", name: feed.name, provider: feed.provider, username: feed.username, place: feed.place,
                             lastBatch: feed.lastBatch.sorted(), drawn: feed.drawn.suffix(Self.storedDraws), ended: feed.ended)
         switch feed.source {
         case .shuffle: break
         case .myLibrary:
+            guard !sharing else { return nil }
             stored.kind = "myLibrary"
             // From a little before where the queue is: a whole library doesn't fit an Apple TV's settings.
             let here = feed.place.passed.last.flatMap { feed.order.firstIndex(of: $0) } ?? 0
@@ -372,16 +379,33 @@ extension DulcetQueueFeeder {
         if sharing {
             stored.username = ""
             stored.provider = ""
-            stored.order = nil
             stored.drawn = []
             stored.lastBatch = []
+            // The personal reader may be a page ahead of the last song offered to everyone.
+            let pending = remaining.filter { !$0.autoplay && feed.lastBatch.contains($0.track.id.rawID) }
+            if let first = pending.first?.track {
+                let place = feed.place
+                stored.place.returnToTop()
+                switch feed.source {
+                case .songs:
+                    let passed = shared.map(\.id.rawID).filter(feed.lastBatch.contains)
+                    let left = place.passed.firstIndex(of: first.id.rawID).map { place.passed.count - $0 } ?? pending.count
+                    stored.place.move(past: passed, to: max(0, place.offset - left))
+                case .albums:
+                    guard let album = first.albumID?.rawID, let index = place.passed.firstIndex(of: album) else { return nil }
+                    stored.place.move(past: Array(place.passed[..<index]), to: place.offset - (place.passed.count - index))
+                    stored.place.firstSongInAlbum = first.id.rawID
+                case .shuffle, .myLibrary: break
+                }
+            }
         }
         return try? JSONEncoder().encode(stored)
     }
 
     func takeOver(_ data: Data, songs: [String], in session: DulcetLibrarySession) {
         guard sharing, let account = session.account,
-              let stored = try? JSONDecoder().decode(Stored.self, from: data), let source = Self.source(stored) else { return }
+              let stored = try? JSONDecoder().decode(Stored.self, from: data), let source = Self.source(stored),
+              source != .myLibrary else { return }
         feed = Feed(source: source, name: stored.name, provider: account.providerInstanceID, username: account.username,
                     place: stored.place, lastBatch: Set(songs), drawn: source.remembersDraws ? songs : [])
     }

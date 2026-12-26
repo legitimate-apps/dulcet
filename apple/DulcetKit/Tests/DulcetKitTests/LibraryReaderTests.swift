@@ -4150,7 +4150,7 @@ func wishlistMetadataUsesTheReaderStackAndReturnsToItsPendingList() throws {
 }
 
 
-@MainActor func listeningReader() -> (store: DulcetPresentationStore, answer: () -> Bool, plays: () -> Int) {
+@MainActor func listeningReader() -> (store: DulcetPresentationStore, answer: () -> Bool, plays: () -> Int, page: () -> ([String], Int)?) {
     let factory = RecordingReaderFactory()
     let session = DulcetLibrarySession(factory: factory)
     session.open(account: readerAccount, mode: .connected)
@@ -4159,7 +4159,7 @@ func wishlistMetadataUsesTheReaderStackAndReturnsToItsPendingList() throws {
         guard let reader = factory.made.first, !reader.songLookupCompletions.isEmpty else { return false }
         reader.songLookupCompletions.removeFirst()(item("track", "chosen"))
         return true
-    }, { source.queues.count })
+    }, { source.queues.count }, { factory.made.first?.runs.last.map { ($0.after, $0.offset) } })
 }
 
 @Test(arguments: [Int64?.none, Int64?.some(180_000)]) @MainActor

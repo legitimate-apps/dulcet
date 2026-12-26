@@ -230,8 +230,33 @@ import Testing
     }
 
 #if os(iOS) || os(macOS)
+    @MainActor @Test func takeoverReadsAfterTheSharedSongsAndNeverFromAnotherLibrary() throws {
+        let (store, _, _, page) = listeningReader()
+        let session = try #require(store.librarySession)
+        let rows = (1...500).map { DulcetListenRows.Row(id: String($0), track: track(String($0))) }
+        let tracks = rows.map(\.track)
+        let player = Player(rows: .init(rows: rows, current: "1", plays: true))
+        let host = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        let feeder = store.queueFeeder
+        host.feeder = feeder
+        feeder.participate(true, hosts: true)
+        feeder.begin(.myLibrary, named: "Mine", queued: tracks, in: session)
+        host.startWithOwnQueue()
+        #expect(host.queue.state.source?.feed == nil)
+        feeder.begin(.songs(.songs), named: "Songs", queued: tracks,
+                     endingAt: .init(passed: tracks.map(\.id.rawID), offset: 500), in: session)
+        host.startWithOwnQueue()
+        let data = try #require(host.queue.state.source?.feed)
+        let guest = DulcetQueueFeeder()
+        guest.participate(true, hosts: false)
+        let last = DulcetProviderItemID(providerInstanceID: "provider-reader", rawID: tracks[150].id.rawID)
+        guest.takeOver(data, songs: [last.rawID], in: session)
+        guest.queueChanged(.init(songs: [last], playing: 0), in: session) { _, _ in }
+        #expect(page()?.0.first == last.rawID && page()?.1 == 151)
+    }
+
     @MainActor @Test(arguments: [false, true]) func leavingCancelsDiscoverPlayback(playlist: Bool) async throws {
-        let (store, answer, plays) = listeningReader()
+        let (store, answer, plays, _) = listeningReader()
         let player = Player(rows: .init(rows: [], current: nil, plays: false))
         store.listenTogether = DulcetListening(player: player) { nil }
         store.listenTogether?.onParticipation?(true, false)

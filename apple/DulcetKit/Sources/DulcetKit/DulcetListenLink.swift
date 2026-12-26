@@ -274,7 +274,8 @@ public enum DulcetListenWait: Equatable, Sendable {
         remaining = rows.rows[end...]
         let first = max(0, now - DulcetListenState.maximumPlayed)
         let songs = rows.rows[first..<end].map(entry)
-        let source = DulcetListenSource(supplier: queue.me, server: token, station: rows.station, feed: feeder?.encoded())
+        let source = DulcetListenSource(supplier: queue.me, server: token, station: rows.station,
+                                        feed: feeder?.encoded(shared: rows.rows[..<end].map(\.track), remaining: remaining))
         _ = queue.perform(.replace(songs, current: current, shuffled: rows.shuffled, plays: picked || rows.plays, source: source))
         shownTurn = queue.state.turn
         onSend?(queue.state)
@@ -312,7 +313,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
 
     private func addNewRows(_ rows: DulcetListenRows) {
-        if supplies, var source = queue.state.source {
+        if supplies, remaining.isEmpty, var source = queue.state.source {
             source.station = rows.station
             source.feed = feeder?.encoded()
             _ = queue.perform(.supply(source, replacing: queue.me))
@@ -343,6 +344,10 @@ public enum DulcetListenWait: Equatable, Sendable {
         let more = remaining.prefix(DulcetListenState.maximumUpcoming - queue.state.upcoming.count)
         remaining = remaining.dropFirst(more.count)
         _ = queue.perform(.add(more.map(entry), after: nil))
+        if var source = queue.state.source, let feeder {
+            source.feed = feeder.encoded(shared: more.map(\.track), remaining: remaining)
+            _ = queue.perform(.supply(source, replacing: queue.me))
+        }
     }
 
     private func entry(_ row: DulcetListenRows.Row) -> DulcetListenEntry {
