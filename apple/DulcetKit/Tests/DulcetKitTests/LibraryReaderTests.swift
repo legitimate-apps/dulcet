@@ -3800,6 +3800,29 @@ func systemSurfaceReconnectsSavedAccountFromBackgroundWithoutUsingEditedFields()
 }
 
 @Test @MainActor
+func playFromOutsideSignsInTheOpenAccountAndNeverTheOneOnTheForm() throws {
+    let open = DulcetAccountConnectRequest(serverURL: readerAccount.normalizedServerURL,
+        username: readerAccount.username, password: readerAccount.password, allowLocalHTTP: false)
+    let other = DulcetAccountConnectRequest(serverURL: open.serverURL, username: "bob", password: "old", allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(other, providerInstanceID: "server-b", serverIdentity: "dulcet")
+    try credentials.save(open, providerInstanceID: "provider-reader", serverIdentity: "dulcet")
+    let connector = ReaderTestConnector()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        librarySession: DulcetLibrarySession(factory: RecordingReaderFactory(), foreground: false)))
+    // Another saved account on the same server refuses its password, and its form stands there when music is asked for.
+    store.selectSavedServer("server-b")
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .invalidCredentials, serverName: "Music"))))
+    store.prepareForExternalPlayback()
+    #expect(connector.requests == [other, open])
+    connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: open.serverURL,
+        canonicalUsername: open.username, serverIdentity: "dulcet")))
+    #expect(credentials.providerInstanceID == "provider-reader")
+    #expect(try credentials.load(providerInstanceID: "server-b") == other)
+    #expect(store.snapshot.accountConnection.isConnected)
+}
+
+@Test @MainActor
 func systemSurfaceRecentReplayUsesOpaqueIdentityForAOneLetterCachedTitle() async throws {
     let factory = RecordingReaderFactory()
     let session = DulcetLibrarySession(factory: factory)
