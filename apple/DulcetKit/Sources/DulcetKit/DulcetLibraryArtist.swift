@@ -113,8 +113,9 @@ extension DulcetPresentationStore {
     func playMyLibraryArtist(_ artist: DulcetReaderItem, _ albums: [DulcetLibraryArtistAlbum], shuffle: Bool) {
         guard let session = librarySession else { return }
         var read: [Int: [DulcetTrack]] = [:]
+        let stillWanted = beginReaderPlay()
         let finish = {
-            guard read.count == albums.count else { return }
+            guard read.count == albums.count, stillWanted() else { return }
             self.playReaderTracks(albums.indices.flatMap { read[$0] ?? [] }, shuffle: shuffle,
                                   sourceKind: .artist, sourceID: artist.id, sourceName: artist.displayTitle)
         }
@@ -330,7 +331,7 @@ struct DulcetLibraryArtistAlbumView: View {
         return VStack(spacing: 0) {
             ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
                 DulcetReaderTrackRow(
-                    item: song, index: song.trackNumber ?? index + 1, showsAlbum: false, showsArtwork: false,
+                    item: song, index: song.trackNumber ?? index + 1, showsAlbum: false, offersAlbum: true, showsArtwork: false,
                     albumArtists: album.item.artistName.map { [$0] } ?? []
                 ) { track in
                     store.playReaderTracks(playable, startingAt: track, sourceKind: .album, sourceID: album.id,

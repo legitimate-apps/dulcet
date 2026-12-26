@@ -548,7 +548,7 @@ class LibraryDepthTest {
                 else body(""""topSongs":{"song":[{"id":"top-1","title":"Top One"}]}""")
             } else null
         }
-        val reader = env.reader()
+        val reader = env.reader(config = LibraryReaderConfig(monotonic = testScheduler.timeSource))
         reader.setForeground(true)
         reader.connect()
         val pubs = Publications(env.server)

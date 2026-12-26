@@ -14,6 +14,13 @@ final class DulcetQueueFeeder {
         case albums(DulcetLibraryQuery)
         /// The songs of My Library, in the order they have there.
         case myLibrary
+
+        var remembersDraws: Bool {
+            switch self {
+            case .shuffle, .songs(.songsByGenre): true
+            default: false
+            }
+        }
     }
 
     /// Where the queue ends in its list. With nothing passed it is the list's top.
@@ -92,6 +99,11 @@ final class DulcetQueueFeeder {
     private var landing: String?
     private var defaults: UserDefaults?
 
+    /// Brings in the songs of the list that weren't there when it started.
+    var filling: Task<Void, Never>? { didSet { oldValue?.cancel(); fillingTurn += 1 } }
+    /// An answer can be for a queue that is gone: the search goes on for whoever else waits for the same songs.
+    private(set) var fillingTurn = 0
+
     var isFeeding: Bool { feed.map { !$0.ended } ?? false }
     var isFed: Bool { feed != nil }
 
@@ -101,11 +113,12 @@ final class DulcetQueueFeeder {
         guard !tracks.isEmpty, let account = session.account else { return }
         let ids = tracks.map(\.id.rawID)
         feed = Feed(source: source, name: name, provider: account.providerInstanceID, username: account.username,
-                    place: place, lastBatch: Set(ids), drawn: source == .shuffle ? ids : [])
+                    place: place, lastBatch: Set(ids), drawn: source.remembersDraws ? ids : [])
     }
 
     /// Another queue was started, this one was cleared, or its account is being removed.
     func stop() {
+        filling = nil
         endRead()
         feed = nil
         queue = Queue(songs: [], playing: 0)
@@ -141,7 +154,8 @@ final class DulcetQueueFeeder {
             readMyLibrary(from: feed.place, in: session, turn: mine, goOn: goOn)
         case let .songs(query):
             readOn(query, count: Self.songBatch, in: session, turn: mine) { [weak self] run in
-                let songs = run.items.compactMap(\.playableTrack)
+                var drawn = Set(feed.drawn)
+                let songs = run.items.compactMap(\.playableTrack).filter { !feed.source.remembersDraws || drawn.insert($0.id.rawID).inserted }
                 self?.take(songs, of: run, in: session, turn: mine, goOn: goOn)
             }
         case let .albums(query):
@@ -165,7 +179,10 @@ final class DulcetQueueFeeder {
     private func take(_ songs: [DulcetTrack], of run: DulcetListRun, in session: DulcetLibrarySession, turn mine: Int, goOn: @escaping GoOn) {
         guard turn == mine else { return }
         if !songs.isEmpty {
-            add(songs, in: session, goOn: goOn) { $0.place.move(past: run.passed, to: run.nextOffset) }
+            add(songs, in: session, goOn: goOn) {
+                $0.place.move(past: run.passed, to: run.nextOffset)
+                if $0.source.remembersDraws { $0.drawn += songs.map(\.id.rawID) }
+            }
         } else if session.serverAnswers {
             // Without the server, what comes next may play later.
             if run.ends { end(in: session, goOn: goOn) } else { feed?.place.move(past: run.passed, to: run.nextOffset) }

@@ -499,6 +499,9 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     },
 )
 
+internal fun DomainError.forReaderDisplay(): DomainError =
+    if (isGatewayFailure) DomainError.Transport.Unreachable else this
+
 internal fun LibraryFreshness.toAndroid(): AndroidLibraryFreshness = when (this) {
     LibraryFreshness.Live -> AndroidLibraryFreshness.Live
     LibraryFreshness.Loading -> AndroidLibraryFreshness.Loading
@@ -507,7 +510,7 @@ internal fun LibraryFreshness.toAndroid(): AndroidLibraryFreshness = when (this)
         when (val cause = reason) {
             LibraryCachedReason.Revalidating -> AndroidLibraryCachedReason.Revalidating
             LibraryCachedReason.Offline -> AndroidLibraryCachedReason.Offline
-            is LibraryCachedReason.Failed -> AndroidLibraryCachedReason.Failed(cause.error)
+            is LibraryCachedReason.Failed -> AndroidLibraryCachedReason.Failed(cause.error.forReaderDisplay())
             LibraryCachedReason.Stale -> AndroidLibraryCachedReason.Stale
             LibraryCachedReason.Owed -> AndroidLibraryCachedReason.Owed
             LibraryCachedReason.InternalFailure -> AndroidLibraryCachedReason.InternalFailure
@@ -519,7 +522,7 @@ internal fun LibraryFreshness.toAndroid(): AndroidLibraryFreshness = when (this)
 internal fun LibraryUnavailableReason.toAndroid(): AndroidLibraryUnavailableReason = when (this) {
     LibraryUnavailableReason.NotCachedOffline -> AndroidLibraryUnavailableReason.NotCachedOffline
     LibraryUnavailableReason.Gone -> AndroidLibraryUnavailableReason.Gone
-    is LibraryUnavailableReason.Failed -> AndroidLibraryUnavailableReason.Failed(error)
+    is LibraryUnavailableReason.Failed -> AndroidLibraryUnavailableReason.Failed(error.forReaderDisplay())
     LibraryUnavailableReason.InternalFailure -> AndroidLibraryUnavailableReason.InternalFailure
 }
 
@@ -570,7 +573,7 @@ internal fun LibrarySearchPublication.toAndroid(sequence: Int): AndroidLibrarySe
         SearchScope.ServerAndDevice -> AndroidLibrarySearchScope.ServerAndDevice
         SearchScope.DeviceWhileServerPending -> AndroidLibrarySearchScope.DeviceWhileServerPending
         is SearchScope.DeviceOffline -> AndroidLibrarySearchScope.DeviceOffline(current.seen.toAndroid())
-        is SearchScope.DeviceServerFailed -> AndroidLibrarySearchScope.DeviceServerFailed(current.error, current.seen.toAndroid())
+        is SearchScope.DeviceServerFailed -> AndroidLibrarySearchScope.DeviceServerFailed(current.error.forReaderDisplay(), current.seen.toAndroid())
     },
     rows = rankedRows().map { row ->
         AndroidLibrarySearchRow(

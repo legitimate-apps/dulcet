@@ -343,6 +343,26 @@ class DownloadPolicyTest {
         assertEquals(DownloadState.Stale, fixture.engine.record(complete.downloadId)?.state)
     }
 
+    @Test
+    fun onlyTheSameRouteAndSignInResumeTheKeptRequest() = withFixture { fixture ->
+        fun start(generation: Long) = DownloadPolicyEngine(fixture.database.database, fixture.files, keepsResumeDataInFiles = true)
+            .also { it.reconcile(emptyList(), mapOf(SERVER_ID to generation), NOW) }
+        val first = start(1)
+        val id = first.enqueue(request()).downloadId
+        val home = "https://home.invalid/music"
+        val data = "opaque-sign-in".encodeToByteArray()
+        first.recordResumeData(id, data, NOW, 10, home)
+        val next = start(1)
+        assertFalse(next.record(id)!!.platformResumeData!!.decodeToString().contains("opaque-sign-in"))
+        assertContentEquals(data, assertIs<DownloadResumeDecision.Resume>(next.resumeDecision(id, NOW, home)).data)
+        assertIs<DownloadResumeDecision.RestartFromZero>(next.resumeDecision(id, NOW, "https://away.invalid/music"))
+        assertTrue(fixture.files.resumeDataIds().isEmpty())
+        next.pauseForUnmeteredNetwork(id, data, NOW, 20, home)
+        assertContentEquals(data, assertIs<DownloadResumeDecision.Resume>(next.resumeDecision(id, NOW, home)).data)
+        assertIs<DownloadResumeDecision.RestartFromZero>(start(2).resumeDecision(id, NOW, home))
+        assertTrue(fixture.files.resumeDataIds().isEmpty())
+    }
+
     /** The file holds a sign-in, so none may stay that no row asks for. */
     @Test
     fun theNextStartKeepsOnlyResumeFilesThatAreStillOfUse() = withFixture { fixture ->

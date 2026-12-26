@@ -255,13 +255,36 @@ private final class RecordingReaderFactory: DulcetLibraryReaderMaking {
     private(set) var foregrounds: [Bool] = []
     /// Makes readers that also edit playlists.
     var editsPlaylists = false
+    /// Makes readers with a streaming service connected.
+    var streams = false
 
     func makeReader(account: DulcetLibraryReaderAccount, foreground: Bool) -> any DulcetLibraryReading {
-        let reader = editsPlaylists ? PlaylistEditingReader(account: account) : RecordingReader(account: account)
+        let reader = streams ? StreamingReader(account: account) : editsPlaylists ? PlaylistEditingReader(account: account) : RecordingReader(account: account)
         made.append(reader)
         foregrounds.append(foreground)
         return reader
     }
+}
+
+/// A reader whose person has a streaming service connected.
+@MainActor
+private final class StreamingReader: RecordingReader, DulcetStreamingConnecting {
+    var wanted: [[String]] = []
+    var finds: [CheckedContinuation<DulcetServiceFinds?, Never>] = []
+    let streamingNotesKey = "test"
+
+    func readStreamingServices() async -> DulcetStreamingPage? {
+        DulcetStreamingPage(connections: [.init(id: "1", service: "soundcloud", account: nil, isOwn: true, isWorking: true)], available: ["soundcloud"], more: [], kinds: [])
+    }
+    func findServiceSongs(_ songs: [DulcetServiceWant], on album: DulcetServiceWantedAlbum?) async -> DulcetServiceFinds? {
+        wanted.append(songs.map(\.title) + [album?.title ?? ""])
+        return await withCheckedContinuation { finds.append($0) }
+    }
+    func orderStreamingServices(_ ids: [String]) async -> DulcetStreamingPage? { nil }
+    func disconnectStreamingService(_ id: String) async -> DulcetStreamingPage? { nil }
+    func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep? { nil }
+    func sendPlayedElsewhere(_ artists: [String: Double], songs: [DulcetPlayedElsewhere.Loved]) async -> Bool { true }
+    func readStationFinds(_ station: String) async -> DulcetStationFinds? { nil }
 }
 
 /// A reader that edits playlists, recording who listens for its playlist outcomes.
@@ -1131,7 +1154,7 @@ func aServerValueRepublishedBeforeTheOutcomeIsKeptAndIsWhatAnAdjustStepsFrom() t
     subscription.publish(window([item("track", "t1", rating: 3)], sequence: 1))
     #expect(session.setRating(target, rating: 4))
     subscription.publish(window([item("track", "t1", rating: 4)], sequence: 2)) // the overlay
-    #expect(session.knownRatings[id] == 3, "the overlay is not the server's value")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 3, "the overlay is not the server's value")
     subscription.publish(window([item("track", "t1", rating: 5)], sequence: 3)) // republished first
     reader.outcomeHandler?(DulcetFavouriteOutcome(
         kind: "superseded", targetKind: "track", rawID: "t1", field: "rating", errorKind: nil, serverValue: 5))
@@ -1176,13 +1199,13 @@ func aSavedEarlierRatingNeitherDropsNorUnholdsTheLaterOneStillOnItsWay() throws 
         kind: "saved", targetKind: "track", rawID: "t1", field: "rating", errorKind: nil, value: 4))
     #expect(session.rating(id, published: nil) == 5, "the later tap still shows")
     #expect(session.ratingState(target) == .held(.forbidden), "and is still held, and said to be")
-    #expect(session.knownRatings[id] == 4, "the earlier value is what the server holds now")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 4, "the earlier value is what the server holds now")
 
     reader.outcomeHandler?(DulcetFavouriteOutcome(
         kind: "saved", targetKind: "track", rawID: "t1", field: "rating", errorKind: nil, value: 5))
     #expect(session.rating(id, published: nil) == 5)
     #expect(session.ratingState(target) == .settled, "its own outcome settles it")
-    #expect(session.knownRatings[id] == 5)
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 5)
 }
 
 /// Tap 4, tap 5, then the overlay publication of the 4 arrives late: it is this session's own
@@ -1204,16 +1227,16 @@ func aLateOverlayOfAnEarlierTapIsNeverTakenAsTheServersRating() throws {
     #expect(session.setRating(target, rating: 4))
     #expect(session.setRating(target, rating: 5))
     subscription.publish(window([item("track", "t1", rating: 4)], sequence: 2)) // the first tap's overlay, late
-    #expect(session.knownRatings[id] == 2, "an earlier tap's overlay is not the server's value")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 2, "an earlier tap's overlay is not the server's value")
     subscription.publish(window([item("track", "t1", rating: 5)], sequence: 3)) // the latest overlay
-    #expect(session.knownRatings[id] == 2)
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 2)
     reader.outcomeHandler?(DulcetFavouriteOutcome(
         kind: "notSaved", targetKind: "track", rawID: "t1", field: "rating", errorKind: "forbidden"))
     #expect(session.rating(id, published: nil) == 2, "refused, the stars show the server's 2, never a tap")
 
     // Settled, a publication is the server's again, whatever it shows.
     subscription.publish(window([item("track", "t1", rating: 4)], sequence: 4))
-    #expect(session.knownRatings[id] == 4, "once nothing is pending, the tapped values are forgotten")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 4, "once nothing is pending, the tapped values are forgotten")
 }
 
 @Test @MainActor
@@ -1228,8 +1251,8 @@ func theScreensTellTheSessionEachTracksRatingForNowPlaying() throws {
     subscription.publish(window([item("track", "t1", rating: 3), item("track", "t2")]))
     let t1 = DulcetProviderItemID(providerInstanceID: "provider-reader", rawID: "t1")
     let t2 = DulcetProviderItemID(providerInstanceID: "provider-reader", rawID: "t2")
-    #expect(session.knownRatings[t1] == 3)
-    #expect(session.knownRatings[t2] == nil, "a rating the server never gave is not a zero")
+    #expect(session.knownRatings[DulcetFavouriteKey(kind: .track, id: t1)] == 3)
+    #expect(session.knownRatings[DulcetFavouriteKey(kind: .track, id: t2)] == nil, "a rating the server never gave is not a zero")
     #expect(session.rating(t1, published: nil) == 3)
 }
 
@@ -2707,7 +2730,7 @@ func heartThroughASave(on screen: HeartScreen) async throws -> [String] {
         albumScreen = try #require(reader.windows.last)
         albumScreen?.publish(window([item("track", "t-playing", favourite: false)]))
         // The control: the screen's publications reach the session, or this case tests nothing.
-        #expect(session.knownFavourites[id] == false, "the open screen's publication was not heard")
+        #expect(session.knownFavourites[DulcetFavouriteKey(kind: .track, id: id)] == false, "the open screen's publication was not heard")
     }
     var seen: [String] = []
     func look(_ step: String) {
@@ -3567,6 +3590,7 @@ private final class SystemActionTestSource: DulcetDataSource, DulcetLibrarySessi
     let fixture = DulcetDeterministicDataSource(initialState: .nowPlaying)
     let librarySession: DulcetLibrarySession?
     var queues: [DulcetPlaybackQueueIntent] = []
+    var edits: [DulcetQueueEditIntent] = []
     var downloads: [DulcetTrack] = []
     var downloadsEnabled = false
     init(_ session: DulcetLibrarySession) { librarySession = session }
@@ -3575,6 +3599,7 @@ private final class SystemActionTestSource: DulcetDataSource, DulcetLibrarySessi
     func send(_ action: DulcetPresentationAction) {
         if case let .playTracks(intent) = action { queues.append(intent) }
         if case let .requestDownload(track) = action { downloads.append(track) }
+        if case let .editQueue(edit) = action { edits.append(edit) }
         fixture.send(action)
     }
 }
@@ -3663,6 +3688,65 @@ func aSongTappedInAListPlaysTheListFromThere() throws {
     #expect(source.queues.last?.sourceDisplayName == "Songs")
     #expect(throws: DulcetSystemActions.Failure.self) { try actions.play(away, among: songs, of: album, named: "Songs") }
     #expect(source.queues.count == 2)
+}
+
+@Test
+func moreStartsAtTheSecondCopyOfTheFirstSong() {
+    var songs = (0..<100).map { item("track", "t\($0)") }
+    songs.append(songs[0])
+    let more = DulcetListPosition(at: 100, in: songs)
+    #expect(more.index(in: songs) == 100)
+    songs.insert(item("track", "new"), at: 0)
+    #expect(more.index(in: songs) == 101)
+}
+
+@Test @MainActor
+func aTapUsesTheNewPlaylistEvenWhenOnlyTheNextPageChanged() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
+    let shown = (0..<150).map { item("track", "t\($0)") }
+    let tap = DulcetListPosition(at: 98, in: shown)
+    var latest = shown
+    latest.swapAt(100, 149)
+    let index = try #require(tap.index(in: latest))
+    try actions.play(latest[index], at: index, among: latest, of: item("playlist", "mix"), named: "Mix")
+    let played = try #require(source.queues.last)
+    #expect(played.startIndex == 98)
+    #expect(played.tracks[100].id == shown[149].id)
+    latest.remove(at: index)
+    #expect(tap.index(in: latest) == nil)
+}
+
+@Test @MainActor
+func tappingTheSecondCopyOfASongInAPlaylistStartsAtThatPosition() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
+    let playlist = item("playlist", "pl-1", title: "Mix")
+    let away = item("track", "away", title: "Away", playability: "unavailableOffline")
+    let songs = [
+        item("track", "a", title: "A"),
+        away,
+        item("track", "b", title: "B"),
+        item("track", "a", title: "A"),
+        item("track", "c", title: "C"),
+    ]
+    let picked = songs.playableStarting(at: 3)
+    store.playReaderTracks(picked.tracks, startingAt: songs[3].playableTrack, startIndex: picked.startIndex,
+                           sourceKind: .playlist, sourceID: playlist.id, sourceName: "Mix")
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b", "a", "c"])
+    #expect(source.queues.last?.startIndex == 2)
+
+    try actions.play(songs[3], at: 3, among: songs, of: playlist, named: "Mix")
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b", "a", "c"])
+    #expect(source.queues.last?.startIndex == 2)
 }
 
 /// In the car without a signal: an album whose page was never opened with the server is known only by its downloads.
@@ -4062,6 +4146,37 @@ func wishlistMetadataUsesTheReaderStackAndReturnsToItsPendingList() throws {
     }
 }
 
+
+/// An album of which the server has songs 1 and 3 and the service song 2: it starts at once, and song 2 comes in between.
+@Test(.timeLimit(.minutes(1))) @MainActor
+func aSongFromTheServiceComesInAtItsPlaceOnTheAlbum() async throws {
+    let factory = RecordingReaderFactory()
+    factory.streams = true
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first as? StreamingReader)
+    await session.streamingServices?.know()
+
+    func song(_ id: String, _ kind: String = "song") -> DulcetDiscoverItem {
+        .init(id: id, kind: kind, title: id, artist: "Artist", availability: .init(status: "notHeld", completeness: "unknown"))
+    }
+    func here(_ id: String) -> DulcetTrack? { item("track", id, title: id).playableTrack }
+    let songs = [DulcetOutsideSong(item: song("1"), track: here("one")), DulcetOutsideSong(item: song("2")),
+                 DulcetOutsideSong(item: song("3"), track: here("three")), DulcetOutsideSong(item: song("4"))]
+    store.playOutside(songs, on: (song("Album", "album"), 4), name: "Album")
+    while reader.finds.isEmpty, !Task.isCancelled { await Task.yield() }
+    #expect(source.queues.map { $0.tracks.map(\.id.rawID) } == [["one", "three"]], "What is here doesn't wait for the service")
+    #expect(reader.wanted == [["2", "4", "Album"]], "One question for all that is missing")
+
+    try #require(reader.finds.first).resume(returning: DulcetServiceFinds(songs: ["2": try #require(here("svc-two"))], missing: ["4"], albumFound: true))
+    while source.edits.isEmpty, !Task.isCancelled { await Task.yield() }
+    guard !source.edits.isEmpty, case let .place(addition, at, order) = source.edits[0] else { Issue.record("\(source.edits)"); return }
+    #expect(addition.tracks.map(\.id.rawID) == ["svc-two"])
+    #expect(at == [1])
+    #expect(order == ["one", "svc-two", "three", ""])
+}
 
 @Test(arguments: [Int64?.none, Int64?.some(180_000)]) @MainActor
 func discoverSongPlaybackUsesAnExactScopedLookupWithoutATitleSearch(duration: Int64?) throws {

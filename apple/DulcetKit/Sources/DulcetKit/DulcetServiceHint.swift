@@ -1,0 +1,211 @@
+import Observation
+import SwiftUI
+
+/// Tells somebody who listens to a station and has no streaming service what it would play with one, at a moment
+/// when they can hear what is missing, and brings the first new song in once they have connected one.
+@MainActor @Observable final class DulcetServiceHint {
+    /// What a station would play beside the library's songs. Empty until the server has found some, and shown then too.
+    private(set) var songs: [DulcetStationFinds.Song] = []
+    private(set) var isShown = false
+    /// Streaming Services over the player, with its own way back to it.
+    var isConnecting = false
+
+    @ObservationIgnored private weak var store: DulcetPresentationStore?
+    @ObservationIgnored var notes: UserDefaults = .standard
+    @ObservationIgnored private var station: DulcetStationKey?
+    @ObservationIgnored private var entry: DulcetQueueEntryID?
+    /// How many of its songs were on since the station began.
+    @ObservationIgnored private var heard = 0
+    @ObservationIgnored private var brings = false
+    /// The second song has been on for its moment, or a third came: what is found now can be shown at once.
+    @ObservationIgnored private var isTime = false
+    @ObservationIgnored private var hasAnswer = false
+    /// How long it has been on the screen, and since when it is there now.
+    @ObservationIgnored private var seen: TimeInterval = 0
+    @ObservationIgnored private var seenSince: Date?
+    @ObservationIgnored private var looking: Task<Void, Never>?
+    @ObservationIgnored private var waiting: Task<Void, Never>?
+    @ObservationIgnored private var renewing: Task<Void, Never>?
+
+    private var services: DulcetStreamingServices? { store?.librarySession?.streamingServices }
+
+    /// The services the server offers, for the words under the songs.
+    var offered: [String] { services?.available ?? [] }
+
+    /// To be called with every song that comes on, and when the player empties.
+    func follow(_ playing: DulcetNowPlaying?, in store: DulcetPresentationStore) {
+        self.store = store
+        let key = playing?.stationID, now = playing.flatMap { playing in playing.currentEntryIndex.map { playing.queueEntries[$0].id } }
+        if key != station { begin(key) }
+        guard key != nil, let now, now != entry else { return }
+        entry = now
+        heard += 1
+        // Whoever leaves it alone has their cover back with the next song.
+        if isShown, seen + (seenSince.map { Date.now.timeIntervalSince($0) } ?? 0) >= 10 { isShown = false }
+        look()
+        waiting?.cancel()
+        guard !isShown, heard > 1 else { return }
+        // With the second song, once it has been on for a moment; whoever has already gone past two looks for something else.
+        waiting = Task { [weak self, heard] in
+            if heard == 2 { guard (try? await Task.sleep(for: .seconds(5))) != nil else { return } }
+            self?.isTime = true
+            self?.show()
+        }
+    }
+
+    private func begin(_ key: DulcetStationKey?) {
+        looking?.cancel(); waiting?.cancel(); renewing?.cancel()
+        station = key; entry = nil; heard = 0; songs = []; brings = false; isShown = false; isTime = false
+        looking = nil; hasAnswer = false
+    }
+
+    /// With every song until there is an answer: after a start of the app the station is there before its account, and a
+    /// weak line may leave the first one out.
+    private func look() {
+        guard looking == nil, !hasAnswer, let station, let services, isDue() else { return }
+        looking = Task { [weak self] in
+            await services.refresh()
+            let finds = !Task.isCancelled && services.isOffered && services.connections.isEmpty ? await services.finds(station.id) : nil
+            guard !Task.isCancelled, let self else { return }
+            self.looking = nil
+            guard let finds else { return }
+            self.hasAnswer = true; self.brings = finds.brings; self.songs = finds.songs
+            if self.isTime { self.show() }
+        }
+    }
+
+    private func show() {
+        guard brings, isDue(), services?.isOffered == true, services?.connections.isEmpty == true, isInFront() else { return }
+        isShown = true; seen = 0; seenSince = .now
+        keep { $0.shown = .now }
+    }
+
+    /// Set by the view: on the lock screen and in the car there is nobody to look at it.
+    @ObservationIgnored var isInFront: @MainActor () -> Bool = { true }
+
+    func wentAway() {
+        if let seenSince { seen += Date.now.timeIntervalSince(seenSince) }
+        seenSince = nil
+    }
+
+    /// Songs passed while the app was away: whoever comes back to the station sees it then.
+    func cameToFront() {
+        if isShown, seenSince == nil { seenSince = .now }
+        guard station != nil, !isShown, heard > 1 else { return }
+        look()
+        waiting?.cancel()
+        waiting = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            self?.isTime = true
+            self?.show()
+        }
+    }
+
+    /// Closed by hand: it rests for two weeks, and after the second time for good.
+    func close() {
+        isShown = false
+        keep { $0.closed += 1; $0.closedAt = .now }
+    }
+
+    func connect() { isConnecting = true }
+
+    // MARK: Afterwards
+
+    /// A service was connected, here or elsewhere: the station that plays goes on with a new song after this one.
+    func connected() {
+        isShown = false; isConnecting = false
+        guard let station, let services else { return }
+        renewing?.cancel()
+        renewing = Task { [weak self] in
+            // The server answers as soon as one of them can be played, or after some seconds without. Some services take minutes.
+            for turn in 0..<24 {
+                let finds = await services.finds(station.id)
+                guard !Task.isCancelled, let self, self.station == station else { return }
+                if finds?.brings == false { return }
+                if finds?.songs.contains(where: \.isPlayable) == true { self.store?.editQueue(.renewStation); return }
+                guard (try? await Task.sleep(for: .seconds(turn < 8 ? 2 : 10))) != nil else { return }
+            }
+        }
+    }
+
+    // MARK: When it may come again
+
+    struct Notes: Codable, Equatable {
+        var closed = 0
+        var closedAt: Date?
+        var shown: Date?
+
+        func isDue(_ now: Date) -> Bool {
+            if closed > 1 { return false }
+            if let closedAt, now.timeIntervalSince(closedAt) < 14 * 86_400 { return false }
+            // Seen and neither closed nor taken up: not with every station of the same day.
+            if let shown, now.timeIntervalSince(shown) < 86_400 { return false }
+            return true
+        }
+    }
+
+    private var key: String? { services.map { "dulcet.serviceHint." + $0.notesKey } }
+    private func noted() -> Notes { key.flatMap(notes.data(forKey:)).flatMap { try? JSONDecoder().decode(Notes.self, from: $0) } ?? Notes() }
+    private func isDue(now: Date = .now) -> Bool { noted().isDue(now) }
+    private func keep(_ change: (inout Notes) -> Void) {
+        guard let key else { return }
+        var held = noted(); change(&held)
+        notes.set(try? JSONEncoder().encode(held), forKey: key)
+    }
+}
+
+#if os(iOS) || os(macOS)
+/// Watches what plays, for the hint.
+struct DulcetServiceHintWatch: ViewModifier {
+    let store: DulcetPresentationStore
+    let scenePhase: ScenePhase
+    private var hint: DulcetServiceHint { store.serviceHint }
+
+    private struct Playing: Equatable { let station: DulcetStationKey?; let entry: DulcetQueueEntryID? }
+
+    func body(content: Content) -> some View {
+        let playing = store.snapshot.nowPlaying
+        let isActive = scenePhase == .active
+        content
+            .onChange(of: Playing(station: playing?.stationID, entry: playing.flatMap { now in now.currentEntryIndex.map { now.queueEntries[$0].id } }), initial: true) {
+                hint.follow(store.snapshot.nowPlaying, in: store)
+            }
+            .onChange(of: isActive, initial: true) { _, active in
+                hint.isInFront = { active }
+                if active { hint.cameToFront() } else { hint.wentAway() }
+            }
+            .onChange(of: store.librarySession?.streamingServices?.arrivals ?? 0) { old, new in
+                if new > old { hint.connected() }
+            }
+            // Only while a station plays: whoever comes back to anything else reads what they see and no more.
+            .onChange(of: isActive && playing?.stationID != nil && store.librarySession?.isOnline == true) { _, isBack in
+                if isBack { Task { await store.librarySession?.streamingServices?.cameBack() } }
+            }
+    }
+}
+
+extension View {
+    /// Streaming Services over what stands here. The player is presented over the page, so each opens it for itself.
+    func dulcetServiceHintSheet(store: DulcetPresentationStore, isActive: Bool = true) -> some View {
+        modifier(DulcetServiceHintSheet(store: store, isActive: isActive))
+    }
+}
+
+private struct DulcetServiceHintSheet: ViewModifier {
+    let store: DulcetPresentationStore
+    private var hint: DulcetServiceHint { store.serviceHint }
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding(get: { isActive && hint.isConnecting == true }, set: { if !$0 { hint.isConnecting = false } })) {
+            if let services = store.librarySession?.streamingServices {
+                NavigationStack { DulcetStreamingServicesPage(services: services, isSheet: true) }
+                    .environment(\.dulcetCloseAccount) { hint.isConnecting = false }
+#if os(macOS)
+                    .frame(width: 460, height: 420) // design-token: allow a Mac sheet has a size of its own
+#endif
+            }
+        }
+    }
+}
+#endif

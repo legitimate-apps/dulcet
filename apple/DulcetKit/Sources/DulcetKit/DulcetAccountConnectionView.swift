@@ -681,7 +681,7 @@ struct DulcetAccountConnectionView: View {
                     .focused($focusedControl, equals: .connectionHTTPSAddress)
                     .accessibilityIdentifier("dulcet.connections.https-address")
 #elseif os(tvOS)
-                    DulcetTVConnectionsAddressField(text: $connectionHTTPSAddress)
+                    DulcetTVConnectionsAddressField(text: $connectionHTTPSAddress, focusedControl: $focusedConnectionControl)
 #else
                     TextField(DulcetStrings.connectionHTTPSAddress, text: $connectionHTTPSAddress)
                         .dulcetCredentialInput(.serverAddress)
@@ -1049,7 +1049,7 @@ struct DulcetAccountConnectionView: View {
                         Label(DulcetStrings.playbackSettings, systemImage: "play.circle")
                     }.accessibilityIdentifier("dulcet.account.playback")
                     .dulcetAccessibilityNavigationRowInsets()
-                    if store.offlineLibraryStorage != nil {
+                    if store.offersOfflineStorage {
                         NavigationLink { DulcetDownloadsStoragePage(store: store) } label: {
                             Label(DulcetStrings.downloadsStorage, systemImage: "arrow.down.circle")
                         }.accessibilityIdentifier("dulcet.account.downloadsStorage")
@@ -1758,9 +1758,11 @@ struct DulcetAccountConnectionView: View {
 
 #if os(tvOS)
 /// Keep the focus binding with the field, so its prompt follows the pushed
-/// Connections page's scope rather than the previous Account page's scope.
+/// Connections page's scope rather than the previous Account page's scope, while
+/// still taking focus when the last route above it is removed.
 private struct DulcetTVConnectionsAddressField: View {
     @Binding var text: String
+    var focusedControl: FocusState<String?>.Binding
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -1770,13 +1772,18 @@ private struct DulcetTVConnectionsAddressField: View {
             Text(DulcetStrings.connectionHTTPSAddress)
         }
         .focused($isFocused)
+        .onChange(of: focusedControl.wrappedValue) { _, target in
+            if target == "" { isFocused = true }
+        }
+        .onChange(of: isFocused) { _, focused in
+            if focused { focusedControl.wrappedValue = "" }
+            else if focusedControl.wrappedValue == "" { focusedControl.wrappedValue = nil }
+#if DEBUG
+            DulcetNativeTrace.arrival("connectionsAddress focused=\(focused)")
+#endif
+        }
         .dulcetCredentialInput(.serverAddress)
         .accessibilityIdentifier("dulcet.connections.https-address")
-#if DEBUG
-        .onChange(of: isFocused) { _, focused in
-            DulcetNativeTrace.arrival("connectionsAddress focused=\(focused)")
-        }
-#endif
     }
 }
 #endif

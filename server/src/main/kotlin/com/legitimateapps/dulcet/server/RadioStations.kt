@@ -97,6 +97,9 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         private val token = Regex("(.*)~([0-9a-z]{1,12})\\.([0-9a-z]{1,13})", RegexOption.DOT_MATCHES_ALL)
     }
 
+    /** When each session began. An app that gets no answer asks for its first page again, and the same songs have to come. */
+    private val began = object : LinkedHashMap<String, Long>(32, 0.75f, true) { override fun removeEldestEntry(eldest: Map.Entry<String, Long>) = size > 200 }
+
     /** What the app's session string means. [similar] has a bit for each seed whose similar artists were known at the start. */
     private class Session(val random: String, val since: Long, val similar: Long?) {
         fun seed(station: String, part: Int): Long =
@@ -597,7 +600,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
 
     private fun station(library: RadioLibrary, user: String, id: String?, artistId: String?, session: String, offset: Int, size: Int, now: Long): Page? {
         val known = token.matchEntire(session)
-        val pinned = if (known == null) Session(session, now - CLOCK_SLACK, null)
+        val pinned = if (known == null) Session(session, synchronized(began) { began.getOrPut(user + session) { now - CLOCK_SLACK } }, null)
             else Session(known.groupValues[1], minOf(known.groupValues[2].toLong(36), now), known.groupValues[3].toLong(36))
         val wanted = artistId ?: id?.takeIf { it.startsWith("artist:") }?.removePrefix("artist:")
         val station = when {
@@ -613,11 +616,18 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         var similar = 0L
         fun mine(count: Int) = station.play(pinned, count).also { similar = it.second }.first
         // Unheard, Keep Going and the decades are the library's own; the others also bring songs from the services, to those who have them.
-        val songs = if (station.id.substringBefore(':') !in MIXED) mine(offset + size).drop(offset)
+        val songs = if (!brings(station.id)) mine(offset + size).drop(offset)
             else ctx.serviceSongs.station(user, station.id, "${pinned.random}~${pinned.since}", pinned.seed(station.id, -2), offset, size, { leading(library, station.id) }, ::mine)
         ctx.radioSkips.given(user, station.id, pinned.random, offset, songs)
         return Page(station.id, station.title, pinned.text(pinned.similar ?: similar), songs)
     }
+
+    /** Whether a station with this [id] also plays songs of streaming services, to those who have one. */
+    fun brings(id: String) = id.substringBefore(':') in MIXED
+
+    /** Songs the library doesn't have that this station plays with a streaming service, or would play; none where a station is the library's own. */
+    suspend fun shown(user: String, id: String): List<com.legitimateapps.dulcet.server.streaming.ServiceSongs.Shown> =
+        if (!brings(id)) emptyList() else ctx.serviceSongs.shown(user, id) { leading(library(user), id) }
 
     /** The artists an artist's or a genre's station is about, strongest first. */
     private fun leading(library: RadioLibrary, station: String): List<TasteArtist> {
@@ -664,7 +674,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             }
         }
         // It needs nothing of the library's: whoever is new here has played nothing of it yet.
-        ctx.serviceSongs.discovery(user, MIN_SONGS)?.let { add(Tile("discovery", "Discovery", "discovery", it)) }
+        ctx.serviceSongs.discovery(user)?.let { add(Tile("discovery", "Discovery", "discovery", it)) }
         val unheard = unheardSongs(library, listener)
         if (unheard.size >= MIN_SONGS) add(Tile("unheard", "Unheard", "unheard", "al-${unheard.first().albumId}"))
         if (leftSongs(library, listener).size >= MIN_SONGS) add(Tile("rest", "Keep Going", "rest", listener.startedAlbums.maxBy { it.value }.key.let { "al-$it" }))

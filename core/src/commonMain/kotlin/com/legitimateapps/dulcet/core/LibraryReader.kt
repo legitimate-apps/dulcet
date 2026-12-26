@@ -33,6 +33,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -244,6 +245,7 @@ internal class LibraryReader(
 
     private fun rejectIdentity() {
         cancelWishRetry()
+        retryOutboxes = false
         identityRejected = true
         identityGeneration += 1
         // Rejection also changes an already-offline screen; goOffline alone is then a no-op.
@@ -293,7 +295,6 @@ internal class LibraryReader(
         val changed = serverUnreachable != value
         serverUnreachable = value
         if (!online) return
-        if (changed && !value) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if (changed && republish) {
             visibleHandles().forEach(ReaderHandle::republish)
             localCollectionsChanged?.invoke()
@@ -302,9 +303,23 @@ internal class LibraryReader(
         if (changed && !value) {
             serverProbe?.cancel()
             serverProbe = null
-            if (answered) serverAnswersAgain?.invoke()
+            if (answered) {
+                serverAnswersAgain?.invoke()
+                scheduleFailedReads()
+            }
         }
         if (value) keepAsking()
+    }
+
+    private val probeNow = Channel<Unit>(Channel.CONFLATED)
+    private var askedOnOpen: ComparableTimeMark? = null
+
+    /** A page served from cache has no request of its own to notice the server is back. Many shelves open at once ask once. */
+    internal fun checkServerOnCachedOpen() {
+        if (!online || !foreground || !serverUnreachable) return
+        if (askedOnOpen?.let { it.elapsedNow() < 1.seconds } == true) return
+        askedOnOpen = config.monotonic.markNow()
+        probeNow.trySend(Unit)
     }
 
     private fun keepAsking() {
@@ -375,24 +390,34 @@ internal class LibraryReader(
 
     /**
      * While the server stays unreachable, the app in the foreground and the platform reporting a path: a `ping` after
-     * [LibraryReaderConfig.reconnectRetryInitialMillis], then one every [LibraryReaderConfig.serverProbeMaxMillis], out
-     * before the last has given up, since a phone in a car has its line back any moment; and one at once when something
-     * else of the server's arrives. Any answered request clears the flag ([issue]) and ends this; so does the background
-     * ([setForeground]).
+     * [LibraryReaderConfig.reconnectRetryInitialMillis], then every [LibraryReaderConfig.serverProbeMaxMillis] for
+     * [LibraryReaderConfig.serverProbeSlowAfter], after which the wait doubles up to
+     * [LibraryReaderConfig.serverProbeSlowMaxMillis]. A returning network asks at once and resets the wait; anything
+     * else from the server also wakes it, and any answered request clears the flag ([issue]) and ends this, as does
+     * leaving the foreground ([setForeground]).
      */
     private suspend fun askUntilBack(): Unit = coroutineScope {
         var wait = config.reconnectRetryInitialMillis
+        var started = config.monotonic.markNow()
         while (foreground && online && serverUnreachable) {
             val heard = ConnectionNetworkEvents.heardCount()
+            val gen = ConnectionNetworkEvents.generation()
             var left = wait
-            while (left > 0 && ConnectionNetworkEvents.heardCount() == heard) {
+            while (left > 0 && ConnectionNetworkEvents.heardCount() == heard && ConnectionNetworkEvents.generation() == gen) {
                 val step = minOf(left, SILENCE_STEP_MILLIS)
-                delay(step)
+                if (withTimeoutOrNull(step) { probeNow.receive() } != null) break
                 left -= step
             }
             // The ping's own answer has cleared the flag by then. Other bytes, which can answer for it, clear nothing.
             launch { if (serverAnswersPing() == true) setServerUnreachable(false, republish = true) }
-            wait = config.serverProbeMaxMillis
+            wait = if (ConnectionNetworkEvents.generation() != gen) {
+                started = config.monotonic.markNow()
+                config.reconnectRetryInitialMillis
+            } else if (started.elapsedNow() >= config.serverProbeSlowAfter) {
+                minOf(maxOf(wait * 2, config.serverProbeMaxMillis), config.serverProbeSlowMaxMillis)
+            } else {
+                config.serverProbeMaxMillis
+            }
         }
     }
 
@@ -424,6 +449,7 @@ internal class LibraryReader(
     private suspend fun serverAnswersPing(): Boolean? = coroutineScope {
         val heard = ConnectionNetworkEvents.heardCount()
         var says: Boolean? = false
+        var gateway = false
         val ping = launch {
             says = try {
                 issue(whileOffline = false, watched = false) { transport.ping() }.requireOk("ping", emptyMap())
@@ -433,7 +459,8 @@ internal class LibraryReader(
             } catch (_: ReaderSendRefused) {
                 null
             } catch (failure: LibraryRequestFailure) {
-                if (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout) false else null
+                gateway = failure.error.isGatewayFailure
+                if (gateway || failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout) false else null
             } catch (failure: Throwable) {
                 null
             }
@@ -444,7 +471,7 @@ internal class LibraryReader(
             left -= SILENCE_STEP_MILLIS
         }
         ping.cancel()
-        if (ConnectionNetworkEvents.heardCount() != heard) true else says
+        if (!gateway && ConnectionNetworkEvents.heardCount() != heard) true else says
     }
 
     /** Ordinary requests out now, and the watch over them; no watch runs without one. */
@@ -517,6 +544,13 @@ internal class LibraryReader(
 
     /** The reconnect running now; every reconnect requested meanwhile joins it. */
     private var inFlightReconnect: Deferred<ReaderConnectionOutcome>? = null
+    private var inFlightReconnectOnlyCar: Boolean = false
+
+    /**
+     * A network change ran while the phone's own screens were not in front, so only what the car
+     * shows was re-read; phone pages stay marked old until the app returns to the foreground.
+     */
+    private var phonePagesDeferred = false
 
     /**
      * The retry a TRANSIENT failure of a reconnect's epoch read scheduled while the app is in the
@@ -540,6 +574,10 @@ internal class LibraryReader(
      * says the app is in the foreground (§16.11: nothing reads the epoch in the background).
      */
     var foreground: Boolean = false
+        private set
+
+    /** True after [setForeground] reported the background, until the app returns to the foreground. */
+    internal var inBackground: Boolean = false
         private set
 
     /**
@@ -662,7 +700,11 @@ internal class LibraryReader(
             afterFailedRead(identityFailure)
             return null
         }
-        return readEpoch()
+        return (connectEpoch() as? ReaderConnectionOutcome.Read)?.epoch
+    }
+
+    private suspend fun connectEpoch(): ReaderConnectionOutcome = readEpochReporting().also { reading ->
+        if (reading is ReaderConnectionOutcome.Failed && sessionEpoch == null) afterFailedRead(reading.error)
     }
 
     /**
@@ -683,7 +725,7 @@ internal class LibraryReader(
             val baseline = completedSequence
                 ?: CompletedSequence((sessionEpoch ?: cache.storedEpoch()?.let(CatalogEpoch::fromStored))?.key)
             completedSequence = baseline
-            readEpochReporting().also { reading ->
+            connectEpoch().also { reading ->
                 if (reading is ReaderConnectionOutcome.Read) {
                     scope.launch {
                         flushOutboxes()
@@ -750,10 +792,19 @@ internal class LibraryReader(
      * platform reporting the server unreachable cancels the reconnect itself, and its callers
      * return [ReaderConnectionOutcome.Failed] with `unreachable`.
      */
-    suspend fun reconnect(): ReaderConnectionOutcome {
+    suspend fun reconnect(onlyCar: Boolean = false): ReaderConnectionOutcome {
         checkConfined()
+        val running = inFlightReconnect
+        if (!onlyCar && running != null && inFlightReconnectOnlyCar) {
+            try {
+                running.await()
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                return ReaderConnectionOutcome.Failed(DomainError.Transport.Unreachable)
+            }
+        }
         if (inFlightReconnect == null) ConnectionNetworkEvents.recheckRequested()
-        val run = startReconnect()
+        val run = startReconnect(onlyCar)
         return try {
             run.await()
         } catch (cancelled: CancellationException) {
@@ -773,18 +824,24 @@ internal class LibraryReader(
      */
     internal var serverAnswered: (() -> Unit)? = null
 
-    private fun startReconnect(): Deferred<ReaderConnectionOutcome> {
+    private fun startReconnect(onlyCar: Boolean = false): Deferred<ReaderConnectionOutcome> {
         inFlightReconnect?.let { return it }
         // A reconnect starting now makes a pending retry redundant.
         reconnectRetry?.cancel()
         reconnectRetry = null
+        inFlightReconnectOnlyCar = onlyCar
         val run = scope.async(start = CoroutineStart.LAZY) {
-            performReconnect().also { outcome ->
+            performReconnect(onlyCar).also { outcome ->
                 try { reconnectObserver?.invoke(outcome) } catch (failure: Throwable) { uncaughtFailures += failure }
             }
         }
         inFlightReconnect = run
-        run.invokeOnCompletion { if (inFlightReconnect === run) inFlightReconnect = null }
+        run.invokeOnCompletion {
+            if (inFlightReconnect === run) {
+                inFlightReconnect = null
+                inFlightReconnectOnlyCar = false
+            }
+        }
         run.start()
         return run
     }
@@ -809,7 +866,7 @@ internal class LibraryReader(
         detailsReadWhileScanning.clear()
     }
 
-    private suspend fun performReconnect(): ReaderConnectionOutcome {
+    private suspend fun performReconnect(onlyCar: Boolean = false): ReaderConnectionOutcome {
         invalidateExtensions()
         var transitioned = false
         return try {
@@ -836,33 +893,52 @@ internal class LibraryReader(
             // The reconnect's own epoch read is the one read an offline reader sends (§16.14).
             when (val reading = readEpochReporting(reconnectEpochReader)) {
                 is ReaderConnectionOutcome.Read -> {
+                    val hadDeferredPhonePages = phonePagesDeferred
+                    val open = visibleHandles()
+                    // Shuffle has no page: it plays what this list brings, for the car as well.
+                    open.forEach { it.deferredForCar = onlyCar && !it.forCar && it.query != LibraryQuery.ShuffleSongs }
+                    val revalidated = open.filterNot { it.deferredForCar }
+                    phonePagesDeferred = onlyCar
                     if (!online) {
                         changeOnline(true)
+                        scheduleFailedReads()
                         transitioned = true
                         completingReconnect = true
                         // Every screen says at once that it is coming back, rather than "offline"
                         // until its turn below — `revalidating` or `loading` — and none says `live`
                         // until the sequence has run every step.
-                        visibleHandles().forEach(ReaderHandle::prepareForReconnect)
+                        revalidated.forEach(ReaderHandle::prepareForReconnect)
                     }
+                    if (onlyCar) localCollectionsChanged?.invoke()
                     // The screens this step revalidates, taken once: a screen opened while it runs was
                     // not revalidated by it, however fresh its own read made it (§16.14 step 3).
-                    listenNow.invalidate()
-                    val revalidated = visibleHandles()
+                    if (!onlyCar || revalidated.isNotEmpty()) listenNow.invalidate()
                     // The server is there from this reading on. Whoever only needs to know that —
                     // playback, a song tapped while the app was still connecting — is told now, and
                     // not after every open shelf has been read again.
                     try { serverAnswered?.invoke() } catch (failure: Throwable) { uncaughtFailures += failure }
+                    val owedNow = owedListRereads.toSet()
+                    val readByStep3 = mutableSetOf<LibraryQuery>()
                     // Side by side, so one slow shelf no longer holds back the ones after it, and one
                     // request short of the bound, so the page a person opens now need not wait for them.
                     val lanes = Semaphore((config.serverConcurrency - 1).coerceAtLeast(1))
                     coroutineScope {
                         revalidated.forEach { handle ->
-                            launch { lanes.withPermit { handle.revalidate(RevalidateCause.Reconnect) } }
+                            val owed = handle.query.serverList in owedNow
+                            if (owed || handle.willReadOnReconnect()) readByStep3 += handle.query.serverList
+                            launch {
+                                lanes.withPermit {
+                                    handle.revalidate(if (owed) RevalidateCause.Refresh else RevalidateCause.Reconnect)
+                                }
+                            }
                         }
                     }
-                    revalidateSurfaces()
-                    makeOwedListRereads(revalidated.mapTo(mutableSetOf()) { it.query })
+                    if (!onlyCar) {
+                        revalidateSurfaces()
+                        makeOwedListRereads(readByStep3)
+                    } else {
+                        owedListRereads -= readByStep3
+                    }
                     if (baseline.epochKey == null || baseline.epochKey != reading.epoch.key) recheckDownloadedAlbums()
                     completedSequence = CompletedSequence(reading.epoch.key)
                     reconnectRetryDelayMillis = config.reconnectRetryInitialMillis
@@ -870,6 +946,8 @@ internal class LibraryReader(
                     if (transitioned) {
                         completingReconnect = false
                         visibleHandles().forEach(ReaderHandle::republish)
+                    } else if (onlyCar || hadDeferredPhonePages) {
+                        visibleHandles().filter { !it.forCar }.forEach(ReaderHandle::republish)
                     }
                     reading
                 }
@@ -915,14 +993,17 @@ internal class LibraryReader(
      */
     private fun afterFailedRead(error: DomainError) {
         expectServer(false)
-        if (online || !reachable) return
+        if (!reachable) return
         val floor = error.automaticRetryFloorMillis()
+        // Before the first epoch the reader starts online, but there is no successful read to refresh.
+        if (online && sessionEpoch == null && floor != null) goOffline()
+        if (online) return
         if (floor == null) {
             settle(ReaderStandstill.Failed(error))
             return
         }
         settle(null)
-        if (foreground) scheduleReconnectRetry(floor)
+        if (foreground || carVisible) scheduleReconnectRetry(floor)
     }
 
     /** Sets [standstill], republishing every screen of an offline reader when it changes. */
@@ -936,10 +1017,8 @@ internal class LibraryReader(
      * After a transient failure of a reconnect's epoch read left the reader offline, in the
      * foreground, while the platform reports the server reachable: one reconnect after
      * [reconnectRetryDelayMillis] — or [floorMillis], a busy server's `Retry-After`, if longer — the
-     * wait then doubled up to its cap (§16.14; the figures are ASSUMED). It runs only if, when it
-     * fires, the app is still in the foreground, the server still reported reachable and the reader
-     * still offline. Cancelled by a move to the background, an unreachable report, any reconnect
-     * starting first, and with the reader's scope when the reader is closed.
+     * wait then doubled up to its cap (§16.14). A car screen can still be in front behind a locked
+     * phone. Only that screen is revalidated until the app returns to the foreground.
      */
     private fun scheduleReconnectRetry(floorMillis: Long) {
         reconnectRetry?.cancel()
@@ -949,40 +1028,110 @@ internal class LibraryReader(
         reconnectRetry = scope.launch {
             delay(wait)
             reconnectRetry = null
-            if (foreground && reachable && !online) startReconnect()
+            if ((foreground || carVisible) && reachable && !online) startReconnect(onlyCar = !foreground)
         }
     }
 
-    /** The one [readFailedAgain] coming; null when none is. */
-    private var failedReadRetry: Job? = null
-    private var failedReadRetryDelayMillis: Long = config.reconnectRetryInitialMillis
+    private val carVisible: Boolean get() = handles.any { it.forCar }
 
-    /** Set by [MyLibrary]: reads it again if its last refresh failed in a way that passes. */
+    // A page can close and reopen on another handle before the server's wait ends.
+    private data class BusyRead(val error: DomainError.Server.Busy, val until: ComparableTimeMark)
+    private val busyReads = mutableMapOf<LibraryQuery, BusyRead>()
+
+    internal inner class ReadRetry(private val list: LibraryQuery? = null) {
+        private val hold: BusyRead?
+            get() = list?.let { busyReads[it] }?.takeUnless { it.until.hasPassedNow() }
+
+        val busy: DomainError.Server.Busy? get() = hold?.error
+
+        /** An answer ends the wait, also one that a person asked for before it was over. */
+        fun answered() {
+            list?.let { busyReads.remove(it) }
+        }
+
+        var due: ComparableTimeMark? = null
+            private set
+        private var base = config.reconnectRetryInitialMillis
+        // Publishing the same failure again must not restart its wait.
+        private var waitingFor: DomainError? = null
+
+        fun update(floorMillis: Long?, error: DomainError? = null) {
+            if (floorMillis == null) {
+                due = null
+                base = config.reconnectRetryInitialMillis
+            } else if (due == null || waitingFor !== error) {
+                val held = hold
+                if (held != null && held.error === error) {
+                    due = held.until
+                } else {
+                    val next = config.monotonic.markNow() + maxOf(base, floorMillis).milliseconds
+                    val until = maxOf(due ?: next, held?.until ?: next, next)
+                    due = until
+                    if (list != null && error is DomainError.Server.Busy) {
+                        busyReads.entries.removeAll { it.key !in owedListRereads && it.value.until.hasPassedNow() }
+                        busyReads[list] = BusyRead(error, until)
+                    }
+                }
+            }
+            waitingFor = error
+            if (due != null) scheduleFailedReads()
+        }
+
+        fun takeDue(): Boolean {
+            if (due?.hasPassedNow() != true) return false
+            due = null
+            base = minOf(base * 2, config.reconnectRetryMaxMillis)
+            return true
+        }
+    }
+
+    private var failedReadRetry: Job? = null
+    private var wakeAt: ComparableTimeMark? = null
+    private var retryOutboxes = false
+    private val outboxRetry = ReadRetry()
+    internal val myLibraryRetry = ReadRetry()
     internal var myLibraryFailedAgain: (suspend () -> Unit)? = null
 
-    /**
-     * Something open says its last read failed in a way that passes ([automaticRetryFloorMillis]) while the reader stays
-     * online: typically a proxy's 502 while the server restarts. No reconnect follows and the epoch may never change, so
-     * it is read again by itself, after the wait a reconnect starts with and then ever longer, until there is an answer.
-     * Never in the background. While [serverUnreachable], the probe's answer republishes every screen, which asks again.
-     */
-    internal fun readFailedForNow(floorMillis: Long) {
-        if (!online || !foreground || serverUnreachable || failedReadRetry != null) return
-        val base = failedReadRetryDelayMillis
-        failedReadRetryDelayMillis = minOf(base * 2, config.reconnectRetryMaxMillis)
-        failedReadRetry = scope.launch {
-            delay(maxOf(base, floorMillis))
+    private fun scheduleFailedReads() {
+        if (!online || serverUnreachable) return
+        val next = buildList<ComparableTimeMark> {
+            if (foreground) {
+                if (retryOutboxes) outboxRetry.due?.let { add(it) }
+                myLibraryRetry.due?.let { add(it) }
+                for (query in owedListRereads) busyReads[query]?.let { add(it.until) }
+            }
+            for (handle in handles) {
+                if (foreground || handle.forCar) handle.retry.due?.let { add(it) }
+            }
+        }.minOrNull() ?: return
+        if (failedReadRetry != null && wakeAt == next) return
+        failedReadRetry?.cancel()
+        wakeAt = next
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            delay(-next.elapsedNow())
             failedReadRetry = null
-            readFailedAgain()
+            if (!online || serverUnreachable) return@launch
+            if (foreground && retryOutboxes && outboxRetry.takeDue()) {
+                retryOutboxes = false
+                if (canSend && busyFor() == null) flushOutboxes()
+                if (!retryOutboxes) outboxRetry.update(null)
+            }
+            if (foreground && online && !serverUnreachable) {
+                for (query in owedListRereads.toList()) {
+                    if (busyReads[query]?.until?.hasPassedNow() != true) continue
+                    owedListRereads -= query
+                    rereadList(query)
+                }
+            }
+            for (handle in visibleHandles()) {
+                if (!online || serverUnreachable) return@launch
+                if ((foreground || handle.forCar) && handle.retry.due?.hasPassedNow() == true) handle.readFailedAgain()
+            }
+            if (foreground && myLibraryRetry.takeDue()) myLibraryFailedAgain?.invoke()
+            scheduleFailedReads()
         }
-    }
-
-    private suspend fun readFailedAgain() {
-        if (!online || !foreground || serverUnreachable) return
-        visibleHandles().forEach { it.readFailedAgain() }
-        myLibraryFailedAgain?.invoke()
-        // Whatever failed again has asked for the next one.
-        if (failedReadRetry == null) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
+        failedReadRetry = job
+        job.start()
     }
 
     /**
@@ -1002,37 +1151,50 @@ internal class LibraryReader(
      */
     fun setForeground(foreground: Boolean) {
         checkConfined()
-        if (foreground && !this.foreground) ConnectionNetworkEvents.recheckRequested()
+        val returning = foreground && !this.foreground
+        if (returning) ConnectionNetworkEvents.recheckRequested()
         this.foreground = foreground
         periodicEpoch?.cancel()
         periodicEpoch = null
         scanWatch?.cancel()
         scanWatch = null
         if (!foreground) {
-            reconnectRetry?.cancel()
-            reconnectRetry = null
+            inBackground = true
+            lookAhead.cancelAll()
+            wholeAlbums.stop()
+            if (!carVisible) {
+                reconnectRetry?.cancel()
+                reconnectRetry = null
+                failedReadRetry?.cancel()
+                failedReadRetry = null
+            }
             serverProbe?.cancel()
             serverProbe = null
             silence?.cancel()
             silence = null
-            failedReadRetry?.cancel()
-            failedReadRetry = null
             wasUnreachable = wasUnreachable || serverUnreachable
             setServerUnreachable(false, republish = true, answered = false)
             return
         }
-        failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
+        inBackground = false
+        if (online && !networkConstrained) wholeAlbums.goOn()
         val asksAtOnce = wasUnreachable
         wasUnreachable = false
-        if ((!online || asksAtOnce) && reachable) {
+        val needsPhoneRead = phonePagesDeferred
+        if ((!online || asksAtOnce || needsPhoneRead) && reachable) {
             reconnectRetryDelayMillis = config.reconnectRetryInitialMillis
-            startReconnect()
-            if (asksAtOnce) suspectServerUnreachable()
-        } else if (failedReadRetry == null) {
-            failedReadRetry = scope.launch {
-                failedReadRetry = null
-                readFailedAgain()
+            if (inFlightReconnect != null && inFlightReconnectOnlyCar) {
+                scope.launch {
+                    inFlightReconnect?.join()
+                    if (this@LibraryReader.foreground && phonePagesDeferred && reachable) startReconnect(onlyCar = false)
+                }
+            } else {
+                startReconnect(onlyCar = false)
             }
+            if (asksAtOnce) suspectServerUnreachable()
+        } else {
+            scheduleFailedReads()
+            if (returning && online) retryFailedSearches?.invoke()
         }
         if (requestsOut > 0) watchSilence()
         watchScan()
@@ -1134,7 +1296,7 @@ internal class LibraryReader(
             // read during a scan whose end a page's reading saw first, if that re-read was missed.
             visibleHandles().filter { it.awaitsQuietEpoch() }.forEach { it.revalidate(RevalidateCause.EpochChanged) }
         }
-        if (changed) recheckDownloadedAlbums()
+        if (changed && epoch.key != null) recheckDownloadedAlbums()
         completedSequence = CompletedSequence(epoch.key)
     }
 
@@ -1152,7 +1314,7 @@ internal class LibraryReader(
      * - **Reachable, while online:** a repeat report has no effect. A replacement path retires
      *   work waiting on the old route so the shell's next reconnect can use the new one.
      */
-    fun setOnline(reachable: Boolean, newPath: Boolean = false) {
+    fun setOnline(reachable: Boolean, newPath: Boolean = false, onlyCar: Boolean = false) {
         checkConfined()
         this.reachable = reachable
         if (!reachable) expectServer(false)
@@ -1161,6 +1323,7 @@ internal class LibraryReader(
                 networkPathRevision += 1
                 inFlightReconnect?.cancel()
                 inFlightReconnect = null
+                inFlightReconnectOnlyCar = false
                 // A partially completed offline-to-online sequence belongs to the retired path.
                 if (completingReconnect) goOffline()
                 breaker.reset()
@@ -1168,7 +1331,7 @@ internal class LibraryReader(
                 serverProbe?.cancel()
                 serverProbe = null
             }
-            if (!online || (newPath && serverUnreachable)) startReconnect()
+            if (!online || (newPath && serverUnreachable)) startReconnect(onlyCar)
             if (newPath) {
                 keepAsking()
                 if (requestsOut > 0) watchSilence()
@@ -1177,6 +1340,7 @@ internal class LibraryReader(
         }
         inFlightReconnect?.cancel()
         inFlightReconnect = null
+        inFlightReconnectOnlyCar = false
         reconnectRetry?.cancel()
         reconnectRetry = null
         // Unreachable is now the whole truth: a screen that said why the reader was not coming back
@@ -1221,6 +1385,13 @@ internal class LibraryReader(
         }
     }
 
+    private val unmeteredHooks = mutableListOf<() -> Unit>()
+
+    internal fun onNetworkUnconstrained(hook: () -> Unit) {
+        checkConfined()
+        unmeteredHooks += hook
+    }
+
     fun setNetworkConstrained(constrained: Boolean) {
         checkConfined()
         networkConstrained = constrained
@@ -1229,10 +1400,24 @@ internal class LibraryReader(
             wholeAlbums.stop()
         } else {
             wholeAlbums.goOn()
+            if (online && downloadedAlbumsRecheckOwed) {
+                scope.launch {
+                    try {
+                        if (!networkConstrained && online && downloadedAlbumsRecheckOwed) recheckDownloadedAlbums()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Throwable) {
+                        uncaughtFailures += failure
+                    }
+                }
+            }
+            visibleHandles().forEach { it.orderChanged() }
+            unmeteredHooks.toList().forEach { it() }
         }
     }
 
     internal var localCollectionsChanged: (() -> Unit)? = null
+    internal var retryFailedSearches: (() -> Unit)? = null
     internal var localPlayabilityChanged: (() -> Unit)? = null
 
     /** The server answered after [serverUnreachable], while the reader stayed online: no reconnect follows. */
@@ -1316,8 +1501,10 @@ internal class LibraryReader(
         // back; dropped, the playlist the flush just wrote stays unknown here, and an edit of it — the
         // delete the person confirms of a playlist a lost create may have made — is refused as not
         // cached.
-        if (!online) {
+        // A detached window has no retry timer of its own. Keep the read here even if the page closes.
+        if (!online || busyReads[query]?.until?.hasPassedNow() == false) {
             owedListRereads += query
+            scheduleFailedReads()
             return
         }
         val open = visibleHandles().filter { it.query.serverList == query }
@@ -1334,8 +1521,7 @@ internal class LibraryReader(
     }
 
     /**
-     * The one-response lists [rereadList] could not re-read because the reader was offline, each
-     * owed once to the next successful reconnect.
+     * One-response lists [rereadList] owes when the reader reconnects or the server's wait ends.
      */
     private val owedListRereads = mutableSetOf<LibraryQuery>()
 
@@ -1370,16 +1556,19 @@ internal class LibraryReader(
      * Opens one screen. The first publication — cached content if there is any — is delivered
      * synchronously, before this returns and therefore before any request is issued (CONF-76).
      */
-    fun open(query: LibraryQuery, listener: (LibraryPublication) -> Unit): LibraryWindowHandle {
+    fun open(query: LibraryQuery, listener: (LibraryPublication) -> Unit): LibraryWindowHandle = open(query, forCar = false, listener)
+
+    /** [forCar]: the car shows it, so it is read again behind a locked phone too. */
+    fun open(query: LibraryQuery, forCar: Boolean, listener: (LibraryPublication) -> Unit): LibraryWindowHandle {
         checkConfined()
         val handle: ReaderHandle = when (query) {
             LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedAlbumsRecent, LibraryQuery.DownloadedArtists,
             LibraryQuery.DownloadedPlaylists, LibraryQuery.Pinned, LibraryQuery.RecentlySearched, is LibraryQuery.ArtistTopSongs ->
-                LibraryDepthWindow(this, query, listener)
-            is LibraryQuery.Album -> AlbumDetailWindow(this, query, listener)
-            is LibraryQuery.Artist -> CollectionDetailWindow(this, query, listener)
-            is LibraryQuery.Playlist -> CollectionDetailWindow(this, query, listener)
-            else -> ListWindow(this, query, ListRequestSpec.of(query), listener)
+                LibraryDepthWindow(this, query, listener, forCar)
+            is LibraryQuery.Album -> AlbumDetailWindow(this, query, listener, forCar)
+            is LibraryQuery.Artist -> CollectionDetailWindow(this, query, listener, forCar)
+            is LibraryQuery.Playlist -> CollectionDetailWindow(this, query, listener, forCar)
+            else -> ListWindow(this, query, ListRequestSpec.of(query), forCar, listener)
         }
         handles += handle
         handle.start()
@@ -1536,7 +1725,11 @@ internal class LibraryReader(
         val response = try {
             request().also { ConnectionNetworkEvents.heard() }
         } catch (cancelled: CancellationException) {
-            throw cancelled
+            currentCoroutineContext().ensureActive()
+            if (outbox) throw cancelled
+            // The transport cancelled one read. Its window is still open and needs an answer.
+            val error = if (cancelled is TimeoutCancellationException) DomainError.Transport.Timeout else DomainError.Transport.Cancelled
+            throw LibraryRequestFailure(error)
         } catch (failure: LibraryRequestFailure) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
             if (!whileOffline && online && (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout)) {
@@ -1558,7 +1751,17 @@ internal class LibraryReader(
         // This is shared by ordinary reads, held-slot/repeated requests and every outbox send.
         // Nothing downstream may parse, cache, adopt or acknowledge a reply from a retired fence.
         if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
-        setServerUnreachable(false, republish = true)
+        // A proxy can send bytes while the server is still down. Only a server answer ends the outage.
+        if (response.statusCode.isGatewayStatus && parseLibraryEnvelope(response.body) == null) {
+            if (currentCoroutineContext()[OutboxRequestsKey] != null) {
+                retryOutboxes = true
+                outboxRetry.update(0)
+            }
+            val askedToWait = !outbox && readBusyStatus(response.statusCode, response.retryAfter) != null
+            if (watched && !whileOffline && !askedToWait) suspectServerUnreachable()
+        } else {
+            setServerUnreachable(false, republish = true)
+        }
         return SentResponse(seq, before, response)
     }
 
@@ -1646,6 +1849,7 @@ internal class LibraryReader(
     }
 
     private suspend fun flushOutboxes() {
+        retryOutboxes = false
         try {
             outboxes.flush()
         } catch (cancelled: CancellationException) {
@@ -1686,17 +1890,19 @@ internal class LibraryReader(
         return ReaderConnectionOutcome.Read(epoch)
     }
 
-    private var firstEpoch: Deferred<Result<CatalogEpoch?>>? = null
+    private var firstEpoch: Deferred<Result<ReaderConnectionOutcome>>? = null
 
     /**
      * The session reading, read now if this session has none (a window cannot open without one).
      * A page opens many windows at once: they share one reading. It belongs to the reader, so a
      * window closed while it runs does not take it away from the others.
      */
-    internal suspend fun ensureEpoch(): CatalogEpoch? {
-        sessionEpoch?.let { return it }
+    internal suspend fun ensureEpoch(): CatalogEpoch? = (ensureEpochReporting() as? ReaderConnectionOutcome.Read)?.epoch
+
+    internal suspend fun ensureEpochReporting(): ReaderConnectionOutcome {
+        sessionEpoch?.let { return ReaderConnectionOutcome.Read(it) }
         val reading = firstEpoch?.takeIf { it.isActive }
-            ?: scope.async { runCatching { readEpoch() } }.also { firstEpoch = it }
+            ?: scope.async { runCatching { connectEpoch() } }.also { firstEpoch = it }
         return reading.await().getOrThrow()
     }
 
@@ -1742,13 +1948,24 @@ internal class LibraryReader(
         sessionEpoch = epoch
     }
 
-    /** §16.11 rule 4 and §16.14 step 4: the albums that contain downloads, at concurrency 1. */
+    private var downloadedAlbumsRecheckOwed = false
+
+    /** §16.11 rule 4 and §16.14 step 4: the albums that contain downloads, at concurrency 1, on unmetered networks. */
     private suspend fun recheckDownloadedAlbums() {
+        if (networkConstrained) {
+            downloadedAlbumsRecheckOwed = true
+            return
+        }
+        downloadedAlbumsRecheckOwed = false
         val albums = downloads.localTrackRawIds(cache.serverId)
             .mapNotNull { cache.track(it)?.record?.albumRawId }
             .distinct()
             .sorted()
         for (album in albums) {
+            if (networkConstrained) {
+                downloadedAlbumsRecheckOwed = true
+                return
+            }
             readAlbumDetail(album)
         }
         if (albums.isNotEmpty()) visibleHandles().forEach { it.republish() }
@@ -1982,6 +2199,8 @@ internal data class LibraryReaderConfig(
     val serverProbeTimeoutMillis: Long = 6_000,
     val serverProbeAgainMillis: Long = 3_000,
     val serverProbeMaxMillis: Long = 4_000,
+    val serverProbeSlowAfter: Duration = 2.minutes,
+    val serverProbeSlowMaxMillis: Long = 30_000,
 ) {
     init {
         require(pageSize in 1..500)
@@ -1993,7 +2212,7 @@ internal data class LibraryReaderConfig(
         require(epochIntervalMillis > 0 && scanWatchMillis > 0)
         require(reconnectRetryInitialMillis > 0 && reconnectRetryMaxMillis >= reconnectRetryInitialMillis)
         require(silentRequestMillis > 0 && serverProbeAgainMillis > 0)
-        require(serverProbeTimeoutMillis > 0 && serverProbeMaxMillis > 0)
+        require(serverProbeTimeoutMillis > 0 && serverProbeMaxMillis > 0 && serverProbeSlowMaxMillis >= serverProbeMaxMillis)
     }
 }
 
@@ -2738,7 +2957,12 @@ internal val DomainError.Server.HttpStatus.tooLarge: Boolean get() = status == 4
  * Like any 5xx it proves nothing about whether the server applied the request ([provesNotApplied]).
  */
 internal val DomainError.Server.HttpStatus.gatewayCannotReachServer: Boolean
-    get() = status in 502..504 || status in 520..524 || status == 530
+    get() = status.isGatewayStatus
+
+internal val Int.isGatewayStatus: Boolean get() = this in 502..504 || this in 520..524 || this == 530
+
+internal val DomainError.isGatewayFailure: Boolean
+    get() = this is DomainError.Server.HttpStatus && gatewayCannotReachServer
 
 /**
  * A 4xx refused the request before anything handled it; a 5xx may come from a gateway after the

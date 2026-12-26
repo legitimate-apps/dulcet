@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.legitimateapps.dulcet.library.StreamingServicesSession
+import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
 
@@ -63,7 +64,7 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
  * to the account root first.
  */
 @Composable
-internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? = null) {
+internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? = null, account: SearchAccount? = null) {
     val actions = LocalAccountActions.current ?: return
     var section by rememberSaveable { mutableStateOf("root") }
     BackHandler(enabled = section != "root") { section = "root" }
@@ -74,7 +75,7 @@ internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? =
         "playback" -> PlaybackSettingsPage(back = { section = "root" })
         "connections" -> ConnectionSettingsPage(back = { section = "root" })
         "storage" -> DownloadsStoragePage(back = { section = "root" })
-        "streaming" -> if (services != null) StreamingServicesPage(services, back = { section = "root" })
+        "streaming" -> if (services != null && account != null) StreamingServicesPage(services, account, back = { section = "root" })
         else -> AccountHome(actions, back, services, openStreaming = { section = "streaming" },
             openAdd = if (joining != null && joinWorks) ({ section = "add" }) else null, openDevices = { section = "devices" },
             openConnections = { section = "connections" }, openPlayback = { section = "playback" }, openStorage = { section = "storage" })

@@ -50,10 +50,10 @@ internal class DetailLookAhead(private val reader: LibraryReader) {
             .sortedWith(compareBy({ abs(it - center) }, { it }))
             .mapNotNull { ahead(items[it]) }
         leaveRegion(ordered.toSet())
-        if (!reader.online || reader.networkConstrained) return
+        if (!reader.online || reader.networkConstrained || reader.inBackground) return
         settle = reader.scope.launch {
             delay(reader.config.lookAheadSettleMillis)
-            if (!reader.online || reader.networkConstrained) return@launch
+            if (!reader.online || reader.networkConstrained || reader.inBackground) return@launch
             val epochKey = reader.sessionEpoch?.key
             // The per-viewport cap counts reads still running from an overlapping earlier settle:
             // every running read is inside this region (leaving it cancels them), so a sequence of

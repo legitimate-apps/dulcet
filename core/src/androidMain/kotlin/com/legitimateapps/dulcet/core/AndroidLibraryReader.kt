@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
 
 /**
  * The Android composition root of the reader (spec §16.18, the Android paragraph): one
@@ -226,7 +227,7 @@ public class AndroidLibraryReader internal constructor(
                 made.session.reader.reconnectObserver = { outcome ->
                     serverAvailableForPlayback = when (outcome) {
                         is ReaderConnectionOutcome.Read -> true
-                        is ReaderConnectionOutcome.Failed -> if (outcome.error == DomainError.Transport.Unreachable) false else serverAvailableForPlayback
+                        is ReaderConnectionOutcome.Failed -> if (outcome.error.forReaderDisplay() == DomainError.Transport.Unreachable) false else serverAvailableForPlayback
                         else -> serverAvailableForPlayback
                     }
                     automaticDownloadsMayStart = outcome is ReaderConnectionOutcome.Read
@@ -1187,7 +1188,7 @@ private fun LibraryReaderSession.connection(outcome: ReaderConnectionOutcome, di
             readerOnline = reader.online,
         )
         is ReaderConnectionOutcome.Failed -> AndroidLibraryConnection(
-            false, false, discarded, outcome.error, internalFailure = false, closed = false, readerOnline = reader.online,
+            false, false, discarded, outcome.error.forReaderDisplay(), internalFailure = false, closed = false, readerOnline = reader.online,
         )
         ReaderConnectionOutcome.InternalFailure -> AndroidLibraryConnection(
             false, false, discarded, null, internalFailure = true, closed = false, readerOnline = reader.online,
@@ -1487,6 +1488,7 @@ public class AndroidLibrarySearch internal constructor(
 
     public fun updateQuery(text: String) {
         if (listener.get() == null) return
+        val typedAt = TimeSource.Monotonic.markNow()
         lastTyped.set(text)
         owner.onReader(onDropped = ::emitClosed) {
             memory.type(text)
@@ -1496,7 +1498,7 @@ public class AndroidLibrarySearch internal constructor(
                 return@onReader
             }
             try {
-                current.updateQuery(text)
+                current.updateQuery(text, typedAt)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {

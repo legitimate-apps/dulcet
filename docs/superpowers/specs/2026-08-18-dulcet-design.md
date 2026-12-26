@@ -1905,8 +1905,8 @@ default. The preference is:
   quality, the lighter one is dropped and the playing one goes on.
   Only a track-owned failure of the Automatic MP3 retries the original, once in the same
   listen at the saved position. Connection and account failures retain normal recovery.
-  A foreground 429 waits Retry-After, capped at ten seconds per wait within the transport
-  retry budget. Pause stops polling until Play. Skip, stop and sign-out cancel the wait. Record delivered format
+  A foreground read honours a busy server's `Retry-After` within the transport retry budget (§12.9).
+  Pause stops polling until Play. Skip, stop and sign-out cancel the wait. Record delivered format
   and range support before handing bytes to the decoder. The controller decides seekability
   for both the app and remote controls. Prefer downloads. An online
   original request excludes lighter cache entries. Cache only complete validated representations
@@ -1966,7 +1966,9 @@ default. The preference is:
   User-initiated server-offset seeking remains unavailable. Phase-2 automatic route recovery
   resumes Automatic MP3 by range. Explicit caps may use advertised legacy
   `transcodeOffset:1` to resolve a new remainder at the confirmed position. That remainder
-  does not support interactive seeking. A source already within the cap is not transcoded
+  does not support interactive seeking. The system player and the app show elapsed time and duration
+  from the start of the whole song. Only the decoder counts from the start of the remainder.
+  A source already within the cap is not transcoded
   (above), so the cost falls only on songs a cap actually shrinks.
 - **A cap makes preloads transcoded.** A preload under a cap is a transcode, and it counts against
   the §12.8 budget. The first `Server.Busy` attributable to a preload stops transcoded preloads, and
@@ -2048,7 +2050,9 @@ Format, frame number and both CRCs are a boundary heuristic. Deliberately
 constructed subframe data can imitate a boundary. On damage, retain real
 bytes up to the slot limit and search for the next valid frame. Never change
 representations or synthesize audio. A decoder can still stop on bad data.
-Exclude trailing ID3v1 and APE tags. Limit source blocks to 8 MiB per reader.
+The last frame may use any valid block size code for the exact remaining samples. Exclude trailing
+ID3v1 and APE tags only at a verified frame end. Keep the frame when in doubt. Limit source blocks
+to 8 MiB per reader.
 
 Both server protocols, downloads and whole-cache hits share this path.
 Reset the repeated-range allowance for every accepted FLAC seek. Only the
@@ -2237,20 +2241,24 @@ Listing route and interruption events is not a policy. The normative policy:
   15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
   monotonic clock (never persisted; a try already under way can still run to the request timeout).
   Finding none of the server's addresses ready is such a loss too, and so is a gateway that could not reach
-  the server (502–504, 520–524, 530) unless its body is JSON or XML: the song keeps what it has. A returning network
-  or path/topology change wakes any waiting or in-flight read immediately so the same item
+  the server (502–504, 520–524, 530) unless its body is JSON or XML. A 503 with a usable `Retry-After`
+  counts as busy like a 429 (§16.14), even if the body is cut short, unless its envelope reports an
+  authentication error. Neither refusal counts against the address. A foreground read waits at least
+  the requested interval or returns `Server.Busy` if it would exceed the remaining transport budget.
+  A returning network or path/topology change wakes a connectivity retry immediately so the same item
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
-  meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
+  meanwhile the engine shows buffering once buffered audio runs out. Any other refusal, rejected
   redirect, validation failure, or TLS/certificate error (`NSURLError` server-certificate family
   and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcode without such
   a tag is never asked again, and a stream that has answered no read fails at once. A connection cut during the
   handshake is a loss, not a certificate error. A server that answers a range with the whole file because its tag
   changed is asked once more without the tag: at the same length the song goes on with the new one, at another length
   it is reopened at its place.
-  A loss that outlasts the loader's budget or fails on a progressive stream hands off to route
-  recovery: it restarts the entry at the confirmed position (a transcode at that position only
-  with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, or was reached by
-  itself or by Next or Previous while the music played (2026-12-24), for single-address accounts, and a returning network, topology change, or server answer wakes a
+  When the loader runs out of time or a progressive stream loses its connection, route recovery
+  restarts the entry at the confirmed position (a transcode at that position only with
+  `transcodeOffset`, §12.5). This applies to enrolled accounts. On a single address it applies
+  once the song has played, when the queue advanced to it automatically or by Next or Previous
+  while playing, and when the person retries it. A returning network, topology change or server answer wakes a
   waiting recovery at once. For real connectivity loss, route recovery ramps through 2, 4 and
   8 s, probes every 15 s through 10 minutes, backs off to 60 s probes after 10 minutes, and
   stops at 30 minutes (monotonic, never persisted), failing into the normal visible playback
@@ -2260,13 +2268,13 @@ Listing route and interruption events is not a policy. The normative policy:
   limit counts recovery episodes (not individual probes inside one continuous outage), stopping
   repeated same-spot drop loops whose episodes each fail within 30 s of song of the one before.
   Android still enforces `PlaybackRetryPolicy.maximumTotalWait = 60.seconds` (known divergence;
-  Android parity with Apple's 30-minute ride-out is a follow-up). A Pause, an interruption or a
-  lost output (unplugged or out of range, not a speaker the person picks; also when nothing was
-  sounding: a song waiting for recovery, a restart still opening) withdraws the Play a recovery
-  restarts with: a recovery waiting then is presented as the failure with Try Again, a restart
-  still opening opens paused, and nothing starts by itself when the network returns. A Play the
-  system refuses to activate for withdraws it too. While recovery holds a song the time row keeps
-  its last position and reads as buffering.
+  Android parity with Apple's 30-minute ride-out is a follow-up).
+  While recovery waits, the time row shows buffering at the last confirmed position. Pause,
+  an interruption or a lost output (unplugged or out of range, not a speaker the person picks)
+  leaves the song paused there, even at 0:00 before its first sound. A restart already opening
+  opens paused. The wait ends without a warning and the network's return starts nothing.
+  Play retries the same listen with a fresh time budget. Only progress counts toward a play
+  (§15.2). A failure of the song itself still follows §12.12.
 - **A read that falls silent (Apple).** What a dead spot cuts off doesn't fail: it hangs until its connection sends
   again, long after the line is back, or until its own limit of 60 s. So a byte-range read of a raw stream, or of a
   ranged transcode backed by a strong `ETag`, that has
@@ -2286,6 +2294,8 @@ Listing route and interruption events is not a policy. The normative policy:
   `setAudioAttributes(attrs, handleAudioFocus = true)` so Media3 owns focus. Transient loss ducks or
   pauses per the system's request; **permanent loss pauses and does not auto-resume.**
 - **Becoming noisy** (headphones unplugged, Bluetooth disconnect) pauses on every platform.
+  On Apple this withdraws Play even before the first item opens and while a station waits for more
+  songs. An answer or a reconnect alone cannot start the queue again.
 - **tvOS/HDMI route changes** are treated as route changes, not interruptions.
 - **Another controller starting playback** (a system media control, another app's session) is handled
   by pausing and finalizing the current session.
@@ -2314,12 +2324,18 @@ after an end, Try Again, a song that waited for the sign-in (2026-12-22), and on
 that route recovery makes by itself (2026-12-24). On tvOS that restart opens paused and is played at Ready:
 nothing shows the song that waits there, and each of many tries would read as a song playing.
 
-**A song that waits for its server keeps the display (iOS and macOS, 2026-12-24).** When the song before it has ended
-or fallen silent and nothing of the next one is here, the system entry is the next song at once: title, cover, playing,
-rate 0. The audio session stays active past the grace period without a queue (§12.9), and the opening silence below
-runs, so the app stays in the background and the song starts by itself when the line is back. Each try of route
-recovery takes over from that entry as playing. Pause, a call and a lost output turn it into a paused one; when
-recovery gives up, the entry and the session go. CarPlay's Now Playing has no place for the reason of the wait.
+**A song that waits for its server keeps the display (iOS and macOS, 2026-12-24).** A prepared song
+takes over directly. Otherwise a skip silences the outgoing song and gives the new selection the
+system controls as soon as the queue accepts it. Its entry shows the title and cover when known,
+playing at rate 0. While Play is wanted, the audio session stays active past the empty queue's
+grace period (§12.9) and the opening silence below runs. Each try takes over as playing, so the
+song can start with the phone locked when the line is back. Pause, a call or a lost output ends
+the silence at once. The app, Lock Screen and CarPlay keep the song and its position and offer
+Play. The usual audio session grace period applies to an empty player.
+When recovery runs out of time, the system entry and the session go. Try Again and Play on a
+paused wait are the person's own Play. They take the audio session again if needed, even offline,
+and hold the song as above. A refused activation leaves it paused. CarPlay's Now Playing has
+no place for the reason of the wait.
 
 A Pause and then Play while
 such a start opens asks the engine at once, not at Ready. Transport samples restore an evicted system dictionary from retained
@@ -2473,7 +2489,8 @@ and the next entry gets a new session and attempt. It records no play for the fa
 what §15.2 already evaluated at its failure, and it does not touch the Try Again rules. A restore
 starts no sound; once the person plays, the queue plays on past a failed entry. So a queue restored
 paused moves past an entry that fails before the person plays still paused, and hands that on to
-the next entry; the person's Play ends it, and from then on a skip plays the next entry. The shell
+the next entry. On Apple a manual or system pause holds across failures even after playback has
+begun. Play or a resumption allowed by the system releases that hold. The shell
 reports that Play to the core as the person presses it (`recordPlayRequested`), whatever the
 engine's readiness: a Play pressed while the entry is still preparing reaches the engine only, which
 reports no `Resumed` before Ready, and a failure can come before Ready. The engine's `Resumed` and
@@ -2705,7 +2722,8 @@ It now keeps the whole contract, as the Apple shell does:
   never a seek or replay target: Previous moves to a prior entry, or does nothing if there is none,
   as Android does after clearing its active plan. Apple publishes that core decision to both the
   button and the retained system Now Playing capabilities; a remote Previous with no action is
-  refused. On Apple with no session, Previous still replays the selected entry from zero. While an Apple
+  refused. On Apple with no session, the selected entry shows the position Play will resume from.
+  Previous returns it to zero and keeps it paused. While an Apple
   restart seek is pending, a second press uses the intended zero position to move back when a prior
   entry exists, without
   changing the observed core position until SeekCompleted. Rejection or SeekFailed clears the
@@ -3383,11 +3401,16 @@ the queue is the same, every snapshot carries the same list of entries, and Appl
 up to 100 before it and 499 after, of those that can play now. Songs may hold 10,000, and a queue is
 written whole. It is the same in Songs of a picked library. Every other
 list plays all it shows: an album, a playlist, an artist, a genre, Favorites, Downloaded. Shuffle All
-is a server sample of 500 songs, or offline every downloaded song.
+is a server sample of 500 songs, or offline every downloaded song. In CarPlay the 500-song limit
+also applies to a tap in any list, counting the songs before the selection toward that limit.
+
+On Apple a Play that needs a list of songs belongs to the reader and the choice that asked for it.
+A later playback choice cancels the earlier Play even while both lists are loading.
 
 **Editing (revision 106).** Every edit names a `QueueEntryId`, never a track, because a track may
 be queued twice. *Play Next* inserts immediately after the current entry in the order given; *Play
-Later* appends; both start playback only when there is no queue to add to. *Move* places an entry at
+Later* appends; both start playback only when there is no queue to add to. On Apple a pending
+addition follows the queue as songs advance and expires when the queue is replaced. *Move* places an entry at
 a position in the order the listener sees — while shuffled only the playback order moves, so turning
 shuffle off still restores the original order. *Remove* refuses the **current** entry (it would
 either stop the music or silently start something; Next and Pause already say which). *Clear
@@ -3399,7 +3422,9 @@ starts or stops anything except Jump.
 sounds: the entry a skip reaches plays when playback was going as the person skipped, and starts
 paused when it was paused, from any surface -- the in-app buttons, the mini-player and cover swipes,
 the lock screen, Control Center and a headset. Play is the way to start listening. The owner passes
-the play state it shows into the core's `next`/`previous` (`shouldAutoPlay`); a paused skip is a
+the play state it shows into the core's `next`/`previous` (`shouldAutoPlay`). On Apple, Skip on
+a failure keeps the intent at failure unless a pause or lost output has since withdrawn it.
+A paused skip is a
 paused start, so a skip past that entry's own failure stays paused too (§12.12) until the person
 presses Play. Android's controller already kept its play intent across a skip. Jump (tapping a queue
 row) still plays: it is a choice of what to hear now. On iOS every Up Next row carries a reorder
@@ -3465,8 +3490,9 @@ completeness guarantee; content alone, including a nonempty catalog, never autho
 proposed a stored seed; a seed alone cannot reproduce a permutation once entries are inserted and
 removed, which happens constantly. With a persisted order, turning shuffle off restores the original
 order exactly, the "up next" list is real, the order survives a restart, and insertion is well defined:
-a track added while shuffled goes **immediately after the current entry** when added via "play next",
-otherwise at the end of the shuffled order. Removal closes the gap; already-played entries keep their
+a track added while shuffled goes **immediately after the current entry** when added via "play next"
+(and right after the current song in the unshuffled order too, keeping Up Next order across several
+additions), otherwise at the end of both orders. Removal closes the gap; already-played entries keep their
 positions.
 
 ### 14.3 Repeat and completion interact
@@ -3678,7 +3704,8 @@ recent library addition, with explicit download requests ahead of automatic work
 Explicit and automatic retention are independent reasons on the same `(server_id, raw_id,
 transcode_profile)` identity. Existing downloads retain explicit ownership. An explicit Download
 also upgrades an automatic or cached file. Where a shell offers Remove Download, it releases explicit
-ownership and retains a file still owned automatically. Removing library membership, or switching Automatic
+ownership and retains a file still owned automatically. On Apple removal cancels in-memory requests
+immediately and releases stored ownership once the download store opens. Removing library membership, or switching Automatic
 Downloads off, releases only automatic ownership; explicit files remain. The current and preloaded
 items remain protected until their playback ownership ends. A removal result names the exact task
 identities the executor cancels; it never authorizes a directory-wide delete.
@@ -3907,7 +3934,8 @@ the switch.
   once. A cancelled or transiently failed operation releases it with `releaseAutoplayRequest`;
   a retry receives a fresh key after the shell's quiet period. The shell answers it with `appendAutoplay(key, items)`; an empty answer is valid, and the
   same key is not asked again until the queue changes at its end. An answer to a key the queue has
-  moved past changes nothing. If the queue finished while a request was outstanding, the answer's
+  moved past changes nothing. Previous leaves the answer valid while the tail and generation stay
+  the same. If the queue finished while a request was outstanding and Play still stands, the answer's
   first entry starts on arrival; a request made after the queue finished only appends.
 - **Candidates, on OpenSubsonic (`/rest`)**, are tried in turn until enough new tracks are found:
   `getSimilarSongs2` for the seed's artist and `getSimilarSongs` for the seed, `getTopSongs` for the
@@ -4828,7 +4856,8 @@ under an unchanged epoch.
    screen and are replaced in place when the read lands. **No spinner replaces content.**
 4. **Nothing off screen is revalidated speculatively**, with two bounded exceptions: detail
    look-ahead (§16.13), and the albums that contain downloaded tracks, which are re-read at
-   concurrency 1 after an epoch change so that §14.5's server-side-change detection keeps its promise.
+   concurrency 1 after an epoch change on an unmetered network (and never on the 5-minute cadence
+   when the server reports no `lastScan`) so that §14.5's server-side-change detection keeps its promise.
 5. **Revalidation failure never evicts and never blanks.** The cached content stays, re-labelled with
    the failure kind and its age (§16.14).
 
@@ -5118,7 +5147,7 @@ the next viewport-height beyond it, most-central first, subject to all of:
   §16.10 — not the summary's epoch);
 - the 24 count includes reads still running from an earlier, overlapping settle, so a sequence of
   small scrolls never has more than 24 outstanding;
-- online only, and not on a network the platform reports as constrained or expensive (Low Data Mode,
+- online only, in the foreground, and not on a network the platform reports as constrained or expensive (Low Data Mode,
   a metered connection);
 - cancelled as soon as its album leaves the look-ahead region.
 
@@ -5249,12 +5278,16 @@ Its rows cannot drive look-ahead or anchors. The checked page replaces the previ
    **the server is there from this answer on**: the shell and the player are told now, not after the
    steps below, and rows read as streamable;
 3. revalidate the visible screen (§16.11 rule 3) — which, for a window whose stored epoch differs,
-   is the rebase of §16.12 — and re-read, once, each list that a flush run while the reader was
-   offline changed on the server and could not re-read then, unless this step revalidated a screen
+   is the rebase of §16.12, and where the 60-second rule applies to unpaged lists and open details
+   as well as paged windows — and re-read, once, each list that a flush run while the reader was
+   offline changed on the server and could not re-read then, unless this step re-read a screen
    showing it — a screen opened while the step runs does not count, however fresh its own last read
    (a playlist created or deleted by step 1; §28 revision 104 item 33, "After the integration CI",
-   and §28, 2026-09-29 "A lost create's offer is actionable when made");
-4. if the epoch changed, re-read the albums that contain downloads, at concurrency 1 (§16.11 rule 4);
+   and §28, 2026-09-29 "A lost create's offer is actionable when made"). After a network change while
+   the phone's own screens are not in front, step 1 still flushes pending changes at once, step 3
+   re-reads only what the car shows, and the phone's own pages (Home's shelves, sidebar playlists,
+   Discover, wishes) are marked stale and revalidated when the app returns to the foreground;
+4. if the epoch changed, re-read the albums that contain downloads, at concurrency 1, once on an unmetered network (§16.11 rule 4);
 5. nothing else. There is no catch-up walk, no bulk refetch, and nothing re-read because it is old.
 
 **As implemented — one reachability model (R2a review, §28 revision 104 item 29).** A reconnect is the
@@ -5357,6 +5390,9 @@ itself is retried by itself:
   - a gateway status with no envelope: 502, 503 or 504, or a CDN's origin error (520–524, 530).
     This is typically a reverse proxy's own page while the server behind it restarts. It is named by
     its status, never as a malformed envelope or "not a Subsonic server";
+    A 503 that names a wait in `Retry-After` answers a read as a 429 does: `Server.Busy` with that
+    floor, unless its envelope carries an authentication error. A write answered so stays
+    `Server.HttpStatus(503)`, since it may have taken effect;
   - an error code the protocol does not define.
 
   The reconnect runs again after 2 s, the wait doubling to a cap of 60 s (both figures ASSUMED).
@@ -5399,7 +5435,9 @@ a download: on a slow line they are why it waits (Android's player doesn't repor
 lost ping changes nothing, and a request still out after an answer is asked for again after 6, 12 and
 24 s. While the server is away, songs that aren't downloaded read as unavailable, every screen says
 `failed(unreachable)` over what it has, one with nothing to show is `unavailable` although its read is
-still out, covers are looked for on the device only, and a `ping` goes out every 4 s. The first answer
+still out, covers are looked for on the device only, and a `ping` goes out every 4 s for two minutes
+and then backs off up to 30 s (a returning network asks at once). Foreground recovery retries likewise
+stay at up to 3 s for the first two minutes and then grow to 30 s. The first answer
 ends all of it; where the way back leads through a reconnect, or the address in use has just failed and
 is being rested, it takes as long as those do.
 
@@ -9003,6 +9041,39 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25 — A song the server lacks plays from the listener's streaming service (§14.1, §18.1, §29.4.2).** With a service
+connected, a tap on such a song in Search, in a chart, in a playlist from outside or on an album's page plays it, and the arrow
+beside it still asks the server's owner for it. Without one, or where the service lacks the song, the tap does what it did. An
+album's page asks for all its missing songs once, as it opens (`findDulcetStreamingSongs` with `album`); a row only ever goes from
+grey to black, and the count in the header is of the songs that play. A list starts with the server's own songs at once and waits
+only for a missing one whose turn it is. What is found later goes into the queue at its place in the list (`place`): behind the
+nearest song before it that came from the same list, or ahead of the nearest one after it. A queue started from something else
+meanwhile, or cleared, takes none of them. Such a song is never kept, downloaded, counted as the library's or put in a playlist.
+
+**2026-12-25: A server that restarts or asks for quiet is "not now" (§16.14, §18.6).** A 503 with `Retry-After` is
+`Server.Busy` for reads: an endpoint whose name begins with `get` or `search`, `ping`, `listenNow`, a stream's first answer
+and a cover. Writes keep their status. A gateway's own page (502, 503 or 504, or a CDN's 520 to 524 and 530) never makes a
+verified address invalid, and it stays known for the next choice of address. Each open list has a wait of its own, 2 s
+doubling to 60 s with `Retry-After` as the floor, and one timer wakes for the earliest one due. Covers that failed this way
+share one wait, lengthened only by the cover that tries first, and end it when no view needs them any more. A search keeps
+its answer from the device and asks again while the app is in front.
+
+**2026-12-25: Library mobile data and battery while locked and in the car (§16.11, §16.13, §16.14, §29.9, §29.10).**
+A network change while the phone's own screens are not in front still flushes waiting changes at once, but re-reads only
+what the car shows; phone pages are marked stale and revalidated when the app returns to the foreground, where the
+60-second rule applies to unpaged lists and open details as well. Returning to the foreground runs one reconnect rather
+than two. Discover shelves and wishes are read only for pages on screen and end when leaving the page; Discover keeps its
+30-minute freshness across reconnects and prefetches off-screen covers only on unmetered networks. CarPlay tabs are read
+when opened and hidden tabs are skipped on reconnect. Listen Now shelves a server does not offer answer empty locally
+without a ping. Dead-spot probes and foreground recovery stay prompt for the first two minutes (up to 4 s and 3 s) and
+then back off to 30 s while CarPlay keeps 12 s, with a returning network asking at once; silent-connection pings back off
+to 5 s and reset to 1 s when the network generation moves, and Discover wish polling runs only in the foreground.
+Downloaded-album rechecks, missing My Library artist pictures and full-catalog Songs walks wait for an unmetered network;
+servers without `lastScan` skip periodic downloaded-album rechecks; and removing one song from My Library adopts the
+server's clock from the `size=1` probe without a full walk when the totals and `songSet` fit. `WholeAlbumList` and
+`DetailLookAhead` stop when the app goes to the background, and a replaced cover-art session is closed once its in-flight
+requests finish.
+
 **2026-12-25 — An open page follows a server that is still adding music (§16.11).** OBSERVED on Android with a new server of
 2,660 songs: somebody who signed in while it had none kept an empty Library after the first 101 were there, because the scan
 state was read every five minutes. While the server says that it scans, or that it has no songs, and the app is in front with
@@ -9106,13 +9177,19 @@ stay (§15). And an album's Download passed over songs that had come by themselv
 turned off; it now asks for every song, and what it names is the listener's own.
 
 **2026-12-25 — Siri plays music by name (§12.11, §22.3).** "Play Johnny Cash in Dulcet" starts the nearest match
-without asking back: My Library first, then the Server Library, and without the server what is on the device. Apple
+without asking back. A named artist must fit in My Library first or, failing that, on the server.
+Only if neither has a match does the same search run without the artist, in the same order.
+Without the server Dulcet searches what is on the device. A performer missing from the artist index
+can be identified by a matching song credit and played through Top Songs. Apple
 names two ways and asks for both (developer.apple.com/forums/thread/833920): the App Intents audio schemas for a Siri
 with Apple Intelligence (iOS 27, macOS 27), and SiriKit's `INPlayMediaIntent`, handled in the iOS app, for the others.
 SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported`, `INSupportedMediaCategories` and
 `NSSiriUsageDescription`, so §22.3's allowlist has these three. `INAlternativeAppNames` lets the DEV app answer to
-"Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled; an album and a
-playlist play in their order. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
+"Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled.
+A genre starts with the first portion available, at most 200 songs. With 25 left, the queue reads on
+from the last row reached and shuffles each new portion until the genre ends. An album and a
+playlist play in their order. Play Next and Play Last insert the requested songs, including collections
+such as Favorites, without interrupting the current song. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
@@ -9957,15 +10034,19 @@ Recently Added shelf of a Library that shows everything, and its pages are the s
 a Library that holds what the person added keeps pages of its own.
 
 **2026-12-22 — CarPlay plays the list a song was tapped in, and shows the same lists the phone does.**
-A song tapped in an album, playlist, artist, Favorites or Songs starts that list at the song (it used to play alone,
-followed by AutoPlay). Lists read the app's own reader windows, so they update in place and say what they are doing:
-a spinner while reading, "Can't reach your server" when it does not answer, and "Connect your music server" only with
-no account. The Library tab shows what the phone's Library shows, added music or all of it. Rows carry covers (artists
+A tap starts the selected occurrence in the latest list, including changes beyond the page on screen.
+If it has gone, the list refreshes without starting another song. CarPlay queues at most 500 playable songs
+around the selection, up to 100 before it and up to 499 after it. Lists read the app's own reader windows, so they update in place and say what they are doing:
+a spinner for up to five seconds while reading, "Can't reach your server" when it does not answer,
+and "Connect your music server" only with no account. A withdrawn playlist loses its header and actions
+and shows the same message as on the phone. The Library tab shows what the phone's Library shows, added music or all of it. Rows carry covers (artists
 round), loaded a few at a time and only for a list on screen. An album, artist or playlist opens with its cover, Play and
 Shuffle (`CPListTemplateDetailsHeader` from iOS 26.4, two rows before it). A page holds up to 100 rows, fewer where the
-car allows fewer; More… and Previous turn it, and a list in name order can start at a letter. Now Playing has Shuffle,
+car allows fewer. More… and Previous keep the position even when a song repeats at a page boundary.
+A list in name order can start at a letter. Now Playing has Shuffle,
 Repeat, the heart, the album and Up Next, which takes the place of the Queue tab; the tabs are Library, Playlists,
-Recently Played and Recently Added. Now Playing appears only if the person is still on the list they started it from.
+Radio and Recently Played. Switching accounts clears covers and stations even on hidden pages. A lost
+connection leaves the last list on screen. Now Playing appears only if the person is still on the list they started it from.
 A refused transition to it is logged and never shown: the music plays either way (OBSERVED on an iPhone with Device Hub's
 CarPlay window, 2026-12-22: "The specified template does not exist in the current navigation hierarchy" over a playing song).
 
@@ -18820,6 +18901,8 @@ for equality only, offset paging is not a snapshot, and `lastScan` is never read
 1. Probe with `size=1`. If `changed` equals the clock of the last complete read, nothing changed. From
    version 3 on the clock held is `changed` with the answer's `songCount` and `songSet`, because a scan
    changes an added album's songs without moving `changed`. If only those two differ, step 3 follows.
+   After taking out a single song locally, if the probe's totals and `songSet` already match what the
+   device holds after that removal, the new clock is adopted without reading everything again.
 2. Otherwise, if a complete read is held, read additions with `since` = held clock − 60 s. Accept
    it only if, for every kind, the held members plus the listed ones number exactly the server's
    total: the server's set contains what was added since and is contained in held ∪ added, so equal
@@ -18958,9 +19041,12 @@ A station is a queue (`QueueStation`, stored on `queue_state`): its source (`ser
 next 25 through the AutoPlay request path when fewer than ten follow the current song; one page is asked for at a time,
 keyed on the station's place: the answer is taken for that place even if the listener has since stepped back above the
 ten-song mark, so it is never asked for twice and never lost. A station that runs out before its request could go out
-(offline) starts the page's first song when it arrives, unless it was cleared or replaced. A page's songs already in the queue are
-dropped (a rescan can shift the server's order); a page of only those means the order came round and is taken whole. The
-next `offset` counts every place in the song list the server sent, readable here or not; a song sent twice is queued once.
+(offline) starts the page's first song when it arrives, unless it was cleared or replaced. On stations made from plain requests, a page's songs already in the queue are
+dropped (a rescan can shift the order, and small artist pools return heard songs); on `dulcetRadio` (`server`) stations,
+only leading songs already in the queue are dropped so a page crossing into the next lap keeps the station's order
+without playing any song twice in a row. A page of only songs already in the queue means the order came round and is
+taken whole. The next `offset` counts every place in the song list the server sent, readable here or not; on plain
+stations a song sent twice is queued once.
 The reply's `session` replaces the one sent.
 An empty page at the start ends the station, later one starts a fresh session at offset 0, and three pages in a row with
 nothing playable end it (the third does); AutoPlay then carries on if it is on. Clear Up Next ends the station, restores

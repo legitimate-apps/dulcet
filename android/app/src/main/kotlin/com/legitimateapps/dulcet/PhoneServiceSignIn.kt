@@ -29,7 +29,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
 /** The cookie that holds a field's value once the person has signed in. */
-internal data class ServiceCookie(val field: String, val name: String, val required: Boolean)
+internal data class ServiceCookie(val field: String, val name: String, val required: Boolean, /** All of the site's once this one is there. */ val whole: Boolean = false)
 
 /**
  * A service's own sign-in page. It ends by itself once the [cookies] it is there for exist: they are what the person's
@@ -78,6 +78,8 @@ internal class ServiceSignInView(context: Context, private val start: String,
 
     private fun open(): WebView = WebView(context).also { view ->
         view.settings.javaScriptEnabled = true
+        // Google turns away a page shown inside an app.
+        view.settings.userAgentString = view.settings.userAgentString.replace("; wv", "").replace(Regex(" Version/[0-9.]+"), "")
         view.settings.domStorageEnabled = true
         view.settings.javaScriptCanOpenWindowsAutomatically = true
         view.settings.setSupportMultipleWindows(true)
@@ -122,8 +124,8 @@ internal class ServiceSignInView(context: Context, private val start: String,
             windows.mapNotNull { it.url }.filter { page -> Uri.parse(page).host.let { it == site || it?.endsWith(".$site") == true } }
         val held = pages.flatMap { CookieManager.getInstance().getCookie(it).orEmpty().split(';') }
             .mapNotNull { pair -> pair.trim().split('=', limit = 2).takeIf { it.size == 2 && it[1].isNotEmpty() } }
-            .associate { it[0] to Uri.decode(it[1]) }
-        return cookies.mapNotNull { wanted -> held[wanted.name]?.let { wanted.field to it } }.toMap()
+            .associate { it[0] to it[1] }
+        return cookies.mapNotNull { wanted -> held[wanted.name]?.let { wanted.field to if (wanted.whole) held.entries.joinToString("; ") { (name, value) -> "$name=$value" } else Uri.decode(it) } }.toMap()
     }
 
     fun forget() {

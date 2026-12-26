@@ -30,6 +30,8 @@ data class MusicAssistantSettings(
     internal val apiKey: String? = null,
     /** The names of the accounts that get songs from its services; nobody else does. */
     val users: Set<String> = emptySet(),
+    /** Where Music Assistant finds the helper YouTube Music needs beside it; null where there is none, and then nobody is offered it. */
+    val youTubeHelper: String? = null,
 ) {
     override fun toString() = "MusicAssistantSettings(configured)"
     companion object {
@@ -43,7 +45,7 @@ data class MusicAssistantSettings(
             com.legitimateapps.dulcet.server.discover.DiscoverSettings.validateBase(playerUrl)
             // Checks both the way every other address and key is.
             ServiceEndpoint(url, key ?: "none")
-            return MusicAssistantSettings(url, playerUrl, key, text("users").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet())
+            return MusicAssistantSettings(url, playerUrl, key, text("users").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet(), text("youtube-helper-url"))
         }
     }
 }

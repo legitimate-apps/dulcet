@@ -77,6 +77,7 @@ struct Outcome { var errorKind: String? = nil }
     var missingFileRawIDs: Set<String> = []
     var pendingMissingNoticeRawIDs: Set<String> = []
     var pendingTracks: [Int] = []
+    var pendingRemovals: Set<Int> = []
     var deferredPreparations: [Int] = []
     var pendingRouteStarts: [String: Int] = [:]
     var deliveryAuthorities: [Int: Int] = [:]

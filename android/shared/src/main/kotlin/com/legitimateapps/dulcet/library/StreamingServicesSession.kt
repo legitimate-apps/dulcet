@@ -5,8 +5,10 @@ import com.legitimateapps.dulcet.core.AndroidStreamingServices
 import com.legitimateapps.dulcet.core.AndroidStreamingStepOutcome
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
+import com.legitimateapps.dulcet.core.StreamingServiceKind
 import com.legitimateapps.dulcet.core.StreamingServicesPage
 import com.legitimateapps.dulcet.core.StreamingStep
+import com.legitimateapps.dulcet.ui.rememberStreamingServiceNames
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +40,10 @@ public class StreamingServicesSession internal constructor(
         val connections: List<StreamingConnection> = emptyList(),
         /** Empty where the server plays from no service: nothing about them is shown then. */
         val available: List<String> = emptyList(),
+        /** What else can be connected, for a place below those. */
+        val more: List<String> = emptyList(),
+        /** How the server shows each service. */
+        val kinds: Map<String, StreamingServiceKind> = emptyMap(),
         /** The service being connected, from the tap to its end. */
         val connecting: String? = null,
         val step: StreamingStep? = null,
@@ -47,7 +53,10 @@ public class StreamingServicesSession internal constructor(
         val problem: StreamingProblem? = null,
     ) {
         /** Those this person has not connected. */
-        val offered: List<String> get() = available.filter { service -> connections.none { it.own && it.service == service } }
+        val offered: List<String> get() = unconnected(available)
+        /** Those nobody has tried yet, for a place of their own. */
+        val offeredBelow: List<String> get() = unconnected(more)
+        private fun unconnected(services: List<String>) = services.filter { service -> connections.none { it.own && it.service == service } }
     }
 
     public fun refresh(): Unit = services.page { take(it.page) }
@@ -90,7 +99,9 @@ public class StreamingServicesSession internal constructor(
     }
 
     private fun take(page: StreamingServicesPage?) {
-        if (page != null) mutableState.value = mutableState.value.copy(connections = page.service, available = page.available)
+        if (page == null) return
+        rememberStreamingServiceNames(page.about.associate { it.service to it.name })
+        mutableState.value = mutableState.value.copy(connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
     }
 
     private suspend fun read(call: ((AndroidStreamingStepOutcome) -> Unit) -> Unit): StreamingStep? =

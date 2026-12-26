@@ -298,9 +298,9 @@ struct DulcetReaderUnavailableView: View {
                 .dulcetForeground(.primaryTextOnWindow)
             if let connection {
                 if connection.offersRetry { DulcetReaderRetryButton() }
-            } else if reason != .gone, !reason.isConnectionFailure, !accountMessageShown,
-               store.readerConnectionIndicator() == nil {
+            } else if offersRetry {
                 DulcetReaderRetryButton()
+                    .dulcetTakesFocusOnArrival()
             }
         }
         .padding(DulcetSpacing.lg)
@@ -311,6 +311,15 @@ struct DulcetReaderUnavailableView: View {
 #if os(iOS)
         .onAppear { store.connectionNotice.emptyPages += 1 }
         .onDisappear { store.connectionNotice.emptyPages -= 1 }
+#endif
+    }
+
+    private var offersRetry: Bool {
+        guard reason != .gone, !accountMessageShown else { return false }
+#if os(tvOS)
+        return store.librarySession?.isDeviceOffline != true
+#else
+        return !reason.isConnectionFailure && store.readerConnectionIndicator() == nil
 #endif
     }
 }
@@ -498,7 +507,7 @@ struct DulcetFavouriteButton: View {
 
     var body: some View {
         if let session = store.librarySession {
-            let on = session.isFavourite(target.id, published: published)
+            let on = session.isFavourite(target, published: published)
             let state = session.favouriteState(target)
             Button {
                 let accepted = session.toggleFavourite(target, published: published)
@@ -577,11 +586,11 @@ struct DulcetNowPlayingFavouriteButton: View {
 /// A read-only heart for a row whose own button would crowd it: shown only when it is a favourite.
 struct DulcetFavouriteIndicator: View {
     @Environment(DulcetPresentationStore.self) private var store
-    let id: DulcetProviderItemID
+    let target: DulcetFavouriteTarget
     let published: Bool?
 
     var body: some View {
-        if store.librarySession?.isFavourite(id, published: published) == true {
+        if store.librarySession?.isFavourite(target, published: published) == true {
             Image(systemName: "heart.fill")
                 .font(.caption)
                 .dulcetForeground(.accentIconOnWindow)
@@ -598,7 +607,7 @@ struct DulcetFavouriteMenuItem: View {
 
     var body: some View {
         if let session = store.librarySession {
-            let on = session.isFavourite(target.id, published: published)
+            let on = session.isFavourite(target, published: published)
             Button(on ? DulcetStrings.unfavorite : DulcetStrings.favorite, systemImage: on ? "heart.slash" : "heart") {
                 session.setFavourite(target, favourite: !on)
             }
@@ -614,6 +623,7 @@ extension DulcetPresentationStore {
     func playReaderTracks(
         _ tracks: [DulcetTrack],
         startingAt start: DulcetTrack? = nil,
+        startIndex: Int? = nil,
         shuffle: Bool = false,
         sourceKind: DulcetPlaybackQueueSourceKind,
         sourceID: DulcetProviderItemID?,
@@ -623,12 +633,19 @@ extension DulcetPresentationStore {
             librarySession?.post(connectionTrouble ?? DulcetStrings.readerNothingPlayable)
             return
         }
+        let resolvedStart: Int? = if shuffle {
+            nil
+        } else if let startIndex, tracks.indices.contains(startIndex) {
+            startIndex
+        } else {
+            start.flatMap { track in tracks.firstIndex { $0.id == track.id } } ?? 0
+        }
         playTracks(DulcetPlaybackQueueIntent(
             tracks: tracks,
             sourceKind: sourceKind,
             sourceID: sourceID,
             sourceDisplayName: sourceName,
-            startIndex: shuffle ? nil : (start.flatMap { track in tracks.firstIndex { $0.id == track.id } } ?? 0),
+            startIndex: resolvedStart,
             shuffle: shuffle
         ))
     }
@@ -636,25 +653,35 @@ extension DulcetPresentationStore {
     /// A song tapped in Songs, of the server or of a picked library: it plays with those around it,
     /// never the whole list (spec §14.1).
     /// The songs after those follow as the queue runs low.
-    func playSong(_ track: DulcetTrack, in window: DulcetLibraryWindow, of list: DulcetLibraryQuery, sourceName: String) {
+    func playSong(_ track: DulcetTrack, in window: DulcetLibraryWindow, of list: DulcetLibraryQuery,
+                  sourceName: String, at index: Int? = nil, limit: Int = .max) {
         let rows = window.items.map(\.id.rawID)
-        playSong(track, inSongs: window.playableTracks, from: .songs(list), sourceName: sourceName) { last in
+        let picked = index.map { window.items.playableStarting(at: $0) }
+        let songs = picked?.tracks ?? window.playableTracks
+        let start = picked?.startIndex ?? songs.firstIndex { $0.id == track.id }
+        playSong(track, inSongs: songs, startIndex: start, from: .songs(list), sourceName: sourceName, limit: limit) { last in
             let end = rows.lastIndex(of: last.id.rawID).map { $0 + 1 } ?? rows.count
             return (Array(rows[..<end]), window.leadingOffset + end)
         }
     }
 
     /// The same in My Library, whose songs are all here.
-    func playSong(_ track: DulcetTrack, inMyLibrary songs: [DulcetTrack], sourceName: String) {
-        playSong(track, inSongs: songs, from: .myLibrary, sourceName: sourceName) { last in
+    func playSong(_ track: DulcetTrack, inMyLibrary songs: [DulcetTrack], sourceName: String, at index: Int? = nil) {
+        let start = index.flatMap { songs.indices.contains($0) ? $0 : nil } ?? songs.firstIndex { $0.id == track.id }
+        playSong(track, inSongs: songs, startIndex: start, from: .myLibrary, sourceName: sourceName) { last in
             (songs.map(\.id.rawID).prefix { $0 != last.id.rawID } + [last.id.rawID], 0)
         }
     }
 
-    private func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], from source: DulcetQueueFeeder.Source, sourceName: String,
+    private func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], startIndex: Int? = nil,
+                          from source: DulcetQueueFeeder.Source, sourceName: String, limit: Int = .max,
                           endingAt place: (DulcetTrack) -> (passed: [String], offset: Int)) {
-        let run = songs.songsRun(around: track)
-        playReaderTracks(run, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        let picked: (tracks: [DulcetTrack], startIndex: Int?) = startIndex.map {
+            let run = songs.songsRun(aroundIndex: $0)
+            return (run.tracks, run.startIndex)
+        } ?? (songs.songsRun(around: track), nil)
+        let run = Array(picked.tracks.prefix(limit))
+        playReaderTracks(run, startingAt: track, startIndex: picked.startIndex, sourceKind: .library, sourceID: nil, sourceName: sourceName)
         guard let session = librarySession, let last = run.last else { return }
         let (passed, offset) = place(last)
         let list: DulcetLibraryQuery? = if case let .songs(query) = source { query } else { nil }
@@ -663,9 +690,12 @@ extension DulcetPresentationStore {
     }
 
     /// An album's or a playlist's tracks, read from the reader, then played or queued.
-    func resolveAndPlay(_ item: DulcetReaderItem, shuffle: Bool) {
-        guard let query = item.trackListQuery else { return }
+    /// `songs` is the list on a page that leaves some of the item's songs out.
+    func resolveAndPlay(_ item: DulcetReaderItem, shuffle: Bool, songs: DulcetLibraryQuery? = nil) {
+        guard let query = songs ?? item.trackListQuery else { return }
+        let stillWanted = beginReaderPlay()
         librarySession?.resolveTracks(of: query) { [weak self] tracks, window in
+            guard stillWanted() else { return }
             self?.playReaderTracks(
                 tracks,
                 shuffle: shuffle,
@@ -724,7 +754,9 @@ extension DulcetPresentationStore {
                 first: song, store: self)
             return
         }
+        let stillWanted = beginReaderPlay()
         resolveStation(seed: seed) { [weak self] tracks, _ in
+            guard stillWanted() else { return }
             guard let self, self.librarySession?.account?.providerInstanceID == seed.providerInstanceID else { return }
             DulcetUIProofMarkers.record("station-play:" + tracks.map { $0.id.rawID }.joined(separator: ","))
             self.playReaderTracks(
@@ -744,7 +776,9 @@ extension DulcetPresentationStore {
         sourceID: DulcetProviderItemID,
         sourceName: String
     ) {
+        let stillWanted = beginReaderPlay()
         func read(_ remaining: ArraySlice<DulcetLibraryQuery>, into collected: [DulcetTrack]) {
+            guard stillWanted() else { return }
             guard let query = remaining.first else {
                 return playReaderTracks(collected, shuffle: shuffle, sourceKind: .artist, sourceID: sourceID, sourceName: sourceName)
             }
@@ -761,15 +795,17 @@ extension DulcetPresentationStore {
     /// The albums of a list one after another, from its first, wherever the list has been moved to.
     func playAlbums(from model: DulcetLibraryWindowModel, sourceName: String) {
         guard let window = model.window else { return }
+        let stillWanted = beginReaderPlay()
         readTop(of: model.query, shown: window, count: Self.playedAlbumsLimit) { [weak self] top in
-            self?.playAlbums(top, of: model.query, sourceName: sourceName)
+            guard stillWanted() else { return }
+            self?.playAlbums(top, of: model.query, sourceName: sourceName, stillWanted: stillWanted)
         }
     }
 
     /// The first rows of a list whose page may show another stretch of it, which stays as it is.
     /// Offline that stretch may be all there is.
-    private func readTop(of list: DulcetLibraryQuery, shown window: DulcetLibraryWindow, count: Int,
-                         completion: @escaping @MainActor (DulcetListRun) -> Void) {
+    func readTop(of list: DulcetLibraryQuery, shown window: DulcetLibraryWindow, count: Int,
+                 completion: @escaping @MainActor (DulcetListRun) -> Void) {
         let shown = window.items.prefix(count)
         let here = DulcetListRun(items: Array(shown), passed: shown.map(\.id.rawID), nextOffset: window.leadingOffset + shown.count, ends: false)
         guard window.leadingOffset > 0, let session = librarySession, let reader = session.reader else { return completion(here) }
@@ -777,13 +813,14 @@ extension DulcetPresentationStore {
         reader.readOn(list, after: [], offset: 0, count: count, sort: place.sort, filter: place.filter) { completion($0 ?? here) }
     }
 
-    private func playAlbums(_ top: DulcetListRun, of list: DulcetLibraryQuery, sourceName: String) {
+    private func playAlbums(_ top: DulcetListRun, of list: DulcetLibraryQuery, sourceName: String,
+                            stillWanted: @escaping @MainActor () -> Bool) {
         let queries = top.items.compactMap(\.trackListQuery)
         var read: [Int: [DulcetTrack]] = [:]
         for (position, query) in queries.enumerated() {
             librarySession?.resolveTracks(of: query) { [weak self] tracks, _ in
                 read[position] = tracks
-                guard read.count == queries.count, let self else { return }
+                guard read.count == queries.count, stillWanted(), let self else { return }
                 let queued = queries.indices.flatMap { read[$0] ?? [] }
                 self.playReaderTracks(queued, sourceKind: .library, sourceID: nil, sourceName: sourceName)
                 guard let session = self.librarySession else { return }
@@ -796,7 +833,9 @@ extension DulcetPresentationStore {
     /// Songs from its first, wherever the list has been moved to.
     func playSongs(from model: DulcetLibraryWindowModel, sourceName: String) {
         guard let window = model.window else { return }
+        let stillWanted = beginReaderPlay()
         readTop(of: model.query, shown: window, count: 500) { [weak self] top in
+            guard stillWanted() else { return }
             let tracks = top.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
             guard let first = tracks.first else { return }
             self?.playSong(first, inSongs: tracks, from: .songs(model.query), sourceName: sourceName) { _ in (top.passed, top.nextOffset) }
@@ -889,9 +928,10 @@ extension DulcetPresentationStore {
     /// completes with nil.
     func resolveReaderAddition(
         of item: DulcetReaderItem,
+        songs: DulcetLibraryQuery? = nil,
         completion: @escaping @MainActor (DulcetQueueAddition?) -> Void
     ) {
-        guard let query = item.trackListQuery else { return }
+        guard let query = songs ?? item.trackListQuery else { return }
         resolveReaderAddition(
             query: query,
             kind: item.playbackSourceKind,
@@ -908,8 +948,9 @@ extension DulcetPresentationStore {
         title: String,
         completion: @escaping @MainActor (DulcetQueueAddition?) -> Void
     ) {
+        let sameQueue = currentQueueCheck()
         librarySession?.resolveTracks(of: query) { [weak self] tracks, window in
-            guard let self else { return }
+            guard let self, sameQueue() else { return completion(nil) }
             guard !tracks.isEmpty else {
                 self.librarySession?.post(self.connectionTrouble ?? DulcetStrings.readerNothingPlayable)
                 completion(nil)
@@ -924,8 +965,8 @@ extension DulcetPresentationStore {
         }
     }
 
-    func resolveAndQueue(_ item: DulcetReaderItem, next: Bool) {
-        resolveReaderAddition(of: item) { [weak self] addition in
+    func resolveAndQueue(_ item: DulcetReaderItem, next: Bool, songs: DulcetLibraryQuery? = nil) {
+        resolveReaderAddition(of: item, songs: songs) { [weak self] addition in
             guard let addition else { return }
             self?.editQueue(next ? .playNext(addition) : .playLater(addition))
         }
@@ -1008,7 +1049,9 @@ extension DulcetPresentationStore {
     }
 
     private func resolveAndPlayAlbumRow(_ row: DulcetReaderSearchRow) {
+        let stillWanted = beginReaderPlay()
         librarySession?.resolveTracks(of: .album(rawID: row.id.rawID)) { [weak self] tracks, window in
+            guard stillWanted() else { return }
             self?.playReaderTracks(
                 tracks, sourceKind: .album, sourceID: row.id,
                 sourceName: window.header?.displayTitle ?? row.result.displayTitle
@@ -1438,7 +1481,8 @@ struct DulcetReaderTile: View {
         let title = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
         let spoken = [item.standing.isSmart ? DulcetStrings.smartPlaylist : String(), resolvedSubtitle, detail ?? String()].filter { !$0.isEmpty }.joined(separator: ", ")
         let base = spoken.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, spoken)
-        guard store.librarySession?.isFavourite(item.id, published: item.isFavourite) == true else { return base }
+        guard let target = item.favouriteTarget,
+              store.librarySession?.isFavourite(target, published: item.isFavourite) == true else { return base }
         return DulcetStrings.readerFavoriteAccessibility(base)
     }
 }
@@ -1659,6 +1703,8 @@ struct DulcetReaderTrackRow: View {
     let index: Int
     var showsIndex = true
     var showsAlbum = true
+    /// Go to Album in its menu, where the album is another page. Unset, it goes with the album's name in the row.
+    var offersAlbum: Bool? = nil
     var showsArtist = true
     var showsArtwork = true
 #if os(iOS)
@@ -1708,7 +1754,12 @@ struct DulcetReaderTrackRow: View {
                 }
 #if os(tvOS)
                 .dulcetTrackContextMenu(track: withDownloadState(track), queueAddition: queueAddition,
-                    offersAlbum: showsAlbum, publishedRating: item.rating)
+                    offersAlbum: offersAlbum ?? showsAlbum, publishedRating: item.rating)
+#elseif os(macOS)
+                .contextMenu {
+                    DulcetTrackMenuItems(track: withDownloadState(track), onPlay: nil, queueAddition: queueAddition, offersAlbum: offersAlbum ?? showsAlbum,
+                                         publishedRating: item.rating, onDownload: downloadAction(track), onNavigate: {}, unavailableOffline: true)
+                }
 #else
                 .contextMenu {
                     DulcetTrackDownloadMenuItem(state: store.downloadState(for: track), onDownload: downloadAction(track))
@@ -1724,7 +1775,7 @@ struct DulcetReaderTrackRow: View {
                         track: withDownloadState(track),
                         onPlay: { onPlay(track) },
                         queueAddition: queueAddition,
-                        offersAlbum: showsAlbum,
+                        offersAlbum: offersAlbum ?? showsAlbum,
                         publishedRating: item.rating,
                         onDownload: downloadAction(track)
                     )
@@ -1834,6 +1885,7 @@ struct DulcetReaderTrackRow: View {
         .showingDuration(showsDuration)
         .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil, onlyAdds: libraryQuickActionOnlyAdds)
         .showingAdder(showsAdder, item.addedBy)
+        .offeringAlbum(offersAlbum)
 #if os(macOS)
         return row.inMacList(macList)
 #else
@@ -1963,6 +2015,8 @@ struct DulcetReaderItemMenuItems: View {
     var offersPlaylistChanges = true
     /// Known tracks when shown on an album's own detail page, for exact Download / Remove Download state.
     var albumTracks: [DulcetTrack]? = nil
+    /// The page's list where it leaves songs out, as Downloaded's does: what Play and the queue take.
+    var songs: DulcetLibraryQuery? = nil
 
     private var albumHasWaitingForWiFi: Bool {
         guard item.kind == .album, store.downloadsEnabled else { return false }
@@ -2014,8 +2068,8 @@ struct DulcetReaderItemMenuItems: View {
         if collapsesPlayActions && item.trackListQuery != nil {
             if let target = item.favouriteTarget { DulcetMyLibraryButton(target: target, menu: true) }
             if offersPlayActions {
-                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false) }
-                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true) }
+                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false, songs: songs) }
+                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true, songs: songs) }
             }
             Menu { secondaryMenuItems } label: { Label(DulcetStrings.more, systemImage: "ellipsis.circle") }
         } else { fullMenuItems }
@@ -2036,8 +2090,8 @@ struct DulcetReaderItemMenuItems: View {
 
     @ViewBuilder private var secondaryMenuItems: some View {
         if store.queueEditingEnabled, offersPlayActions {
-            Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: true) }
-            Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: false) }
+            Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: true, songs: songs) }
+            Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: false, songs: songs) }
         }
         if item.kind == .artist {
             DulcetCreateStationMenuItem(seed: item.id, title: item.displayTitle, kind: .artist)
@@ -2075,16 +2129,16 @@ struct DulcetReaderItemMenuItems: View {
     private var fullMenuItems: some View {
         if offersPlayActions {
             Section {
-                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false) }
-                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true) }
+                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false, songs: songs) }
+                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true, songs: songs) }
             }
             if store.queueEditingEnabled {
                 Section {
                     Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") {
-                        store.resolveAndQueue(item, next: true)
+                        store.resolveAndQueue(item, next: true, songs: songs)
                     }
                     Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") {
-                        store.resolveAndQueue(item, next: false)
+                        store.resolveAndQueue(item, next: false, songs: songs)
                     }
                 }
             }
@@ -3298,6 +3352,12 @@ struct DulcetReaderTrackListPage: View {
         .toolbar { pageToolbar(model.window) }
 #elseif os(macOS)
         .modifier(DulcetMacFindInAlbum(typed: $typed, isAlbum: kind == .album))
+        // A song that Find leaves out is not one the Song menu may still act on.
+        .onChange(of: typed) {
+            guard let selected = store.songSelection.selected, let window = model.window,
+                  !rows(of: window).contains(where: { $0.item.id == selected.song }) else { return }
+            store.songSelection.clear()
+        }
 #endif
     }
 
@@ -3377,7 +3437,8 @@ struct DulcetReaderTrackListPage: View {
                 DulcetTVDetailMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
                     DulcetReaderItemMenuItems(
                         item: item,
-                        albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil
+                        albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil,
+                        songs: showCompleteAlbum == nil ? nil : query
                     )
                 }
             }
@@ -3390,7 +3451,8 @@ struct DulcetReaderTrackListPage: View {
         Menu {
             DulcetReaderItemMenuItems(
                 item: item,
-                albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil
+                albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil,
+                songs: showCompleteAlbum == nil ? nil : query
             )
         }
         label: { Image(systemName: "ellipsis") }
@@ -3512,7 +3574,8 @@ struct DulcetReaderTrackListPage: View {
                 DulcetPageMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
                     DulcetReaderItemMenuItems(
                         item: item,
-                        albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil
+                        albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil,
+                        songs: showCompleteAlbum == nil ? nil : query
                     )
                 }
                 .dulcetToolbarMenuTint()
@@ -3563,7 +3626,7 @@ struct DulcetReaderTrackListPage: View {
     private func albumDownload(_ item: DulcetReaderItem, window: DulcetLibraryWindow) -> some View {
         let tracks = window.items.compactMap(\.downloadableTrack)
         let isAdded = item.favouriteTarget.map { store.librarySession?.myLibraryMembership($0) == .added } ?? false
-        let comesByItself = isAdded && store.offlineLibraryStorage?.bringsMore == true
+        let comesByItself = isAdded && store.downloadsLibraryAdditions
         if let state = DulcetCollectionDownloadState(albumTracks: tracks, comesByItself: comesByItself, state: { store.downloadState(for: $0) }) {
             DulcetCollectionDownloadAction(state: state, identifier: "dulcet.album.downloadAction") { now in
                 store.resolveAndDownload(item, knownTracks: tracks, downloadNow: now)
@@ -4455,7 +4518,9 @@ extension DulcetPresentationStore {
     func playDiscoverAlbum(_ album: DulcetDiscoverLibraryRef, title: String, from song: DulcetDiscoverLibraryRef? = nil, shuffle: Bool = false) {
         guard let session = librarySession, album.providerInstanceId == session.account?.providerInstanceID else { return }
         let id = DulcetProviderItemID(providerInstanceID: album.providerInstanceId, rawID: album.id)
+        let stillWanted = beginReaderPlay()
         session.resolveTracks(of: .album(rawID: album.id)) { [weak self] tracks, window in
+            guard stillWanted() else { return }
             let start = song.flatMap { song in tracks.first { $0.id.rawID == song.id } }
             // A copy of the song from another album.
             if let song, start == nil { self?.openDiscoverLibrary(song); return }

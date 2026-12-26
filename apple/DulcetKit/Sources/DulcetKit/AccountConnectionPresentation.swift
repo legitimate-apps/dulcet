@@ -1392,9 +1392,23 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         case let .editQueue(intent):
             guard let editor = playbackController as? any DulcetQueueEditing else { return }
             // Adding to an empty player plays the tracks instead: that is its own feedback.
-            if case .goOn = intent { editor.edit(intent); return }
+            switch intent {
+            case .goOn, .place: editor.edit(intent); return
+            default: break
+            }
+            if case let .move(entryID, toIndex) = intent,
+               let nowPlaying = playbackController?.currentPresentation.nowPlaying,
+               let current = nowPlaying.currentEntryIndex {
+                let from = nowPlaying.queueEntries.firstIndex { $0.id == entryID }
+                if (from != nil && from! <= current) || toIndex <= current
+                    || !nowPlaying.queueEntries.indices.contains(toIndex) {
+                    return
+                }
+            }
             let addsToAQueue = playbackController?.currentPresentation.nowPlaying != nil
             if !editor.edit(intent) {
+                if case .move = intent { return }
+                if case .moveEntries = intent { return }
                 // Said out loud on the next publication: a swipe or a drag that changed nothing
                 // must not look as if it worked.
                 refusedQueueEdits += 1
@@ -3797,7 +3811,11 @@ extension DulcetAccountDataSource: DulcetDownloadStateReading {
     }
 }
 
-extension DulcetAccountDataSource: DulcetLibraryNavigating {
+extension DulcetAccountDataSource: DulcetLibraryNavigating, DulcetQueueIdentifying {
+    public var queueGeneration: Int {
+        (playbackController as? any DulcetQueueIdentifying)?.queueGeneration ?? 0
+    }
+
     /// Resolves against the library read that is held, never against the network: a link is
     /// offered only for an artist the library already lists, so following it cannot start a read
     /// that ends on an error page.
@@ -4351,6 +4369,24 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             cachedOnly: request.cachedOnly,
             excludedSizeBuckets: request.excludedSizeBuckets
         )
+        if rejected.isEmpty,
+           let joined = coverLoadCoalescer.joinExisting(where: { existing in
+               existing.generation == loadKey.generation &&
+               existing.serverID == loadKey.serverID &&
+               existing.artworkKey == loadKey.artworkKey &&
+               existing.cachedOnly == loadKey.cachedOnly &&
+               existing.excludedSizeBuckets.isEmpty &&
+               existing.sizeBucket.rawValue >= loadKey.sizeBucket.rawValue
+           }, completion: { existingKey, outcome in
+               if existingKey.sizeBucket != loadKey.sizeBucket,
+                  case let .loaded(data) = outcome {
+                   completion(.loadedFromOtherSize(data, existingKey.sizeBucket))
+               } else {
+                   completion(outcome)
+               }
+           }) {
+            return joined
+        }
         return coverLoadCoalescer.request(key: loadKey, waitsForGate: false, start: { [weak self] finish in
             let state = CoverLoadState()
             let operation = artworkFetcher.fetch(request) { [weak self] outcome in
@@ -4610,6 +4646,12 @@ extension DulcetAccountConnectRequest {
 
 
 extension DulcetAccountDataSource: DulcetOfflineLibraryControlling {
+    public var downloadsLackSpace: Bool {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true
+    }
+    public var downloadsLibraryAdditions: Bool {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.downloadsLibraryAdditions == true
+    }
     public var offlineLibraryStorage: DulcetOfflineLibraryStorage {
         (downloadController as? any DulcetOfflineLibraryControlling)?.offlineLibraryStorage ?? .init()
     }

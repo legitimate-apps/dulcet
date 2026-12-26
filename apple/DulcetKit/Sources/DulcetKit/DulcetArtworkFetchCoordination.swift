@@ -430,6 +430,19 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
         return makeCancelHandle(key: key, entry: entry, waiterID: waiterID)
     }
 
+    /// Attaches a waiter to an already in-flight transfer matching `predicate`, if one exists.
+    func joinExisting(
+        where predicate: (Key) -> Bool,
+        completion: @escaping @MainActor (Key, Value) -> Void
+    ) -> (any DulcetArtworkFetchOperation)? {
+        guard let (key, existing) = inFlight.first(where: { !$0.value.finished && predicate($0.key) }) else {
+            return nil
+        }
+        let waiterID = UUID()
+        existing.waiters.append((waiterID, { value in completion(key, value) }))
+        return makeCancelHandle(key: key, entry: existing, waiterID: waiterID)
+    }
+
     /// Stops matching in-flight work without notifying its waiters (used when an account retires).
     public func drop(where predicate: (Key) -> Bool) {
         let matching = inFlight.keys.filter(predicate)
@@ -549,6 +562,25 @@ public final class DulcetArtworkFetchPipeline {
             username: request.username,
             allowLocalHTTP: request.allowLocalHTTP
         )
+        if takesOtherSizes,
+           let joined = coalescer.joinExisting(where: { existing in
+               existing.serverID == transferKey.serverID &&
+               existing.artworkKey == transferKey.artworkKey &&
+               existing.generation == transferKey.generation &&
+               existing.normalizedServerURL == transferKey.normalizedServerURL &&
+               existing.username == transferKey.username &&
+               existing.allowLocalHTTP == transferKey.allowLocalHTTP &&
+               existing.sizeBucket.rawValue >= transferKey.sizeBucket.rawValue
+           }, completion: { existingKey, outcome in
+               if existingKey.sizeBucket != transferKey.sizeBucket,
+                  case let .loaded(data, _) = outcome {
+                   completion(.loadedOtherSize(data, existingKey.sizeBucket))
+               } else {
+                   completion(outcome)
+               }
+           }) {
+            return joined
+        }
         let cacheKey = DulcetArtworkCacheKey(
             serverID: request.reference.serverID,
             artworkKey: artworkKey,

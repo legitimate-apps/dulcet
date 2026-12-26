@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// A streaming service Radio plays new songs from.
 public struct DulcetStreamingConnection: Identifiable, Hashable, Sendable {
@@ -19,8 +20,42 @@ public struct DulcetStreamingPage: Hashable, Sendable {
     /// The first one is asked first.
     public let connections: [DulcetStreamingConnection]
     public let available: [String]
+    /// What else can be connected, for a place below those.
+    public let more: [String]
+    /// How each service is shown.
+    public let kinds: [DulcetStreamingKind]
 
-    public init(connections: [DulcetStreamingConnection], available: [String]) { self.connections = connections; self.available = available }
+    public init(connections: [DulcetStreamingConnection], available: [String], more: [String] = [], kinds: [DulcetStreamingKind] = []) {
+        self.connections = connections; self.available = available; self.more = more; self.kinds = kinds
+    }
+}
+
+/// A streaming service as the server describes it, so that one this app has never heard of can be connected too.
+public struct DulcetStreamingKind: Hashable, Sendable {
+    public let service: String
+    public let name: String
+    /// `#RRGGBB`, behind the symbol.
+    public let color: String?
+    /// What somebody needs there, in a few words.
+    public let needs: String?
+    /// False until a song of it has been heard.
+    public let isTried: Bool
+    public let symbolID: String?
+
+    public init(service: String, name: String, color: String?, needs: String?, isTried: Bool, symbolID: String?) {
+        self.service = service; self.name = name; self.color = color; self.needs = needs; self.isTried = isTried; self.symbolID = symbolID
+    }
+
+    /// Red, green and blue from 0 to 1.
+    var rgb: (Double, Double, Double)? {
+        guard let color, color.count == 7, color.hasPrefix("#"), let value = Int(color.dropFirst(), radix: 16) else { return nil }
+        return (Double(value >> 16 & 255) / 255, Double(value >> 8 & 255) / 255, Double(value & 255) / 255)
+    }
+
+    /// The names servers gave, for the songs in the player and in Up Next, which name only the service.
+    private static let names = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+    static func remember(_ kinds: [DulcetStreamingKind]) { names.withLock { held in for kind in kinds { held[kind.service] = kind.name } } }
+    static func name(of service: String) -> String? { names.withLock { $0[service] } }
 }
 
 /// One step of connecting a service, in the service's own words.
@@ -39,15 +74,19 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
         public let cookie: String?
         public let label: String?
         public let help: String?
+        /// Once `cookie` is there, the value is all of that site's cookies, as a browser sends them.
+        public let isWhole: Bool
         public let link: URL?
+        /// What the link is called; nil for a plain word of the app's own.
+        public let linkTitle: String?
         public let isRequired: Bool
         public let isAdvanced: Bool
         public let value: String?
         public let error: String?
         public let options: [Option]
 
-        public init(id: String, kind: Kind, cookie: String? = nil, label: String?, help: String?, link: URL?, isRequired: Bool, isAdvanced: Bool, value: String?, error: String?, options: [Option]) {
-            self.id = id; self.kind = kind; self.cookie = cookie; self.label = label; self.help = help; self.link = link; self.isRequired = isRequired
+        public init(id: String, kind: Kind, cookie: String? = nil, isWhole: Bool = false, label: String?, help: String?, link: URL?, linkTitle: String? = nil, isRequired: Bool, isAdvanced: Bool, value: String?, error: String?, options: [Option]) {
+            self.id = id; self.kind = kind; self.cookie = cookie; self.isWhole = isWhole; self.label = label; self.help = help; self.link = link; self.linkTitle = linkTitle; self.isRequired = isRequired
             self.isAdvanced = isAdvanced; self.value = value; self.error = error; self.options = options
         }
     }
@@ -87,6 +126,24 @@ public enum DulcetStreamingCall: Sendable {
     case cancel(String)
 }
 
+/// Songs a station plays beside the library's, or would play if the person had a service.
+public struct DulcetStationFinds: Sendable, Equatable {
+    public struct Song: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let title: String
+        public let artist: String
+        public let artworkID: String?
+        public let isPlayable: Bool
+        public init(id: String, title: String, artist: String, artworkID: String?, isPlayable: Bool) {
+            self.id = id; self.title = title; self.artist = artist; self.artworkID = artworkID; self.isPlayable = isPlayable
+        }
+    }
+    /// False for a station that plays only what the library has.
+    public let brings: Bool
+    public let songs: [Song]
+    public init(brings: Bool, songs: [Song]) { self.brings = brings; self.songs = songs }
+}
+
 /// What a reader offers where the server can play from streaming services; the app target adapts the core's client to it.
 @MainActor
 public protocol DulcetStreamingConnecting: AnyObject {
@@ -96,6 +153,10 @@ public protocol DulcetStreamingConnecting: AnyObject {
     func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep?
     /// Whom and which songs the person plays outside this server, for their own station. True once the server has it.
     func sendPlayedElsewhere(_ artists: [String: Double], songs: [DulcetPlayedElsewhere.Loved]) async -> Bool
+    /// What a station has beside the library's songs, or would have with a service; nil when the server didn't say.
+    func readStationFinds(_ station: String) async -> DulcetStationFinds?
+    /// Looks for songs the library lacks, at most 25, in the order they would play. Nil when the server didn't say.
+    func findServiceSongs(_ songs: [DulcetServiceWant], on album: DulcetServiceWantedAlbum?) async -> DulcetServiceFinds?
     /// Where this account's own notes can be kept on the device.
     var streamingNotesKey: String { get }
 }
@@ -111,6 +172,8 @@ public final class DulcetStreamingServices {
 
     public private(set) var connections: [DulcetStreamingConnection] = []
     public private(set) var available: [String] = []
+    private var more: [String] = []
+    private(set) var kinds: [String: DulcetStreamingKind] = [:]
     /// The service being connected, from the tap to its end.
     public private(set) var connecting: String?
     public private(set) var step: DulcetStreamingStep?
@@ -118,19 +181,53 @@ public final class DulcetStreamingServices {
     public private(set) var isSending = false
     /// Why the last try ended.
     public var problem: String?
+    /// A service was connected within the last minutes, here or elsewhere, and its first songs may still be looked for.
+    private(set) var isArriving = false
+    /// How many services began to work while this was watching: those of the first answer were there before.
+    private(set) var arrivals = 0
+    @ObservationIgnored private var readAt: Date?
+    @ObservationIgnored private var arriving: Task<Void, Never>?
+    @ObservationIgnored private var hasRead = false
 
-    public init(server: any DulcetStreamingConnecting) { self.server = server }
+    /// What the services have of the songs the library lacks.
+    let songs: DulcetServiceSongs
 
-    public func close() { watching?.cancel(); watching = nil }
+    public init(server: any DulcetStreamingConnecting) { self.server = server; songs = DulcetServiceSongs(server: server) }
+
+    /// A service is connected, so a song the server lacks can play.
+    var canPlay: Bool { connections.contains(where: \.isWorking) }
+
+    /// Reads what is connected, for a page that only plays from it.
+    func know() async { if !hasRead { take(await server.readStreamingServices()) } }
+
+    public func close() { watching?.cancel(); watching = nil; arriving?.cancel(); arriving = nil }
+
+    func finds(_ station: String) async -> DulcetStationFinds? { await server.readStationFinds(station) }
+    var notesKey: String { server.streamingNotesKey }
 
     /// Empty where the server plays from no service: nothing about them is shown then.
     public var isOffered: Bool { !available.isEmpty }
     /// Those not connected yet.
-    public var offered: [String] { available.filter { service in !connections.contains { $0.isOwn && $0.service == service } } }
+    public var offered: [String] { unconnected(available) }
+    /// Those nobody has tried yet, for a place of their own.
+    var offeredBelow: [String] { unconnected(more) }
+    private func unconnected(_ services: [String]) -> [String] { services.filter { service in !connections.contains { $0.isOwn && $0.service == service } } }
 
     public func refresh() async {
-        take(await server.readStreamingServices())
+        // The first one after the app has come up may be lost on a weak line, and nobody asks a second time.
+        for wait in [0, 2, 6] {
+            if wait > 0 { guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return } }
+            guard let page = await server.readStreamingServices() else { continue }
+            take(page)
+            break
+        }
         await countPlays()
+    }
+
+    /// The network or the app came back: a service may have been connected or given up on another device meanwhile.
+    func cameBack(now: Date = .now) async {
+        guard let readAt, isOffered, now.timeIntervalSince(readAt) > 30 else { return }
+        await refresh()
     }
 
     /// The music library on this device, for a person who connected Apple Music. Looked at once a day.
@@ -164,7 +261,13 @@ public final class DulcetStreamingServices {
         for index in source.sorted(by: >) { next.remove(at: index) }
         next.insert(contentsOf: picked, at: min(next.count, destination - source.count { $0 < destination }))
         connections = next
-        Task { take(await server.orderStreamingServices(next.map(\.id))) }
+        Task {
+            // Not saved: what the server has shows again.
+            guard let page = await server.orderStreamingServices(next.map(\.id)) else { return await refresh() }
+            // What was found so far came in the old order.
+            songs.forget()
+            take(page)
+        }
     }
 
     public func disconnect(_ connection: DulcetStreamingConnection) async {
@@ -193,8 +296,21 @@ public final class DulcetStreamingServices {
 
     private func take(_ page: DulcetStreamingPage?) {
         guard let page else { return }
-        if connections != page.connections { connections = page.connections }
+        if page.connections.isEmpty { arriving?.cancel(); arriving = nil; isArriving = false }
+        if hasRead, !Set(page.connections.filter(\.isWorking).map(\.id)).subtracting(connections.map(\.id)).isEmpty {
+            arriving?.cancel()
+            isArriving = true; arrivals += 1
+            arriving = Task { [weak self] in
+                guard (try? await Task.sleep(for: .seconds(180))) != nil else { return }
+                self?.isArriving = false
+            }
+        }
+        hasRead = true; readAt = .now
+        if connections != page.connections { connections = page.connections; songs.forget() }
         if available != page.available { available = page.available }
+        if more != page.more { more = page.more }
+        let known = Dictionary(page.kinds.map { ($0.service, $0) }) { first, _ in first }
+        if kinds != known { kinds = known; DulcetStreamingKind.remember(page.kinds) }
     }
 
     private func run(_ call: DulcetStreamingCall) {
@@ -219,7 +335,7 @@ public final class DulcetStreamingServices {
 
     /// Shows a step; true when there is nothing to wait for.
     private func show(_ now: DulcetStreamingStep) async -> Bool {
-        let isNew = step?.kind != now.kind || step?.url != now.url
+        let isNew = step?.kind != now.kind || step?.url != now.url || step?.code != now.code
         switch now.kind {
         case .done:
             end()

@@ -342,7 +342,7 @@ internal fun PhoneApp(
             route in LibraryRouteIds -> saved.SaveableStateProvider(route!!) {
                 LibraryRoutePage(route, account, library, actions, playingRawId, myLibrarySession.takeIf { split })
             }
-            route == "account" -> saved.SaveableStateProvider(route) { AccountPage(back = actions.back, services = library.streamingServices) }
+            route == "account" -> saved.SaveableStateProvider(route) { AccountPage(back = actions.back, services = library.streamingServices, account = account) }
             route?.startsWith("discoverShelf:") == true -> saved.SaveableStateProvider(route) {
                 PhoneDiscoverShelf(discoverSession, route.removePrefix("discoverShelf:"), actions, discoverMemory)
             }

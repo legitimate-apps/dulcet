@@ -8,10 +8,25 @@ enum DulcetStrings {
     static let signIn = text("account.signIn", "Sign In")
     static let playbackSettings = text("settings.playback", "Playback")
     static let downloadsStorage = text("settings.downloadsStorage", "Downloads & Storage")
+    static let streamingConnectAny = text("streaming.connectAny", "Connect a streaming service")
+    static let serviceHintStation = text("streaming.hint.station", "Hear new songs on this station")
+    static let serviceHintTitle = text("streaming.hint.title", "Hear new songs")
+    static let serviceHintConnect = text("streaming.hint.connect", "Connect a Streaming Service")
+    static let serviceHintConnectShort = text("streaming.hint.connectShort", "Connect")
+    static func serviceHintWith(_ services: String) -> String { formatted("streaming.hint.with", "with %@", services) }
+    /// The first services by name, and whether there are more; nil without any.
+    static func serviceNames(_ services: [String], most: Int) -> String? {
+        let names = services.prefix(most).map(DulcetStreamedSong.name(of:))
+        guard !names.isEmpty else { return nil }
+        return services.count > most ? formatted("streaming.hint.more", "%@ and more", names.joined(separator: ", ")) : names.formatted(.list(type: .and))
+    }
     static let streamingServices = text("settings.streaming", "Streaming Services")
     static let streamingNotConnected = text("streaming.notConnected", "Not Connected")
     static let streamingDisconnect = text("streaming.disconnect", "Disconnect")
+    static func streamingDisconnectAsk(_ service: String) -> String { formatted("streaming.disconnect.ask", "Disconnect %@?", service) }
     static let streamingSignInAgain = text("streaming.signInAgain", "Sign In Again")
+    static let streamingMore = text("streaming.more", "More")
+    static let streamingUntested = text("streaming.untested", "Untested")
     static let streamingHelp = text("streaming.help", "Help")
     static func streamingConnect(_ service: String) -> String { formatted("streaming.connect", "Connect %@", service) }
     static let serverSettings = text("settings.server", "Server")
@@ -141,6 +156,8 @@ enum DulcetStrings {
     static let homeTab = text("sidebar.home", "Home")
     static let newTab = text("sidebar.new", "New")
     static let radioTab = text("sidebar.radio", "Radio")
+    static let radioMadeForYou = text("radio.yours", "Made for You")
+    static let radioDiscovery = text("radio.discovery", "Discovery")
     static let radioNoStations = text("radio.none", "No Stations Yet")
     static let radioPlaying = text("radio.playing", "Playing")
     static let radioPaused = text("radio.paused", "Paused")
@@ -821,6 +838,23 @@ enum DulcetStrings {
     static let readerSongs = text("reader.section.songs", "Songs")
     static let readerSortBy = text("reader.sort", "Sort By")
     static let readerSortTitle = text("reader.sort.title", "Title")
+    static let getInfo = text("action.getInfo", "Get Info")
+    static let infoTrack = text("info.track", "Track")
+    static let infoDisc = text("info.disc", "Disc")
+    static let infoYear = text("info.year", "Year")
+    static let infoComposer = text("info.composer", "Composer")
+    static let infoAdded = text("info.added", "Date Added")
+    static let infoKind = text("info.kind", "Kind")
+    static let infoBitRate = text("info.bitRate", "Bit Rate")
+    static let infoSampleRate = text("info.sampleRate", "Sample Rate")
+    static let infoBitDepth = text("info.bitDepth", "Bit Depth")
+    static let infoChannels = text("info.channels", "Channels")
+    static let infoMono = text("info.mono", "Mono")
+    static let infoStereo = text("info.stereo", "Stereo")
+    static let infoSize = text("info.size", "Size")
+    static let infoComment = text("info.comment", "Comments")
+    static func infoKbps(_ rate: Int) -> String { formatted("info.kbps", "%lld kbps", rate) }
+    static func infoBits(_ depth: Int) -> String { formatted("info.bits", "%lld-bit", depth) }
     static let songColumnTime = text("songs.column.time", "Time")
     static let songColumnGenre = text("songs.column.genre", "Genre")
     static let songColumnPlays = text("songs.column.plays", "Plays")

@@ -648,6 +648,53 @@ class OfflineLibraryPolicyTest {
         assertNull(engine.record(requested.identity))
     }
 
+    @Test fun changingPasswordKeepsARemovedSongUntilPlaybackReleasesIt() = fixtureDetailed { engine, policy, database ->
+        val row = engine.enqueue(request("playing"))
+        engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
+        assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId, metadata()))
+        policy.setProtectedIdentities(setOf(row.identity))
+        policy.releaseExplicitDownloads("a", listOf("playing"))
+
+        val next = DownloadPolicyEngine(database.database, engine.files)
+        val replacement = OfflineLibraryPolicy(database.database, next)
+        next.reconcile(emptyList(), mapOf("a" to 2L), protectedPlayback = mapOf("a" to setOf("playing")))
+        assertTrue(next.destinationExists(row.downloadId))
+        replacement.setProtectedIdentities(setOf(row.identity))
+        replacement.setProtectedIdentities(emptySet())
+        assertNull(next.record(row.identity))
+        assertFalse(engine.files.destinationExists(row))
+    }
+
+    @Test fun removalDuringPlaybackSurvivesRelaunchUnlessTheSongWasKeptAgain() = fixtureDetailed { engine, policy, database ->
+        val rows = listOf("playing", "kept").map { id ->
+            val row = engine.enqueue(request(id))
+            engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
+            assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId, metadata())).record
+        }
+        val kept = rows.last()
+        FileSystem.SYSTEM.write(engine.files.mixPath(kept)) { write(AUDIO) }
+        policy.setProtectedIdentities(rows.map { it.identity }.toSet())
+        policy.releaseExplicitDownloads("a", listOf("playing", "kept"))
+        policy.markCacheAccess(rows.first().identity, 2)
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(policy.offlinePlaybackPlan("a", "playing", 2))
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(engine.offlinePlaybackPlan(kept.identity))
+        engine.prepareManualRetryIfNeeded(kept.identity, 2)
+        assertEquals(kept.downloadId, engine.enqueue(request("kept")).downloadId)
+        assertEquals(AUDIO.size.toLong(), engine.files.mixBytes(kept))
+        assertIs<OfflinePlaybackPlanResult.Available>(policy.offlinePlaybackPlan("a", "kept", 2))
+        assertEquals(setOf("kept"), OnDeviceMedia.trackSets(database.database, "a", null, null).local)
+        assertEquals(setOf("kept"), OnDeviceMedia.localTracks(database.database, "a", null, null, setOf("playing", "kept")))
+        cache(policy, "ordinary", 3)
+        assertTrue(engine.destinationExists(rows.first().downloadId))
+
+        val next = DownloadPolicyEngine(database.database, engine.files)
+        next.reconcile(emptyList(), mapOf("a" to 1L))
+        assertNull(next.record(rows.first().identity))
+        assertFalse(engine.files.destinationExists(rows.first()))
+        assertTrue(next.destinationExists(rows.last().downloadId))
+        assertNotNull(next.record(request("ordinary").identity))
+    }
+
     @Test fun releaseExplicitDownloadsRespectsAutomaticAndDefersProtectedPlayback() = fixture { engine, policy ->
         fun promoteTrack(id: String): DownloadRecord {
             val req = request(id, AUDIO.size.toLong())

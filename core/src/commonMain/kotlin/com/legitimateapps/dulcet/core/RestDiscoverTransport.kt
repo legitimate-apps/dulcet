@@ -138,7 +138,7 @@ internal class DiscoverRestWire(private val reader: LibraryReader, private val w
     suspend fun read(endpoint: String, parameters: Map<String, String>): JsonObject {
         val sent = reader.send(endpoint, parameters)
         val response = sent.response
-        checkStatus(response.statusCode, response.retryAfter)
+        checkStatus(response.statusCode, response.retryAfter, read = endpoint.isLibraryRead)
         val body = (Json.parseToJsonElement(response.body) as? JsonObject)?.get("subsonic-response") as? JsonObject ?: invalidDiscover()
         if (body.discoverText("status") == "failed") {
             val error = body.discoverObj("error")
@@ -154,8 +154,9 @@ internal class DiscoverRestWire(private val reader: LibraryReader, private val w
         sent.requireOk(endpoint, parameters)
         return body
     }
-    fun checkStatus(status: Int, retry: String?) {
-        if (status == 429) throw DiscoverWireFailure(DiscoverFailure("rate-limited", discoverRetryAt(retry, wall()), true))
+    fun checkStatus(status: Int, retry: String?, read: Boolean = true) {
+        if (status == 429 || (read && readBusyStatus(status, retry) != null))
+            throw DiscoverWireFailure(DiscoverFailure("rate-limited", discoverRetryAt(retry, wall()), true))
         if (status !in 200..299) throw LibraryRequestFailure(DomainError.Server.HttpStatus(status))
     }
 }
@@ -199,6 +200,6 @@ internal fun parseDiscoverItem(body: JsonObject, provider: String): DiscoverItem
         body.discoverText("artworkId"),body.discoverInteger("disc"),body.discoverInteger("position"),body.discoverLong("listenCount"),body.discoverText("primaryType"),discoverLinks(body),
         body.discoverFlag("wishable") == true && target != null,parseDiscoverAvailability(body.discoverObj("availability"),provider),
         body.discoverFlag("artistHeld") == true,(body["artistItem"] as? JsonObject)?.let { parseDiscoverRef(it,provider) },
-        if (kind == DiscoverKind.Album.wire) parseDiscoverTarget(body,DiscoverKind.Artist.wire) else null,
+        if (kind != DiscoverKind.Artist.wire) parseDiscoverTarget(body,DiscoverKind.Artist.wire) else null,
         if (kind == DiscoverKind.Song.wire) parseDiscoverTarget(body,DiscoverKind.Album.wire) else null)
 }

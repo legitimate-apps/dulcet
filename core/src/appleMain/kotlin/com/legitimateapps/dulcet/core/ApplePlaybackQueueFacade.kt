@@ -201,6 +201,7 @@ public class ApplePlaybackQueueSnapshotDto internal constructor(
     public val autoplayEnabled: Boolean = false,
     /** AutoPlay is on and neither repeat nor shuffle is: Up Next shows its AutoPlay section. */
     public val autoplayActive: Boolean = false,
+    public val awaitingAutoplay: Boolean = false,
     /** `endOfTrack`, `endOfQueue`, or null when no sleep timer waits for the music. */
     public val stopPoint: String? = null,
     /** The overlap at the current entry's end, in milliseconds; zero is a gapless boundary. */
@@ -372,10 +373,11 @@ public class ApplePlaybackQueueClient private constructor(
         val snapshot = controller?.snapshot()
         val cache = snapshot?.let { accountCache(account) }
         if (snapshot == null || cache == null) emptyList() else {
-            snapshot.entries.distinctBy { it.itemId }.mapNotNull { entry ->
-                if (entry.itemId.providerInstanceId != account.providerInstanceId) null else
-                    cache.track(entry.itemId.rawId)?.takeUnless { it.row.gone || it.metadataMissing }
-                        ?.toItem(null, LibraryPlayability.Streamable)?.toApple(account.providerInstanceId)
+            val ids = snapshot.entries.mapNotNull { entry ->
+                entry.itemId.rawId.takeIf { entry.itemId.providerInstanceId == account.providerInstanceId }
+            }.distinct()
+            cache.queueTracks(ids).map {
+                it.toItem(null, LibraryPlayability.Streamable).toApple(account.providerInstanceId)
             }
         }
     } catch (_: Throwable) { emptyList() }
@@ -451,15 +453,26 @@ public class ApplePlaybackQueueClient private constructor(
             val authorization = identityDatabaseName?.let {
                 AppleLibraryReaderIdentityAuthorization.capture(it, account.providerInstanceId)
             } ?: AppleLibraryReaderIdentityAuthorization()
+            val identityClockOrigin = TimeSource.Monotonic.markNow()
+            val identityCache = PlayIdentityCache(
+                check = {
+                    val error = ServerIdentityGate(database, account.providerInstanceId,
+                        AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
+                    if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
+                    error
+                },
+                clock = OutboxMonotonicClock { identityClockOrigin.elapsedNow() },
+            )
             installDelivery(
                 serverId = ServerId(account.providerInstanceId),
                 sender = ScrobbleEndpointSender(account, authorization::currentToken),
                 outbox = PersistentScrobbleOutbox(database, ApplePlaybackWallClock),
                 validateServerIdentity = {
-                    val error = ServerIdentityGate(database, account.providerInstanceId,
-                        AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
-                    if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
-                    if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
+                    if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged
+                    else {
+                        val error = identityCache.validate()
+                        if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
+                    }
                 },
             )
             ApplePlaybackDeliveryConfigurationOutcomeDto(true, null)
@@ -651,10 +664,22 @@ public class ApplePlaybackQueueClient private constructor(
 
     /** Goes on with the list this queue was started from; of the songs already heard the last [keptHeard] stay. */
     public fun goOn(insertion: ApplePlaybackQueueInsertionDto, keptHeard: Int): ApplePlaybackQueueTransitionDto = runClosed {
+        val providerInstanceId = insertion.items.firstOrNull()?.providerInstanceId
+        val sourceId = providerInstanceId?.let { server -> insertion.sourceRawId?.let { ProviderItemId(server, it) } }
         controllerOrThrow().goOn(
             insertion.items.map(ApplePlaybackQueueItemDto::toQueueItem),
-            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(), null, insertion.sourceDisplayName),
+            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(), sourceId, insertion.sourceDisplayName),
             keptHeard,
+        )
+    }
+
+    /** Songs found late: [insertion]'s items, each at its place [at] in [order], the list this queue was started from. */
+    public fun place(insertion: ApplePlaybackQueueInsertionDto, at: List<Int>, order: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
+        require(insertion.items.size == at.size)
+        controllerOrThrow().place(
+            at.zip(insertion.items.map(ApplePlaybackQueueItemDto::toQueueItem)), order,
+            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(),
+                insertion.sourceRawId?.let { ProviderItemId(insertion.items.first().providerInstanceId, it) }, insertion.sourceDisplayName),
         )
     }
 
@@ -783,12 +808,28 @@ public class ApplePlaybackQueueClient private constructor(
     public fun moveEntry(queueEntryId: String, toIndex: Int): ApplePlaybackQueueTransitionDto =
         runClosed { controllerOrThrow().move(QueueEntryId(queueEntryId), toIndex) }
 
+    public fun moveEntries(queueEntryIds: List<String>, beforeEntryId: String?): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().moveAll(queueEntryIds.mapTo(mutableSetOf(), ::QueueEntryId), beforeEntryId?.let(::QueueEntryId))
+    }
+
+    public fun arrangeUpcoming(queueEntryIds: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().arrangeUpcoming(queueEntryIds.map(::QueueEntryId))
+    }
+
     public fun removeEntry(queueEntryId: String): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().remove(QueueEntryId(queueEntryId))
     }
 
+    public fun removeEntries(queueEntryIds: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().removeAll(queueEntryIds.mapTo(mutableSetOf(), ::QueueEntryId))
+    }
+
     public fun clearUpcoming(): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().clearUpcoming()
+    }
+
+    public fun renewStation(): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().renewStation()
     }
 
     public fun jumpTo(queueEntryId: String, allowUnavailable: Boolean = false): ApplePlaybackQueueTransitionDto = runClosed {
@@ -807,6 +848,15 @@ public class ApplePlaybackQueueClient private constructor(
      */
     public fun startCurrent(): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().startCurrent()
+    }
+
+    public fun selectedResumePositionMilliseconds(): Long = try {
+        ensureOpen()
+        val snapshot = controllerOrThrow().snapshot()
+        val selected = snapshot.currentIndex?.let { snapshot.entries.getOrNull(it) }
+        selected?.let { resumePositions?.restore(it.itemId)?.inWholeMilliseconds } ?: 0L
+    } catch (_: Throwable) {
+        0L
     }
 
     /**
@@ -1665,6 +1715,7 @@ private fun PlaybackQueueSnapshot.toAppleDto(entries: EntryDtos) = ApplePlayback
     canSkipPastCurrent = canSkipPastCurrent,
     autoplayEnabled = autoplayEnabled,
     autoplayActive = autoplayActive,
+    awaitingAutoplay = awaitingAutoplay,
     stopPoint = when (stopPoint) {
         null -> null
         PlaybackStopPoint.EndOfCurrentEntry -> "endOfTrack"
