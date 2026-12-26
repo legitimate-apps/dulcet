@@ -1461,6 +1461,7 @@ public class AppleDownloadClient(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) { null }
+                currentCoroutineContext().ensureActive()
                 answered = true
                 try { completion(result) } catch (_: Throwable) { }
             }
