@@ -532,6 +532,7 @@ extension PlaybackResourceLoadingTests {
         #expect(log.observed.last == "bytes=103-195")
     }
 
+    // Not text/plain: URLSession holds back the head of a short reply of that type to guess what it is.
     @Test
     func aCut503KeepsTheServersWaitWithoutReportingTheAddress() async {
         let configuration = URLSessionConfiguration.ephemeral
@@ -540,7 +541,7 @@ extension PlaybackResourceLoadingTests {
         ScriptedPlaybackURLProtocol.install { request in
             guard log.record(request) == 2 else { return partialAnswer() }
             return .endedByLostConnection(status: 503, headers: [
-                "Content-Type": "text/plain", "Content-Length": "100", "Retry-After": "90"
+                "Content-Type": "application/json", "Content-Length": "100", "Retry-After": "90"
             ], body: Data("maintenance".utf8))
         }
         let authorizer = RouteFeedbackAuthorizer(url: URL(string: "https://source.invalid/stream")!, holdFeedback: false)
@@ -692,7 +693,7 @@ extension PlaybackResourceLoadingTests {
             case 3:
                 status == 429
                     ? .response(status: 429, headers: [:], body: Data("busy".utf8))
-                    : .stalled(status: 503, headers: ["Content-Type": "text/plain", "Retry-After": "1"],
+                    : .stalled(status: 503, headers: ["Content-Type": "application/json", "Retry-After": "1"],
                                body: Data("busy".utf8))
             default:
                 .response(status: 206, headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 140-195/960",
