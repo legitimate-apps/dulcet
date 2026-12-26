@@ -4508,6 +4508,13 @@ func playOnSongsStartsAtTheFirstSongAfterAJump() async throws {
     #expect(source.queues.count == queued, "the letter's own songs are not the start of the list")
     try #require(reader.runs.last).answer(DulcetListRun(items: songs(["a", "b"]), passed: ["a", "b"], nextOffset: 2, ends: false))
     #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b"])
+
+    // None of the rows plays here: what is downloaded does, wherever it stands in the list.
+    list.publish(window([], sequence: 3))
+    store.playSongs(from: model, sourceName: "Songs")
+    #expect(reader.windows.last?.query == .downloaded)
+    reader.windows.last?.publish(window([item("track", "saved")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["saved"])
 }
 
 @Test
