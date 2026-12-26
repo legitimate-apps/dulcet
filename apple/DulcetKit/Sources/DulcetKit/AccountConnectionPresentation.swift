@@ -801,6 +801,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var artworkReplacedHandler: (@MainActor () -> Void)?
     /// The Lock Screen's copy of a replaced picture is the player's to refresh.
     public var onArtworkReplaced: (@MainActor (DulcetArtworkChange) -> Void)?
+    var onQueueRemoved: (@MainActor (String) -> Void)?
+    var removingActiveAccount: Bool {
+        accountRemovalStatus == .removing && (questionedServerID == nil || questionedServerID == providerInstanceID)
+    }
     /// The account is about to leave this device; its credentials are still there.
     public var onAccountEnding: (@MainActor () -> Void)?
     private var artworkGeneration = 0
@@ -1309,6 +1313,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     public func send(_ action: DulcetPresentationAction) {
         if accountRemovalStatus == .removing {
+            if !removingActiveAccount, case let .editQueue(intent) = action, case .goOn = intent {
+                _ = (playbackController as? any DulcetQueueEditing)?.edit(intent)
+                return
+            }
             // A keystroke is not answered with a snapshot: republishing would put the field's
             // previous value back under the person's cursor.
             if case .editAccountForm = action { return }
@@ -3523,9 +3531,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         cancelLibraryBrowse()
         cancelLibraryRefresh()
         cancelSearchRequest()
-        forgetArtworkOwners()
-        playbackController?.disconnect()
         let removedServerID = replacementID ?? providerInstanceID
+        let removingCurrent = removedServerID == providerInstanceID
+        if removingCurrent {
+            forgetArtworkOwners()
+            playbackController?.disconnect()
+        }
         let cacheRemover = artworkFetcher as? any DulcetArtworkCacheRemoving
         let removalID = UUID()
         accountRemovalID = removalID
@@ -3549,7 +3560,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     }
                     guard self?.accountRemovalID == removalID, !Task.isCancelled else { return }
                     await withCheckedContinuation { continuation in
-                        session.close(discardPages: false) { continuation.resume() }
+                        if removingCurrent {
+                            session.close(discardPages: false) { continuation.resume() }
+                        } else {
+                            session.waitForDetachedReaders { continuation.resume() }
+                        }
                     }
                 }
                 guard let self, self.accountRemovalID == removalID, !Task.isCancelled else { return }
@@ -3581,7 +3596,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                         let duration = self.accountRemovalTimeout.components
                         return duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000
                     }
-                } else if let downloadController {
+                } else if removingCurrent, let downloadController {
                     self.watchRemovalStep("transfers", id: removalID)
                     downloadsRemoved = await downloadController.removeAccountData()
                 } else {
@@ -3611,7 +3626,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     }
                 }
                 self.watchRemovalStep("credential", id: removalID)
-                if removedServerID == self.providerInstanceID { self.onAccountEnding?() }
+                if let removedServerID { self.onQueueRemoved?(removedServerID) }
+                if removingCurrent { self.onAccountEnding?() }
                 do {
                     try await self.credentialStore?.deleteRetiredAccount(removedServerID)
                 } catch {
@@ -3684,12 +3700,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         accountRemovalTask?.cancel()
         accountRemovalTask = nil
         // A different library is still untrusted. Keep the old music playable offline.
-        let quarantined = questionedServerID != nil && questionedServerID == providerInstanceID && !replacementAllowsSending
-        if case let .connected(account) = currentSnapshot.accountConnection, !quarantined {
-            configurePlayback(account: account, request: currentSnapshot.accountForm)
-            openConnectedReader(account: account, request: currentSnapshot.accountForm)
-        } else {
-            reopenOffline()
+        if removingActiveAccount {
+            let quarantined = questionedServerID != nil && !replacementAllowsSending
+            if case let .connected(account) = currentSnapshot.accountConnection, !quarantined {
+                configurePlayback(account: account, request: currentSnapshot.accountForm)
+                openConnectedReader(account: account, request: currentSnapshot.accountForm)
+            } else {
+                reopenOffline()
+            }
         }
         accountRemovalStatus = askingAgain ? .idle : .failed
         if askingAgain { savedReconnectEnabled = true }

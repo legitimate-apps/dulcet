@@ -807,12 +807,7 @@ public final class DulcetLibrarySession {
         guard let reader else {
             account = nil
             mode = .none
-            if closesPending == 0 {
-                completion()
-            } else {
-                // The previous reader is still stopping; the rows may go only after it has.
-                closesInFlight.append(completion)
-            }
+            waitForDetachedReaders(completion)
             return
         }
         detachReader()
@@ -840,6 +835,11 @@ public final class DulcetLibrarySession {
             window.readerChanged()
         }
         closeDetachedReader(reader, completion: completion)
+    }
+
+    /// An inactive account may still have a reader finishing its last write.
+    func waitForDetachedReaders(_ completion: @escaping @MainActor () -> Void) {
+        if closesPending == 0 { completion() } else { closesInFlight.append(completion) }
     }
 
     private func detachReader() {

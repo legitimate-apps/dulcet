@@ -103,6 +103,9 @@ final class DulcetQueueFeeder {
 
     var isFeeding: Bool { feed.map { !$0.ended } ?? false }
     var isFed: Bool { feed != nil }
+    var provider: String? { feed?.provider }
+
+    func pause() { endRead() }
 
     /// Called after the queue was handed `tracks`, which end at `place` in their list.
     func begin(_ source: Source, named name: String, queued tracks: [DulcetTrack], endingAt place: Place = Place(),
@@ -249,13 +252,16 @@ final class DulcetQueueFeeder {
         // The ones before stay, because these are in the queue only once it has taken them.
         feed.lastBatch = feed.lastBatch.intersection(queue.songs.map(\.rawID)).union(tracks.map(\.id.rawID))
         feed.ended = false
-        self.feed = feed
         endRead()
         readingSince = .now
-        landing = tracks.last?.id.rawID
         let asked = turn
-        // Not in the middle of taking a snapshot: the edit publishes one of its own.
-        Task { @MainActor [weak self] in if self?.turn == asked { goOn(tracks, feed.name) } }
+        // Advance only when handing the batch to the player. Removal can pause us before then.
+        Task { @MainActor [weak self] in
+            guard let self, self.turn == asked else { return }
+            self.feed = feed
+            self.landing = tracks.last?.id.rawID
+            goOn(tracks, feed.name)
+        }
     }
 
     /// Nothing comes after the queue's last song. Repeat plays the list again from its top, which the

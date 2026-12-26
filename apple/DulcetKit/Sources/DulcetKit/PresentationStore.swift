@@ -779,6 +779,9 @@ public final class DulcetPresentationStore {
         accountPassword = initialSnapshot.accountForm.password
         accountAllowLocalHTTP = initialSnapshot.accountForm.allowLocalHTTP
 
+        (source as? DulcetAccountDataSource)?.onQueueRemoved = { [weak self] id in
+            if self?.queueFeeder.provider == id { self?.queueFeeder.stop() }
+        }
         source.setSnapshotHandler { [weak self] snapshot in
             self?.receive(snapshot)
         }
@@ -1729,7 +1732,10 @@ public final class DulcetPresentationStore {
     }
 
     private func receive(_ snapshot: DulcetSnapshot) {
-        if snapshot.accountRemoval == .removing, storedSnapshot.accountRemoval != .removing { queueFeeder.stop() }
+        if snapshot.accountRemoval == .removing, storedSnapshot.accountRemoval != .removing,
+           (source as? DulcetAccountDataSource)?.removingActiveAccount == true {
+            queueFeeder.pause()
+        }
         if signOutOffer != nil, signOutOwner != signOutAccountID { dismissSignOutOffer() }
         if Self.isPlaybackTick(snapshot, after: storedSnapshot) {
             withMutation(keyPath: \.playbackElapsed) { storedSnapshot = snapshot }
@@ -1784,7 +1790,12 @@ public final class DulcetPresentationStore {
     }
 
     private func feedQueue() {
-        guard queueFeeder.isFed, let session = librarySession else { return }
+        guard queueFeeder.isFed, let session = librarySession,
+              (source as? DulcetAccountDataSource)?.removingActiveAccount != true else { return }
+        if session.account?.providerInstanceID != queueFeeder.provider {
+            queueFeeder.pause()
+            return
+        }
         let playing = storedSnapshot.nowPlaying
         let entries = playing?.queueEntries ?? []
         let index = playing?.currentEntryIndex.flatMap { entries.indices.contains($0) ? $0 : nil }

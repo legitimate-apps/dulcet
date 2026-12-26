@@ -158,6 +158,7 @@ __FRAMING__
     var account: ReaderAccount? = nil
     var reader: Int? = nil
     func pendingChangeCount(_ completion: (Pending) -> Void) { completion(Pending(count: 0)) }
+    func waitForDetachedReaders(_ completion: @escaping @MainActor () -> Void) { completion() }
     func discardStoredPages() {}
     func close(discardPages: Bool = true, _ completion: @escaping () -> Void) {
         closes += 1
@@ -202,6 +203,8 @@ struct Snapshot {
     var ownerArtworkKeys: [String: String] = [:]
     func forgetArtworkOwners() { ownerArtworkKeys = [:] }
     let artworkMemoryCache = ArtworkMemory()
+    var onQueueRemoved: (@MainActor (String) -> Void)?
+    var removingActiveAccount: Bool { accountRemovalStatus == .removing && (questionedServerID == nil || questionedServerID == providerInstanceID) }
     var onAccountEnding: (() -> Void)?
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"
