@@ -170,6 +170,8 @@ public data class ConnectedAccount(
     val canonicalUsername: String? = null,
     /** Stable server lineage. Software version is deliberately excluded. */
     val serverIdentity: String = ServerIdentityPolicy.identity(serverType),
+    /** Older servers can omit the role. Their default must never overwrite a saved decision. */
+    val downloadRole: Boolean? = capabilities.permissions.download,
 )
 
 public sealed interface AccountConnectionResult {
@@ -841,6 +843,7 @@ public class AccountConnector internal constructor(
             protocolVersion = serverProtocolVersion, openSubsonic = pingEnvelope.boolean("openSubsonic") ?: false,
             serverType = serverType, serverVersion = pingEnvelope.string("serverVersion").orEmpty(),
             capabilities = CapabilitySet(emptyMap(), UserPermissions(false, false, false, false, false), true),
+            downloadRole = null,
             requests = traceRecorder.snapshot(), serverIdentity = ServerIdentityPolicy.identity(serverType, instanceId),
         ))
 
@@ -883,7 +886,7 @@ public class AccountConnector internal constructor(
                 capabilities = CapabilitySet(
                     extensions = effectiveExtensions,
                     permissions = UserPermissions(
-                        download = user.allowsDownloads(),
+                        download = user.downloadRole() ?: true,
                         playlist = user.compatibleRoleBoolean("playlistRole") ?: false,
                         share = user.compatibleRoleBoolean("shareRole") ?: false,
                         jukebox = user.compatibleRoleBoolean("jukeboxRole") ?: false,
@@ -892,6 +895,7 @@ public class AccountConnector internal constructor(
                     legacySubsonic = extensionListUnavailable,
                 ),
                 requests = traceRecorder.snapshot(),
+                downloadRole = user.downloadRole(),
                 canonicalUsername = user.string("username")?.takeIf { it.isNotBlank() },
             ),
         )
@@ -1868,7 +1872,13 @@ private fun JsonObject.string(name: String): String? =
 private fun JsonObject.boolean(name: String): Boolean? =
     (get(name) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
 
-internal fun JsonObject?.allowsDownloads(): Boolean = this?.compatibleRoleBoolean("downloadRole") != false
+internal fun JsonObject.downloadRole(): Boolean? = compatibleRoleBoolean("downloadRole")
+
+internal fun downloadRole(status: Int, body: String): Boolean? {
+    if (status !in 200..299) return null
+    val envelope = parseLibraryEnvelope(body)?.takeIf { it.status == "ok" } ?: return null
+    return (envelope.payload["user"] as? JsonObject)?.downloadRole()
+}
 
 private fun JsonObject.compatibleRoleBoolean(name: String): Boolean? {
     val value = get(name) as? JsonPrimitive ?: return null

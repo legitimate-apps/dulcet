@@ -13,6 +13,24 @@ import kotlin.test.assertTrue
 class LibraryReaderTest {
     private val grid = LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)
 
+    @Test
+    fun incompleteUserAnswersNeverLiftADownloadDenial() = readerTest { env ->
+        val reader = env.reader(LibraryReaderConfig(monotonic = testScheduler.timeSource))
+        reader.downloadUsername = "listener"
+        for (fields in listOf(""" "user":{"downloadRole":false} """, """ "user":{} """,
+                """ "user":{"downloadRole":"maybe"} """, """ "other":{} """)) {
+            env.server.responseOverride = {
+                if (it.endpoint == "getUser") LibraryEndpointResponse(200,
+                    """{"subsonic-response":{"status":"ok",$fields}}""", "https://music.example") else null
+            }
+            reader.reconnect()
+            runCurrent()
+            assertFalse(reader.canDownload)
+            advanceTimeBy(3_600_000)
+        }
+        assertEquals(4, env.server.count("getUser"))
+    }
+
     // ---- CONF-76: the publication sequence ----------------------------------------------------------
 
     /**

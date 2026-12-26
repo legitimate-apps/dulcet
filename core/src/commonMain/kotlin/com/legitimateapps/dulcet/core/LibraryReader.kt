@@ -225,9 +225,9 @@ internal class LibraryReader(
         if (!reconnecting && (lastDownloadCheck?.elapsedNow() ?: Duration.INFINITE) < 1.minutes) return
         downloadCheck?.cancel()
         downloadCheck = scope.launch {
-            val user = try {
-                val sent = sendChecked("getUser", mapOf("username" to username))
-                parseLibraryEnvelope(sent.response.body)?.payload?.get("user") as? JsonObject
+            val allowed = try {
+                val response = send("getUser", mapOf("username" to username)).response
+                downloadRole(response.statusCode, response.body)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: ReaderSendRefused) {
@@ -239,7 +239,7 @@ internal class LibraryReader(
             currentCoroutineContext().ensureActive()
             if (!online || identityIsRejected) return@launch
             lastDownloadCheck = config.monotonic.markNow()
-            canDownload = user.allowsDownloads()
+            canDownload = allowed ?: return@launch
             downloadAccess.remember(canDownload)
             downloadAccessChanged?.invoke(canDownload)
         }
