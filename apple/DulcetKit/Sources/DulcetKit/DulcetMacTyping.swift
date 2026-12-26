@@ -58,8 +58,9 @@ final class DulcetMacTypedNamesView: NSView {
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
               let characters = event.charactersIgnoringModifiers, let first = characters.first,
               first.isLetter || first.isNumber || continuesName(first, at: event.timestamp) else { return event }
-        if let list = list(in: window.contentView), window.firstResponder !== list { window.makeFirstResponder(list) }
-        guard let onType else { return event }
+        let shown = list(in: window.contentView)
+        if let shown, window.firstResponder !== shown { window.makeFirstResponder(shown) }
+        guard let onType = onType ?? (shown as? DulcetMacSongNSTableView)?.onName else { return event }
         // As long a pause as AppKit's lists allow before a letter begins a new name.
         typed = event.timestamp - lastKey > 1 ? characters : typed + characters
         lastKey = event.timestamp
@@ -69,7 +70,7 @@ final class DulcetMacTypedNamesView: NSView {
 
     /// A space inside a name being typed is part of it. Before one it is Play.
     private func continuesName(_ character: Character, at time: TimeInterval) -> Bool {
-        character == " " && onType != nil && !typed.isEmpty && time - lastKey <= 1
+        character == " " && !typed.isEmpty && time - lastKey <= 1
     }
 
     /// The list drawn over this view.
