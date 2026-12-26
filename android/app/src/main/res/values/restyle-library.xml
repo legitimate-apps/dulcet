@@ -59,6 +59,8 @@
     <!-- Row and menu actions -->
     <string name="library_favorite_add">Add to favorites</string>
     <string name="library_favorite_remove">Remove from favorites</string>
+    <string name="share_song">Share Song</string>
+    <string name="song_share_title">%1$s by %2$s</string>
     <string name="library_go_to_album">Go to album</string>
     <string name="library_go_to_artist">Go to artist</string>
 

@@ -1435,7 +1435,7 @@ internal fun TrackRow(
         statusTag = (rowTag ?: "track") + if (rowStatus == RowStatus.Downloaded) ".downloaded" else ".playing",
         leading = artwork, number = track.trackNumber ?: number, rank = rank, modifier = modifier, playing = playing, unavailable = unavailable,
         trailing = if (onFavourite != null || onAddToPlaylist != null || download != null || queue != null || onRate != null || library != null || pin != null) ({
-            TrackMenu(rowTag, onAddToPlaylist, download, queue.takeIf { !unavailable }, onRate?.let { TrackRating(track.rating, it) }, library,
+            TrackMenu(track, rowTag, onAddToPlaylist, download, queue.takeIf { !unavailable }, onRate?.let { TrackRating(track.rating, it) }, library,
                 onFavourite = onFavourite, favorite = track.favourite == true, favoriteTag = favouriteTag, pin = pin,
                 onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist,
                 onStation = createStation?.let { create -> track.artistRawId?.takeIf { !unavailable }?.let { id -> { create(id, track.title.orEmpty(), track.toTrack(create.provider)) } } })
@@ -1543,7 +1543,7 @@ internal class TrackPin(val pinned: Boolean, val tag: String, val toggle: () -> 
 
 /** The row's context menu: what can be done to one song besides playing it. */
 @Composable
-private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: TrackDownload? = null, queue: TrackQueue? = null,
+private fun TrackMenu(track: AndroidLibraryItem.Track, tag: String?, onAddToPlaylist: (() -> Unit)?, download: TrackDownload? = null, queue: TrackQueue? = null,
                       rating: TrackRating? = null, library: TrackLibrary? = null,
                       onFavourite: (() -> Unit)? = null, favorite: Boolean = false, favoriteTag: String? = null, pin: TrackPin? = null,
                       onOpenAlbum: (() -> Unit)? = null, onOpenArtist: (() -> Unit)? = null, onStation: (() -> Unit)? = null) {
@@ -1591,6 +1591,9 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
                 onClick = { open = false; rateOpen = true },
                 modifier = Modifier.testTag((tag ?: "track") + ".menu.rate"),
             )
+            ShareSongItem((tag ?: "track") + ".menu",
+                songToShare(track.title, listOfNotNull(track.artistName), track.albumTitle, track.durationMilliseconds, track.rawId),
+                track.artworkKey) { open = false }
             if (onOpenAlbum != null) PhoneMenuItem(
                 text = { Text(stringResource(R.string.library_go_to_album)) },
                 leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
