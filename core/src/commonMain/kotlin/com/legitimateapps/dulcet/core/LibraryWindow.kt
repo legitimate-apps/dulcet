@@ -197,7 +197,7 @@ internal abstract class ReaderHandle(
     /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
     suspend fun readFailedAgain() = guarded {
         lock.withLock {
-            if (!closed && (reader.foreground || forCar) && retryFloorMillis != null && retry.takeDue()) {
+            if (!closed && (reader.foreground || forCar) && retry.takeDue() && retryFloorMillis != null) {
                 readsFailedAgain = true
                 try {
                     if (internalFailure && retryFirstListRead) {

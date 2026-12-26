@@ -7,7 +7,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /** Synchronous cancellation handle for one Apple server-search page. */
 public interface AppleSearchOperation {
@@ -111,23 +112,23 @@ private class AppleSearchOperationImpl(
     private val job: Job = scope.launch(start = CoroutineStart.LAZY) {
         val result = try {
             val page = request.toCoreRequest()
-            var expired: SearchPageResult = SearchPageResult.Failed(DomainError.Transport.Timeout)
-            withTimeoutOrNull(LibrarySearchConfig().serverAnswerDeadlineMillis) {
-                var floor = LIBRARY_BUSY_FLOOR
-                suspend fun ask(): SearchPageResult {
-                    if (!authority.authorized) return SearchPageResult.Failed(DomainError.Transport.Cancelled)
-                    return search.search(page)
-                }
-                var answer = ask()
-                while (answer is SearchPageResult.Failed) {
-                    val busy = answer.error as? DomainError.Server.Busy ?: break
-                    expired = answer
-                    delay((busy.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP))
-                    floor *= 2
-                    answer = ask()
-                }
-                answer
-            } ?: expired
+            suspend fun ask(): SearchPageResult {
+                if (!authority.authorized) return SearchPageResult.Failed(DomainError.Transport.Cancelled)
+                return search.search(page)
+            }
+            // Bounds only the asking again: an answer that is merely slow is still taken.
+            val deadline = TimeSource.Monotonic.markNow() + LibrarySearchConfig().serverAnswerDeadlineMillis.milliseconds
+            var answer = ask()
+            var floor = LIBRARY_BUSY_FLOOR
+            while (answer is SearchPageResult.Failed) {
+                val busy = answer.error as? DomainError.Server.Busy ?: break
+                val wait = (busy.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
+                if ((deadline - wait).hasPassedNow()) break
+                delay(wait)
+                floor *= 2
+                answer = ask()
+            }
+            answer
         } catch (_: CancellationException) {
             SearchPageResult.Failed(DomainError.Transport.Cancelled)
         } catch (failure: Throwable) {
