@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.search.conformance
 import android.os.Looper
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
+import com.legitimateapps.dulcet.playback.PlaybackService
 import java.lang.management.ManagementFactory
 import java.time.Duration
 import org.robolectric.Shadows.shadowOf
@@ -76,6 +77,15 @@ fun settleOnMain(
     shadowOf(Looper.getMainLooper()).idle()
     compose?.waitForIdle()
 }
+
+/** Robolectric records the start a chosen song asks for but leaves its delivery to the test. */
+fun PlaybackService.deliverStarts() {
+    generateSequence { shadowOf(application).nextStartedService }
+        .filter { it.component?.className == PlaybackService::class.java.name }
+        .forEach { onStartCommand(it, 0, ++startId) }
+}
+// Android numbers the starts of a service.
+private var startId = 0
 
 /** Closes the process library reader and waits in real time while pumping the main looper. */
 fun closeLibraryReader(timeoutMillis: Long = 60_000) {
