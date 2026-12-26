@@ -101,22 +101,28 @@ class TvSearchActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Before the account is read below: a sign-out the previous process began deletes its
-        // credential when this model is created (spec §14.7).
         val accountModel = ViewModelProvider(this)[TvAccountModel::class.java]
         setContent {
             // A 10-foot app is dark: the room's display is the couch's, day or night.
             TvTheme {
-                var account by remember { mutableStateOf(loadAccount()) }
+                val libraryState = rememberSaveableStateHolder()
                 val signedOut by accountModel.signedOut.collectAsStateWithLifecycle()
-                LaunchedEffect(signedOut) { if (signedOut > 0) account = loadAccount() }
+                var connected by remember { mutableStateOf(0) }
+                val snapshot by androidx.compose.runtime.key(signedOut, connected) {
+                    androidx.compose.runtime.produceState<Pair<SearchAccount?, List<com.legitimateapps.dulcet.StoredAccount>>?>(null) {
+                        accountModel.ready.await()
+                        value = kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) {
+                            loadAccount() to accountModel.savedAccounts()
+                        }
+                    }
+                }
+                val (account, servers) = snapshot ?: return@TvTheme
                 var adding by remember { mutableStateOf(false) }
                 var signingInAgain by remember { mutableStateOf(false) }
-                val libraryState = rememberSaveableStateHolder()
                 BackHandler(enabled = signingInAgain || adding && account != null) { signingInAgain = false; adding = false }
                 TvJoinNotice(accountModel)
                 CompositionLocalProvider(LocalTvHelping provides accountModel.helping) {
-                TvAccountHost(accountModel.signOut, account, accountModel.savedAccounts(),
+                TvAccountHost(accountModel.signOut, account, servers,
                     selectServer = { adding = false; accountModel.switchServer(it) }, addServer = { adding = true }) {
                     val current = account
                     if (current == null || adding || signingInAgain) {
@@ -131,7 +137,7 @@ class TvSearchActivity : ComponentActivity() {
                         ) {
                             adding = false
                             signingInAgain = false
-                            account = loadAccount()
+                            connected++
                         }
                     } else {
                         libraryState.SaveableStateProvider(current.providerInstanceId) {

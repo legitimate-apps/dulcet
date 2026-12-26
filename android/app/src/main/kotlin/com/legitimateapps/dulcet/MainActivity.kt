@@ -150,9 +150,14 @@ internal fun AccountConnectScreen(
     }
     val signOutCallbacks = remember(viewModel) { viewModel.signOut.callbacks() }
     val context = LocalContext.current
-    // Re-read on every sign-out step too: a finished sign-out may leave the form state unchanged.
-    val storedAccount = remember(state, signOut, adding) {
-        runCatching { searchDependencies.loadAccount(context) }.getOrNull()
+    val loaded by viewModel.accounts.collectAsStateWithLifecycle()
+    val accounts = loaded ?: return
+    val storedAccount = remember(accounts, searchDependencies) {
+        runCatching {
+            if (searchDependencies === ProductionSearchHostDependencies) accounts.active?.let {
+                com.legitimateapps.dulcet.search.SearchAccount(it.id, it.serverUrl, it.username, it.password, it.allowLocalHttp)
+            } else searchDependencies.loadAccount(context)
+        }.getOrNull()
     }
     SignOutDialogs(signOut, signOutCallbacks)
     val joining = LocalJoining.current
@@ -170,7 +175,7 @@ internal fun AccountConnectScreen(
                 username = storedAccount.username,
                 activeServerId = storedAccount.providerInstanceId,
                 requestSignOut = viewModel.signOut::request,
-                savedServers = viewModel.savedAccounts(), selectServer = viewModel::switchServer,
+                savedServers = accounts.servers, selectServer = viewModel::switchServer,
                 addServer = viewModel::addServer,
                 signInAgain = viewModel::signInAgain,
             )
@@ -193,7 +198,7 @@ internal fun AccountConnectScreen(
     // Back to the account that is still here, as Cancel does.
     androidx.activity.compose.BackHandler(enabled = adding, onBack = viewModel::cancelAdding)
     // A saved account whose record cannot be read never reaches the app, so it is signed out from here.
-    val unreadable = remember(state.status, signOut) { viewModel.signOut.unreadableAccountId() != null }
+    val unreadable = accounts.unreadable
     AccountConnectContent(
         state = state,
         onServerUrlChanged = viewModel::updateServerUrl,

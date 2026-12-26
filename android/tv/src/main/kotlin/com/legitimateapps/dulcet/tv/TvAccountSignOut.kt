@@ -33,6 +33,7 @@ import com.legitimateapps.dulcet.callbacks
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,8 +71,10 @@ internal class TvAccountModel(application: Application) : AndroidViewModel(appli
     /** This television lets others in. It outlives the page: whoever typed the right code gets in when that is left. */
     val helping = HelpingHere(application, viewModelScope) { notice.value = it }
 
-    init {
+    val ready = viewModelScope.async(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) {
         signOut.resumeInterrupted()
+        application.getSharedPreferences("dulcet.ui", 0).all
+        Unit
     }
 }
 
