@@ -7785,6 +7785,16 @@ struct PlaybackPieceTests {
         #expect(pace.link != nil)
     }
 
+    @Test
+    func beforeTheFirstSongThePagesTellThatTheLinkIsSlow() {
+        let pace = DulcetPlaybackLinkPace()
+        #expect(!pace.isSlow)
+        pace.pagePace { 780 }
+        #expect(pace.isSlow && pace.link == nil)
+        pace.pagePace { 4_000 }
+        #expect(!pace.isSlow)
+    }
+
     /// The phone leaves its Wi-Fi while the opening of the next song is on its way. What the Wi-Fi was
     /// like is no reason to ask for 1 MiB now.
     @Test

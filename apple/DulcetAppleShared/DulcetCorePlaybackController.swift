@@ -23,6 +23,8 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     /// What the song that plays leaves of the link for covers and for the song behind it.
     var linkRoom: DulcetPlaybackLinkRoom { get }
     var isLinkSlow: Bool { get }
+    /// How fast the server's pages came lately, in kbit/s, or 0: what is known of the link before the first song.
+    func pagePace(_ kbps: @escaping @Sendable () -> Int32)
     /// The sound goes to CarPlay or an AirPlay speaker, which want a song's beginning in one lot.
     var beginsInOneLot: Bool { get }
     var outputName: String? { get }
@@ -41,6 +43,7 @@ extension DulcetCorePlaybackEngine {
     func setOutputLostWithoutItemHandler(_ handler: (@Sendable () -> Void)?) {}
     var linkRoom: DulcetPlaybackLinkRoom { .ample }
     var isLinkSlow: Bool { false }
+    func pagePace(_ kbps: @escaping @Sendable () -> Int32) {}
     var beginsInOneLot: Bool { false }
     var outputName: String? { nil }
     func spareLink(while wanted: @escaping @Sendable () -> Bool) {}
@@ -436,6 +439,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return now.bytes != 0 && now != arrived
         }
         self.artworkFetchGate?.isLinkSlow = { [weak self] in self?.engine.isLinkSlow == true || self?.pagesComeSlowly == true }
+        engine.pagePace { ConnectionNetworkEvents.shared.paceKbps() }
         engine.spareLink { [weak covers = self.artworkFetchGate] in covers?.isBusy == true }
         installEngineListener()
         engine.setRemoteCommandRouter(remoteBridge)

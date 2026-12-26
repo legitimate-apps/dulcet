@@ -2669,6 +2669,7 @@ final class DulcetPlaybackLinkPace: @unchecked Sendable {
     private var last: (link: DulcetPlaybackLink, at: ContinuousClock.Instant)?
     /// When this network came. What was asked for before that says nothing about it.
     private var changedAt: ContinuousClock.Instant?
+    private var pages: @Sendable () -> Int32 = { 0 }
     private let now: @Sendable () -> ContinuousClock.Instant
 
     init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) { self.now = now }
@@ -2697,10 +2698,15 @@ final class DulcetPlaybackLinkPace: @unchecked Sendable {
         return lock.withLock { last.flatMap { $0.at.duration(to: instant) < Self.staysTrueFor ? $0.link : nil } }
     }
 
-    /// The usual opening would keep the listener waiting.
+    /// The usual opening would keep the listener waiting. Before any song has come, the server's pages tell.
     var isSlow: Bool {
-        (link?.seconds(for: DulcetAVAssetResourceLoaderDelegate.initialChunkLength) ?? 0) > 2
+        let opening = DulcetAVAssetResourceLoaderDelegate.initialChunkLength
+        if let link { return link.seconds(for: opening) > 2 }
+        let kbps = lock.withLock { pages }()
+        return kbps > 0 && Double(opening) * 0.008 / Double(kbps) > 2
     }
+
+    func pagePace(_ kbps: @escaping @Sendable () -> Int32) { lock.withLock { pages = kbps } }
 }
 
 /// What the song that plays leaves of the link.

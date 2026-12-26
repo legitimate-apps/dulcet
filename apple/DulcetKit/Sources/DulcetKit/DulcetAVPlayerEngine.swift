@@ -1757,6 +1757,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// What the song that plays left of the link when it was last looked at. The owner asks on its own thread.
     public var linkRoom: DulcetPlaybackLinkRoom { room.withLock { $0.link } }
     public var isLinkSlow: Bool { linkPace.isSlow }
+    public func pagePace(_ kbps: @escaping @Sendable () -> Int32) { linkPace.pagePace(kbps) }
     /// And up to where in it the music was here without a gap.
     public var loadedUntil: TimeInterval { room.withLock { $0.loadedUntil } }
 
