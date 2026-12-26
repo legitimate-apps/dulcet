@@ -87,6 +87,7 @@ final class DulcetQueueFeeder {
         var drawn: [String] = []
         /// My Library as its page showed it: every page of it sorts and filters the same songs anew.
         var order: [String] = []
+        var partialOrder = false
         /// The list has nothing more.
         var ended = false
     }
@@ -213,6 +214,13 @@ final class DulcetQueueFeeder {
             let songs = Dictionary(session.myLibrary.unfilteredSongs.map { ($0.id.rawID, $0) }, uniquingKeysWith: { first, _ in first })
             // One taken out since keeps no place, so where the queue is comes from the songs still here.
             all = order.compactMap { songs[$0] }
+            if feed?.partialOrder == true, let last = all.last {
+                let library = session.myLibrary.unfilteredSongs
+                if let end = library.firstIndex(where: { $0.id == last.id }) {
+                    let saved = Set(order)
+                    all += library[(end + 1)...].filter { !saved.contains($0.id.rawID) }
+                }
+            }
         }
         let places = Dictionary(all.enumerated().map { ($1.id.rawID, $0) }, uniquingKeysWith: { first, _ in first })
         // A library still being read has none of them yet.
@@ -275,6 +283,10 @@ final class DulcetQueueFeeder {
             return
         }
         feed.place.returnToTop()
+        if feed.partialOrder {
+            feed.order = []
+            feed.partialOrder = false
+        }
         feed.drawn = []
         self.feed = feed
         readingSince = .now
@@ -318,6 +330,7 @@ extension DulcetQueueFeeder {
         var lastBatch: [String]
         var drawn: [String]
         var order: [String]?
+        var partialOrder: Bool?
         var ended: Bool
     }
 
@@ -329,7 +342,8 @@ extension DulcetQueueFeeder {
               let stored = try? JSONDecoder().decode(Stored.self, from: data),
               let source = Self.source(stored) else { return }
         feed = Feed(source: source, name: stored.name, provider: stored.provider, username: stored.username, place: stored.place,
-                    lastBatch: Set(stored.lastBatch), drawn: stored.drawn, order: stored.order ?? [], ended: stored.ended)
+                    lastBatch: Set(stored.lastBatch), drawn: stored.drawn, order: stored.order ?? [],
+                    partialOrder: stored.partialOrder ?? false, ended: stored.ended)
     }
 
     private func save() {
@@ -342,8 +356,13 @@ extension DulcetQueueFeeder {
         case .myLibrary:
             stored.kind = "myLibrary"
             // From a little before where the queue is: a whole library doesn't fit an Apple TV's settings.
-            let here = feed.place.passed.last.flatMap { feed.order.firstIndex(of: $0) } ?? 0
-            stored.order = Array(feed.order.dropFirst(max(0, here - Self.songBatch)).prefix(Self.storedDraws))
+            stored.partialOrder = feed.partialOrder || feed.order.count > Self.storedDraws
+            if feed.order.count > Self.storedDraws {
+                let here = feed.place.passed.last.flatMap { feed.order.firstIndex(of: $0) } ?? 0
+                stored.order = Array(feed.order.dropFirst(max(0, here - Self.songBatch)).prefix(Self.storedDraws))
+            } else {
+                stored.order = feed.order
+            }
         case let .songs(query):
             stored.kind = "songs"
             stored.list = query.request.kind

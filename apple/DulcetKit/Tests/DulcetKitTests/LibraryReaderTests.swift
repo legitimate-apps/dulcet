@@ -5118,8 +5118,8 @@ private final class FeederRig {
     }
 
     /// The queue as it now is; songs land after a turn, as they do in the store.
-    func queue(_ raw: [String], playing: Int) async {
-        feeder.queueChanged(.init(songs: raw.map { item("track", $0).id }, playing: playing), in: session) { [weak self] tracks, _ in
+    func queue(_ raw: [String], playing: Int, repeatsAll: Bool = false) async {
+        feeder.queueChanged(.init(songs: raw.map { item("track", $0).id }, playing: playing, repeatsAll: repeatsAll), in: session) { [weak self] tracks, _ in
             self?.added.append(tracks.map(\.id.rawID))
         }
         await settle()
@@ -5180,6 +5180,26 @@ func myLibraryPlaysOnInTheOrderItWasStartedIn() async throws {
     again.reader.libraryHandler?(library)
     await again.queue(["a", "b"], playing: 0)
     #expect(again.added == [["c", "e"]])
+}
+
+@Test @MainActor
+func myLibraryPlaysPastTheSavedSliceAndRepeatsFromTheTop() async throws {
+    let name = "queue-feeder-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let first = try FeederRig()
+    first.feeder.remember(in: defaults)
+    let queued = try #require(item("track", "500").playableTrack)
+    first.feeder.begin(.myLibrary, named: "Songs", queued: [queued], endingAt: .init(passed: ["500"]),
+                       inOrder: (0...5301).map(String.init), in: first.session)
+    let again = try FeederRig()
+    again.feeder.remember(in: defaults)
+    // Only the first song, the queue's end, the last saved song and two more remain.
+    again.reader.libraryHandler?(.init(availability: .available, songs: songs(["0", "500", "5299", "5300", "5301"])))
+    await again.queue(["500"], playing: 0)
+    #expect(again.added == [["5299", "5300", "5301"]])
+    await again.queue(["5301"], playing: 0, repeatsAll: true)
+    #expect(again.added.last?.first == "0")
 }
 
 @Test @MainActor
