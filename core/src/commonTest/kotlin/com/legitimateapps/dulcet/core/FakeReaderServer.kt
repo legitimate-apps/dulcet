@@ -99,6 +99,7 @@ internal class FakeReaderServer(albumCount: Int = 250, tracksPerAlbum: Int = 2) 
         val typeKey = "${request.endpoint}[type=${p["type"]}]"
         if (request.endpoint in failing || typeKey in failing) return envelope(failure(0, "busy"))
         return when (request.endpoint) {
+            "getOpenSubsonicExtensions" -> envelope(""""openSubsonicExtensions":[]""")
             "getScanStatus" -> envelope(
                 """"scanStatus":{"scanning":$scanning,"count":${albums.size}${lastScan?.let { ",\"lastScan\":\"$it\"" } ?: ""}}""",
             )

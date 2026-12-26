@@ -125,7 +125,12 @@ public struct DulcetConnectedAccountSummary: Sendable, Hashable {
     public let serverIdentity: String
     public let canDownload: Bool
 
-    public init(serverName: String, normalizedServerURL: String, canonicalUsername: String? = nil, serverIdentity: String = "", canDownload: Bool = true) {
+    /// Prepended once to what was typed, when it was accepted as a player's key and not as a password.
+    public let passwordPrefix: String
+
+    public init(serverName: String, normalizedServerURL: String, canonicalUsername: String? = nil, serverIdentity: String = "",
+                canDownload: Bool = true, passwordPrefix: String = "") {
+        self.passwordPrefix = passwordPrefix
         self.serverName = serverName
         self.normalizedServerURL = normalizedServerURL
         self.canonicalUsername = canonicalUsername

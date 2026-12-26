@@ -689,6 +689,15 @@ internal data class PageRead(
     val issueSeq: Long,
 )
 
+private fun PageRead.windowTotal(coverage: CacheCoverage): Int? =
+    totalCount ?: if (coverage == CacheCoverage.UnverifiedNoEpoch && parsed.members.size < requested) {
+        offset + parsed.members.size
+    } else null
+
+// Reaching the end says nothing about whether the catalog is current.
+private val CachedListState.atUnverifiedEnd: Boolean
+    get() = coverage == CacheCoverage.UnverifiedNoEpoch && total != null && endLoadedOffset >= total
+
 /** A short answer can be a server limit. Fill a connected range by advancing only past rows received. */
 internal suspend fun LibraryReader.listPage(spec: ListRequestSpec, offset: Int, size: Int, fill: Boolean): PageRead {
     val members = mutableListOf<CacheListMember>()
@@ -1441,7 +1450,7 @@ internal class ListWindow(
             lastRows = page.parsed.members.size
             entities += page.parsed.entities
         }
-        val total = pages.lastOrNull { it.totalCount != null }?.totalCount
+        val total = pages.lastOrNull { it.totalCount != null }?.totalCount ?: pages.last().windowTotal(coverage)
         if (first > 0 && (members.isEmpty() || (total != null && first >= total))) {
             // The anchor lies at or past the list's end — it shrank. Re-anchor on the last page that
             // exists, so no stored row at or beyond the total the server just reported is kept,
@@ -1561,7 +1570,7 @@ internal class ListWindow(
             PageMode.Replace -> maxOf(state?.endLoadedOffset ?: (read.offset + rows), read.offset + rows)
             PageMode.Prepend -> state?.endLoadedOffset ?: (read.offset + rows)
         }
-        val total = read.totalCount ?: state?.total
+        val total = read.windowTotal(coverage) ?: state?.total
         val complete = first == 0 && (
             (rows == 0 && mode == PageMode.Append) ||
                 (total != null && end >= total) ||
@@ -1680,7 +1689,7 @@ internal class ListWindow(
         val state = cache.listState(spec.listKey) ?: return ExtendResult.NotMade
         val offset = when (mode) {
             PageMode.Append -> {
-                if (state.coverage == CacheCoverage.Complete || holdsAllSongs(state)) return ExtendResult.NotNeeded
+                if (state.coverage == CacheCoverage.Complete || state.atUnverifiedEnd || holdsAllSongs(state)) return ExtendResult.NotNeeded
                 // Never more than one page beyond the viewport (§16.12).
                 if (!confirming && state.endLoadedOffset > viewport.last + pageSize) return ExtendResult.NotNeeded
                 state.endLoadedOffset
@@ -2175,7 +2184,7 @@ internal class ListWindow(
             query = query,
             sequence = 0,
             freshness = cachedFreshness(state.fetchedAtWall, liveUnderCurrent),
-            coverage = state.coverage.toPublic(),
+            coverage = if (state.atUnverifiedEnd) LibraryCoverage.Complete else state.coverage.toPublic(),
             total = if (query == LibraryQuery.Starred) items.size else state.total,
             header = null,
             items = items,
@@ -2982,6 +2991,10 @@ internal class CollectionDetailWindow(
             else -> cache.albumsBy(rawId).mapIndexed { index, album -> CachedListRow(index, CacheItemKind.Album, album = album) }
         }
         val items = itemsOf(rows, dedupe = false).first
+        // List rows carry only the first credit. Check the other album artists before calling it a guest appearance.
+        val own = if (items.any { it is LibraryItem.Album && it.artistRawId != null && it.artistRawId != rawId }) {
+            cache.albumsBy(rawId).mapTo(mutableSetOf()) { it.record.rawId }
+        } else emptySet()
         val itemsState = when {
             state != null -> LibraryItemsState.Present
             reason == null -> LibraryItemsState.Loading
@@ -2993,7 +3006,7 @@ internal class CollectionDetailWindow(
             query, 0, cachedFreshness(state?.fetchedAtWall, live),
             // The server may have more of them.
             LibraryCoverage.Open.takeIf { state == null && itemsState == LibraryItemsState.Present },
-            null, header, newestDiscography(items, rawId), itemsState,
+            null, header, newestDiscography(items, rawId, own), itemsState,
             LibraryItemsOrder.Server, itemsUnavailableReason = reason.takeIf { itemsState == LibraryItemsState.Unavailable },
         )
     }

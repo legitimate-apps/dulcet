@@ -5034,7 +5034,7 @@ extension DulcetAccountConnectRequest {
         DulcetAccountConnectRequest(
             serverURL: account.normalizedServerURL.isEmpty ? serverURL : account.normalizedServerURL,
             username: account.canonicalUsername ?? username,
-            password: password,
+            password: account.passwordPrefix + password,
             allowLocalHTTP: allowLocalHTTP
         )
     }

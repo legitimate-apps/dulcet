@@ -121,6 +121,7 @@ private suspend fun connectAndSave(
             }
             try {
                 val username = result.account.canonicalUsername ?: request.username
+                val password = result.account.passwordPrefix + request.password
                 val identity = com.legitimateapps.dulcet.core.MediaBindingIdentity
                 val policy = com.legitimateapps.dulcet.core.SavedServerPolicy
                 val previous = savedAccounts.firstOrNull {
@@ -130,7 +131,7 @@ private suspend fun connectAndSave(
                 if (store.load() != previousActive) return AccountConnectOutcome.Superseded
                 var previousIdentity = previous?.let(store::acceptedServerIdentity).orEmpty()
                 if (previous != null && policy.mayHoldTheSameLibrary(previousIdentity, result.account.serverIdentity)) {
-                    val error = checkLibrary(previous, request.copy(serverUrl = previous.serverUrl), result.account.serverIdentity)
+                    val error = checkLibrary(previous, request.copy(serverUrl = previous.serverUrl, username = username, password = password), result.account.serverIdentity)
                     if (!stillWanted()) return AccountConnectOutcome.Superseded
                     if (error == null) previousIdentity = result.account.serverIdentity
                     else if (error != DomainError.Protocol.ServerIdentityChanged) return AccountConnectOutcome.Failed(error)
@@ -143,7 +144,7 @@ private suspend fun connectAndSave(
                     previous.password == request.password && !policy.isServerReplacement(previousIdentity, result.account.serverIdentity)
                 val continuesSaved = confirmsSaved || learnsCanonical
                 val confirmed = StoredAccount(previous?.id.orEmpty(), serverName, result.account.normalizedBaseUrl,
-                    username, request.password, request.allowLocalHttp, result.account.serverIdentity)
+                    username, password, request.allowLocalHttp, result.account.serverIdentity)
                 if (previous != null && !continuesSaved) {
                     if (replacement == null || !replacement.confirmAndRemove(previous, stillWanted)) {
                         com.legitimateapps.dulcet.core.AndroidServerIdentity.libraryQuestionAnswered(previous.id)
@@ -169,7 +170,7 @@ private suspend fun connectAndSave(
                 if (store is AndroidAccountCredentialStore) store.rememberDownloadAccess(saved.id, result.account.capabilities.permissions.download)
                 SavedAccountConnection.connectedOnTheForm(saved.id)
                 if (continued != null && store is AndroidAccountCredentialStore) store.resumeDownloads(saved.id)
-                if (enroll) AccountEnrollment.start(store, saved.id, request)
+                if (enroll) AccountEnrollment.start(store, saved.id, request.copy(password = password))
                 AccountConnectOutcome.Connected(serverName, result.account.normalizedBaseUrl)
             } catch (_: CredentialStoreException) {
                 AccountConnectOutcome.PersistenceFailed

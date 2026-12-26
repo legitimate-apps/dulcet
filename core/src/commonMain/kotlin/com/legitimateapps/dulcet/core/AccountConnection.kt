@@ -62,6 +62,7 @@ public enum class AuthenticationParameter {
     SaltedToken,
     Salt,
     LegacyPassword,
+    ApiKey,
 }
 
 /** Structural request locations observed before the engine sends a request. */
@@ -170,6 +171,8 @@ public data class ConnectedAccount(
     val canonicalUsername: String? = null,
     /** Stable server lineage. Software version is deliberately excluded. */
     val serverIdentity: String = ServerIdentityPolicy.identity(serverType),
+    /** Prepended once, when a typed player key was accepted instead of a password. */
+    val passwordPrefix: String = "",
 )
 
 public sealed interface AccountConnectionResult {
@@ -739,7 +742,8 @@ public class AccountConnector internal constructor(
             KnownServers.shared.saw(baseUrl, confirmed, asked)
             if (KnownServers.isPlain(baseUrl)) routeScope?.askedOn = asked.name
         }
-        val extensionResponse = if (identityOnly) WireResponse(404, "", "") else request(
+        val savedKey = storedApiKey(request.password)
+        val extensionResponse = if (identityOnly && savedKey == null) WireResponse(404, "", "") else request(
             client = client,
             baseUrl = baseUrl,
             endpoint = "getOpenSubsonicExtensions",
@@ -760,16 +764,25 @@ public class AccountConnector internal constructor(
         }
         val formPost = extensions["formPost"]?.contains(1) == true
 
-        val ping = authenticatedRequest(
-            client = client,
-            baseUrl = baseUrl,
-            endpoint = "ping",
-            endpointParameters = emptyMap(),
-            credentials = request,
-            formPost = formPost,
-            traceRecorder = traceRecorder,
-            routeScope = routeScope,
-        )
+        val acceptsKey = extensionResponse.statusCode in 200..299 && 1 in extensions["apiKeyAuthentication"].orEmpty()
+        if (savedKey != null && !acceptsKey) {
+            return AccountConnectionResult.Failed(DomainError.Auth.TokenAuthUnsupported)
+        }
+        var credentials = request
+        suspend fun ask(endpoint: String) = authenticatedRequest(client, baseUrl, endpoint, emptyMap(),
+            credentials, formPost, traceRecorder, routeScope)
+
+        var ping = ask("ping")
+        val first = parseEnvelope(ping.body)
+        val refused = (first?.payload?.get("error") as? JsonObject)?.int("code")
+        val type = first?.string("type") ?: extensionEnvelope?.string("type")
+        val tryKey = acceptsKey && savedKey == null && request.password.startsWith("nds_") &&
+            (type.isNullOrBlank() || type.equals("navidrome", ignoreCase = true)) &&
+            first?.status == "failed" && (refused == 40 || refused == 41)
+        if (tryKey) {
+            credentials = request.copy(password = API_KEY_PREFIX + request.password)
+            ping = ask("ping")
+        }
         if (identityOnly) {
             // Reconnect previously used the library transport. Keep its status-first busy and
             // gateway semantics so a maintenance page remains retryable instead of appearing
@@ -781,7 +794,7 @@ public class AccountConnector internal constructor(
                 return AccountConnectionResult.Failed(failure.error)
             }
         }
-        val pingEnvelope = parseEnvelope(ping.body)
+        val pingEnvelope = (if (tryKey) parseEnvelope(ping.body) else first)
             ?: return AccountConnectionResult.Failed(
                 if (extensionListUnavailable) {
                     DomainError.Protocol.NotASubsonicServer
@@ -824,7 +837,7 @@ public class AccountConnector internal constructor(
             1 in extensions["dulcetDiscovery"].orEmpty() || ServerIdentityPolicy.requiresDiscovery(expectedIdentity, serverType)
         ) discoverInstanceId(client, baseUrl, request.allowLocalHttp, routeScope) else ""
         songs?.rawIds?.forEach { rawId ->
-            val song = authenticatedRequest(client, baseUrl, "getSong", mapOf("id" to rawId), request, formPost,
+            val song = authenticatedRequest(client, baseUrl, "getSong", mapOf("id" to rawId), credentials, formPost,
                 traceRecorder, routeScope)
             songs.answers[rawId] = try {
                 LibraryEndpointResponse(song.statusCode, song.body, song.logicalRequestUrl, retryAfter = song.retryAfter).okPayload()
@@ -844,12 +857,20 @@ public class AccountConnector internal constructor(
             requests = traceRecorder.snapshot(), serverIdentity = ServerIdentityPolicy.identity(serverType, instanceId),
         ))
 
+        val username = if (storedApiKey(credentials.password) == null) request.username else {
+            val info = ask("tokenInfo")
+            val envelope = parseEnvelope(info.body)
+                ?: return AccountConnectionResult.Failed(DomainError.Protocol.MalformedEnvelope)
+            if (envelope.status != "ok") return AccountConnectionResult.Failed(mapEnvelopeError(envelope, info.logicalRequestUrl))
+            (envelope.payload["tokenInfo"] as? JsonObject)?.string("username")?.takeIf(String::isNotBlank)
+                ?: return AccountConnectionResult.Failed(DomainError.Protocol.MalformedEnvelope)
+        }
         val userResponse = authenticatedRequest(
             client = client,
             baseUrl = baseUrl,
             endpoint = "getUser",
-            endpointParameters = mapOf("username" to request.username),
-            credentials = request,
+            endpointParameters = mapOf("username" to username),
+            credentials = credentials,
             formPost = formPost,
             traceRecorder = traceRecorder,
             routeScope = routeScope,
@@ -892,7 +913,8 @@ public class AccountConnector internal constructor(
                     legacySubsonic = extensionListUnavailable,
                 ),
                 requests = traceRecorder.snapshot(),
-                canonicalUsername = user.string("username")?.takeIf { it.isNotBlank() },
+                canonicalUsername = user.string("username")?.takeIf { it.isNotBlank() } ?: username.takeIf { it != request.username },
+                passwordPrefix = if (tryKey) API_KEY_PREFIX else "",
             ),
         )
     }
@@ -960,20 +982,12 @@ public class AccountConnector internal constructor(
             return request(client, baseUrl, endpoint, endpointParameters, null, formPost, credentials.allowLocalHttp, traceRecorder,
                 routeScope, key.authorization)
         }
-        val source = saltSource ?: AccountConnectionContract.secureSaltSource()
-        val salt = source.nextSalt()
-        require(SALT_PATTERN.matches(salt)) { "SaltSource must return exactly 16 bytes as lowercase hex" }
-        val token = AccountConnectionContract.saltedToken(credentials.password, salt)
         return request(
             client = client,
             baseUrl = baseUrl,
             endpoint = endpoint,
             endpointParameters = endpointParameters,
-            credentials = AuthenticationParameters(
-                username = credentials.username,
-                token = token,
-                salt = salt,
-            ),
+            credentials = restAuthentication(credentials.username, credentials.password, saltSource ?: AccountConnectionContract.secureSaltSource()),
             formPost = formPost,
             allowLocalHttp = credentials.allowLocalHttp,
             traceRecorder = traceRecorder,
@@ -986,7 +1000,7 @@ public class AccountConnector internal constructor(
         baseUrl: String,
         endpoint: String,
         endpointParameters: Map<String, String>,
-        credentials: AuthenticationParameters?,
+        credentials: Map<String, String>?,
         formPost: Boolean,
         allowLocalHttp: Boolean,
         traceRecorder: RequestTraceRecorder,
@@ -1000,9 +1014,7 @@ public class AccountConnector internal constructor(
             "f" to "json",
         )
         commonParameters.putAll(endpointParameters)
-        val authentication = credentials?.let {
-            linkedMapOf("u" to it.username, "t" to it.token, "s" to it.salt)
-        }.orEmpty()
+        val authentication = credentials.orEmpty()
         val useForm = (credentials != null || authorization != null) && formPost
         var currentUrl = endpointUrl
         var queryParameters = Parameters.build {
@@ -1160,12 +1172,6 @@ public class AccountConnector internal constructor(
         }
     }
 
-    private data class AuthenticationParameters(
-        val username: String,
-        val token: String,
-        val salt: String,
-    )
-
     private data class WireResponse(
         val statusCode: Int,
         val body: String,
@@ -1179,7 +1185,6 @@ public class AccountConnector internal constructor(
         const val FIRST_CONTACT_TIMEOUT_MILLIS = 10_000L
         const val PLAIN_QUESTION_TIMEOUT_MILLIS = 5_000L
         val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
-        val SALT_PATTERN = Regex("[0-9a-f]{32}")
     }
 }
 
@@ -1253,12 +1258,14 @@ internal class RequestTraceRecorder(
             saltedToken = query["t"],
             salt = query["s"],
             legacyPassword = query["p"],
+            apiKey = query["apiKey"],
         )
         val formAuthenticationParameters = authenticationParameters(
             username = form["u"],
             saltedToken = form["t"],
             salt = form["s"],
             legacyPassword = form["p"],
+            apiKey = form["apiKey"],
         )
         val channels = buildSet {
             request.headers.names().forEach { name ->
@@ -1304,16 +1311,33 @@ internal class RequestTraceRecorder(
     fun snapshot(): List<RequestTrace> = traces.toList()
 }
 
+private val SALT_PATTERN = Regex("[0-9a-f]{32}")
+
+// The password slot stays a string. Older clients salt the whole marked value and fail sign-in.
+private const val API_KEY_PREFIX = "dulcet_api_key:"
+
+private fun storedApiKey(password: String): String? =
+    password.takeIf { it.startsWith(API_KEY_PREFIX + "nds_") }?.removePrefix(API_KEY_PREFIX)
+
+internal fun restAuthentication(username: String, password: String, source: SaltSource): Map<String, String> {
+    storedApiKey(password)?.let { return mapOf("apiKey" to it) }
+    val salt = source.nextSalt()
+    require(SALT_PATTERN.matches(salt)) { "SaltSource must return exactly 16 bytes as lowercase hex" }
+    return linkedMapOf("u" to username, "t" to AccountConnectionContract.saltedToken(password, salt), "s" to salt)
+}
+
 private fun authenticationParameters(
     username: String?,
     saltedToken: String?,
     salt: String?,
     legacyPassword: String?,
+    apiKey: String?,
 ): Set<AuthenticationParameter> = buildSet {
     if (username != null) add(AuthenticationParameter.Username)
     if (saltedToken != null) add(AuthenticationParameter.SaltedToken)
     if (salt != null) add(AuthenticationParameter.Salt)
     if (legacyPassword != null) add(AuthenticationParameter.LegacyPassword)
+    if (apiKey != null) add(AuthenticationParameter.ApiKey)
 }
 
 private class RedirectPolicyFailure(val error: DomainError) : Exception()

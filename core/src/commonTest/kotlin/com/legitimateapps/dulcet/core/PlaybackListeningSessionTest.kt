@@ -520,7 +520,8 @@ class PlaybackListeningSessionTest {
                 "getSong" -> ok(""""song":{"id":"seed","title":"Seed","artistId":"ar1","artist":"Artist","genre":"Jazz"}""")
                 "getSimilarSongs2" -> ok(""""similarSongs2":{"song":[${song("seed")},${song("s1")},${song("queued")}]}""")
                 "getSimilarSongs" -> failure(70)
-                "getTopSongs" -> ok(""""topSongs":{}""")
+                "getOpenSubsonicExtensions" -> ok(""""openSubsonicExtensions":[{"name":"topSongsByArtistId","versions":[1]}]""")
+                "getTopSongs" -> ok(""""topSongs":{"song":[{"id":"wrong","title":"Other","artistId":"ar2","artist":"Artist"}]}""")
                 "getRandomSongs" -> if (parameters["genre"] == "Jazz") {
                     ok(""""randomSongs":{"song":[${song("s1")},${song("g1")}]}""")
                 } else {
@@ -537,7 +538,8 @@ class PlaybackListeningSessionTest {
                 "getSong {id=seed}",
                 "getSimilarSongs2 {count=4, id=ar1}",
                 "getSimilarSongs {count=4, id=seed}",
-                "getTopSongs {artist=Artist, count=4}",
+                "getOpenSubsonicExtensions {}",
+                "getTopSongs {count=4, id=ar1}",
                 "getRandomSongs {genre=Jazz, size=4}",
                 "getRandomSongs {size=4}",
             ),

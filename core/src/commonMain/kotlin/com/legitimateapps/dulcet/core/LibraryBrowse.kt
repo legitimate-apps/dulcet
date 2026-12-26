@@ -805,16 +805,16 @@ private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): A
     audioContainerOf(string(containerKey), string("contentType"))
 
 private fun JsonObject.credit(providerInstanceId: String, role: CreditRole): List<Credit> {
-    val name = string("artist")?.takeIf(String::isNotBlank) ?: return emptyList()
-    return listOf(
-        Credit(
-            role = role,
-            name = name,
-            id = optionalOpaqueId("artistId")?.let {
-                ProviderItemId(providerInstanceId, it)
-            },
-        ),
-    )
+    val name = string("artist")?.takeIf(String::isNotBlank)
+    val artists = (get("artists") as? JsonArray).orEmpty().mapNotNull { entry ->
+        val artist = entry as? JsonObject ?: return@mapNotNull null
+        val id = (artist["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val display = artist.string("name")?.takeIf(String::isNotBlank) ?: name ?: return@mapNotNull null
+        Credit(role, display, ProviderItemId(providerInstanceId, id))
+    }
+    val primary = name?.let { Credit(role, it, optionalOpaqueId("artistId")?.let { id -> ProviderItemId(providerInstanceId, id) }) }
+    return if (artists.isEmpty()) listOfNotNull(primary)
+    else (listOfNotNull(primary?.takeIf { it.id != null }) + artists).distinctBy { it.id }
 }
 
 private fun JsonObject.duration(): Duration = optionalDuration() ?: Duration.ZERO
@@ -863,8 +863,27 @@ private fun malformed(): Nothing =
 /** [songs]: how many the server has written by now. A first import grows for hours under one [lastScan]. */
 internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean, val songs: Long? = null)
 
-internal fun parseScanStatus(body: String): ScanStatusReading {
-    val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
+internal fun parseScanStatus(body: String): ScanStatusReading = LibraryEndpointResponse(200, body, "").scanStatus()
+
+internal fun LibraryEndpointResponse.scanStatus(): ScanStatusReading {
+    val payload = try {
+        okPayload()
+    } catch (failure: LibraryRequestFailure) {
+        if (failure.error is DomainError.Auth || failure.error is DomainError.Server.Busy) throw failure
+        if (statusCode == 404 || statusCode == 501) return ScanStatusReading(null, false)
+        val error = parseLibraryEnvelope(body)?.payload?.get("error") as? JsonObject
+        val message = error?.string("message").orEmpty().lowercase()
+        if (statusCode in 200..299 && (error.int("code") == 70 ||
+                listOf("not supported", "unsupported", "not implemented", "unknown method", "unknown endpoint").any { it in message })
+        ) return ScanStatusReading(null, false)
+        throw failure
+    }
+    if ("scanStatus" !in payload) {
+        if (statusCode !in 200..299 && statusCode != 404 && statusCode != 501) {
+            throw LibraryRequestFailure(statusWithoutEnvelope(statusCode, retryAfter))
+        }
+        return ScanStatusReading(null, false)
+    }
     val status = payload["scanStatus"] as? JsonObject ?: malformed()
     val scanning = (status["scanning"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
         ?: malformed()
@@ -960,6 +979,23 @@ internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<Cach
     val adders = buildMap { songs.forEachIndexed { at, song -> song.playlistAdder()?.let { put(at.toString(), it) } } }
     val ids = songs.mapNotNull { it.optionalOpaqueId("dulcetEntryId") }.takeIf { it.isNotEmpty() && it.size == songs.size && it.toSet().size == it.size }
     return record.copy(places = PlaylistPlaces(ids, adders)) to tracks
+}
+
+internal suspend fun LibraryReader.confirms(change: PendingMutation): Boolean {
+    val id = change.target.rawId
+    val kind = when (change.target.kind) {
+        LibraryEntityKind.Artist -> "artist"
+        LibraryEntityKind.Album -> "album"
+        LibraryEntityKind.Track -> "song"
+        LibraryEntityKind.Playlist -> return false
+    }
+    if (change.field == MutationField.Starred) {
+        val list = send("getStarred2").response.okPayload()["starred2"] as? JsonObject ?: malformed()
+        return list.arrayOrEmpty(kind).any { (it as? JsonObject ?: malformed()).requiredOpaqueId("id") == id }
+    }
+    val endpoint = "get" + kind.replaceFirstChar { it.uppercaseChar() }
+    val item = send(endpoint, mapOf("id" to id)).response.okPayload()[kind] as? JsonObject ?: malformed()
+    return item.requiredOpaqueId("id") == id && item.int("userRating") == change.value
 }
 
 /** `getStarred2`, in the server's order: artists, then albums, then songs. */
@@ -1266,10 +1302,21 @@ internal fun parseReaderRandomSongs(body: String): List<CacheTrackRecord> {
     return result.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }
 }
 
-internal fun parseReaderTopSongs(body: String): List<CacheTrackRecord> {
+internal const val TOP_SONGS_BY_ID = "topSongsByArtistId"
+
+internal fun JsonObject.creditsArtist(artistId: String): Boolean {
+    fun JsonObject.id(field: String) = (get(field) as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+    val ids = (get("artists") as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.id("id") }
+    val primary = id("artistId")
+    return primary == artistId || artistId in ids || (primary == null && ids.isEmpty())
+}
+
+internal fun parseReaderTopSongs(body: String, artistId: String): List<CacheTrackRecord> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val top = payload["topSongs"] as? JsonObject ?: malformed()
-    return top.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }
+    return top.arrayOrEmpty("song").mapNotNull {
+        (it as? JsonObject ?: malformed()).takeIf { song -> song.creditsArtist(artistId) }?.readerTrack(null)
+    }
 }
 
 private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = CacheTrackRecord(

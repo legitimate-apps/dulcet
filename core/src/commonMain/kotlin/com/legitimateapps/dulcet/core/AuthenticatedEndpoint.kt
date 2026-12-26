@@ -501,15 +501,7 @@ internal class AuthenticatedEndpointClient(
             "f" to "json",
         ).apply { putAll(parameters) }
         if (deviceKey != null) return common
-        val salt = saltSource.nextSalt()
-        require(SALT_PATTERN.matches(salt)) {
-            "SaltSource must return exactly 16 bytes as lowercase hex"
-        }
-        return common.apply {
-            put("u", credentials.username)
-            put("t", AccountConnectionContract.saltedToken(credentials.password, salt))
-            put("s", salt)
-        }
+        return common.apply { putAll(restAuthentication(credentials.username, credentials.password, saltSource)) }
     }
 
     private fun io.ktor.client.request.HttpRequestBuilder.applyRequestParts(
@@ -537,7 +529,6 @@ internal class AuthenticatedEndpointClient(
         val MEDIA_ENDPOINTS = setOf("stream", "download", "getTranscodeStream")
         const val REQUEST_TIMEOUT_MILLIS = 30_000L
         val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
-        val SALT_PATTERN = Regex("[0-9a-f]{32}")
     }
 }
 

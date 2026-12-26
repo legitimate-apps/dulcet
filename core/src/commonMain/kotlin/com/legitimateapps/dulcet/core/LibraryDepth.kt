@@ -140,8 +140,10 @@ internal fun discographyGroup(types: List<String>, songCount: Int? = null): Stri
     }
 }
 
-internal fun newestDiscography(items: List<LibraryItem>, artistRawId: String? = null): List<LibraryItem> = items.map { item ->
-    if (item is LibraryItem.Album && artistRawId != null && item.artistRawId != null && item.artistRawId != artistRawId) item.copy(discographyGroup = "appearsOn") else item
+internal fun newestDiscography(items: List<LibraryItem>, artistRawId: String? = null, albumsByArtist: Set<String> = emptySet()): List<LibraryItem> = items.map { item ->
+    if (item is LibraryItem.Album && artistRawId != null && item.artistRawId != null &&
+        item.artistRawId != artistRawId && item.rawId !in albumsByArtist
+    ) item.copy(discographyGroup = "appearsOn") else item
 }.sortedWith(
     compareByDescending<LibraryItem> { (it as? LibraryItem.Album)?.originalReleaseDate ?: (it as? LibraryItem.Album)?.year?.toString().orEmpty() }
         .thenBy { (it as? LibraryItem.Album)?.title?.lowercase().orEmpty() }.thenBy { it.rawId },
@@ -252,19 +254,26 @@ internal class LibraryDepthWindow(
         readOwed = false
         try {
             live {
-                // getTopSongs names the artist, so the name must be known. An artist page opened from an
-                // album, a song or search opens this window alongside the artist's own read, before the
-                // artist's row is in the cache; read it here rather than give up on Top Songs for good.
-                val name = cache.artist(current.rawId)?.record?.name ?: run {
-                    val parameters = mapOf("id" to current.rawId)
-                    val sent = reader.send("getArtist", parameters).requireOk("getArtist", parameters)
-                    val (artist, _) = parseReaderArtist(sent.response.body, current.rawId)
-                    cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist)))
-                    artist.name
+                val byId = try {
+                    1 in reader.readOpenSubsonicExtensions()[TOP_SONGS_BY_ID].orEmpty()
+                } catch (failure: LibraryRequestFailure) {
+                    if (failure is ReaderSendRefused || failure.error.stopsAutoplaySearch()) throw failure
+                    false
                 }
-                val parameters = mapOf("artist" to name, "count" to "20")
+                val artist = if (byId) "id" to current.rawId else {
+                    // A page opened from search can arrive before the artist's own read.
+                    val name = cache.artist(current.rawId)?.record?.name ?: run {
+                        val parameters = mapOf("id" to current.rawId)
+                        val sent = reader.send("getArtist", parameters).requireOk("getArtist", parameters)
+                        val (artist, _) = parseReaderArtist(sent.response.body, current.rawId)
+                        cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist)))
+                        artist.name
+                    }
+                    "artist" to name
+                }
+                val parameters = mapOf(artist, "count" to "20")
                 val sent = reader.send("getTopSongs", parameters).requireOk("getTopSongs", parameters)
-                val tracks = parseReaderTopSongs(sent.response.body)
+                val tracks = parseReaderTopSongs(sent.response.body, current.rawId)
                 cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.ListPage, CacheEntities(tracks = tracks))
                 serverTopSongs = tracks.map { it.rawId }.takeIf { it.isNotEmpty() }
                 readAt = cache.now()
