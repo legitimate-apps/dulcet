@@ -193,6 +193,17 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         }
     }
 
+    internal fun ready(path: Path, layout: Mp3Layout, blocks: Int): Boolean {
+        if (!Files.exists(path)) return false
+        val entry = acquire(path)
+        try {
+            return synchronized(entry) {
+                entry.file.seek(layout.length)
+                (0 until blocks).all { entry.file.read() == 1 }
+            }
+        } finally { release(path, entry) }
+    }
+
     inner class File(
         val source: Path, val path: Path, val layout: Mp3Layout,
         private val identity: SourceIdentity = SourceIdentity.read(source),
