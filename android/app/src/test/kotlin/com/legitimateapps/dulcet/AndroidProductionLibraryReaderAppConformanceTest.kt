@@ -20,6 +20,7 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import com.legitimateapps.dulcet.search.conformance.awaitEntry
 import com.legitimateapps.dulcet.search.conformance.HostCredentialCipher
 import com.legitimateapps.dulcet.search.conformance.LibraryReaderScenarios
 import com.legitimateapps.dulcet.search.conformance.ProductionLibraryEnvironment
@@ -52,7 +53,7 @@ class AndroidProductionLibraryReaderAppConformanceTest {
     private val scenarios by lazy {
         LibraryReaderScenarios(compose, environment, object : ReaderAppUi {
             override fun openLibrary() {
-                compose.onNodeWithTag("library.open").performClick()
+                compose.awaitEntry("library.open").performClick()
                 compose.waitForIdle()
                 scrollHomeShelf()
             }

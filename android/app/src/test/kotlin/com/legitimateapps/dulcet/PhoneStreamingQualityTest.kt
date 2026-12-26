@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performScrollTo
 import com.legitimateapps.dulcet.core.StreamingQuality
 import com.legitimateapps.dulcet.core.StreamingQualityPreference
 import com.legitimateapps.dulcet.playback.StreamingQualitySettings
+import com.legitimateapps.dulcet.search.conformance.awaitEntry
 import org.junit.After
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -37,7 +38,7 @@ class PhoneStreamingQualityTest {
         val settings = StreamingQualitySettings.get(RuntimeEnvironment.getApplication())
         assertEquals(StreamingQualityPreference.Default, settings.preference.value, "nothing chosen is Original on both")
 
-        compose.onNodeWithTag("account.open").performClick()
+        compose.awaitEntry("account.open").performClick()
         compose.onNodeWithTag("account.playback").performScrollTo().performClick()
         compose.onNodeWithTag("quality.section").assertIsDisplayed()
         compose.onNodeWithTag("quality.unmetered").assertTextContains("Original")

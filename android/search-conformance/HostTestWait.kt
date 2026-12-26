@@ -1,7 +1,10 @@
 package com.legitimateapps.dulcet.search.conformance
 
 import android.os.Looper
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.playback.PlaybackService
 import java.lang.management.ManagementFactory
@@ -55,6 +58,12 @@ fun waitOnMain(
         if (compose != null && compose.mainClock.autoAdvance) compose.mainClock.advanceTimeByFrame()
         Thread.sleep(pollMillis)
     }
+}
+
+/** The saved account opens off the main thread, including after activity recreation. */
+fun ComposeTestRule.awaitEntry(tag: String): SemanticsNodeInteraction {
+    waitOnMain(tag, compose = this) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    return onNodeWithTag(tag)
 }
 
 /** Keeps the main looper and Compose running for [durationMillis] of real time for quiet-window checks. */

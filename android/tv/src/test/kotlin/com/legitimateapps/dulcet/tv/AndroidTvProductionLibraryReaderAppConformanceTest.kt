@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.Lifecycle
 import com.legitimateapps.dulcet.playback.PlaybackService
+import com.legitimateapps.dulcet.search.conformance.awaitEntry
 import com.legitimateapps.dulcet.search.conformance.DisposableServer
 import com.legitimateapps.dulcet.search.conformance.albumId
 import com.legitimateapps.dulcet.search.conformance.deliverStarts
@@ -67,7 +68,10 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
     @get:Rule val rules: RuleChain = RuleChain.outerRule(environment).around(compose)
 
     /** Each top-level destination is reached with focus and the remote's centre key. */
-    private fun show(tab: String) = press(tab)
+    private fun show(tab: String) {
+        compose.awaitEntry(tab)
+        press(tab)
+    }
 
     private val scenarios by lazy {
         LibraryReaderScenarios(compose, environment, object : ReaderAppUi {
