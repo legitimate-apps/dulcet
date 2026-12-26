@@ -254,6 +254,7 @@ private fun StreamingOpen(services: StreamingServicesSession, step: StreamingSte
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l)) {
         step.code?.let { code -> SelectionContainer { Text(code, Modifier.testTag("streaming.code"), style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace) } }
+        step.text?.let { Text(it, Modifier.padding(horizontal = DulcetSpacing.xl), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center) }
         step.url?.let { url -> Button({ openTab(context, url) }, Modifier.testTag("streaming.open")) { Text(stringResource(R.string.streaming_sign_in)) } }
     }
 }
