@@ -36,9 +36,9 @@ class ArtworkMetadataRegressionTest {
             when(id.first) {"track"->"mf-";"album"->"al-";else->"ar-"}+id.second,size)!!.bytes
         override fun close() {ctx.close();ctx.db.close();root.toFile().deleteRecursively()}
     }
-    private fun picture(rgb:Int):ByteArray {
-        val image=BufferedImage(64,64,BufferedImage.TYPE_INT_RGB)
-        for(x in 0..63)for(y in 0..63)image.setRGB(x,y,rgb)
+    private fun picture(rgb:Int,edge:Int=64):ByteArray {
+        val image=BufferedImage(edge,edge,BufferedImage.TYPE_INT_RGB)
+        for(x in 0 until edge)for(y in 0 until edge)image.setRGB(x,y,rgb)
         val out=ByteArrayOutputStream();assertTrue(ImageIO.write(image,"png",out))
         // Trailing padding leaves a valid image and gives both colors exactly the same length.
         return out.toByteArray().also {assertTrue(it.size<4096)}.copyOf(4096)
@@ -113,14 +113,14 @@ class ArtworkMetadataRegressionTest {
     @Test fun sameSizeAndMtimeStandaloneArtistReplacementNotifiesOnlySelectedArtist()=selectedArtistReplacement(true)
     @Test fun changedStandaloneArtistMtimeDoesNotFanOutToUnrelatedArtists()=selectedArtistReplacement(false)
 
-    @Test fun sameSizeAndMtimeEmbeddedReplacementRefreshesOriginalAndResizedCacheBeforeScan()=embeddedReplacement(true)
+    @Test fun secondRequestAfterCheckingReplacedEmbeddedPictureShowsNewCoverBeforeScan()=embeddedReplacement(true)
     @Test fun sameSizeAndMtimeEmbeddedReplacementNotifiesAndRechecksTrackTags()=embeddedReplacement(false)
     private fun embeddedReplacement(checkCacheBeforeScan:Boolean) {
         Catalog().use { c->
             c.populate()
             val red=c.root.resolve("red.png");val replacement=c.root.resolve("blue.flac")
             val bluePicture=c.root.resolve("blue.png")
-            Files.write(red,picture(0xff0000));Files.write(bluePicture,picture(0x0000ff))
+            Files.write(red,picture(0xff0000,300));Files.write(bluePicture,picture(0x0000ff,300))
             Fixtures.track(c.files[0],0.2,c.tags(1),red)
             Fixtures.track(replacement,0.2,c.tags(1),bluePicture)
             val redSource=Files.readAllBytes(c.files[0]);val blueSource=Files.readAllBytes(replacement)
@@ -128,13 +128,23 @@ class ArtworkMetadataRegressionTest {
             Files.write(c.files[0],redSource.copyOf(paddedSize))
             assertEquals(2,c.ctx.scanner.scan()!!.added)
             val ids=c.ids(1);val before=ids.associateWith {c.image(it)}
-            ids.forEach {c.image(it,32)}
+            val track=ids.single {it.first=="track"}
+            val resized=c.image(track,32)
+            assertEquals(96,ImageIO.read(resized.inputStream()).width)
+            assertTrue(Files.walk(c.ctx.config.dataFolder.resolve("cache/art")).use { files ->
+                files.anyMatch { it.fileName.toString().endsWith("_96.jpg") && Files.readAllBytes(it).contentEquals(resized) }
+            })
             val trackBefore=c.ctx.db.read {single("SELECT title,mtime,size FROM track WHERE path='artist-1/album/song.flac'") {
                 listOf(it.string("title"),it.long("mtime").toString(),it.long("size").toString())
             }}
             val head=c.ctx.journal.head();replacePreservingMetadata(c.files[0],blueSource.copyOf(paddedSize))
-            // Access before scanning must also invalidate the populated original and resized cache.
-            if(checkCacheBeforeScan)ids.forEach {assertFalse(before.getValue(it).contentEquals(c.image(it)));blue(c.image(it));blue(c.image(it,32))}
+            if(checkCacheBeforeScan) {
+                val checks=mutableListOf<Runnable>()
+                c.ctx.artwork.checkExecutor=java.util.concurrent.Executor { checks.add(it) }
+                assertContentEquals(resized,c.image(track,32))
+                checks.single().run()
+                ids.forEach {blue(c.image(it,32));assertFalse(before.getValue(it).contentEquals(c.image(it)));blue(c.image(it))}
+            }
             val scan=c.ctx.scanner.scan(force=true)!!
             assertEquals(1,scan.updated,"A changed embedded source may contain a hidden tag edit and must now be re-read")
             assertEquals(1,scan.unchanged)
