@@ -121,11 +121,18 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, ctx.wholeSongs, cached, type, cached = it) }
             if (serveReady()) return@withContext
             val readyDir = runCatching { Files.createDirectories(cached.parent) }.isSuccess
-            if (readyDir && call.ktor.request.headers[HttpHeaders.Range] != null) {
-                try { ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch, beforeEncode = conversion::start) }
-                catch (_: java.io.IOException) {}
-                if (serveReady()) return@withContext
-            } else if (ctx.transcoder.awaitMaking(cached) && serveReady()) return@withContext
+            val waited = try {
+                if (readyDir && call.ktor.request.headers[HttpHeaders.Range] != null) {
+                    ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch) {
+                        ctx.wholeSongs.Conversion(media.path).apply { start() }
+                    }
+                    true
+                } else ctx.transcoder.awaitMaking(cached)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                call.ktor.respond(HttpStatusCode.GatewayTimeout)
+                return@withContext
+            } catch (_: java.io.IOException) { false }
+            if (waited && serveReady()) return@withContext
             // Only ffmpeg can write a FLAC's length into the header of the file it keeps, and it stops altogether when that file has no room left.
             val alone = format == OutputFormat.FLAC
             // Some drives say 0 when they can't tell.
