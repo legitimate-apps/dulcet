@@ -602,7 +602,7 @@ public class AppleDownloadClient(
             probeNotBefore = serverRetryAt(now, unavailableAttempts, error)
         }
         val minimum = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds
-        if (minimum != null) requestedNotBefore = maxOf(requestedNotBefore, now + minimum.coerceIn(0, Long.MAX_VALUE - now - 1))
+        if (minimum != null) requestedNotBefore = maxOf(requestedNotBefore, now + minimum)
         verifiedIdentityConnection = null
     }
 
@@ -1042,6 +1042,8 @@ public class AppleDownloadClient(
                 if (exhausted) "failed" else "interrupted", -1, kind, retryExhausted = exhausted,
             )
         }
+        if (statusCode == 0) return unavailable(DomainError.Transport.Unreachable)
+        if (statusCode == 206 && contentLength < 0) return notKept(DomainError.Protocol.UnexpectedBinary)
         if (statusCode !in 200..299) {
             // What a cut left asks with the sign-in it began with. Its refusal says nothing about today's.
             if ((statusCode == 401 || statusCode == 403) && policy.record(downloadId)?.platformResumeData != null) {
@@ -1119,34 +1121,15 @@ public class AppleDownloadClient(
         AppleDownloadStatusOutcomeDto("queued", "persistence", null)
     }
 
-    /** A try that left nothing to go on from. */
-    public fun recordFailure(
-        downloadIdentifier: String,
-        wallClockMilliseconds: Long,
-    ): AppleDownloadStatusOutcomeDto = try {
-        requireReconciled()
-        requireNotNull(engine).clearResumeData(DownloadId(downloadIdentifier))
-        val retry = requireNotNull(engine).recordFailure(
-            DownloadId(downloadIdentifier),
-            DomainError.Transport.Unreachable,
-            wallClockMilliseconds,
-        )
-        val exhausted = retry?.exhausted == true
-        AppleDownloadStatusOutcomeDto(
-            if (exhausted) "failed" else "interrupted",
-            null,
-            retry?.retryAtWallClock,
-            retryExhausted = exhausted,
-        )
-    } catch (_: Throwable) {
-        AppleDownloadStatusOutcomeDto("interrupted", "persistence", null)
-    }
+    @OptIn(ExperimentalForeignApi::class)
+    public fun recordFailure(downloadIdentifier: String, wallClockMilliseconds: Long): AppleDownloadStatusOutcomeDto =
+        recordResumeData(downloadIdentifier, null, null, 0, wallClockMilliseconds)
 
     /** [receivedBytes]: all of the song that has arrived, with what an earlier try brought. */
     @OptIn(ExperimentalForeignApi::class)
     public fun recordResumeData(
         downloadIdentifier: String,
-        data: NSData,
+        data: NSData?,
         routeBaseUrl: String?,
         receivedBytes: Long,
         wallClockMilliseconds: Long,
@@ -1154,29 +1137,19 @@ public class AppleDownloadClient(
         requireReconciled()
         val policy = requireNotNull(engine)
         val downloadId = DownloadId(downloadIdentifier)
-        val row = policy.record(downloadId)
-        val transcodedWithoutRanges = row?.transferQuality?.let(DownloadQuality::fromWireName)?.maxBitRateKbps != null &&
-            !mp3RangesSupported()
-        val gotFurther = if ((connectionsEnrolled && routeBaseUrl == null) || transcodedWithoutRanges) {
+        val gotFurther = if (data == null || data.length == 0uL || !allowsResume(downloadIdentifier) ||
+            (connectionsEnrolled && routeBaseUrl == null)
+        ) {
             policy.clearResumeData(downloadId)
             false
         } else {
             policy.recordResumeData(downloadId, data.toDownloadByteArray(), wallClockMilliseconds, receivedBytes,
                 routeBaseUrl ?: account.normalizedBaseUrl)
         }
-        val retry = policy.recordFailure(
-            downloadId,
-            DomainError.Transport.Unreachable,
-            wallClockMilliseconds,
-            gotFurther,
-        )
+        val retry = policy.recordFailure(downloadId, DomainError.Transport.Unreachable, wallClockMilliseconds, gotFurther)
         val exhausted = retry?.exhausted == true
-        AppleDownloadStatusOutcomeDto(
-            if (exhausted) "failed" else "interrupted",
-            null,
-            retry?.retryAtWallClock,
-            retryExhausted = exhausted,
-        )
+        AppleDownloadStatusOutcomeDto(if (exhausted) "failed" else "interrupted", null,
+            retry?.retryAtWallClock, retryExhausted = exhausted)
     } catch (_: Throwable) {
         AppleDownloadStatusOutcomeDto("interrupted", "persistence", null)
     }
@@ -2084,16 +2057,8 @@ public class AppleDownloadClient(
         AppleDownloadPreparationOutcomeDto(null, "queued", "serverBusy", serverNotBefore)
     } else when (val scheduled = policy.schedule(context, eligibleOnCurrentNetwork, prioritize, retriesLast = true)) {
         is DownloadScheduleResult.Start -> prepare(scheduled, context.wallClockMilliseconds)
-        DownloadScheduleResult.NothingQueued -> AppleDownloadPreparationOutcomeDto(
-            null,
-            "queued",
-            null,
-            policy.nextRetryNotBefore(account.providerInstanceId, context.allowAutomaticDownloads, eligibleOnCurrentNetwork),
-        )
-        DownloadScheduleResult.WaitingForUnmeteredNetwork -> AppleDownloadPreparationOutcomeDto(
-            null,
-            "waitingForWiFi",
-            null,
+        DownloadScheduleResult.NothingQueued, DownloadScheduleResult.WaitingForUnmeteredNetwork -> AppleDownloadPreparationOutcomeDto(
+            null, if (scheduled == DownloadScheduleResult.NothingQueued) "queued" else "waitingForWiFi", null,
             policy.nextRetryNotBefore(account.providerInstanceId, context.allowAutomaticDownloads, eligibleOnCurrentNetwork),
         )
         DownloadScheduleResult.DiskBudgetExceeded ->

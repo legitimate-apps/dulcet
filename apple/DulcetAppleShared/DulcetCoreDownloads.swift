@@ -3064,15 +3064,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         if let authorizedGeneration, authorizedGeneration != reconciliationGeneration { return false }
         // Finishing an already-authorized transfer is local work even when new contact is
         // closed. Restored tasks and inbox metadata never manufacture this in-memory proof.
-        if authorizedGeneration == reconciliationGeneration,
-           client.ownsDownloadTask(downloadIdentifier: identifier) {
-            let promoted = promoteSecuredDownload(secured)
-            if promoted { resumePendingDownloads() }
-            return promoted
-        }
-        // A whole file started under the same saved address, credentials generation and server
-        // identity promotes offline without waiting for the server to answer.
-        if canPromoteRestoredDeliveryOffline(secured, identifier: identifier, client: client) {
+        if (authorizedGeneration == reconciliationGeneration && client.ownsDownloadTask(downloadIdentifier: identifier)) ||
+            canPromoteRestoredDeliveryOffline(secured, identifier: identifier, client: client) {
             let promoted = promoteSecuredDownload(secured)
             if promoted { resumePendingDownloads() }
             return promoted
@@ -3161,10 +3154,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
               let temporaryFilePath = target.temporaryFilePath,
               let rawID = target.rawId,
               let account else { return false }
-        let itemID = DulcetProviderItemID(
-            providerInstanceID: account.providerInstanceID,
-            rawID: rawID
-        )
+        let itemID = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
         let targetURL = URL(fileURLWithPath: temporaryFilePath)
         do {
             try FileManager.default.createDirectory(
@@ -3178,53 +3168,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         } catch {
             return false
         }
-        guard let statusCode = secured.statusCode else {
-            let outcome = client.recordServerAway(
-                downloadIdentifier: downloadIdentifier, resumeData: nil, routeBaseUrl: nil, receivedBytes: 0,
-                wallClockMilliseconds: Date().downloadWallClockMilliseconds
-            )
-            try? FileManager.default.removeItem(at: targetURL)
-            removeSecuredMetadata(secured)
-            publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)
-            if outcome.retryExhausted {
-                notifyDownloadStopped(rawID: rawID)
-                scheduleNextDownload()
-            } else {
-                scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
-            }
-            return true
-        }
-        guard (200 ... 299).contains(statusCode) else {
-            let outcome = client.finishDownload(
-                downloadIdentifier: downloadIdentifier,
-                statusCode: Int32(statusCode),
-                contentType: secured.contentType,
-                contentLength: -1,
-                retryAfterMilliseconds: secured.retryAfterMilliseconds,
-                wallClockMilliseconds: Date().downloadWallClockMilliseconds
-            )
-            try? FileManager.default.removeItem(at: targetURL)
-            removeSecuredMetadata(secured)
-            let state = outcome.retryExhausted ? DulcetDownloadState.failed : (DulcetDownloadState(rawValue: outcome.state) ?? .interrupted)
-            publish(state, for: itemID)
-            if outcome.errorKind == "authentication" { authenticationFailureHandler?() }
-            if outcome.retryExhausted { notifyDownloadStopped(rawID: rawID) }
-            scheduleNextDownload()
-            return true
-        }
+        let statusCode = secured.statusCode ?? 0
         let contentLength = secured.exactContentLength
-        if statusCode == 206, contentLength == nil {
-            let outcome = client.recordFailure(
-                downloadIdentifier: downloadIdentifier,
-                wallClockMilliseconds: Date().downloadWallClockMilliseconds
-            )
-            try? FileManager.default.removeItem(at: targetURL)
-            removeSecuredMetadata(secured)
-            publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)
-            if outcome.retryExhausted { notifyDownloadStopped(rawID: rawID) }
-            scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
-            return true
-        }
         let wasMeteredOverride = client.hasMeteredOverride(downloadIdentifier: downloadIdentifier)
         let outcome = client.finishDownload(
             downloadIdentifier: downloadIdentifier,
@@ -3234,6 +3179,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             retryAfterMilliseconds: secured.retryAfterMilliseconds,
             wallClockMilliseconds: Date().downloadWallClockMilliseconds
         )
+        if !(200 ... 299).contains(statusCode) || (statusCode == 206 && contentLength == nil) {
+            try? FileManager.default.removeItem(at: targetURL)
+        }
         removeSecuredMetadata(secured)
         #if DEBUG
         probePromotion(downloadIdentifier: downloadIdentifier, rawID: rawID, state: outcome.state)
@@ -3388,24 +3336,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         if rejectedResumeData {
             let outcome = client.rejectResumeData(downloadIdentifier: downloadIdentifier)
-            if outcome.retryExhausted {
-                publish(.failed, for: itemID)
-                notifyDownloadStopped(rawID: rawID)
-            } else {
-                publish(.queued, for: itemID)
-            }
+            publish(outcome.retryExhausted ? .failed : .queued, for: itemID)
+            if outcome.retryExhausted { notifyDownloadStopped(rawID: rawID) }
             return true
         }
-        let outcome: AppleDownloadStatusOutcomeDto
-        if let resumeData {
-            outcome = client.recordResumeData(
-                downloadIdentifier: downloadIdentifier, data: resumeData, routeBaseUrl: routeBaseURL,
-                receivedBytes: task.countOfBytesReceived, wallClockMilliseconds: Date().downloadWallClockMilliseconds
-            )
-        } else {
-            outcome = client.recordFailure(downloadIdentifier: downloadIdentifier,
-                wallClockMilliseconds: Date().downloadWallClockMilliseconds)
-        }
+        let outcome = client.recordResumeData(
+            downloadIdentifier: downloadIdentifier, data: resumeData, routeBaseUrl: routeBaseURL,
+            receivedBytes: task.countOfBytesReceived, wallClockMilliseconds: Date().downloadWallClockMilliseconds
+        )
         publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)
         if outcome.retryExhausted { notifyDownloadStopped(rawID: rawID) }
         else { scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value) }
@@ -3491,12 +3429,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     resumeData: client.allowsResume(downloadIdentifier: id) ? receipt.resumeData : nil,
                     routeBaseUrl: receipt.routeBaseURL, receivedBytes: receipt.receivedBytes,
                     wallClockMilliseconds: receipt.savedAt)
-            } else if let data = receipt.resumeData, !data.isEmpty, client.allowsResume(downloadIdentifier: id) {
-                outcome = client.recordResumeData(downloadIdentifier: id, data: data,
+            } else {
+                outcome = client.recordResumeData(downloadIdentifier: id, data: receipt.resumeData,
                     routeBaseUrl: receipt.routeBaseURL, receivedBytes: receipt.receivedBytes,
                     wallClockMilliseconds: receipt.savedAt)
-            } else {
-                outcome = client.recordFailure(downloadIdentifier: id, wallClockMilliseconds: receipt.savedAt)
             }
             guard outcome.errorKind == nil else { continue }
             remaining.remove(id)

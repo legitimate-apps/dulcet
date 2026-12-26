@@ -89,8 +89,9 @@ struct Status { var state = "downloading" }
         if let resumeData { resumptions.append(resumeData) }
         return Outcome(state: "queued")
     }
-    func recordResumeData(downloadIdentifier: String, data: Data, routeBaseUrl: String?,
+    func recordResumeData(downloadIdentifier: String, data: Data?, routeBaseUrl: String?,
                           receivedBytes: Int64, wallClockMilliseconds: Int64) -> Outcome {
+        guard let data else { return recordFailure(downloadIdentifier: downloadIdentifier, wallClockMilliseconds: wallClockMilliseconds) }
         precondition(downloadIdentifier == "song" && receivedBytes == 42 && routeBaseUrl == "https://home.example.test/music")
         resumptions.append(data)
         return Outcome(state: "interrupted")
