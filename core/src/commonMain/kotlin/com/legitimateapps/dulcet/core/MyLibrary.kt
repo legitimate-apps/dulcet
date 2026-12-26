@@ -946,7 +946,7 @@ internal class MyLibrary(
 
     /**
      * What a search of My Library may find, or null when the server offers none: then the ordinary
-     * search answers. It is what was added or downloaded, whatever the Library's lists are set to show,
+     * search answers. It is what was added, whatever the Library's lists are set to show,
      * and the songs of every added album. Kept until something changes.
      */
     fun searchable(): MyLibrarySearchable? {
@@ -972,7 +972,6 @@ internal class MyLibrary(
         val albums = ids(CacheItemKind.Album)
         val addedAlbums = albums.toSet()
         val songs = ids(CacheItemKind.Track)
-        songs += guarded(DownloadedTrackSets.Empty) { reader.downloads.trackSets(cache.serverId) }.downloaded
         songs.forEach { id ->
             val record = cache.track(id)?.record ?: return@forEach
             record.albumRawId?.let(albums::add)
