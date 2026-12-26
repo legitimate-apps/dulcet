@@ -183,11 +183,15 @@ internal fun DiscoverTrackRow(
                 looking = looking,
                 unavailable = unavailable,
                 trailing = {
-                    when {
-                        canStream && here == null -> {
-                            if (isAsked || !albumWaiting) DiscoverRequest(session, item, index, source, wish, publication?.access) { saveError = it }
+                    // A row's end leaves room for an icon's own margin, which the filled arrow doesn't have.
+                    val request: @Composable () -> Unit = {
+                        Box(Modifier.padding(end = DulcetSpacing.m)) {
+                            DiscoverRequest(session, item, index, source, wish, publication?.access) { saveError = it }
                         }
-                        here == null && wish?.isWaiting() == true -> DiscoverRequest(session, item, index, source, wish, publication?.access) { saveError = it }
+                    }
+                    when {
+                        canStream && here == null -> if (isAsked || !albumWaiting) request()
+                        here == null && wish?.isWaiting() == true -> request()
                         else -> DiscoverItemActions(session, item, index, source, wish, publication?.access, openLibrary) { saveError = it }
                     }
                 },
