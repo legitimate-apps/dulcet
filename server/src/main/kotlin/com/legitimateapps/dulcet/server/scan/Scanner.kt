@@ -760,6 +760,8 @@ class Scanner(
             played = CASE WHEN NULLIF(annotation.played,0) IS NULL THEN NULLIF(excluded.played,0) WHEN NULLIF(excluded.played,0) IS NULL THEN NULLIF(annotation.played,0) ELSE MAX(annotation.played,excluded.played) END""", replacement, type, old)
         query("SELECT user_id FROM library_item WHERE item_type = ? AND item_id = ?", type, old) { it.string("user_id") }.forEach { libraryReceived(it, replacement, clock()) }
         execute("INSERT INTO library_item(user_id, item_type, item_id, added) SELECT user_id, item_type, ?, added FROM library_item WHERE item_type = ? AND item_id = ? ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET added=MIN(library_item.added,excluded.added)", replacement, type, old)
+        if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_play_parent'") > 0)
+            execute("UPDATE api_play_parent SET item_id=? WHERE item_type=? AND item_id=?", replacement, type, old)
         execute("DELETE FROM annotation WHERE item_type = ? AND item_id = ?", type, old)
         execute("DELETE FROM library_item WHERE item_type = ? AND item_id = ?", type, old)
         if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_rating'") > 0) {

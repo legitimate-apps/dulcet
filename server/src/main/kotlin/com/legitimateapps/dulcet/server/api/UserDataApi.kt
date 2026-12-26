@@ -91,8 +91,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                                 WHERE p.id=? AND pt.track_id=? AND ${ctx.access.playlists.readable(call.user.id, "p")} LIMIT 1""",
                                 context, id)
                         }
-                        val isNew = with(ctx.apiUserData) { keepReportedPlay(call.user.id, id, times.getOrNull(index), client, playlist) }
-                        if (isNew) with(ctx.apiUserData) { countPlay(call.user.id, id, at, track.first, track.second) }
+                        with(ctx.apiUserData) { keepReportedPlay(call.user.id, id, times.getOrNull(index), client, playlist, track.first, track.second) }
                         // Optional dulcetHome context accompanies an actual submitted play. A
                         // deleted/private playlist or an unrelated queued song drops only this
                         // context, preserving ordinary REST scrobble delivery and its response.

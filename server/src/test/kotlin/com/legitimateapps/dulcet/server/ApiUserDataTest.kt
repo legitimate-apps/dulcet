@@ -111,6 +111,23 @@ class ApiUserDataTest {
             assertEquals(0L,ctx.db.read { long("SELECT COUNT(*) FROM api_state_mutation") })
         }
     }
+    @Test fun deletingPlaysOnlyUndoesTheParentsTheyCountedFor() {
+        val (ctx,p)=fixture()
+        ctx.db.write {
+            execute("INSERT INTO api_play VALUES(?,'old','track',123,'{}',123)",p.user.id)
+            for(type in listOf("song","album","artist"))
+                execute("INSERT INTO annotation VALUES(?,?,?,NULL,0,1,123)",p.user.id,type,if(type=="song") "track" else type)
+        }
+        ctx.apiUserData.deletePlay(p,"old")
+        val id=UUID.randomUUID().toString()
+        ctx.apiUserData.recordPlay(p,j("id" to id,"trackId" to "track","startedAt" to "2026-10-12T10:00:00Z","listenedMs" to 1000))
+        assertEquals(2L,ctx.db.read { long("SELECT COUNT(*) FROM annotation WHERE item_type IN ('album','artist') AND play_count=2") })
+        ctx.db.write { execute("UPDATE track SET artist_id='other',album_id='another'") }
+        ctx.apiUserData.deletePlay(p,id)
+        assertEquals(2L,ctx.db.read { long("SELECT COUNT(*) FROM annotation WHERE item_type IN ('album','artist') AND play_count=1 AND played=123") })
+        ctx.close()
+    }
+
     @Test fun playsRecordExactlyOnceAndRemainDeletedAfterRetry() {
         val (ctx,p)=fixture(); ctx.db.use {
             val id=UUID.randomUUID().toString(); val play=j("id" to id,"trackId" to "track","startedAt" to "2026-10-12T10:00:00Z","listenedMs" to 180000)
