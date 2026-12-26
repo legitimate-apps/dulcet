@@ -2117,8 +2117,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 queueEntryId: entryID.rawValue,
                 toIndex: Int32(coreIndex)
             ))
-        case let .remove(entryID):
-            return applyEdit(queueClient.removeEntry(queueEntryId: entryID.rawValue))
+        case let .moveEntries(ids, before):
+            return applyEdit(queueClient.moveEntries(queueEntryIds: ids.map(\.rawValue), beforeEntryId: before?.rawValue))
+        case let .removeEntries(ids):
+            return applyEdit(queueClient.removeEntries(queueEntryIds: ids.map(\.rawValue)))
         case .clearUpcoming:
             stopWaitingForAutoplay()
             return applyEdit(queueClient.clearUpcoming())
@@ -2292,24 +2294,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func listenRemove(_ ids: [String]) {
-        for id in ids { edit(.remove(DulcetQueueEntryID(id))) }
+        edit(.removeEntries(ids.map(DulcetQueueEntryID.init)))
     }
 
     func listenArrange(_ ids: [String]) {
         guard let snapshot = queueClient.snapshot().snapshot else { return }
-        var order = snapshot.entries.map(\.queueEntryId)
-        let first = Int(snapshot.currentIndex) + 1
-        let wanted = ids.filter { id in order.dropFirst(first).contains(id) }
-        var changed: ApplePlaybackQueueTransitionDto?
-        for (offset, id) in wanted.enumerated() where order.indices.contains(first + offset) && order[first + offset] != id {
-            guard let from = order.firstIndex(of: id) else { continue }
-            let moved = queueClient.moveEntry(queueEntryId: id, toIndex: Int32(first + offset))
-            guard moved.errorKind == nil else { continue }
-            handleDiscardedPreload(moved.discardedPreloadAttemptId)
-            order.insert(order.remove(at: from), at: first + offset)
-            changed = moved
-        }
-        if let changed { applyEdit(changed) }
+        let upcoming = snapshot.entries.dropFirst(Int(snapshot.currentIndex) + 1).map(\.queueEntryId)
+        let available = Set(upcoming)
+        let wanted = ids.filter(available.contains)
+        guard !upcoming.starts(with: wanted) else { return }
+        applyEdit(queueClient.arrangeUpcoming(queueEntryIds: wanted))
     }
 
     func listenJump(to id: String, plays: Bool) {

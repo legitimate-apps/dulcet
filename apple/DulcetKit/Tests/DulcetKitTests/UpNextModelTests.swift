@@ -30,7 +30,7 @@ struct UpNextModelTests {
         // No-ops and malformed gestures produce no edit.
         #expect(model.moveIntent(fromOffsets: [1], toOffset: 1) == nil)
         #expect(model.moveIntent(fromOffsets: [1], toOffset: 2) == nil)
-        #expect(model.moveIntent(fromOffsets: [0, 1], toOffset: 3) == nil)
+        #expect(model.moveIntent(fromOffsets: [0, 1], toOffset: 2) == nil)
         #expect(model.moveIntent(fromOffsets: [9], toOffset: 0) == nil)
         #expect(model.moveIntent(fromOffsets: [0], toOffset: 9) == nil)
     }
@@ -54,8 +54,10 @@ struct UpNextModelTests {
         #expect(DulcetRowMoves.steps(count: 5, from: [1, 9], to: 0).isEmpty)
 
         let model = DulcetUpNextModel(nowPlaying: nowPlaying(["h", "cur", "u0", "u1", "u2", "u3"], current: 1))
-        #expect(model.moveIntents(fromOffsets: [0, 1], toOffset: 3)
-            == [.move(.init("entry-2"), toIndex: 4), .move(.init("entry-3"), toIndex: 4)])
+        #expect(model.moveIntent(fromOffsets: [0, 1], toOffset: 3)
+            == .moveEntries([.init("entry-2"), .init("entry-3")], before: .init("entry-5")))
+        #expect(model.moveIntent(fromOffsets: [0, 2], toOffset: 4)
+            == .moveEntries([.init("entry-2"), .init("entry-4")], before: nil))
     }
 
     /// The handle drag, as a person makes it: rows 60 pt tall, the second one taller (a wrapped
@@ -237,8 +239,8 @@ struct UpNextModelTests {
     func removalAndJumpNameEntriesAndNeverTheCurrentOne() {
         let model = DulcetUpNextModel(nowPlaying: nowPlaying(["cur", "u0", "u1"], current: 0))
 
-        #expect(model.removeIntents(atOffsets: [0, 1]) == [.remove(.init("entry-1")), .remove(.init("entry-2"))])
-        #expect(model.removeIntents(atOffsets: [7]).isEmpty)
+        #expect(model.removeIntent(atOffsets: [0, 1]) == .removeEntries([.init("entry-1"), .init("entry-2")]))
+        #expect(model.removeIntent(atOffsets: [7]) == nil)
         #expect(model.jumpIntent(to: model.upcoming[1]) == .jump(.init("entry-2")))
     }
 
