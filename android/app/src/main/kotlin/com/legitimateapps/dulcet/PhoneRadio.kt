@@ -41,7 +41,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -63,6 +70,7 @@ import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
 import com.legitimateapps.dulcet.library.RadioSession
 import com.legitimateapps.dulcet.library.RadioStartFailure
+import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.library.unavailableLine
 import com.legitimateapps.dulcet.library.connectionLine
 import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
@@ -75,9 +83,27 @@ import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.ui.StationLook
 import com.legitimateapps.dulcet.ui.rememberArtwork
 import com.legitimateapps.dulcet.ui.stationNameStyle
+import kotlin.math.PI
+import kotlin.math.roundToInt
 
 /** The section drawn as rows below the shelves. */
 private const val MORE_GENRES = "moreGenres"
+
+/** Not a server's station: Discovery's place on the page while there is none. */
+private const val DISCOVERY_PLACE = "place:discovery"
+
+/** [sections] with Discovery's place, where a streaming service could be connected or its first songs are still looked for. */
+@Composable
+private fun withDiscovery(sections: List<AndroidRadioSection>, services: StreamingServicesSession.State): List<AndroidRadioSection> {
+    val title = stringResource(R.string.radio_discovery)
+    val yours = stringResource(R.string.radio_made_for_you)
+    if (sections.isEmpty() || services.available.isEmpty() || services.connections.isNotEmpty() && !services.arriving ||
+        sections.any { section -> section.stations.any { it.kind == "discovery" } }) return sections
+    val place = AndroidRadioStation(id = DISCOVERY_PLACE, title = title, kind = "discovery", source = "")
+    val first = sections.first()
+    if (first.id != "yours") return listOf(AndroidRadioSection("yours", yours, listOf(place))) + sections
+    return listOf(AndroidRadioSection(first.id, first.title, first.stations.take(1) + place + first.stations.drop(1))) + sections.drop(1)
+}
 
 /** What a station's tile and row show and do. */
 private class StationActions(val playing: Boolean?, val starting: Boolean, val tap: () -> Unit)
@@ -122,7 +148,8 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
         contentWindowInsets = WindowInsets(0),
         topBar = { PhoneRootTopBar(stringResource(R.string.tab_radio), scrollBehavior) },
     ) { padding ->
-        val sections = page.sections
+        val services by session.streamingServices.state.collectAsState()
+        val sections = page.sections?.let { withDiscovery(it, services) }
         val resources = libraryResources()
         PullToRefreshBox(isRefreshing = pulled, onRefresh = {
             if (offline) session.retry() else { pulled = true; radio.refresh(online = true) }
@@ -153,7 +180,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
                             itemsIndexed(section.stations, key = { _, station -> "${section.id}:${station.id}" }) { index, station ->
                                 StationRow(station, actions(station), Modifier.testTag("radio.${section.id}.$index"))
                             }
-                        } else item(section.id) { StationShelf(account, section, ::actions) }
+                        } else item(section.id) { StationShelf(account, section, services.connections.isNotEmpty(), ::actions) }
                     }
                 }
             }
@@ -162,13 +189,14 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
 }
 
 @Composable
-private fun StationShelf(account: SearchAccount, section: AndroidRadioSection, actions: (AndroidRadioStation) -> StationActions) {
+private fun StationShelf(account: SearchAccount, section: AndroidRadioSection, connected: Boolean, actions: (AndroidRadioStation) -> StationActions) {
     Column(Modifier.fillMaxWidth().testTag("radio.${section.id}")) {
         DulcetSectionHeader(section.title)
         LazyRow(state = rememberRailState(section.stations.firstOrNull()?.id), contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
             horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
             itemsIndexed(section.stations, key = { _, station -> station.id }) { index, station ->
-                StationTile(account, station, actions(station), Modifier.railTileWidth().testTag("radio.${section.id}.$index"))
+                val tile = Modifier.railTileWidth().testTag("radio.${section.id}.$index")
+                if (station.id == DISCOVERY_PLACE) DiscoveryPlace(station, connected, tile) else StationTile(account, station, actions(station), tile)
             }
         }
     }
@@ -207,6 +235,32 @@ private fun StationTile(account: SearchAccount, station: AndroidRadioStation, ac
         // "Gorillaz Station" under "Gorillaz"; nothing under a name it would only repeat.
         if (station.queueTitle != station.title) Text(station.queueTitle, Modifier.padding(top = DulcetSpacing.xs).clearAndSetSemantics {},
             style = MaterialTheme.typography.bodyMedium, maxLines = if (isLargeText()) 2 else 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Discovery's place while no streaming service is connected: outlined in dots, as what isn't there yet. */
+@Composable
+private fun DiscoveryPlace(station: AndroidRadioStation, waiting: Boolean, modifier: Modifier) {
+    val hint = LocalServiceHint.current ?: return
+    val line = stringResource(R.string.streaming_hint_connect)
+    val outline = MaterialTheme.colorScheme.primary
+    val shape = MaterialTheme.shapes.medium
+    Box(modifier.aspectRatio(1f).clip(shape).clickable(enabled = !waiting) { hint.connecting = true }
+        .drawBehind {
+            val dot = DulcetSizes.outlineDot.toPx()
+            val corner = shape.topStart.toPx(size, this) - dot / 2
+            // So that the last dot is as far from the first as from the one before it.
+            val around = 4 * (size.width - dot - 2 * corner) + 2 * PI.toFloat() * corner
+            val spacing = around / (around / DulcetSizes.outlineDotSpacing.toPx()).roundToInt() - .01f
+            drawRoundRect(outline, Offset(dot / 2, dot / 2), Size(size.width - dot, size.height - dot), CornerRadius(corner, corner),
+                Stroke(dot, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(.01f, spacing))))
+        }.semantics(mergeDescendants = true) {}) {
+        if (waiting) CircularProgressIndicator(Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m).size(DulcetSizes.progressIndicator), strokeWidth = DulcetPlayerSizes.miniProgressThickness)
+        else Icon(StationLook.glyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m), tint = outline)
+        Column(Modifier.align(Alignment.BottomStart).padding(DulcetSpacing.m)) {
+            Text(station.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!waiting) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

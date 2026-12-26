@@ -1,11 +1,13 @@
 package com.legitimateapps.dulcet.library
 
+import android.os.SystemClock
 import androidx.compose.runtime.mutableStateMapOf
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidStreamingServices
 import com.legitimateapps.dulcet.core.AndroidStreamingStepOutcome
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
+import com.legitimateapps.dulcet.core.StreamingFinds
 import com.legitimateapps.dulcet.core.StreamingServiceKind
 import com.legitimateapps.dulcet.core.StreamingServicesPage
 import com.legitimateapps.dulcet.core.StreamingStep
@@ -57,6 +59,8 @@ public class StreamingServicesSession internal constructor(
     private var watching: Job? = null
     private var arriving: Job? = null
     public val typed: MutableMap<String, String> = mutableStateMapOf()
+    private var hasRead = false
+    private var readAt = 0L
     private val mutableState = MutableStateFlow(State())
     public val state: StateFlow<State> = mutableState.asStateFlow()
 
@@ -71,6 +75,10 @@ public class StreamingServicesSession internal constructor(
         val kinds: Map<String, StreamingServiceKind> = emptyMap(),
         /** The service being connected, from the tap to its end. */
         val connecting: String? = null,
+        /** A service was connected within the last minutes, here or elsewhere, and its first songs may still be looked for. */
+        val arriving: Boolean = false,
+        /** How many services began to work while this was watching: those of the first answer were there before. */
+        val arrivals: Int = 0,
         val step: StreamingStep? = null,
         /** An answer is awaited. */
         val sending: Boolean = false,
@@ -84,7 +92,23 @@ public class StreamingServicesSession internal constructor(
         private fun unconnected(services: List<String>) = services.filter { service -> connections.none { it.own && it.service == service } }
     }
 
-    public fun refresh(): Unit = services.page { take(it.page) }
+    /** Read once more, and again, where the answer is lost on a weak line. */
+    public fun refresh() {
+        scope.launch { for (wait in listOf(0L, 2_000L, 6_000L)) { delay(wait); if (refreshed()) return@launch } }
+    }
+
+    /** The network or the app came back: a service may have been connected or given up on another device meanwhile. */
+    public fun cameBack() { if (state.value.available.isNotEmpty() && SystemClock.elapsedRealtime() - readAt > 30_000) refresh() }
+
+    /** Reads them, and is back once that is done; false where it wasn't answered. */
+    public suspend fun refreshed(): Boolean = suspendCancellableCoroutine { waiting ->
+        services.page { take(it.page); if (waiting.isActive) waiting.resume(it.page != null) }
+    }
+
+    /** What a station has, or with a service would have, beside the library's songs; null where the server didn't say. */
+    public suspend fun finds(station: String): StreamingFinds? = suspendCancellableCoroutine { waiting ->
+        services.finds(station) { if (waiting.isActive) waiting.resume(it.finds) }
+    }
 
     /** Moves the connection at [from] to [to] in the order they are asked. */
     public fun move(from: Int, to: Int) {
@@ -135,7 +159,11 @@ public class StreamingServicesSession internal constructor(
     private fun take(page: StreamingServicesPage?) {
         if (page == null) return
         rememberStreamingServiceNames(page.about.associate { it.service to it.name })
-        mutableState.value = mutableState.value.copy(connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
+        val before = mutableState.value.connections.map { it.id }
+        val came = hasRead && page.service.any { it.working && it.id !in before }
+        hasRead = true; readAt = SystemClock.elapsedRealtime()
+        mutableState.value = mutableState.value.copy(arrivals = mutableState.value.arrivals + if (came) 1 else 0, connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
+        if (page.service.isEmpty()) endArriving() else if (came) awaitNewSongs()
     }
 
     private suspend fun read(call: ((AndroidStreamingStepOutcome) -> Unit) -> Unit): StreamingStep? =
@@ -167,7 +195,7 @@ public class StreamingServicesSession internal constructor(
     /** Shows a step; true when there is nothing to wait for. */
     private fun show(now: StreamingStep): Boolean {
         when (now.type) {
-            "done" -> { end(); refresh(); awaitNewSongs() }
+            "done" -> { end(); refresh() }
             "failed" -> end(StreamingProblem.Refused(now.error))
             else -> {
                 val previous = mutableState.value.step
@@ -181,19 +209,26 @@ public class StreamingServicesSession internal constructor(
         return true
     }
 
-    /** A new service's first songs are found within seconds, and Discovery comes with them. */
+    /** A new service's first songs are found within seconds as a rule, and Discovery comes with them. */
     private fun awaitNewSongs() {
         arriving?.cancel()
+        mutableState.value = mutableState.value.copy(arriving = true)
         arriving = scope.launch {
             for (wait in NEW_SONGS_MILLIS) { delay(wait); radioChanged() }
+            mutableState.value = mutableState.value.copy(arriving = false)
         }
+    }
+
+    private fun endArriving() {
+        arriving?.cancel(); arriving = null
+        mutableState.value = mutableState.value.copy(arriving = false)
     }
 
     override fun close() { end(); scope.cancel() }
 
     private companion object {
         const val STEP_READ_MILLIS = 2_000L
-        val NEW_SONGS_MILLIS = listOf(8_000L, 15_000L)
+        val NEW_SONGS_MILLIS = listOf(8_000L, 15_000L, 30_000L, 60_000L, 60_000L)
     }
 }
 

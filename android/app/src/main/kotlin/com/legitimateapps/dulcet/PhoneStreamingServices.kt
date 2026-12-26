@@ -115,7 +115,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
             val offer: @Composable (String) -> Unit = { service ->
                 val kind = state.kinds[service]
                 SettingRow(title = streamingServiceName(service),
-                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.metadataLine(),
+                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\n"),
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
                     trailing = { ConnectButton(service, stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
             }
@@ -233,8 +233,7 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
                     step.progress?.let { Text(it, Modifier.padding(horizontal = DulcetSpacing.xl), textAlign = TextAlign.Center) }
                 }
                 signInUrl != null -> Column(Modifier.fillMaxSize()) {
-                    // The service's words for it are about cookies, which nobody here has seen.
-                    if (step.error != null) Text(stringResource(R.string.streaming_refused), Modifier.padding(DulcetSpacing.l), color = MaterialTheme.colorScheme.error)
+                    (step.error ?: step.fields.firstNotNullOfOrNull { it.error })?.let { Text(it, Modifier.padding(DulcetSpacing.l), color = MaterialTheme.colorScheme.error) }
                     ServiceSignIn(signInUrl, cookies, Modifier.fillMaxSize()) { found ->
                         services.answer(found.map { StreamingAnswer(it.key, it.value) })
                     }

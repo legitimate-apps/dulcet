@@ -1784,6 +1784,12 @@ public class AndroidPlaybackController internal constructor(
         job.start()
     }
 
+    /** The station that plays goes on in a new order after this song: what it is made of has changed. */
+    public fun renewStation() {
+        if (!live() || queueLoading() || refuseForeignQueue()) return
+        preloadTriedBoundary = null; captureEdit(queue.renewStation()); publish()
+    }
+
     public fun setShuffle(enabled: Boolean) {
         if (!live() || refuseForeignQueue()) return
         preloadTriedBoundary = null; captureEdit(queue.setShuffle(enabled)); publish()

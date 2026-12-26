@@ -299,9 +299,11 @@ internal fun PhoneApp(
         startStation(context, library.radio, AndroidRadioStation.ofArtist(artist, title), plays, first)
     }.takeIf { connected.isReading }
     val goTo: (String) -> Unit = { page -> playerOpen = false; if (routes.lastOrNull() != page) routes += page }
+    val hint = remember(library) { ServiceHint(library.streamingServices, preferences, account.providerInstanceId) }
+    ServiceHintWatch(hint, library.streamingServices, playbackState, foreground, connected is LibraryConnectionState.Online, playback)
     PhoneFrame(account, playbackState, playback, playerOpen, { playerOpen = it },
         places = PlayerPlaces({ goTo("album:$it") }, { goTo("artist:$it") }, createStation),
-        back = if (routes.isNotEmpty()) { { routes.removeAt(routes.lastIndex) } } else null, library = library, hideBottomBar = playlistEditing || routes.lastOrNull() == "account", tabs = {
+        back = if (routes.isNotEmpty()) { { routes.removeAt(routes.lastIndex) } } else null, library = library, hint = hint, hideBottomBar = playlistEditing || routes.lastOrNull() == "account", tabs = {
         NavigationBar {
             NavigationBarItem(
                 selected = tab == PhoneTab.ListenNow,
@@ -459,6 +461,7 @@ internal fun PhoneFrame(
     library: LibrarySession? = null,
     hideBottomBar: Boolean = false,
     places: PlayerPlaces? = null,
+    hint: ServiceHint? = null,
     tabs: @Composable () -> Unit,
     page: @Composable () -> Unit,
 ) {
@@ -473,7 +476,7 @@ internal fun PhoneFrame(
     // The player is in front from the moment it is asked open until its exit slide has finished.
     val player = remember { MutableTransitionState(covered) }.apply { targetState = covered }
     val inFront = player.currentState || player.targetState
-    Box(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalServiceHint provides hint) { Box(Modifier.fillMaxSize()) {
         Scaffold(
             // While the full player covers them -- entering, open, or sliding away -- a screen
             // reader must reach nothing of the page, the now-playing bar or the tabs, so there is
@@ -483,6 +486,7 @@ internal fun PhoneFrame(
             contentWindowInsets = WindowInsets(0),
             bottomBar = {
                 if (!hideBottomBar) Column {
+                    if (playbackState.hasSession) ServiceHintAbovePlayer(account)
                     if (playbackState.hasSession) MiniPlayer(account, playbackState, playback) { setPlayerOpen(true) }
                     tabs()
                 }
@@ -502,7 +506,8 @@ internal fun PhoneFrame(
         ) {
             if (playback != null) NowPlayingScreen(account, playbackState, playback, library, places) { setPlayerOpen(false) }
         }
-    }
+        if (hint != null && library != null) ServiceHintServices(hint, library.streamingServices, account)
+    } }
 }
 
 private fun saveTab(preferences: android.content.SharedPreferences?, tab: PhoneTab) {
