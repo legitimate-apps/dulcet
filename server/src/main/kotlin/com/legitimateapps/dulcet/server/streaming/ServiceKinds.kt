@@ -45,8 +45,19 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
  * between them. What isn't named here keeps the service's own words.
  */
 internal object ServiceWords {
+    const val SPOTIFY_NETWORK = "To pair Spotify, your Spotify app and server must be on the same network."
+    const val TIDAL_CODE = "Enter this code at link.tidal.com. Dulcet continues automatically once you approve."
+
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
+        service == "qobuz" && step == "user" -> "Sign In to Qobuz"
+        service == "deezer" && step == "profile" -> "Choose a Deezer Family Profile"
+        step == "playback_backend" -> "Choose a Spotify Player"
+        step == "playback_auth" || step == "playback_browser_open" -> "Approve Spotify Playback"
+        step == "playback_browser" -> "Finish Spotify Approval"
+        step == "developer_optin" -> "Connect Spotify"
+        step == "soloist_download" || step == "soloist_terms" -> "Download Spotify Soloist?"
         step == "soloist_api_key" -> "Your Spotify Key"
+        step == "soloist_repair" -> "Spotify Pairing"
         isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || step == "authenticate" || said == null -> "Sign In to ${ServiceKind.name(service)}"
         else -> plain(said)
     }
@@ -54,24 +65,57 @@ internal object ServiceWords {
     /** Nothing where the page or the form itself says what to do. */
     fun text(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         isSignIn || service == "apple_music" && step != "app_token" || step == "authenticate" -> null
-        step == "soloist_api_key" -> "Spotify gives everyone with Premium a key of their own. Choose Generate API Key on its page, copy the key and paste it here. By connecting you accept Spotify's terms for it."
+        service == "deezer" && step == "profile" || service == "qobuz" && step == "user" -> null
+        step == "playback_backend" -> "Choose librespot only if you've used it with this account in the past year."
+        step == "playback_auth" || step == "playback_browser_open" -> "In a browser, choose Agree. If the next page won't load, copy its full address."
+        step == "playback_browser" -> "Paste the full address of the page that wouldn't load."
+        step == "developer_optin" -> null
+        step == "soloist_download" || step == "soloist_terms" -> "Leave this off to choose another player."
+        step == "soloist_api_key" -> "Choose Generate API Key on Spotify's page and paste the key here."
+        step == "soloist_repair" -> "If playback stopped working, pair again with the same Spotify account."
+        service == "tidal" && step == "device_login" -> TIDAL_CODE
         step == "device_login" -> "Check that ${ServiceKind.name(service)} shows this code"
         else -> plain(said)
     }
 
+    fun label(key: String?, said: String?) = when (key) {
+        "playback_backend" -> "Player"
+        "playback_auth_method" -> "How do you want to approve playback?"
+        "playback_callback_url" -> "Page address"
+        "soloist_download_consent" -> "Allow this server to download Spotify Soloist from Spotify, keep it and update it automatically."
+        "soloist_repair" -> "Pair again with Spotify"
+        "soloist_api_key" -> "API key"
+        "soloist_api_key_hint" -> "Leave this blank to keep your current key."
+        else -> said
+    }
+
     /** The name in Spotify's list is Music Assistant's own and can't be changed. */
-    fun progress(step: String?, said: String?) = if (step == "soloist_pairing")
-        "In the Spotify app, play any song, tap the speaker and choose “$PAIRING”. Your device has to be in the same network as your server."
-    else plain(said)
+    fun progress(step: String?, said: String?) = when (step) {
+        "soloist_pairing", "playback_pairing" -> "In the Spotify app, play a song with the account you just used. Tap the device icon and choose “$PAIRING”."
+        else -> plain(said)
+    }
 
     fun help(said: String?) = plain(said)?.takeUnless { "remote server" in it }
 
     fun error(service: String, said: String?) = when {
-        said == null -> null
-        TOKEN.containsMatchIn(said) -> "${ServiceKind.name(service)} didn't take the sign-in. Try again."
-        PAIRING in said && "in time" in said -> "“$PAIRING” wasn't chosen in Spotify. If it isn't in Spotify's list, your device and your server are in different networks."
-        "no subscription" in said || "Premium account is required" in said -> "This ${ServiceKind.name(service)} account has no subscription"
-        "already set up in" in said || "already used by another" in said -> "This account is already connected"
+        said.isNullOrBlank() -> null
+        said == "replaced" -> "Another sign-in took the place of this one."
+        said == "aborted" -> "The sign-in was cancelled."
+        said == "internal_error" -> "Something went wrong during sign-in. Try again."
+        said == "gw_no_session" || "could not establish a playback session" in said -> "Deezer signed you in but couldn't start playback. Try again."
+        said == "premium_required" || "Premium account is required" in said -> "This ${ServiceKind.name(service)} account needs Premium to play music in Dulcet."
+        said == "no_subscription" || "no subscription" in said -> "This ${ServiceKind.name(service)} account needs a subscription to play music in Dulcet."
+        said == "account_already_configured" || "already set up in" in said || "already used by another" in said -> "This account is already connected."
+        said == "provider_account_changed" || "different account than the one" in said -> "Sign in with the account you connected before."
+        said == "timed_out" || "timed out" in said -> "The sign-in timed out. Try again."
+        said == "soloist_unsupported_platform" || "Soloist is not available for this system" in said -> "This server can't run Spotify Soloist. Choose librespot if you've used it in the past year."
+        said == "soloist_consent_required" || "Soloist can only be used" in said -> "Spotify Soloist needs permission to download. Choose a player to continue."
+        said == "soloist_account_mismatch" || said == "playback_account_mismatch" ||
+            "different Spotify account" in said || "Spotify app signed in to a different account" in said -> "Pair with the same Spotify account you used to sign in."
+        said == "soloist_pairing_not_completed" || said == "pairing_not_completed" || PAIRING in said && "in time" in said -> "Spotify pairing timed out. Choose “$PAIRING” in the Spotify app."
+        TOKEN.containsMatchIn(said) || said in setOf("login_failed", "arl_rejected", "auth_failed") ||
+            said.startsWith("Authorization failed") || said.startsWith("Login failed") || said.startsWith("Could not link") ||
+            said.startsWith("Could not sign in") || "authentication failed" in said -> "${ServiceKind.name(service)} didn't accept the sign-in. Try again."
         else -> plain(said)
     }
 
