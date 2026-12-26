@@ -714,6 +714,13 @@ internal class PlaybackQueueController(
         return editedTransition()
     }
 
+    fun arrangeUpcoming(queueEntryIds: List<QueueEntryId>): PlaybackQueueTransition {
+        val serverId = queues.activeServerId() ?: return emptyTransition()
+        queues.arrangeUpcoming(serverId, queueEntryIds)
+        skippedPastFailures.clear()
+        return editedTransition()
+    }
+
     /**
      * Removes a queue entry that is not playing. Removing the current entry is refused rather than
      * interpreted: it would either stop the music or silently start something, and a listener who
