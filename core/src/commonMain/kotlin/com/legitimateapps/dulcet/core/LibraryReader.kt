@@ -708,8 +708,28 @@ internal class LibraryReader(
     /** The epoch keys under which the Songs list was found longer than the device sorts. */
     internal val songsTooManyUnder = mutableSetOf<String?>()
 
-    /** A reading of every song that failed part way, for the next try to go on from. */
+    /** The prefix and the last batch of Songs belong to this reader even when its window closes. */
     internal var songsPartRead: SongsPartRead? = null
+    private val songPages = linkedMapOf<SongPage, Deferred<PageRead>>()
+    private var canReusePages: () -> Boolean = { false }
+
+    internal fun forgetSongPages() = songPages.clear()
+
+    internal suspend fun songPage(key: SongPage, request: ListRequestSpec): PageRead {
+        if (!canReusePages()) songPages.clear()
+        if (songPages.isEmpty()) {
+            val started = config.monotonic.markNow()
+            val authorized = captureRequestAuthorization()
+            canReusePages = { authorized() && started.elapsedNow().inWholeMilliseconds < config.revalidateWithinMillis }
+        }
+        songPages[key]?.takeUnless { it.isCancelled }?.let { return it.await() }
+        if (songPages.size >= maxOf(2, config.wholeSongsInFlight)) songPages.remove(songPages.keys.first())
+        val read = scope.async { listPage(request, key.offset, key.size, key.fill) }
+        songPages[key] = read
+        return read.await()
+    }
+
+    internal fun forgetSongPage(key: SongPage) { songPages.remove(key) }
 
     /** The epoch keys under which the albums that date the songs were read. */
     internal val songAlbumsReadUnder = mutableSetOf<String?>()
