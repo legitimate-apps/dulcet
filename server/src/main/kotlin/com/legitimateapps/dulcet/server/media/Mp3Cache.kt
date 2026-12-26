@@ -206,6 +206,28 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         } finally { release(path, entry) }
     }
 
+    /** One ffmpeg process may be writing the same piece at several rates. Finish that
+     * piece for a listener even when the rest of the preparation has to yield. */
+    internal class Preparing {
+        val bytes = CompletableDeferred<ByteArray?>()
+        @Volatile var wanted = false
+    }
+
+    private val preparing = java.util.concurrent.ConcurrentHashMap<Pair<Path, Long>, Preparing>()
+
+    internal fun prepare(paths: List<Path>, number: Long, encode: (Map<Path, Preparing>) -> Unit) {
+        val parts = paths.associateWith { Preparing() }
+        try {
+            for ((path, part) in parts) preparing[path to number] = part
+            encode(parts)
+        } finally {
+            for ((path, part) in parts) {
+                preparing.remove(path to number, part)
+                part.bytes.complete(null)
+            }
+        }
+    }
+
     inner class File(
         val source: Path, val path: Path, val layout: Mp3Layout,
         private val identity: SourceIdentity = SourceIdentity.read(source),
@@ -297,6 +319,9 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
                             ByteArray(size).also { bytes -> it.file.readFully(bytes) }
                         }
                     }
+                } ?: preparing[light(path) to number]?.let {
+                    it.wanted = true
+                    it.bytes.await()?.also { verifySource() }
                 } ?: run {
                     beforeEncode()
                     encode(part, foreground).also { verifySource() }

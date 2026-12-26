@@ -152,11 +152,17 @@ internal class LightAhead(
                 waitWhileBusy()
                 if (closed || requested) throw TranscodeBusyException()
                 val paths = missing.associate { it.layout.rate to outputs.getValue(it.layout.rate) }
-                ctx.transcoder.blocksAhead(source, missing.first().layout.Part(number), paths, ::stop)
-                for (start in missing) {
-                    val part = start.layout.Part(number)
-                    val output = Files.newInputStream(paths.getValue(start.layout.rate)).use { it.readNBytes(part.frames * start.layout.frame) }
-                    audio.getValue(start).write(part.audio(output))
+                ctx.mp3Cache.prepare(missing.map { it.path }, number) { parts ->
+                    ctx.transcoder.blocksAhead(source, missing.first().layout.Part(number), paths) {
+                        closed || requested || (parts.values.none { it.wanted } && busy())
+                    }
+                    for (start in missing) {
+                        val part = start.layout.Part(number)
+                        val output = Files.newInputStream(paths.getValue(start.layout.rate)).use { it.readNBytes(part.frames * start.layout.frame) }
+                        val bytes = part.audio(output)
+                        audio.getValue(start).write(bytes)
+                        parts.getValue(start.path).bytes.complete(bytes)
+                    }
                 }
             }
             check(SourceIdentity.read(source).stamp == song.stamp)

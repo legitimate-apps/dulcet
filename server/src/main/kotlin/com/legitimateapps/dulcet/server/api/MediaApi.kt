@@ -135,17 +135,25 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 return@withContext
             } catch (_: java.io.IOException) { false }
             if (waited && serveReady()) return@withContext
-            // Only ffmpeg can write a FLAC's length into the header of the file it keeps, and it stops altogether when that file has no room left.
-            val alone = format == OutputFormat.FLAC
-            // Some drives say 0 when they can't tell.
-            val room = !alone || runCatching { Files.getFileStore(cached.parent).usableSpace }.getOrDefault(0L) !in 1 until FLAC_ROOM
-            val temporary = if (!readyDir || !room) null else try { Files.createTempFile(cached.parent, key, ".part") } catch (_: java.io.IOException) { null }
-            val process = try {
-                conversion.start()
-                ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch, file = temporary.takeIf { alone })
-            } catch (error: Exception) { temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
-            try { call.ktor.respond(ProcessContent(call, process, type, temporary, cached, copies = !alone) { SourceIdentity.read(media.path) == identity }) }
-            catch (error: Exception) { process.destroyForcibly(); temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
+            suspend fun send() {
+                if (readyDir && serveReady()) return
+                // Only ffmpeg can write a FLAC's length into the header of the file it keeps, and it stops altogether when that file has no room left.
+                val alone = format == OutputFormat.FLAC
+                // Some drives say 0 when they can't tell.
+                val room = !alone || runCatching { Files.getFileStore(cached.parent).usableSpace }.getOrDefault(0L) !in 1 until FLAC_ROOM
+                val temporary = if (!readyDir || !room) null else try { Files.createTempFile(cached.parent, key, ".part") } catch (_: java.io.IOException) { null }
+                val process = try {
+                    conversion.start()
+                    ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch, file = temporary.takeIf { alone })
+                } catch (error: Exception) { temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
+                try { call.ktor.respond(ProcessContent(call, process, type, temporary, cached, copies = !alone) { SourceIdentity.read(media.path) == identity }) }
+                catch (error: Exception) { process.destroyForcibly(); temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
+            }
+            if (!readyDir) send()
+            else while (!ctx.transcoder.stream(cached, ::send)) {
+                ctx.transcoder.awaitMaking(cached)
+                if (serveReady()) break
+            }
         }
     }
 

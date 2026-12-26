@@ -10,6 +10,7 @@ import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.Semaphore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -192,6 +193,23 @@ class Transcoder(private val ffmpeg: String) {
 
     /** A plain request waiting for a range request's file counts as a listener too. */
     suspend fun awaitMaking(target: Path): Boolean = share(target, null)
+
+    /** The first listener takes stdout immediately. Others can wait for its copy just as
+     * for a range conversion. A disconnect releases them to try again. */
+    internal suspend fun stream(target: Path, send: suspend () -> Unit): Boolean {
+        val done = CompletableDeferred<Unit>()
+        val live = Conversion(done).apply { listeners = 1 }
+        synchronized(making) {
+            if (making.putIfAbsent(target, live) != null) return false
+        }
+        try {
+            send()
+            return true
+        } finally {
+            synchronized(making) { making.remove(target, live) }
+            done.complete(Unit)
+        }
+    }
 
     private suspend fun share(target: Path, encode: (suspend () -> Unit)?): Boolean {
         val song = synchronized(making) {
