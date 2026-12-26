@@ -15,8 +15,8 @@ enum DulcetStrings {
     static let serviceHintConnectShort = text("streaming.hint.connectShort", "Connect")
     static func serviceHintWith(_ services: String) -> String { formatted("streaming.hint.with", "with %@", services) }
     /// The first services by name, and whether there are more; nil without any.
-    static func serviceNames(_ services: [String], most: Int) -> String? {
-        let names = services.prefix(most).map(DulcetStreamedSong.name(of:))
+    static func serviceNames(_ services: [String], most: Int, kinds: [String: DulcetStreamingKind] = [:]) -> String? {
+        let names = services.prefix(most).map { kinds[$0]?.name ?? DulcetStreamedSong.name(of: $0) }
         guard !names.isEmpty else { return nil }
         return services.count > most ? formatted("streaming.hint.more", "%@ and more", names.joined(separator: ", ")) : names.formatted(.list(type: .and))
     }
@@ -25,10 +25,14 @@ enum DulcetStrings {
     static let streamingSquare = text("streaming.square", "Square code that opens Streaming Services in Dulcet on your phone")
     static let serviceHintStations = text("streaming.hint.stations", "Hear new songs on your stations")
     static let streamingServices = text("settings.streaming", "Streaming Services")
+    static let streamingNotWorking = text("streaming.notWorking", "Not working")
+    static func streamingSharedBy(_ name: String) -> String { formatted("streaming.sharedBy", "Shared by %@", name) }
+    static let streamingAskSharer = text("streaming.askSharer", "Ask who shared it to sign in again")
     static let streamingNotConnected = text("streaming.notConnected", "Not Connected")
     static let streamingDisconnect = text("streaming.disconnect", "Disconnect")
     static func streamingDisconnectAsk(_ service: String) -> String { formatted("streaming.disconnect.ask", "Disconnect %@?", service) }
     static let streamingSignInAgain = text("streaming.signInAgain", "Sign In Again")
+    static let streamingMoreOptions = text("streaming.moreOptions", "More Options")
     static let streamingMore = text("streaming.more", "More")
     static let streamingUntested = text("streaming.untested", "Untested")
     static let streamingHelp = text("streaming.help", "Help")

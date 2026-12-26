@@ -1018,6 +1018,34 @@ public class AndroidPlaybackController internal constructor(
         selectQueue(tracks, startIndex, source, sourceName, sourceRawId, shuffle)
     }
 
+    /** The page can still be finding songs when Play starts. Only this selection takes the rest. */
+    public fun playDiscoverAlbum(rows: List<AndroidTrack?>, start: Int, title: String): (List<AndroidTrack?>) -> Unit {
+        val tracks = rows.filterNotNull()
+        if (rows.getOrNull(start) == null || tracks.any { it.providerInstanceId != account.providerInstanceId }) return {}
+        playQueue(tracks, rows.take(start).count { it != null }, AndroidQueueSource.Library, title)
+        val choice = playbackChoice
+        val placed = rows.toMutableList()
+        val pending = resolution
+        val turn = albumTurn
+        return { next ->
+            scope.launch {
+                pending?.join()
+                if (choice != playbackChoice || choice != installedChoice || turn != albumTurn || next.size != placed.size || !ownsActiveQueue()) return@launch
+                val additions = next.mapIndexedNotNull { index, track ->
+                    if (track == null || track.providerInstanceId != account.providerInstanceId || placed[index] != null) return@mapIndexedNotNull null
+                    placed[index] = track
+                    remember(track)
+                    index to PlaybackQueueItem(ProviderItemId(track.providerInstanceId, track.rawId), track.durationMilliseconds?.milliseconds, track.albumRawId)
+                }
+                if (additions.isNotEmpty()) edit {
+                    queue.place(additions, placed.map { it?.rawId.orEmpty() }, QueueSourceContext(QueueSourceKind.Library, null, title))
+                }
+            }
+        }
+    }
+
+    private var albumTurn = 0L
+
     /** Replaces the queue with a station's first songs; it asks for more as they run out (spec §29.4). */
     public fun playStation(start: AndroidStationStart) {
         selectQueue(start.tracks, 0, AndroidQueueSource.Library, start.title, station = start.station)
@@ -1736,6 +1764,7 @@ public class AndroidPlaybackController internal constructor(
      */
     public fun clearUpcoming(): Boolean {
         if (!live() || queueLoading() || refuseForeignQueue()) return false
+        albumTurn++
         return edit { queue.clearUpcoming() }
     }
 

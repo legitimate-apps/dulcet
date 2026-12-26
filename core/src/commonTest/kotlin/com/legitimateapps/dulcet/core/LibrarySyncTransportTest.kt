@@ -33,6 +33,19 @@ import kotlin.test.assertTrue
  */
 class LibrarySyncTransportTest {
     @Test
+    fun missingAlbumSongsKeepTheirOwnPositionsAndSeconds() = runTest {
+        val source = StreamingServicesSource { _, parameters ->
+            val songs = StreamingServicesSource.WIRE.parseToJsonElement(parameters.toMap().getValue("songs")) as JsonArray
+            assertEquals(listOf(JsonPrimitive(2), JsonNull), songs.map { (it as JsonObject)["disc"] })
+            assertEquals(listOf(JsonPrimitive(1), JsonPrimitive(7)), songs.map { (it as JsonObject)["track"] })
+            assertEquals(listOf(JsonNull, JsonPrimitive(215)), songs.map { (it as JsonObject)["duration"] })
+            LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok","dulcetStreamingSongs":{}}}""", "")
+        }
+        source.find(listOf(StreamingWanted("a", "First", "Song", disc = 2, track = 1),
+            StreamingWanted("b", "Second", "Song", track = 7, duration = 215)), StreamingWantedAlbum("Album", "Various"))
+    }
+
+    @Test
     fun enumeratedTracksKeepTheirAlbumInThePlayableRecord() {
         val rows = parseEnumeratedTracks(SERVER, libraryFixture().songPageResponse(0, 3))
         assertTrue(rows.isNotEmpty())

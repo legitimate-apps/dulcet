@@ -4286,6 +4286,13 @@ func aSongFromTheServiceComesInAtItsPlaceOnTheAlbum() async throws {
     #expect(order == ["one", "svc-two", "three", ""])
 }
 
+@Test @MainActor
+func aLaterAlbumAnswerCannotRepeatARecordingAlreadyQueued() throws {
+    let song = try #require(item("track", "same", title: "Song").playableTrack)
+    #expect(albumRecordings([song, song]) == [song, nil])
+    #expect(albumRecordings([song, song], queued: [1: song]) == [nil, song])
+}
+
 @Test(arguments: [Int64?.none, Int64?.some(180_000)]) @MainActor
 func discoverSongPlaybackUsesAnExactScopedLookupWithoutATitleSearch(duration: Int64?) throws {
     let factory = RecordingReaderFactory()

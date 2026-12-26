@@ -280,7 +280,7 @@ private struct DulcetMacPlayerBarSong: View {
 
     /// Music names the artist and the album on one line. A song from a streaming service has the service there.
     private func line(_ words: DulcetNowPlayingBarWords) -> String {
-        if let streamed = player?.current.streamed { return [words.subtitle, streamed.serviceName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
+        if let name = player?.current.serviceName { return [words.subtitle, name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
         return [words.subtitle, player?.current.albumTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
     }
 

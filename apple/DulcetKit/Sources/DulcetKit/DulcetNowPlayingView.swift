@@ -1415,8 +1415,8 @@ struct DulcetNowPlayingView: View {
                 // Between the times, as Apple Music shows it. The buffering cue takes the same
                 // place and wins while it shows.
                 if !(player.phase == .buffering && cueShown) {
-                    if let streamed = player.current.streamed {
-                        DulcetStreamedSongMark(song: streamed)
+                    if let name = player.current.serviceName {
+                        DulcetStreamedSongMark(name: name)
                         Spacer()
                     }
 #if os(tvOS)

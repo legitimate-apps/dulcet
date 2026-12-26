@@ -35,6 +35,9 @@
     <string name="tab_radio">Radio</string>
     <string name="streaming_services">Streaming services</string>
     <string name="streaming_connected">Connected</string>
+    <string name="streaming_not_working">Not working</string>
+    <string name="streaming_shared_by">Shared by %1$s</string>
+    <string name="streaming_ask_sharer">Ask who shared it to sign in again</string>
     <string name="streaming_not_connected">Not connected</string>
     <string name="streaming_refused">Didn\'t work</string>
     <string name="streaming_disconnect">Disconnect</string>
@@ -42,6 +45,8 @@
     <string name="streaming_sign_in">Sign in</string>
     <string name="streaming_hint_title">Hear new songs</string>
     <string name="streaming_hint_with">with %1$s</string>
+    <string name="streaming_more_options">More Options</string>
+    <string name="streaming_no_matches">No matching services</string>
     <string name="streaming_more">More</string>
     <string name="streaming_untested">Untested</string>
     <string name="streaming_help">Help</string>

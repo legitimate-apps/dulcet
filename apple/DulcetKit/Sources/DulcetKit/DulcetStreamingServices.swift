@@ -53,9 +53,11 @@ public struct DulcetStreamingKind: Hashable, Sendable {
     }
 
     /// The names servers gave, for the songs in the player and in Up Next, which name only the service.
-    private static let names = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
-    static func remember(_ kinds: [DulcetStreamingKind]) { names.withLock { held in for kind in kinds { held[kind.service] = kind.name } } }
-    static func name(of service: String) -> String? { names.withLock { $0[service] } }
+    private static let names = OSAllocatedUnfairLock<[String: [String: String]]>(initialState: [:])
+    static func remember(_ kinds: [String: DulcetStreamingKind], on server: String) {
+        names.withLock { $0[server] = kinds.mapValues(\.name) }
+    }
+    static func name(of service: String, on server: String) -> String? { names.withLock { $0[server]?[service] } }
 }
 
 /// One step of connecting a service, in the service's own words.
@@ -204,6 +206,7 @@ public final class DulcetStreamingServices {
 
     func finds(_ station: String) async -> DulcetStationFinds? { await server.readStationFinds(station) }
     var notesKey: String { server.streamingNotesKey }
+    func name(of service: String) -> String { kinds[service]?.name ?? DulcetStreamedSong.name(of: service) }
 
     /// Empty where the server plays from no service: nothing about them is shown then.
     public var isOffered: Bool { !available.isEmpty }
@@ -312,7 +315,8 @@ public final class DulcetStreamingServices {
         if available != page.available { available = page.available }
         if more != page.more { more = page.more }
         let known = Dictionary(page.kinds.map { ($0.service, $0) }) { first, _ in first }
-        if kinds != known { kinds = known; DulcetStreamingKind.remember(page.kinds) }
+        DulcetStreamingKind.remember(known, on: notesKey)
+        if kinds != known { kinds = known }
     }
 
     private func run(_ call: DulcetStreamingCall) {

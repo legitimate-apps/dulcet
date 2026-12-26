@@ -114,7 +114,7 @@ private fun OnCover(account: SearchAccount, hint: ServiceHint, width: Dp, height
                     val isWhole = (width - edge * 2 - DulcetSpacing.m * 2).value >= WHOLE_LABEL * scale
                     Text(if (isWhole) spoken else stringResource(R.string.connect), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (!low) serviceNames(hint.offered, 3)?.let {
+                if (!low) serviceNames(hint.offered, 3, account.providerInstanceId)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -134,13 +134,13 @@ internal fun ColumnScope.ServiceHintAbovePlayer(account: SearchAccount) {
                 val covers = fitting(maxWidth.value, scale, DulcetSizes.hintSmallCover.value, own = DulcetSizes.hintClose.value + CONNECT_WIDTH * scale + DulcetSpacing.s.value * 3)
                 if (scale < LARGE_TEXT) Row(horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.s), verticalAlignment = Alignment.CenterVertically) {
                     Covers(account, hint, covers, large = false)
-                    Words(hint, Modifier.weight(1f))
+                    Words(hint, account, Modifier.weight(1f))
                     Connect(hint)
                     Close(hint, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 } else Column(verticalArrangement = Arrangement.spacedBy(DulcetSpacing.s)) {
                     // Large text: the words over the button, each with the whole width.
                     Row(horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.s)) {
-                        Words(hint, Modifier.weight(1f))
+                        Words(hint, account, Modifier.weight(1f))
                         Close(hint, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                     }
                     Connect(hint)
@@ -151,9 +151,9 @@ internal fun ColumnScope.ServiceHintAbovePlayer(account: SearchAccount) {
 }
 
 @Composable
-private fun Words(hint: ServiceHint, modifier: Modifier) = Column(modifier) {
+private fun Words(hint: ServiceHint, account: SearchAccount, modifier: Modifier) = Column(modifier) {
     Text(stringResource(R.string.streaming_hint_title), style = MaterialTheme.typography.titleSmall)
-    serviceNames(hint.offered, 2)?.let {
+    serviceNames(hint.offered, 2, account.providerInstanceId)?.let {
         Text(stringResource(R.string.streaming_hint_with, it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
