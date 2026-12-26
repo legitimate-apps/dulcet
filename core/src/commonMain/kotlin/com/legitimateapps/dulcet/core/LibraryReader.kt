@@ -2529,6 +2529,8 @@ internal sealed interface LibraryItem {
         val isrc: String? = null,
         /** Only on the page of a playlist that several people share: who put it in. */
         val addedBy: PlaylistAdder? = null,
+        /** The artist this song is filed under in Downloaded, which can differ from the performer. */
+        val downloadedArtistRawId: String? = null,
     ) : LibraryItem
 
     data class Playlist(
