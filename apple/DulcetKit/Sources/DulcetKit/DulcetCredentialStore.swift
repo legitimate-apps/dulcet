@@ -7,10 +7,19 @@ public protocol DulcetCredentialStoring: AnyObject {
     func load() throws -> DulcetAccountConnectRequest?
     func save(_ request: DulcetAccountConnectRequest) throws
     func delete() throws
+    func deleteRetiredAccount(_ id: String?) async throws
 }
 
 public extension DulcetCredentialStoring {
     var credentialGeneration: Int64 { 0 }
+
+    func deleteRetiredAccount(_ id: String?) async throws {
+        if let id, let saved = self as? any DulcetSavedServerCredentialStoring {
+            try saved.delete(providerInstanceID: id)
+        } else {
+            try delete()
+        }
+    }
 }
 
 /// Credential stores that persist the locally minted provider-instance identity with the account.
@@ -202,6 +211,23 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw storeError(for: status)
         }
+        forget(accountID)
+    }
+
+    // Withdraw the UUID before waiting on Keychain. A locked store must never restore an
+    // account whose rows are gone. A later sign-in gets its own UUID.
+    public func deleteRetiredAccount(_ id: String?) async throws {
+        guard let id = id ?? activeAccountID else { return }
+        forget(id)
+        let status = await Task.detached { [service] in
+            let result = SecItemDelete(Self.baseQuery(service: service, accountID: id) as CFDictionary)
+            _ = SecItemDelete(Self.baseQuery(service: service, accountID: id + ".server-session") as CFDictionary)
+            return result
+        }.value
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw storeError(for: status) }
+    }
+
+    private func forget(_ accountID: String) {
         defaults.set(savedProviderInstanceIDs.filter { $0 != accountID }, forKey: savedAccountsKey)
         if activeAccountID == accountID {
             defaults.removeObject(forKey: activeAccountKey)
@@ -210,6 +236,10 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
     }
 
     private func baseQuery(accountID: String) -> [String: Any] {
+        Self.baseQuery(service: service, accountID: accountID)
+    }
+
+    private nonisolated static func baseQuery(service: String, accountID: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

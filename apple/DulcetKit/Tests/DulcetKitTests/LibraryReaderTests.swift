@@ -165,6 +165,12 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
         return RecordingCancellable()
     }
 
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        events.append("submitPendingChanges")
+        connectCompletions.append(completion)
+        return RecordingCancellable()
+    }
+
     func rejectServerIdentity() { events.append("rejectIdentity"); setOnline(false) }
     func setOnline(_ reachable: Bool) { events.append("setOnline(\(reachable))") }
     func setForeground(_ foreground: Bool) { events.append("setForeground(\(foreground))") }
@@ -2203,7 +2209,7 @@ func signingOutOffersTheChangesThatHaveNotReachedTheServer() throws {
 }
 
 @Test @MainActor
-func sendingChangesBeforeSigningOutReconnectsAndSignsOutOnlyWhenNoneAreLeft() throws {
+func sendingChangesBeforeSigningOutSignsOutOnlyWhenNoneAreLeft() throws {
     let factory = RecordingReaderFactory()
     let connector = ReaderTestConnector()
     let (store, _, _) = readerModeStore(
@@ -2219,7 +2225,7 @@ func sendingChangesBeforeSigningOutReconnectsAndSignsOutOnlyWhenNoneAreLeft() th
     store.removeAccount()
     store.sendChangesThenSignOut()
     #expect(store.signOutOffer?.phase == .sending)
-    #expect(reader.events.last == "reconnect")
+    #expect(reader.events.last == "submitPendingChanges")
 
     // The server could not be reached: the offer comes back, and the account stays.
     reader.answerConnections(DulcetReaderConnection(
