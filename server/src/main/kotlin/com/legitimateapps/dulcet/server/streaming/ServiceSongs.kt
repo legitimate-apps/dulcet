@@ -107,7 +107,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private val leaving = java.util.concurrent.ConcurrentHashMap.newKeySet<Players.Player>()
 
     /** Whether [userId] gets songs from a service. */
-    private fun connected(userId: String) = !services?.of(userId).isNullOrEmpty()
+    private fun connected(userId: String) = services?.of(userId)?.any { it.working } == true
     /** Whether [userId]'s stations also get songs the library doesn't have. */
     fun brings(userId: String) = finder != null && connected(userId)
 
@@ -124,7 +124,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private val retries = java.util.concurrent.ConcurrentHashMap<Pair<Connection, String>, Long>()
 
     internal fun quiet(userId: String, instance: String) =
-        quietUntil[Connection(userId, instance)]?.let { it > System.nanoTime() } == true
+        services!!.of(userId).none { it.instance == instance && it.working } ||
+            quietUntil[Connection(userId, instance)]?.let { it > System.nanoTime() } == true
 
     private fun quiet(userId: String) = services!!.of(userId).all { quiet(userId, it.instance) }
 
@@ -142,7 +143,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     fun start() {
         val players = players ?: return
         services!!.changed = { userId ->
-            val there = services.of(userId).map { it.instance }
+            val there = services.of(userId).filter { it.working }.map { it.instance }
             fun gone(key: Connection) = key.user == userId && key.instance !in there
             quietUntil.keys.removeIf(::gone)
             failures.keys.removeIf(::gone)
@@ -211,7 +212,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Those of [ids] that are [userId]'s songs; none once the account no longer gets any. */
     fun byId(userId: String, ids: List<String>): Map<String, ServiceSong> = ids.filter(::isId).distinct().takeIf { it.isNotEmpty() && connected(userId) }.orEmpty().chunked(500).flatMap { chunk ->
         ctx.db.read { query("SELECT * FROM service_song WHERE user_id=? AND id IN (${chunk.joinToString(",") { "?" }})", userId, *chunk.toTypedArray(), map = ::song) }
-    }.filter { song -> services!!.of(userId).any { it.instance == song.instance } }.associateBy { it.id }
+    }.filter { song -> services!!.of(userId).any { it.instance == song.instance && it.working } }.associateBy { it.id }
 
     private fun song(row: Db.Row) = ServiceSong(
         row.string("id"), row.string("user_id"), row.string("service"), row.string("uri"), row.string("title"), row.string("artist"), row.string("album"),
@@ -289,6 +290,12 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val key = listOf(userId, station, session)
         val songs = order(key)
         return synchronized(songs) {
+            // Keep the places already played, but refill the rest if a connection went away.
+            if (songs.size > offset) {
+                val next = songs.subList(offset, songs.size)
+                val playable = byId(userId, next)
+                next.removeAll { isId(it) && it !in playable }
+            }
             if (songs.size < offset + size) {
                 val quiet = quiet(userId)
                 val found = if (quiet) emptyList() else finder.picks(userId, pool)
