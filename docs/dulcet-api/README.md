@@ -1248,7 +1248,8 @@ at. Play counts from another player can be brought in, matched by artist and tit
 **Updating.** Making a request again updates its playlist in place: the maker gets the list as it is
 now, what the listener put in or took out by hand, and what has come to the library since. What they
 put in stays and what they took out stays out, checked by the server, also when they do it while the
-maker is at work. The old list plays on until the new one is saved, and `undo` brings it back once.
+maker is at work. The old list plays on until the new one is saved, and `undo` brings it back once, unless none of
+its songs is left (409). An update that is cancelled leaves the request in the words its playlist was made with.
 `newSongs` says how much has come since, counted without a model. `POST /playlists/{playlistId}/copy`
 makes a copy that no update touches.
 

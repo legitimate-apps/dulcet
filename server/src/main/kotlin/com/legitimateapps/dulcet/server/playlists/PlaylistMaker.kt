@@ -179,7 +179,12 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         tell(user.id, recipe.id)
         ctx.apiEvents.publish(user.id, "playlistJob", j("waiting" to true), setOf(MAKE))
     }
-    fun cancel(user: User, id: String): JsonObject = db.write { stop(user, id); tell(user.id, id); get(user, id) }
+    fun cancel(user: User, id: String): JsonObject = db.write {
+        stop(user, id)
+        // Other words that were only asked for go too: with them the next update would make the playlist anew.
+        recipe(user.id, id)?.made?.let { execute("UPDATE api_playlist_recipe SET request=? WHERE user_id=? AND id=?", it.request, user.id, id) }
+        tell(user.id, id); get(user, id)
+    }
     private fun Db.Session.stop(user: User, id: String) {
         val job = latest(user.id, id)?.takeIf { it.state in ACTIVE } ?: return
         execute("UPDATE api_playlist_job SET state='cancelled',finished=? WHERE id=?", clock(), job.id); sessions.remove(job.id)
@@ -190,8 +195,9 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         val recipe = recipe(user.id, id) ?: throw ApiProblem(404, "not-found")
         val before = recipe.previous; val made = recipe.made; val playlist = recipe.playlist
         if (before == null || made == null || playlist == null || ctx.apiUserData.lines(playlist).map { it.second } != made.songs.map { it.track }) throw ApiProblem(409, "conflict", "There is nothing to undo")
-        // A song that has left the library since can't come back.
+        // A song that has left the library since can't come back, and a list with none left takes nobody's place.
         val here = ctx.apiUserData.lines(playlist).map { it.second }.toSet(); val songs = before.songs.filter { it.track in here || ctx.access.canReadCatalog(user.id, "track", it.track) }
+        if (songs.isEmpty()) throw ApiProblem(409, "conflict", "None of the earlier songs is in the library any more")
         val (title, description) = called(playlist, made, before.title, before.description)
         val entries = ctx.apiUserData.put(playlist, user, title, description, songs.map { it.track }, songs.map { it.entry }, songs.map { it.by })
         val now = Version(before.title, before.description, before.request, before.at, songs.zip(entries) { line, entry -> Version.Line(entry, line.track, line.note, line.mine, line.by) }, before.missing)
