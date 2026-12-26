@@ -372,7 +372,7 @@
       "file": "android/shared/src/main/kotlin/com/legitimateapps/dulcet/downloads/Downloads.kt",
       "kind": "ownership",
       "type": "PlaybackEndpointAccount",
-      "source": "it.serverUrl"
+      "source": "account.serverUrl"
     },
     {
       "file": "android/shared/src/main/kotlin/com/legitimateapps/dulcet/playback/PlaybackService.kt",
