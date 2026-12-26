@@ -331,11 +331,7 @@ class MutationOutboxTest {
         session.setOnline(false)
         session.favourites.setFavourite(LibraryEntityRef(LibraryEntityKind.Artist, "artist-1"), true)
         env.server.base.lastScan = "2026-09-23T10:00:00Z"
-        env.server.answerInstead = {
-            if (it == "getStarred2") LibraryEndpointResponse(200,
-                """{"subsonic-response":{"status":"ok","starred2":{"artist":[{"id":"new","name":"Artist One"}]}}}""", "")
-            else null
-        }
+        env.server.failWithCode["getArtist"] = 70
         session.setOnline(true)
         advanceUntilIdle()
         assertIs<MutationOutcome.NotSaved>(outcomes.single())

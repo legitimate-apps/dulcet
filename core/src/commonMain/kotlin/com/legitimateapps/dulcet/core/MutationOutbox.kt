@@ -922,14 +922,14 @@ internal class LibraryFavourites(
 
     /** True when saved, false when refused, null when still waiting for an answer. */
     private suspend fun settle(change: PendingMutation, sent: Boolean): Boolean? {
-        if (change.value > 0 && change.field != MutationField.InLibrary) {
+        if (change.catalogKey != null && change.value > 0 && change.field != MutationField.InLibrary) {
             val later = reader.afterReconnectEpoch
             if (later != null) {
                 later.add { finishReconnect(change, sent) }
                 return null
             }
             val epoch = reader.sessionEpoch
-            if (epoch?.key != change.catalogKey || epoch?.scanning == true || (epoch != null && epoch.key == null)) {
+            if (epoch != null && (epoch.scanning || (epoch.key != null && epoch.key != change.catalogKey))) {
                 val confirmed = confirm(change)
                 if (confirmed != true) return confirmed
             }

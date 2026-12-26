@@ -995,13 +995,14 @@ internal suspend fun LibraryReader.confirms(change: PendingMutation): Boolean {
         LibraryEntityKind.Track -> "song"
         LibraryEntityKind.Playlist -> return false
     }
-    if (change.field == MutationField.Starred) {
-        val list = send("getStarred2").response.okPayload()["starred2"] as? JsonObject ?: malformed()
-        return list.arrayOrEmpty(kind).any { (it as? JsonObject ?: malformed()).requiredOpaqueId("id") == id }
-    }
     val endpoint = "get" + kind.replaceFirstChar { it.uppercaseChar() }
     val item = send(endpoint, mapOf("id" to id)).response.okPayload()[kind] as? JsonObject ?: malformed()
-    return item.requiredOpaqueId("id") == id && item.int("userRating") == change.value
+    if (item.requiredOpaqueId("id") != id) malformed()
+    return when (change.field) {
+        MutationField.Starred -> !item.string("starred").isNullOrBlank()
+        MutationField.Rating -> item.int("userRating") == change.value
+        MutationField.InLibrary -> error("membership has its own delivery")
+    }
 }
 
 /** `getStarred2`, in the server's order: artists, then albums, then songs. */
