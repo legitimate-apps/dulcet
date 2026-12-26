@@ -55,24 +55,32 @@ internal class NameSearch(db: Db) {
     /** The words of these names, for typing mistakes. */
     val words = KnownWords()
 
+    private var publish: (() -> Unit)? = null
+
     init {
         db.write {
             for (table in fields.keys) execute("CREATE TABLE IF NOT EXISTS names_$table (id TEXT PRIMARY KEY, words TEXT NOT NULL) WITHOUT ROWID")
-            follow(this)
-            for (table in fields.keys) query("SELECT id,words FROM names_$table") { words.add(table, it.string("id"), it.string("words")) }
+            if (!follow(this, starting = true)) {
+                for (table in fields.keys) query("SELECT id,words FROM names_$table ORDER BY id") { words.add(table, it.string("id"), it.string("words")) }
+            }
         }
-        db.beforeCommit(::follow)
+        db.beforeCommit { follow(it, starting = false) }
+        db.afterCommit { publish?.invoke(); publish = null }
     }
 
-    private fun follow(session: Db.Session) = with(session) {
+    /** Returns true when a full rebuild supplied the words as well as the stored names. */
+    private fun follow(session: Db.Session, starting: Boolean): Boolean = with(session) {
+        publish = null
         val head = long("SELECT seq FROM sqlite_sequence WHERE name='api_journal'")
         val seen = string("SELECT value FROM meta WHERE key='$POSITION'")?.toLongOrNull()
-        if (seen == head) return@with
+        if (seen == head) return@with false
         val floor = string("SELECT value FROM meta WHERE key='api_journal_floor'")?.toLongOrNull() ?: 0L
         val changed = if (seen == null || seen > head || seen < floor) null else
             query("SELECT DISTINCT type,id FROM api_journal NOT INDEXED WHERE seq>? AND type IN ('artist','album','track')", seen) { it.string("type") to it.string("id") }
                 // An import is quicker all at once.
                 .takeIf { it.size <= ONE_BY_ONE }
+        val rebuilt = if (changed == null) KnownWords() else null
+        val edits = ArrayList<KnownWords.Change>()
         for ((table, columns) in fields) {
             fun names(row: Db.Row) = columns.joinToString(FIELD.toString()) { nameKey(row.string(it)) }
             val select = "SELECT id,${columns.joinToString()} FROM $table"
@@ -80,14 +88,21 @@ internal class NameSearch(db: Db) {
                 execute("DELETE FROM names_$table")
                 val rows = query("$select ORDER BY id") { listOf(it.string("id"), names(it)) }
                 batch("INSERT INTO names_$table VALUES (?,?)", rows)
-                rows.forEach { (id, names) -> words.add(table, id, names) }
+                rows.forEach { (id, names) -> rebuilt!!.add(table, id, names) }
             } else for ((_, id) in changed.filter { it.first == table }) {
                 val names = single("$select WHERE id=?", id, map = ::names)
+                val before = string("SELECT words FROM names_$table WHERE id=?", id)
+                if (before == names) continue
+                if (!starting) edits.add(KnownWords.Change(table, id, before, names))
                 if (names == null) execute("DELETE FROM names_$table WHERE id=?", id)
-                else execute("INSERT INTO names_$table VALUES (?,?) ON CONFLICT(id) DO UPDATE SET words=excluded.words WHERE words<>excluded.words", id, names).also { words.add(table, id, names) }
+                else execute("INSERT INTO names_$table VALUES (?,?) ON CONFLICT(id) DO UPDATE SET words=excluded.words", id, names)
             }
         }
         execute("INSERT INTO meta(key,value) VALUES('$POSITION',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", head.toString())
+        if (rebuilt != null) {
+            if (starting) words.replace(rebuilt) else publish = { words.replace(rebuilt) }
+        } else if (edits.isNotEmpty()) publish = { words.update(edits) }
+        rebuilt != null
     }
 
     companion object {
