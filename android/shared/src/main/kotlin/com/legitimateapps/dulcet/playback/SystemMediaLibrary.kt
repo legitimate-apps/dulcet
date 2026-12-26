@@ -420,9 +420,16 @@ internal class SystemMediaLibrary(
         startIndex: Int, startPositionMs: Long,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-        fun fail(t: Throwable) { val err = classifyError(t); session.sendError(controller, err); future.setException(IllegalStateException(err.message)) }
+        val selection = CarSelection(AndroidAccountCredentialStore(context).activeAccountId())
+        fun finish() { future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)) }
+        fun fail(t: Throwable) {
+            if (!selection.current()) return finish()
+            val err = classifyError(t)
+            session.sendError(controller, err)
+            future.setException(IllegalStateException(err.message))
+        }
         val job = scope.launch {
-            try { handleSetMediaItems(mediaItems, startIndex); future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)) }
+            try { selection.handleSetMediaItems(mediaItems, startIndex); finish() }
             catch (timeout: TimeoutCancellationException) { fail(timeout) }
             catch (cancelled: CancellationException) { future.cancel(false); throw cancelled }
             catch (error: Exception) { fail(error) }
@@ -431,7 +438,20 @@ internal class SystemMediaLibrary(
         return future
     }
 
-    private suspend fun handleSetMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int) {
+    private inner class CarSelection(private val account: String?) {
+        private val choice = AndroidPlaybackController.choosePlayback()
+
+        fun current(): Boolean = choice == AndroidPlaybackController.playbackChoice &&
+            AndroidAccountCredentialStore(context).activeAccountId() == account
+
+        suspend fun ifCurrent(player: AndroidPlaybackController): AndroidPlaybackController? {
+            currentCoroutineContext().ensureActive()
+            return player.takeIf { current() && accountId == account }
+        }
+    }
+
+    private suspend fun CarSelection.handleSetMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int) {
+        if (!current()) return
         val reader = reader() ?: throw CarError(signInError())
         val requested = mediaItems.getOrNull(if (startIndex == C.INDEX_UNSET) 0 else startIndex) ?: throw CarError(badValueError())
         val player = playback() ?: throw CarError(signInError())
@@ -443,7 +463,7 @@ internal class SystemMediaLibrary(
                 FAVOURITES -> {
                     val tracks = read(reader, AndroidLibraryQuery.Starred).playableTracks(verifiedAccountId())
                     if (tracks.isEmpty()) throw CarError(nothingPlayableError())
-                    player.playQueue(tracks, 0, AndroidQueueSource.Library, title(FAVOURITES), shuffle = action.shuffle)
+                    ifCurrent(player)?.playQueue(tracks, 0, AndroidQueueSource.Library, title(FAVOURITES), shuffle = action.shuffle)
                 }
                 is String -> playShuffle(reader, player, target)
             }
@@ -456,7 +476,7 @@ internal class SystemMediaLibrary(
         entry.position?.let { position ->
             val queue = position.publication.playlistQueue(verifiedAccountId(), position.index)
                 ?: throw CarError(if (isOnline(reader)) nothingPlayableError() else networkError())
-            player.playQueue(queue.tracks, queue.start,
+            ifCurrent(player)?.playQueue(queue.tracks, queue.start,
                 if (queue.rawId == null) AndroidQueueSource.Library else AndroidQueueSource.Playlist,
                 queue.name, queue.rawId)
             return
@@ -464,9 +484,9 @@ internal class SystemMediaLibrary(
         play(reader, player, entry.item, entry.downloadedOnly, shuffle = false, mediaId = requested.mediaId)
     }
 
-    private suspend fun playStation(reader: AndroidLibraryReader, player: AndroidPlaybackController, station: AndroidRadioStation) {
+    private suspend fun CarSelection.playStation(reader: AndroidLibraryReader, player: AndroidPlaybackController, station: AndroidRadioStation) {
         val current = player.state.value
-        if (current.hasSession && current.station?.key == station.key) { if (!current.playWhenReady) player.play(); return }
+        if (current.hasSession && current.station?.key == station.key) { if (!current.playWhenReady) ifCurrent(player)?.play(); return }
         if (!isNetworkAvailable()) throw CarError(networkError())
         val answer = CompletableDeferred<AndroidStationStartOutcome>()
         AndroidRadio(reader).start(station, STATION_SONGS) { answer.complete(it) }
@@ -476,10 +496,10 @@ internal class SystemMediaLibrary(
             if (outcome.error is DomainError.Transport) noteTransportFailure(reader)
             throw CarError(outcome.error?.let(::classifyDomainError) ?: nothingPlayableError())
         }
-        player.playStation(start)
+        ifCurrent(player)?.playStation(start)
     }
 
-    private suspend fun playShuffle(reader: AndroidLibraryReader, player: AndroidPlaybackController, id: String) {
+    private suspend fun CarSelection.playShuffle(reader: AndroidLibraryReader, player: AndroidPlaybackController, id: String) {
         val provider = verifiedAccountId()
         val songs = when (id) {
             SHUFFLE_DOWNLOADED -> read(reader, AndroidLibraryQuery.Downloaded).playableTracks(provider)
@@ -493,10 +513,10 @@ internal class SystemMediaLibrary(
         val name = context.getString(when (id) {
             SHUFFLE_MINE -> R.string.search_my_library; SHUFFLE_DOWNLOADED -> R.string.car_downloaded; else -> R.string.search_server_library
         })
-        player.playQueue(songs, 0, AndroidQueueSource.Library, name, shuffle = true)
+        ifCurrent(player)?.playQueue(songs, 0, AndroidQueueSource.Library, name, shuffle = true)
     }
 
-    private suspend fun play(
+    private suspend fun CarSelection.play(
         reader: AndroidLibraryReader, player: AndroidPlaybackController, item: AndroidLibraryItem,
         downloadedOnly: Boolean, shuffle: Boolean, mediaId: String? = null,
     ) {
@@ -516,7 +536,7 @@ internal class SystemMediaLibrary(
                 }
                 val name = (from?.name() ?: mediaId?.let(listed::get)?.name ?: item.name())
                     .ifBlank { item.name() }.ifBlank { context.getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) }
-                player.playQueue(tracks, tracks.indexOfFirst { it.rawId == item.rawId }.coerceAtLeast(0),
+                ifCurrent(player)?.playQueue(tracks, tracks.indexOfFirst { it.rawId == item.rawId }.coerceAtLeast(0),
                     kind, name, from?.rawId?.takeIf { kind != AndroidQueueSource.Library })
             }
             is AndroidLibraryItem.Album, is AndroidLibraryItem.Playlist, is AndroidLibraryItem.Genre -> {
@@ -531,7 +551,7 @@ internal class SystemMediaLibrary(
                     is AndroidLibraryItem.Album -> AndroidQueueSource.Album; is AndroidLibraryItem.Playlist -> AndroidQueueSource.Playlist
                     else -> AndroidQueueSource.Library
                 }
-                player.playQueue(tracks, 0, kind, item.name(), item.rawId.takeIf { kind != AndroidQueueSource.Library }, shuffle)
+                ifCurrent(player)?.playQueue(tracks, 0, kind, item.name(), item.rawId.takeIf { kind != AndroidQueueSource.Library }, shuffle)
             }
             is AndroidLibraryItem.Artist -> {
                 val online = !downloadedOnly && isOnline(reader)
@@ -544,7 +564,7 @@ internal class SystemMediaLibrary(
                 } else emptyList()
                 val queue = tracks.ifEmpty { downloadedTracksForArtist(reader, item).mapNotNull { it.toTrack(provider) } }
                 if (queue.isEmpty()) throw CarError(if (online) nothingPlayableError() else networkError())
-                player.playQueue(queue, 0, AndroidQueueSource.Artist, item.name, item.rawId, shuffle)
+                ifCurrent(player)?.playQueue(queue, 0, AndroidQueueSource.Artist, item.name, item.rawId, shuffle)
             }
         }
     }
@@ -555,9 +575,9 @@ internal class SystemMediaLibrary(
                 .filter { it.canBeQueued() && (it.artistRawId == artist.rawId || sameLibraryName(it.artistName.orEmpty(), artist.name)) }
         }.getOrDefault(emptyList())
 
-    private suspend fun playFromVoiceSearch(reader: AndroidLibraryReader, player: AndroidPlaybackController, rawQuery: String, extras: Bundle?) {
+    private suspend fun CarSelection.playFromVoiceSearch(reader: AndroidLibraryReader, player: AndroidPlaybackController, rawQuery: String, extras: Bundle?) {
         val query = rawQuery.trim()
-        if (query.isEmpty()) { if (player.state.value.hasSession) player.play() else playShuffle(reader, player, SHUFFLE_SERVER); return }
+        if (query.isEmpty()) { if (player.state.value.hasSession) ifCurrent(player)?.play() else playShuffle(reader, player, SHUFFLE_SERVER); return }
         val online = isOnline(reader)
         val focus = extras?.getString(MediaStore.EXTRA_MEDIA_FOCUS)
         if (focus == FOCUS_PLAYLIST) {
@@ -599,7 +619,7 @@ internal class SystemMediaLibrary(
         val item = (chosen ?: throw CarError(err(SessionError.ERROR_BAD_VALUE, notFound, query))).toLibraryItem()
         if (item is AndroidLibraryItem.Track) {
             val track = item.toTrack(verifiedAccountId()) ?: throw CarError(nothingPlayableError())
-            player.playQueue(listOf(track), 0, AndroidQueueSource.Search, item.name())
+            ifCurrent(player)?.playQueue(listOf(track), 0, AndroidQueueSource.Search, item.name())
         } else play(reader, player, item, downloadedOnly = !online, shuffle = false)
     }
 
