@@ -18,6 +18,19 @@ internal class SessionSurfacePlayer(
 ) : ForwardingSimpleBasePlayer(controller.sessionPlayer) {
     private val appContext = context.applicationContext
     private var lastState = controller.state.value
+    private var pending: MediaItemData? = null
+
+    fun show(start: PlaybackStart?) {
+        pending = start?.let {
+            val title = it.title.ifBlank { appContext.getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) }
+            val metadata = MediaMetadata.Builder().setTitle(title).build()
+            MediaItemData.Builder(it.generation)
+                .setMediaItem(MediaItem.Builder().setMediaId(it.generation.toString()).setMediaMetadata(metadata).build())
+                .setMediaMetadata(metadata).build()
+        }
+        sync(controller.state.value)
+    }
+
     private var lastQueueKey: QueueKey? = null
     private var lastArtwork: ByteArray? = null
     private var windowEntries: List<AndroidQueueEntry> = emptyList()
@@ -86,6 +99,12 @@ internal class SessionSurfacePlayer(
         gate(windowEntries.size > 1, Player.COMMAND_SEEK_TO_MEDIA_ITEM)
         gate(state.hasSession && state.station == null, Player.COMMAND_SET_SHUFFLE_MODE, Player.COMMAND_SET_REPEAT_MODE)
 
+        pending?.takeUnless { state.playWhenReady }?.let { item ->
+            return State.Builder().setAvailableCommands(cmds.build())
+                .setPlaylist(ImmutableList.of(item)).setCurrentMediaItemIndex(0)
+                .setPlaybackState(Player.STATE_BUFFERING)
+                .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build()
+        }
         val opening = state.hasSession && state.playWhenReady &&
             (base.playbackState == Player.STATE_IDLE || base.playbackState == Player.STATE_ENDED)
         val playlistTitle = (state.station?.title ?: state.sourceName)?.takeIf(String::isNotBlank)

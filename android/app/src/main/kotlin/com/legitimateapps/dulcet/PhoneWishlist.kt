@@ -276,6 +276,7 @@ private fun PhoneWishRow(
     val failure = mutationError ?: row.error
     val removeLabel = stringResource(R.string.wishlist_remove_named, snapshot.title)
     val arrivalLabel = stringResource(R.string.wishlist_open_named, snapshot.title)
+    val arrivalAction = titledLibraryAction(openLibrary, snapshot.title)
     val rejectLabel = stringResource(R.string.wishlist_reject_named, snapshot.title)
     val local = wish?.libraryItem
     val canCorrect = wish != null && state == "fulfilled" && local != null && access.canRejectMatch && wish.target != null
@@ -299,7 +300,7 @@ private fun PhoneWishRow(
                                 PhoneMenuItem(
                                     text = { Text(stringResource(R.string.wishlist_open_arrival)) },
                                     leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
-                                    onClick = { open = false; openLibrary(local) },
+                                    onClick = { open = false; arrivalAction(local) },
                                     modifier = Modifier.testTag("wishlist.arrival.$index")
                                         .semantics { contentDescription = arrivalLabel },
                                 )
@@ -436,6 +437,7 @@ private fun WishDetailsSheet(session: DiscoverWishlistSession, row: WishRow, ind
     access: DiscoverFeatureAccess, openLibrary: (DiscoverLibraryRef) -> Unit, dismiss: () -> Unit) {
     val snapshot = row.wish?.snapshot ?: row.pendingAdd?.snapshot ?: return
     val state = row.wish?.state ?: "wanted"
+    val arrivalAction = titledLibraryAction(openLibrary, snapshot.title)
     val kind = row.wish?.kind ?: row.pendingAdd?.target?.kind?.name?.lowercase().orEmpty()
     var confirmRemove by remember { mutableStateOf(false) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -461,7 +463,7 @@ private fun WishDetailsSheet(session: DiscoverWishlistSession, row: WishRow, ind
                 if (state == "fulfilled") row.wish?.libraryItem?.let { ref ->
                     WishSheetAction(R.string.wishlist_open_arrival, DulcetIcons.LibraryMusic, "wishlist.details.open") {
                         dismiss()
-                        openLibrary(ref)
+                        arrivalAction(ref)
                     }
                 }
                 if (access.canReadWishlist) WishSheetAction(

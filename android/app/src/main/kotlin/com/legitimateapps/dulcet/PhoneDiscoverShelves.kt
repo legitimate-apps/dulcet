@@ -108,6 +108,7 @@ private fun RequestCard(session: DiscoverWishlistSession, row: WishRow, actions:
     val target = row.wish?.target ?: row.pendingAdd?.target
     val state = row.wish?.state
     val name = wishStateName(row, state ?: "wanted")
+    val arrivalAction = titledLibraryAction(actions.openDiscoverLibrary, snapshot.title)
     AlbumCardVisual(
         title = snapshot.title, subtitle = snapshot.artist,
         modifier = Modifier.railTileWidth().testTag("discover.request.${row.key}").semantics { stateDescription = name },
@@ -116,7 +117,7 @@ private fun RequestCard(session: DiscoverWishlistSession, row: WishRow, actions:
         onClick = {
             val arrival = row.wish?.libraryItem
             when {
-                state == "fulfilled" && arrival != null -> actions.openDiscoverLibrary(arrival)
+                state == "fulfilled" && arrival != null -> arrivalAction(arrival)
                 target?.kind == DiscoverKind.Album -> actions.openRoute("discoverAlbum:${target.mbid}")
                 else -> actions.openRoute("wishlist:${row.key}")
             }
@@ -269,9 +270,10 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
         it.isFor(item.target) && !it.isRefused
     }
     val recognized = item.kind in setOf("artist", "album", "song")
+    val libraryAction = titledLibraryAction(actions.openDiscoverLibrary, item.title)
     val local = if (recognized) shelfLibraryRoute(item, state?.providerInstanceId) else null
     val open: (() -> Unit)? = when {
-        local != null -> ({ actions.openDiscoverLibrary(local) })
+        local != null -> ({ libraryAction(local) })
         item.target != null && item.kind == "artist" -> ({ actions.openRoute("discoverArtist:${item.target!!.mbid}") })
         item.target != null && item.kind == "album" -> ({ actions.openRoute("discoverAlbum:${item.target!!.mbid}") })
         // A song that isn't here opens the album it was found on.
@@ -288,7 +290,7 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
     val actionsLabel = stringResource(R.string.discover_item_actions, item.title)
     val menuItems: @Composable (() -> Unit) -> Unit = { close ->
         explicitLocal?.let { ref -> PhoneMenuItem(text = { Text(stringResource(R.string.discover_open_library)) },
-            leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) }, onClick = { close(); actions.openDiscoverLibrary(ref) },
+            leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) }, onClick = { close(); libraryAction(ref) },
             modifier = Modifier.testTag("$tag.openLibrary")) }
         if (canReject) item.availability.libraryItems.forEachIndexed { index, ref -> PhoneMenuItem(
             text = { Text(stringResource(R.string.discover_reject)) }, leadingIcon = { Icon(DulcetIcons.Edit, null) },

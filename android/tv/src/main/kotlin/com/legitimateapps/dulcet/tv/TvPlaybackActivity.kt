@@ -1,5 +1,8 @@
 package com.legitimateapps.dulcet.tv
 
+import com.legitimateapps.dulcet.playback.playFromApp
+import com.legitimateapps.dulcet.playback.toggleFromApp
+import com.legitimateapps.dulcet.playback.PlaybackService
 import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.Intent
 import android.os.Bundle
@@ -94,6 +97,7 @@ import com.legitimateapps.dulcet.playback.PlayRequest
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.ui.DroppedAdditionsNotice
 import com.legitimateapps.dulcet.ui.WatchSongRequests
+import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
 import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchAccount
@@ -113,18 +117,18 @@ class TvPlaybackActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) pending.value = PlaybackIntents.playRequest(intent)
+        if (savedInstanceState == null) accept(intent)
         val account = runCatching { ProductionSearchHostDependencies.loadAccount(this) }.getOrNull()
         setContent {
             TvTheme {
                 val playback = rememberPlaybackController()
                 controller = playback
                 val request by pending.collectAsStateWithLifecycle()
-                LaunchedEffect(playback, request) {
+                val plays = rememberPlaybackBinding(playback)
+                LaunchedEffect(request) {
                     val next = request ?: return@LaunchedEffect
-                    val owner = playback ?: return@LaunchedEffect
                     pending.value = null
-                    owner.playSong(next.provider, next.rawId, next.title)
+                    plays.play(next.provider, next.title) { it.playSong(next.provider, next.rawId, next.title) }
                 }
                 val state by key(playback) { remember { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
                     .collectAsStateWithLifecycle() }
@@ -140,7 +144,14 @@ class TvPlaybackActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        PlaybackIntents.playRequest(intent)?.let { pending.value = it }
+        accept(intent)
+    }
+
+    private fun accept(intent: Intent?) {
+        if (intent == null) return
+        pending.value = PlaybackIntents.playRequest(intent)?.takeUnless {
+            intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false)
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -182,15 +193,18 @@ private class ControllerActions(
     private val controller: AndroidPlaybackController,
     private val context: android.content.Context,
 ) : TvPlayerActions {
-    override fun togglePlayPause() = controller.togglePlayPause()
+    override fun togglePlayPause() = controller.toggleFromApp()
     override fun previous() = controller.skipToPrevious()
     override fun next() = controller.next()
     override fun setShuffle(enabled: Boolean) = controller.setShuffle(enabled)
     override fun cycleRepeatMode() = controller.cycleRepeatMode()
     override fun seek(positionMilliseconds: Long) = controller.seek(positionMilliseconds)
     override fun jumpTo(queueEntryId: String) {
-        if (!controller.jumpTo(queueEntryId) && controller.state.value.queue.any { it.queueEntryId == queueEntryId }) {
-            android.widget.Toast.makeText(context, SharedR.string.library_plays_on_reconnect, android.widget.Toast.LENGTH_SHORT).show()
+        val track = controller.state.value.queue.firstOrNull { it.queueEntryId == queueEntryId }?.track ?: return
+        controller.playFromApp(track.title) {
+            if (!it.jumpTo(queueEntryId)) {
+                android.widget.Toast.makeText(context, SharedR.string.library_plays_on_reconnect, android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
     override fun moveEntry(queueEntryId: String, toIndex: Int) = controller.moveEntry(queueEntryId, toIndex)
@@ -253,7 +267,8 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
     } else {
         null
     }
-    TvNowPlayingScreen(account, state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
+    val opening = playback != null && PlaybackService.opening(playback.providerInstanceId)
+    TvNowPlayingScreen(account, if (opening) state.copy(playWhenReady = true) else state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
         listening = playback?.let { controller -> { TvListeningSessionButton(state, controller::setAutoplay,
             controller::setSleepTimer, controller::setCrossfade, rating) } },
         request = current?.takeIf { it.service != null }?.let { track -> { TvSongRequest(wishlist, track) } })
@@ -365,7 +380,7 @@ internal fun TvNowPlayingScreen(
                         }
                         Column(Modifier.fillMaxWidth().padding(horizontal = TV_ROW_INSET)) {
                             TvScrubber(state, playback)
-                            if (state.error != null) Text(stringResource(R.string.tv_player_failed),
+                            if (state.error != null) Text(stringResource(SharedR.string.now_playing_failed),
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.padding(top = TvSpacing.m).testTag("tv.player.error"))
                             // Between the scrubber and the transport, so UP from Play reaches Reconnect.

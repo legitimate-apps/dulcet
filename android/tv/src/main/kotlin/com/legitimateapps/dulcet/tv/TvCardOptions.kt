@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.tv
 
+import com.legitimateapps.dulcet.playback.PlaybackBinding
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import com.legitimateapps.dulcet.core.*
@@ -39,6 +40,16 @@ internal fun TvContextCard(
     DisposableEffect(item.rawId) { onDispose { collecting?.close() } }
     fun addAlbum(insertion: AndroidQueueInsertion) {
         collecting?.close()
+        if (item is AndroidLibraryItem.Album && playback?.additionStartsPlayback == true) {
+            val provider = account.providerInstanceId
+            PlaybackBinding(context).apply { bind(playback) }.prepare(provider, item.title) {
+                val album = session.albumsForPlayback(listOf(item.rawId)).singleOrNull()
+                val tracks = album?.playableTracks(provider).orEmpty()
+                if (tracks.isEmpty()) { queueEditRefused(context); return@prepare null }
+                return@prepare { it.playQueue(tracks, 0, AndroidQueueSource.Album, item.title, item.rawId) }
+            }
+            return
+        }
         collecting = session.collectAlbums(listOf(item.rawId)) { publications ->
             if (publications.singleOrNull()?.let { queueAlbum(playback, account.providerInstanceId, it, insertion) } != true)
                 queueEditRefused(context)

@@ -410,7 +410,7 @@ public class AndroidPlaybackController internal constructor(
     private val mutableState = MutableStateFlow(AndroidPlaybackState(
         autoplayEnabled = preferences.getBoolean("autoplay", true), crossfadeSeconds = crossfadeSeconds))
     public val state: StateFlow<AndroidPlaybackState> = mutableState
-    private val playbackContext = context.applicationContext
+    public val playbackContext: Context = context.applicationContext
     private val startWakeLock = AndroidPlaybackStartWakeLock(playbackContext)
     private val waitingGuard: AndroidPlaybackWaitingGuard = AndroidPlaybackWaitingGuard(playbackContext, startWakeLock,
         onPause = { if (!closed) pause() },
@@ -919,6 +919,44 @@ public class AndroidPlaybackController internal constructor(
         if (Looper.myLooper() == Looper.getMainLooper()) apply() else scope.launch { apply() }
     }
 
+    public val providerInstanceId: String get() = account.providerInstanceId
+    public val additionStartsPlayback: Boolean
+        get() = !queueLoading() && (!ownsActiveQueue() || queue.snapshot().entries.isEmpty())
+
+    public fun playbackStartFailed() {
+        if (!live()) return
+        failure = DomainError.Transport.Unreachable
+        publish()
+    }
+
+    // Only the first queue lookup belongs to the tap. Once installed, even a queue
+    // waiting for its route belongs to the ordinary playback and recovery paths.
+    private var opening: CompletableDeferred<Unit>? = null
+
+    public suspend fun openQueue(lookup: suspend () -> ((AndroidPlaybackController) -> Unit)?) {
+        if (!live()) return
+        val hold = startWakeLock.hold()
+        try {
+            val action = lookup() ?: return
+            val ready = CompletableDeferred<Unit>()
+            val before = resolution
+            opening = ready
+            try { action(this) } finally { opening = null }
+            val selection = resolution
+            if (selection == null || selection === before) return
+            try {
+                ready.await()
+            } finally {
+                if (!ready.isCompleted && selection === resolution && !closed) {
+                    requestGeneration++
+                    selection.cancel()
+                    dropHeldAdditions()
+                    publish()
+                }
+            }
+        } finally { startWakeLock.release(hold) }
+    }
+
     /** Resolves an opaque selected song id using this service's saved account, never intent credentials. */
     public fun playSong(providerInstanceId: String, rawId: String, displayTitle: String) {
         if (!live()) return
@@ -967,14 +1005,15 @@ public class AndroidPlaybackController internal constructor(
             android.util.Log.d("DulcetPlayQueue", "refused invalid-selection")
             failure = DomainError.Auth.Forbidden; publish(); return
         }
-        val choice = choosePlayback()
+        val pending = opening
+        val choice = if (pending == null) choosePlayback() else playbackChoice
         val admittedTracks = tracks.map(::withKnownDuration)
         val admittedStartIndex = startIndex
         resetRouteRecovery(); boundaryRecoveryAttempt = null
         requestGeneration++
         heldQueueAuthorization = null
         val previousWantsPlay = wantsPlay
-        wantsPlay = true
+        if (pending == null) wantsPlay = true
         val generation = requestGeneration
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
         // Additions held for a queue this one supersedes would have been replaced by it.
@@ -984,6 +1023,10 @@ public class AndroidPlaybackController internal constructor(
         admittedTracks.forEach { remember(it) }
         val chosen = admittedTracks[admittedStartIndex]
         fun replaceSelection(song: Song?, allowUnavailable: Boolean = false): PlaybackQueueStartDirective? {
+            if (pending != null) {
+                if (choice != playbackChoice) return null
+                wantsPlay = true
+            }
             queueConfirmation = null
             command(PlaybackCommand.Stop(id()))
             failure = null; consumed = AtomicLong()
@@ -1013,6 +1056,10 @@ public class AndroidPlaybackController internal constructor(
             captureEdit(queue.setAutoplay(preferences.getBoolean("autoplay", true)))
             captureEdit(queue.setCrossfade(crossfadeSeconds.seconds))
             applyHeldAdditions()
+            if (pending != null) {
+                publish()
+                pending.complete(Unit)
+            }
             return transition.startDirective
         }
         fun holdSelectionForContact(): Boolean {
@@ -1178,6 +1225,8 @@ public class AndroidPlaybackController internal constructor(
             } catch (_: Exception) {
                 android.util.Log.d("DulcetPlayQueue", "failed unexpected current=${generation == requestGeneration}")
                 if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish() }
+            } finally {
+                pending?.complete(Unit)
             }
         }
     }
@@ -1230,7 +1279,10 @@ public class AndroidPlaybackController internal constructor(
 
     public fun play() {
         if (!live()) return
-        choosePlayback()
+        if (opening == null) {
+            if (pendingChoice?.isActive == true) return
+            choosePlayback()
+        }
         val resolving = resolution?.takeIf { it.isActive }
         if (resolving != null) {
             // A new selection is still being fetched: keep the wish to play without unpausing the outgoing track.
@@ -1318,7 +1370,7 @@ public class AndroidPlaybackController internal constructor(
     }
     public fun togglePlayPause() {
         if (!live()) return
-        if (wantsPlay && queue.snapshot().currentSession != null) pause() else play()
+        if (pendingChoice?.isActive == true || (wantsPlay && queue.snapshot().currentSession != null)) pause() else play()
     }
     /**
      * Seeks the attempt in progress. With none there is nothing to seek: an entry still resolving,
@@ -1421,7 +1473,7 @@ public class AndroidPlaybackController internal constructor(
     /** Plays the Up Next entry the user picked. Addressed by entry identity, never by row index. */
     public fun jumpTo(queueEntryId: String): Boolean {
         if (!live() || refuseForeignQueue()) return false
-        choosePlayback()
+        if (opening == null) choosePlayback()
         val result = queue.jumpTo(QueueEntryId(queueEntryId))
         if (result.startDirective == null) return false
         wantsPlay = true
@@ -1463,7 +1515,7 @@ public class AndroidPlaybackController internal constructor(
         }
         // The core's queue decides emptiness, not what a surface shows: an entry still resolving
         // shows no title yet, and playing instead would throw away what the person just started.
-        if (!ownsActiveQueue() || queue.snapshot().entries.isEmpty()) {
+        if (additionStartsPlayback) {
             playQueue(admitted, 0, source, sourceName, sourceRawId)
             return true
         }
@@ -2813,7 +2865,15 @@ public class AndroidPlaybackController internal constructor(
         public var playbackChoice: Long = 0
             private set
 
-        public fun choosePlayback(): Long = ++playbackChoice
+        private var pendingChoice: Job? = null
+
+        public fun choosePlayback(pending: Job? = null): Long {
+            val previous = pendingChoice
+            pendingChoice = pending
+            val choice = ++playbackChoice
+            previous?.cancel()
+            return choice
+        }
 
         private val instances = java.util.concurrent.CopyOnWriteArraySet<AndroidPlaybackController>()
         /** Must complete before a download controller can unlink the former binding's files. */

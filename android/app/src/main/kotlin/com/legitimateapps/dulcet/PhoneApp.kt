@@ -16,7 +16,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import com.legitimateapps.dulcet.join.JoinLink
@@ -58,6 +57,8 @@ import com.legitimateapps.dulcet.ui.queueEditRefused
 import com.legitimateapps.dulcet.library.ArtistPlayResult
 import com.legitimateapps.dulcet.library.LibraryLifecycle
 import com.legitimateapps.dulcet.core.DiscoverLibraryRef
+import com.legitimateapps.dulcet.library.playableTracks
+import com.legitimateapps.dulcet.library.LibraryShuffleState
 import com.legitimateapps.dulcet.library.playAlbum
 import com.legitimateapps.dulcet.library.playArtist
 import com.legitimateapps.dulcet.library.playTracks
@@ -95,7 +96,7 @@ internal class PhonePlaybackRequests {
         // another application can name the activity but never the alias, so only the alias counts.
         if (intent?.component?.className != PLAYBACK_ENTRY_ALIAS) return
         val request = PlaybackIntents.playRequest(intent)
-        if (request != null) pending.value = request
+        if (request != null) pending.value = request.takeUnless { intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false) }
         if (request != null || intent?.action == PlaybackIntents.ACTION_SHOW_NOW_PLAYING) show.value += 1
     }
 }
@@ -134,7 +135,6 @@ internal fun PhoneApp(
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf<PlaylistAddition?>(null) }
 
-    // A Play pressed before the service binds is held and made once it does (spec §14.1).
     val plays = rememberPlaybackBinding(playback)
     val playbackState by remember(playback) { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
         .collectAsStateWithLifecycle()
@@ -172,11 +172,10 @@ internal fun PhoneApp(
         if (split && seenArrivals.addAll(arrivals)) myLibrarySession.refresh()
     }
     val pending by requests.pending.collectAsState()
-    LaunchedEffect(playback, pending) {
+    LaunchedEffect(pending) {
         val request = pending ?: return@LaunchedEffect
-        val controller = playback ?: return@LaunchedEffect
         requests.pending.value = null
-        controller.playSong(request.provider, request.rawId, request.title)
+        plays.play(request.provider, request.title) { it.playSong(request.provider, request.rawId, request.title) }
     }
     val showRequests by requests.show.collectAsState()
     LaunchedEffect(showRequests) { if (showRequests > 0) playerOpen = true }
@@ -190,13 +189,14 @@ internal fun PhoneApp(
 
     val provider = account.providerInstanceId
     val libraryName = stringResource(R.string.tab_library)
-    val openDiscoverLibrary: (DiscoverLibraryRef) -> Unit = { ref ->
+    val openDiscoverItem: (DiscoverLibraryRef, String) -> Unit = { ref, title ->
         if (ref.providerInstanceId == provider) when (ref.type) {
             "artist" -> routes += "artist:${ref.id}"
             "album" -> routes += "album:${ref.id}"
-            "song" -> { plays.play { it.playSong(provider, ref.id, "") }; playerOpen = true }
+            "song" -> { plays.play(provider, title) { it.playSong(provider, ref.id, title) }; playerOpen = true }
         }
     }
+    val openDiscoverLibrary: (DiscoverLibraryRef) -> Unit = { openDiscoverItem(it, "") }
     val actions = PhoneActions(
         openDiscoverLibrary = openDiscoverLibrary,
         openRoute = { route ->
@@ -244,6 +244,7 @@ internal fun PhoneApp(
             if (!queuePlaylistTrack(playback, provider, track, playlist, insertion)) queueEditRefused(context)
         },
         openGenre = { routes += "genre:$it" },
+        shuffleAll = { shuffle, title -> shuffle.start(plays, provider, title) { playerOpen = true } },
         playTracksFrom = { items, rawId, source, shuffle ->
             if (playTracks(plays, provider, items, rawId, source, shuffle)) playerOpen = true
         },
@@ -261,34 +262,27 @@ internal fun PhoneApp(
     val playingRawId = playbackState.queue.getOrNull(playbackState.currentIndex ?: -1)?.track?.rawId
     // Search lives above the pages, so Back from a result's page returns to the query and results.
     val searchPresenter = rememberSearchPresenter(account, dependencies)
-    val searchActivation = remember(context) {
-        SearchActivation(context, openAlbum = { routes += "album:$it" }, openArtist = { routes += "artist:$it" })
+    val searchActivation = remember(context, plays) {
+        SearchActivation(context, openAlbum = { routes += "album:$it" }, openArtist = { routes += "artist:$it" }, playback = plays)
     }
 
-    var discoverPlay by remember { mutableStateOf<Pair<DiscoverLibraryRef, Boolean>?>(null) }
-    val playDiscoverLibrary: (DiscoverLibraryRef, Boolean) -> Unit = { ref, onlyDownloaded ->
-        if (ref.providerInstanceId == provider) when (ref.type) {
-            "album" -> discoverPlay = ref to onlyDownloaded
-        }
-    }
-    DisposableEffect(discoverPlay, routes.lastOrNull(), library, provider) {
-        val ref = discoverPlay?.first
-        val onlyDownloaded = discoverPlay?.second == true
-        val request = if (ref?.type == "album" && ref.providerInstanceId == provider && routes.lastOrNull()?.startsWith("discoverAlbum:") == true) {
-            library.collectAlbums(listOf(ref.id)) { publications ->
-                publications.firstOrNull()?.let { publication ->
-                    val connection = library.connection.value
-                    val offline = connection is LibraryConnectionState.Offline ||
-                        (connection as? LibraryConnectionState.Failed)?.error.refusesSignIn
-                    val playable = if (onlyDownloaded || offline) publication.copy(items = publication.items.filter {
-                        (it as? AndroidLibraryItem.Track)?.playability == AndroidLibraryPlayability.Downloaded
-                    }) else publication
-                    if (playAlbum(plays, provider, playable, null)) playerOpen = true
-                }
-                discoverPlay = null
+    val playDiscoverLibrary: (DiscoverLibraryRef, String, Boolean) -> Unit = { ref, title, onlyDownloaded ->
+        if (ref.providerInstanceId == provider && ref.type == "album") plays.prepare(provider, title) {
+            val publication = library.albumsForPlayback(listOf(ref.id)).firstOrNull() ?: return@prepare null
+            val album = publication.header as? AndroidLibraryItem.Album ?: return@prepare null
+            val connection = library.connection.value
+            val offline = connection is LibraryConnectionState.Offline ||
+                (connection as? LibraryConnectionState.Failed)?.error.refusesSignIn
+            val playable = if (onlyDownloaded || offline) publication.copy(items = publication.items.filter {
+                (it as? AndroidLibraryItem.Track)?.playability == AndroidLibraryPlayability.Downloaded
+            }) else publication
+            val tracks = playable.playableTracks(provider)
+            if (tracks.isEmpty()) return@prepare null
+            return@prepare { controller ->
+                controller.playQueue(tracks, 0, AndroidQueueSource.Album, album.title, album.rawId)
+                playerOpen = true
             }
-        } else { if (ref != null) discoverPlay = null; null }
-        onDispose { request?.close() }
+        }
     }
     val openDiscoverArtist: (String) -> Unit = { routes += "discoverArtist:$it" }
     val openDiscoverAlbum: (String) -> Unit = { routes += "discoverAlbum:$it" }
@@ -351,6 +345,7 @@ internal fun PhoneApp(
         val saved = rememberSaveableStateHolder()
         CompositionLocalProvider(LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
             LocalCreateStation provides createStation,
+            LocalDiscoverItem provides openDiscoverItem,
             LocalPlayingPage provides playingPage(playbackState, playback)) {
         when {
             route in LibraryRouteIds -> saved.SaveableStateProvider(route!!) {
@@ -376,7 +371,7 @@ internal fun PhoneApp(
                                 AndroidTrack(provider, ref.id, item.title, item.artist)
                             }
                         }
-                        if (tracks.isNotEmpty()) plays.play { controller ->
+                        if (tracks.isNotEmpty()) plays.play(provider, if (shuffle) title else tracks.first().title) { controller ->
                             controller.playQueue(tracks, 0, AndroidQueueSource.Library, title, shuffle = shuffle)
                             playerOpen = true
                         }
@@ -422,7 +417,7 @@ internal fun PhoneApp(
             tab == PhoneTab.Radio -> saved.SaveableStateProvider("radio") { PhoneRadio(account, library, playbackState, plays, playback) }
             else -> saved.SaveableStateProvider("search") { 
                 MobileSearchScreen(searchPresenter, searchActivation::activate, account, { result ->
-                plays.play { it.playSong(result.id.providerInstanceId, result.id.rawId, result.title) }
+                plays.play(result.id.providerInstanceId, result.title) { it.playSong(result.id.providerInstanceId, result.id.rawId, result.title) }
             }, (if (playback != null) { result, insertion ->
                 if (!queueSearchResult(playback, provider, result, insertion, libraryName)) queueEditRefused(context)
             } else null), myLibrary = myLibrarySession.takeIf { split }, elsewhere = remember(discoverSession) {
@@ -511,6 +506,14 @@ private fun saveTab(preferences: android.content.SharedPreferences?, tab: PhoneT
 
 internal val LocalPlaylistEditing = androidx.compose.runtime.staticCompositionLocalOf<(Boolean) -> Unit> { {} }
 
+private val LocalDiscoverItem = androidx.compose.runtime.staticCompositionLocalOf<((DiscoverLibraryRef, String) -> Unit)?> { null }
+
+@Composable
+internal fun titledLibraryAction(open: (DiscoverLibraryRef) -> Unit, title: String): (DiscoverLibraryRef) -> Unit {
+    val item = LocalDiscoverItem.current ?: return open
+    return { ref -> if (ref.type == "song") item(ref, title) else open(ref) }
+}
+
 /** Starts the station of an artist, by the artist's id and the station's name; a song given with it plays first. */
 internal class StationMaker(val provider: String, private val start: (String, String, AndroidTrack?) -> Unit) {
     operator fun invoke(artistRawId: String, title: String, first: AndroidTrack?) = start(artistRawId, title, first)
@@ -564,6 +567,7 @@ internal data class PhoneActions(
      */
     val queueEditing: Boolean = true,
     val openRoute: (String) -> Unit = NoPhoneRoute,
+    val shuffleAll: (LibraryShuffleState, String) -> Unit = { _, _ -> },
     val openDownloadedAlbum: (String) -> Unit = openAlbum,
     val openDownloadedArtist: (String) -> Unit = openArtist,
 ) {

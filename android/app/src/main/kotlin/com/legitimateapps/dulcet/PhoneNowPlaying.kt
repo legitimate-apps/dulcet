@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.playback.playFromApp
+import com.legitimateapps.dulcet.playback.PlaybackService
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import com.legitimateapps.dulcet.ui.WatchSongRequests
@@ -209,9 +211,11 @@ internal fun MiniPlayer(
  */
 @Composable
 private fun PlayPauseButton(state: AndroidPlaybackState, playback: AndroidPlaybackController?, filled: Boolean, size: Dp) {
-    val playing = state.playWhenReady
+    val opening = playback != null && PlaybackService.opening(playback.providerInstanceId)
+    val playing = opening || state.playWhenReady
     val label = stringResource(if (playing) R.string.action_pause else R.string.action_play)
-    val buffering = playing && (state.phase == "Preparing" || state.phase == "Buffering")
+    val toggle: () -> Unit = { if (playing) playback?.pause() else playback?.playFromApp() }
+    val buffering = !opening && playing && (state.phase == "Preparing" || state.phase == "Buffering")
     val modifier = Modifier.size(size)
         .semantics { contentDescription = label }
         .testTag(if (filled) "player.playpause" else "player.mini.playpause")
@@ -221,10 +225,10 @@ private fun PlayPauseButton(state: AndroidPlaybackState, playback: AndroidPlayba
     }
     if (filled) {
         val corner by animateFloatAsState(if (playing) 50f else 22f, label = "playpause-shape")
-        FilledIconButton(onClick = { playback?.togglePlayPause() }, shape = RoundedCornerShape(corner.toInt()),
+        FilledIconButton(onClick = toggle, shape = RoundedCornerShape(corner.toInt()),
             modifier = modifier, content = content)
     } else {
-        FilledTonalIconButton(onClick = { playback?.togglePlayPause() }, modifier = modifier, content = content)
+        FilledTonalIconButton(onClick = toggle, modifier = modifier, content = content)
     }
 }
 
@@ -660,7 +664,7 @@ private fun PlayerError(state: AndroidPlaybackState, saved: (@Composable () -> U
         if (state.error != null) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                 modifier = Modifier.fillMaxWidth().testTag("player.error")) {
-                Text(stringResource(R.string.now_playing_failed), Modifier.padding(16.dp),
+                Text(stringResource(SharedR.string.now_playing_failed), Modifier.padding(16.dp),
                     color = MaterialTheme.colorScheme.onErrorContainer)
             }
         }
@@ -866,8 +870,11 @@ private class ControllerUpNextActions(
     private val context: android.content.Context,
 ) : UpNextActions {
     override fun jumpTo(queueEntryId: String) {
-        if (!controller.jumpTo(queueEntryId) && controller.state.value.queue.any { it.queueEntryId == queueEntryId }) {
-            android.widget.Toast.makeText(context, SharedR.string.library_plays_on_reconnect, android.widget.Toast.LENGTH_SHORT).show()
+        val track = controller.state.value.queue.firstOrNull { it.queueEntryId == queueEntryId }?.track ?: return
+        controller.playFromApp(track.title) {
+            if (!it.jumpTo(queueEntryId)) {
+                android.widget.Toast.makeText(context, SharedR.string.library_plays_on_reconnect, android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
     override fun moveEntry(queueEntryId: String, toIndex: Int) = controller.moveEntry(queueEntryId, toIndex)

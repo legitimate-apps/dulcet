@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet.playback
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -15,6 +17,15 @@ import android.os.Binder
 import android.os.IBinder
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.app.NotificationCompat
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaStyleNotificationHelper
+import androidx.media3.session.R as MediaR
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaLibraryService
@@ -117,6 +128,9 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        running = this
+        // The start obligation survives cancellation of the tap that requested it.
+        requested?.let { promote(pending, it) }
         val settings = StreamingQualitySettings.get(this)
         val soundCheck = SoundCheckSettings.get(this)
         serviceScope.launch { settings.preference.collect { playback?.setStreamingQuality(it) } }
@@ -135,7 +149,7 @@ class PlaybackService : MediaLibraryService() {
         // A service created by a sign-out's release bind has nothing to release; a controller built
         // here would restore the signing-out account's queue and send its plays, only to be closed.
         // Every other entry builds it lazily, as it does for an account saved after creation.
-        if (releaseBindings.get() == 0) ensurePlayback()
+        if (releaseBindings.get() == 0 && requested == null) ensurePlayback()
     }
 
     /** The account [playback] was built for; its credentials are the controller's for its life. */
@@ -236,6 +250,10 @@ class PlaybackService : MediaLibraryService() {
         playback = controller
         playbackAccountId = account.id
         playbackEndpointAccount = endpoint
+        if (failedAccount == account.id) {
+            failedAccount = null
+            controller.playbackStartFailed()
+        }
         lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
         val surface = SessionSurfacePlayer(applicationContext, controller, ::openConnectionForSystemPlay).also { surfacePlayer = it }
         widgetMetadataListener = object : Player.Listener {
@@ -278,6 +296,7 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     private fun onControllerState(state: AndroidPlaybackState) {
         surfacePlayer?.sync(state)
+        if (provisional != null && pending == null && !state.playWhenReady) removeStart()
         val entry = (state.currentIndex ?: state.queue.lastIndex.takeIf { it >= 0 })?.let(state.queue::getOrNull)
         val track = entry?.track
         entry?.queueEntryId?.let { id ->
@@ -366,9 +385,92 @@ class PlaybackService : MediaLibraryService() {
 
     /** Ends playback for sign-out (spec §14.7) and always clears the widget, even without a live controller. */
     fun releasePlayback() {
+        pending?.job?.cancel()
         SystemArtworkProvider.clearAccount(playbackAccountId)
         PlaybackWidgetState.clear(this)
         teardownPlayback(stopController = true)
+    }
+
+    private var attempted: Long? = null
+    private var provisional: Long? = null
+    private var startId = 0
+
+    @OptIn(UnstableApi::class)
+    private fun notification(start: PlaybackStart?): android.app.Notification {
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(NotificationChannel(channel,
+            getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID), NotificationManager.IMPORTANCE_LOW))
+        val builder = NotificationCompat.Builder(this, channel)
+            .setSmallIcon(MediaR.drawable.media3_notification_small_icon)
+            .setContentTitle(start?.title.orEmpty().ifBlank { getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) })
+            .setOnlyAlertOnce(true).setShowWhen(false)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        if (start != null) {
+            val intent = Intent(this, PlaybackService::class.java).setAction(PAUSE_SELECTION)
+                .putExtra(GENERATION, start.generation)
+            val pause = PendingIntent.getService(this, start.generation.toInt(), intent, PendingIntent.FLAG_IMMUTABLE)
+            builder.setContentIntent(sessionActivity()).setDeleteIntent(pause)
+                .addAction(android.R.drawable.ic_media_pause, getString(MediaR.string.media3_controls_pause_description), pause)
+            session?.let { builder.setStyle(MediaStyleNotificationHelper.MediaStyle(it).setShowActionsInCompactView(0)) }
+        }
+        return builder.build()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun promote(start: PlaybackStart?, generation: Long) {
+        attempted = generation
+        try {
+            startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification(start))
+            provisional = generation
+        } catch (_: RuntimeException) {
+            if (start != null) failed(start, playback)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun deliver(start: PlaybackStart) {
+        if (pending !== start || provisional != start.generation) return
+        val needsSession = session == null
+        val player = if (releaseBindings.get() == 0) ensurePlayback() else null
+        if (player == null || player.providerInstanceId != start.accountId || pending !== start) {
+            start.job.cancel()
+            return
+        }
+        surfacePlayer?.show(start)
+        if (needsSession) promote(start, start.generation)
+        if (start.job.isActive) start.controller.complete(player)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun removeStart() {
+        if (provisional != null) {
+            provisional = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            getSystemService(NotificationManager::class.java)?.cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+        }
+        if (startId != 0) stopSelfResult(startId)
+        startId = 0
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void?> {
+        val generation = provisional ?: return super.onUpdateNotificationAsync(session, startInForegroundRequired)
+        // The notification controller connects asynchronously and can still see the old timeline.
+        if (pending != null || !startInForegroundRequired) return Futures.immediateFuture(null)
+        val update = super.onUpdateNotificationAsync(session, true)
+        update.addListener({
+            if (provisional == generation && this.session === session) {
+                if (runCatching { update.get() }.isSuccess && isPlaybackOngoing) {
+                    provisional = null
+                    startId = 0
+                } else {
+                    playback?.pause()
+                    playback?.playbackStartFailed()
+                    removeStart()
+                }
+            }
+        }, { it.run() })
+        return update
     }
 
     private var rejectMediaButtonSession = false
@@ -380,7 +482,25 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+        if (intent != null && (intent.action == START_SELECTION || intent.action == PAUSE_SELECTION)) {
+            val generation = intent.getLongExtra(GENERATION, -1L)
+            val start = pending
+            if (intent.action == START_SELECTION && requested == generation) requested = null
+            if (start != null) {
+                this.startId = startId
+                if (generation == start.generation) {
+                    if (intent.action == PAUSE_SELECTION) playback?.pause() ?: start.job.cancel()
+                    else if (!start.controller.isCompleted) deliver(start)
+                }
+            } else if (playback?.state?.value?.playWhenReady != true && (provisional != null || !isPlaybackOngoing)) {
+                if (intent.action == START_SELECTION && attempted != generation && provisional == null) promote(null, generation)
+                this.startId = startId
+                removeStart()
+            }
+            return START_NOT_STICKY
+        }
+        if (provisional != null) this.startId = startId
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON && pending == null) {
             val controller = ensurePlayback()
             val accountId = playbackAccountId
             val blockedBySignIn = accountId != null && accountId in SavedAccountConnection.waitingForReconnect.value
@@ -409,6 +529,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        if (running === this) {
+            pending?.job?.cancel()
+            if (provisional != null) removeStart()
+            running = null
+        }
         serviceScope.cancel()
         PlaybackWidgetState.markStopped(this)
         if (networkCallbackRegistered) {
@@ -420,6 +545,72 @@ class PlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        private const val START_SELECTION = "com.legitimateapps.dulcet.playback.START_SELECTION"
+        private const val PAUSE_SELECTION = "com.legitimateapps.dulcet.playback.PAUSE_SELECTION"
+        private const val GENERATION = "generation"
+        private var running: PlaybackService? = null
+        private var requested: Long? = null
+        private var pending by mutableStateOf<PlaybackStart?>(null)
+        private var failedAccount: String? = null
+        public fun opening(accountId: String): Boolean = pending?.accountId == accountId
+
+        internal fun request(start: PlaybackStart, bound: AndroidPlaybackController?): Boolean {
+            val context = start.context ?: return false
+            val service = running
+            val player = service?.playback ?: bound?.takeUnless { it.isClosed }
+            failedAccount = null
+            if (player?.state?.value?.playWhenReady == true && player.providerInstanceId == start.accountId) {
+                start.controller.complete(player)
+                return false
+            }
+            pending = start
+            val intent = Intent(context, PlaybackService::class.java).setAction(START_SELECTION)
+                .putExtra(GENERATION, start.generation)
+            val accepted = try { context.startForegroundService(intent) != null }
+                catch (_: IllegalStateException) { false }
+                catch (_: SecurityException) { false }
+            if (!accepted) failed(start, player)
+            else {
+                requested = start.generation
+                service?.promote(start, start.generation)
+                service?.deliver(start)
+            }
+            return true
+        }
+
+        // A local bind can arrive between onCreate and onStartCommand. Only deliver()
+        // may release a start waiting for this service's foreground notification.
+        internal fun canBind(start: PlaybackStart, player: AndroidPlaybackController): Boolean =
+            (running == null || pending !== start) && current(start, player)
+
+        internal fun current(start: PlaybackStart, player: AndroidPlaybackController): Boolean {
+            if (!start.job.isActive || start.generation != AndroidPlaybackController.playbackChoice) return false
+            if (start.accountId.isNotEmpty() && player.providerInstanceId != start.accountId) return false
+            val service = running ?: return true
+            return service.playback === player &&
+                AndroidAccountCredentialStore(service).activeAccountId() == start.accountId
+        }
+
+        internal fun failed(start: PlaybackStart, bound: AndroidPlaybackController?) {
+            if (start.generation != AndroidPlaybackController.playbackChoice) return
+            val player = running?.playback ?: bound
+            if (player != null && player.providerInstanceId == start.accountId) player.playbackStartFailed()
+            else failedAccount = start.accountId
+            start.job.cancel()
+            start.context?.let { android.widget.Toast.makeText(it, R.string.now_playing_failed, android.widget.Toast.LENGTH_LONG).show() }
+        }
+
+        @OptIn(UnstableApi::class)
+        internal fun finish(start: PlaybackStart) {
+            if (pending !== start) return
+            val service = running
+            service?.surfacePlayer?.show(null)
+            pending = null
+            if (service == null || service.attempted != start.generation) return
+            if (service.playback?.state?.value?.playWhenReady == true) service.triggerNotificationUpdate()
+            else service.removeStart()
+        }
+
         fun showWidgetPaused(context: Context) = PlaybackWidgetState.markStopped(context)
 
         const val LOCAL_BIND = "com.legitimateapps.dulcet.playback.BIND"
