@@ -1003,7 +1003,11 @@ internal class DownloadPolicyEngine(
         val isBusy = error is DomainError.Server.Busy ||
             (error is DomainError.Server.Unknown && error.code == 503) ||
             (error is DomainError.Server.HttpStatus && error.status == 503)
-        val nextAttempt = if (gotFurther || isBusy) row.retryAttempt else row.retryAttempt + 1
+        val nextAttempt = when {
+            error == DomainError.Server.HttpStatus(403) -> MAX_AUTOMATIC_RETRY_ATTEMPTS
+            gotFurther || isBusy -> row.retryAttempt
+            else -> row.retryAttempt + 1
+        }
         val exhausted = !isBusy && nextAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
         val retryDelay = when {
             exhausted -> Long.MAX_VALUE
@@ -1411,8 +1415,9 @@ internal class DownloadPolicyEngine(
     internal fun retryStoppedDownloads(serverId: String, now: Long, explicit: Boolean = false): List<DownloadId> =
         database.transactionWithResult {
             records(serverId).filter {
-                it.isRetryExhausted && (explicit || it.updatedAtWallClock <= now - 1.days.inWholeMilliseconds) &&
-                    !isCacheOnly(it.identity)
+                // Older versions also parked refused songs indefinitely after a single try.
+                val restart = if (explicit) it.isStopped else it.isRetryExhausted && it.updatedAtWallClock <= now - 1.days.inWholeMilliseconds
+                restart && !isCacheOnly(it.identity)
             }.map { row ->
                 restartInterrupted(row, now)
                 row.downloadId
@@ -1707,9 +1712,11 @@ internal class DownloadFileStore(
     private companion object { const val RESUME_DATA_SUFFIX = ".resume" }
 }
 
+internal val DownloadRecord.isStopped: Boolean
+    get() = state == DownloadState.Interrupted && retryNotBeforeWallClock == Long.MAX_VALUE && retryAttempt > 0
+
 internal val DownloadRecord.isRetryExhausted: Boolean
-    get() = state == DownloadState.Interrupted && retryNotBeforeWallClock == Long.MAX_VALUE &&
-        retryAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
+    get() = isStopped && retryAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
 
 /** Every download row of [serverId], for a reader on a connection of its own. */
 internal fun readDownloadRecords(database: DulcetDatabase, serverId: String): List<DownloadRecord> =

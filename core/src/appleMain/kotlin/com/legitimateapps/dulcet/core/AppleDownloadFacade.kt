@@ -783,7 +783,7 @@ public class AppleDownloadClient(
     public fun hasStoppedDownloads(): Boolean = try {
         requireReconciled()
         requireNotNull(database).database.downloadsQueries
-            .stoppedDownload(account.providerInstanceId, MAX_AUTOMATIC_RETRY_ATTEMPTS, Long.MAX_VALUE)
+            .stoppedDownload(account.providerInstanceId, 1L, Long.MAX_VALUE)
             .executeAsOneOrNull() != null
     } catch (_: Throwable) { false }
 
@@ -850,7 +850,7 @@ public class AppleDownloadClient(
 
     private fun isPendingDownload(row: DownloadRecord, retained: Boolean): Boolean =
         row.state in setOf(DownloadState.Queued, DownloadState.Interrupted, DownloadState.Downloading) &&
-            !row.isRetryExhausted && (retained || !requireNotNull(engine).isCacheOnly(row.identity))
+            !row.isStopped && (retained || !requireNotNull(engine).isCacheOnly(row.identity))
 
     private fun waitingForWiFiPredicate(allowUnrestrictedDownloads: Boolean, retained: Boolean = false): (DownloadRecord) -> Boolean {
         if (allowUnrestrictedDownloads) return { false }
@@ -1034,7 +1034,7 @@ public class AppleDownloadClient(
             }
             val failure = when (statusCode) {
                 401 -> DomainError.Auth.InvalidCredentials
-                403 -> DomainError.Auth.Forbidden
+                403 -> DomainError.Server.HttpStatus(statusCode)
                 429, 503 -> DomainError.Server.Busy(
                     retryAfterMilliseconds.takeIf { it >= 0 }?.milliseconds,
                 )
@@ -1339,7 +1339,7 @@ public class AppleDownloadClient(
         val validCached = rows.firstOrNull { row ->
             (row.state == DownloadState.Complete || row.state == DownloadState.Stale) && fileMatches(row)
         }
-        val exhausted = record != null && !originalCacheOnly && record.isRetryExhausted
+        val exhausted = record != null && !originalCacheOnly && record.isStopped
         val waitingForWiFi = record != null && !allowAutomaticDownloads && !originalCacheOnly && !exhausted &&
             record.state in setOf(DownloadState.Queued, DownloadState.Interrupted, DownloadState.Downloading) &&
             !hasMeteredOverride(record.downloadId.value)
@@ -2162,7 +2162,7 @@ private fun DomainError.appleDownloadKind(): String = when (this) {
     is DomainError.Security.TlsUntrusted -> "tlsUntrusted"
     is DomainError.Security -> "security"
     DomainError.Auth.InvalidCredentials -> "authentication"
-    DomainError.Auth.Forbidden -> "forbidden"
+    DomainError.Auth.Forbidden, DomainError.Server.HttpStatus(403) -> "forbidden"
     is DomainError.Auth -> "authentication"
     is DomainError.Server.Busy -> "serverBusy"
     is DomainError.Server -> "server"
