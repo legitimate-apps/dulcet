@@ -309,7 +309,7 @@ private final class ManualReachability: DulcetReachabilityMonitoring {
 
 /// Virtual time for the session's delays: nothing runs until the test advances the clock.
 @MainActor
-private final class ManualDelays: DulcetDelayScheduling {
+final class ManualDelays: DulcetDelayScheduling {
     private final class Entry: DulcetLibraryReaderCancellable {
         let due: Duration
         var action: (@MainActor () -> Void)?
@@ -3864,6 +3864,47 @@ func systemSurfaceReconnectsSavedAccountFromBackgroundWithoutUsingEditedFields()
     #expect(store.snapshot.accountConnection.isConnected)
     #expect(session.account?.providerInstanceID == "provider-reader")
     #expect(factory.foregrounds == [false])
+}
+
+@Test @MainActor
+func playFromOutsideSignsInTheOpenAccountAndNeverTheOneOnTheForm() throws {
+    let open = DulcetAccountConnectRequest(serverURL: readerAccount.normalizedServerURL,
+        username: readerAccount.username, password: readerAccount.password, allowLocalHTTP: false)
+    let other = DulcetAccountConnectRequest(serverURL: open.serverURL, username: "bob", password: "old", allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(other, providerInstanceID: "server-b", serverIdentity: "dulcet")
+    try credentials.save(open, providerInstanceID: "provider-reader", serverIdentity: "dulcet")
+    let connector = ReaderTestConnector()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        librarySession: DulcetLibrarySession(factory: RecordingReaderFactory(), foreground: false)))
+    // Another saved account on the same server refuses its password, and its form stands there when music is asked for.
+    store.selectSavedServer("server-b")
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .invalidCredentials, serverName: "Music"))))
+    store.prepareForExternalPlayback()
+    #expect(connector.requests == [other, open])
+    connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: open.serverURL,
+        canonicalUsername: open.username, serverIdentity: "dulcet")))
+    #expect(credentials.providerInstanceID == "provider-reader")
+    #expect(try credentials.load(providerInstanceID: "server-b") == other)
+    #expect(store.snapshot.accountConnection.isConnected)
+}
+
+/// On a Mac the music and its Try Again stay beside the Settings window.
+@Test @MainActor
+func tryAgainBesideTheMusicMeansTheOpenAccountWhileAnotherIsTyped() throws {
+    let open = DulcetAccountConnectRequest(serverURL: readerAccount.normalizedServerURL,
+        username: readerAccount.username, password: readerAccount.password, allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(open, providerInstanceID: "provider-reader", serverIdentity: "dulcet")
+    let connector = ReaderTestConnector()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        librarySession: DulcetLibrarySession(factory: RecordingReaderFactory())))
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "Music"))))
+    store.accountUsername = "bob"
+    store.accountPassword = "typed"
+    let asked = connector.requests.count
+    dulcetReaderRetry(store)
+    #expect(connector.requests.count == asked + 1 && connector.requests.last == open)
 }
 
 @Test @MainActor

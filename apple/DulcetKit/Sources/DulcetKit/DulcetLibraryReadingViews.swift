@@ -193,7 +193,7 @@ private struct DulcetListAnchoring: ViewModifier {
 func dulcetReaderRetry(_ store: DulcetPresentationStore) {
     guard let session = store.librarySession else { return }
     if session.mode == .deviceOnly {
-        store.submitAccountConnection()
+        store.reconnectAccount()
     } else {
         session.reconnect()
     }
