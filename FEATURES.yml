@@ -6624,7 +6624,7 @@
         },
         "android": {
           "status": "planned",
-          "reason": "Android has no Share Song yet."
+          "reason": "SongLinkTest covers the same links as SongLinkTests. Sharing and finding a song on the phone still need a device check."
         },
         "androidtv": {
           "status": "planned",

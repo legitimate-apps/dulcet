@@ -4,6 +4,7 @@ import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import com.legitimateapps.dulcet.library.canBeQueued
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -664,9 +665,10 @@ internal fun ConnectionNotices(
 @Composable
 internal fun AlbumTrackRow(session: LibrarySession, current: AndroidLibraryPublication, position: Int, item: AndroidLibraryItem.Track, playingRawId: String?,
     actions: PhoneActions, downloads: Map<String, AndroidDownloadStatus>, requests: DownloadRequests, myLibrary: MyLibrarySession?,
-    onUnavailable: () -> Unit, onPlay: () -> Unit = {}) {
+    onUnavailable: () -> Unit, highlighted: Boolean = false, onPlay: () -> Unit = {}) {
     val album = current.header as? AndroidLibraryItem.Album
-    TrackRow(item, position + 1, item.rawId == playingRawId, Modifier.testTag("album.track.$position"),
+    val mark = if (highlighted) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small) else Modifier
+    TrackRow(item, position + 1, item.rawId == playingRawId, mark.testTag("album.track.$position"),
         albumArtist = album?.artistName,
         compactActions = true,
         onUnavailable = onUnavailable,
@@ -698,6 +700,7 @@ internal fun AlbumScreen(
     downloadRequests: DownloadRequests? = null,
     myLibrary: MyLibrarySession? = null,
     downloadedOnly: Boolean = false,
+    revealTrack: String? = null,
 ) {
     var showComplete by rememberSaveable(rawId, downloadedOnly) { mutableStateOf(false) }
     val onlyDownloaded = downloadedOnly && !showComplete
@@ -821,6 +824,12 @@ internal fun AlbumScreen(
         val current = publication ?: run { LinearProgressIndicator(Modifier.fillMaxWidth()); return@Column }
         val album = current.header as? AndroidLibraryItem.Album
         val tracks = current.items.filterIsInstance<AndroidLibraryItem.Track>()
+        if (revealTrack != null && current.itemsState == AndroidLibraryItemsState.Present) {
+            val index = current.items.indexOfFirst { it.rawId == revealTrack }
+            LaunchedEffect(revealTrack, index) {
+                if (index >= 0) list.scrollToItem(index + 1) // The album header is the first item.
+            }
+        }
         val anyPlayable = current.playableTracks(account.providerInstanceId).isNotEmpty()
         // A refresh that failed keeps the album on screen: the page says so, unless the connection's notice already has.
         val connection by session.connection.collectAsState()
@@ -919,7 +928,7 @@ internal fun AlbumScreen(
                     itemsIndexed(current.items, key = { position, item -> item.rawId + "#" + position }) { position, item ->
                         if (item is AndroidLibraryItem.Track) {
                             AlbumTrackRow(session, current, position, item, playingRawId, actions, downloads, requests, myLibrary,
-                                onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) }) { note = null }
+                                highlighted = item.rawId == revealTrack, onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) }) { note = null }
                         }
                     }
                     if (onlyDownloaded) item("show.complete") {

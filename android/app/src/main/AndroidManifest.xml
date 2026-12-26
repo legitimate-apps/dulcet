@@ -44,12 +44,20 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="getdulcet.com" android:pathPrefix="/join" />
             </intent-filter>
-            <!-- The buttons on that page and on the first page of somebody's own server. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="getdulcet.com" android:path="/song/" />
+                <data android:path="/song" />
+            </intent-filter>
+            <!-- The buttons on the website and on the first page of somebody's own server. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="${linkScheme}" />
+                <data android:host="song" />
                 <data android:host="join" />
                 <data android:host="server" />
                 <data android:host="services" />
