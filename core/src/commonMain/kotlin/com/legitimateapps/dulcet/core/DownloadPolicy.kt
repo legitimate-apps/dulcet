@@ -403,13 +403,13 @@ internal class DownloadPolicyEngine(
         val rowsById = rows.associateBy(DownloadRecord::downloadId)
         if (keepsResumeDataInFiles) {
             val kept = files.resumeDataIds()
-            val marked = allRows.filter { it.platformResumeData != null }
+            val marked = rows.filter { it.platformResumeData != null }
             // A mark without its file or past its age, or the data itself, which versions before this one kept in the database.
             marked.filter {
                 it.downloadId !in kept || it.receivedBytesKept == null ||
                     (wallClockMilliseconds != null && it.resumeDataIsTooOld(wallClockMilliseconds))
             }.forEach { forgetResumeData(it.downloadId) }
-            (kept - marked.mapTo(mutableSetOf(), DownloadRecord::downloadId)).forEach(files::deleteResumeData)
+            (kept - inactiveIds - marked.mapTo(mutableSetOf(), DownloadRecord::downloadId)).forEach(files::deleteResumeData)
         }
         val activeTaskIds = outstandingTasks.map(OutstandingDownloadTask::downloadId).toSet()
         val cancel = activeTaskIds.filterTo(mutableSetOf()) { it !in rowsById && it !in inactiveIds }
