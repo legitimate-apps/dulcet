@@ -1537,7 +1537,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             wallClockMilliseconds: Date().downloadWallClockMilliseconds)
         // The playlist's page has read its songs, so they queue now; songs not read yet queue
         // when the library's detail warm-up reads them (missingAutomaticDownloadDetails).
-        applyOfflineChange(outcome)
+        applyOfflineChange(outcome, scheduleDownloads: !wanted)
+        if wanted, outcome.errorKind == nil {
+            client.tryNow()
+            wakeDownloads()
+        }
         notifyDownloadStateChanged()
     }
     func downloadPlaylistNow(_ playlistRawID: String) {
@@ -1545,6 +1549,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
               client?.allowPlaylistDownloadsNow(playlistId: playlistRawID,
                   wallClockMilliseconds: Date().downloadWallClockMilliseconds) == true else { return }
         updateTaskNetworkPolicy()
+        client?.tryNow()
         wakeDownloads()
         notifyDownloadStateChanged()
     }
