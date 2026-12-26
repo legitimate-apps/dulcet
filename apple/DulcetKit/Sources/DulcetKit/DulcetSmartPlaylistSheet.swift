@@ -141,6 +141,7 @@ struct DulcetSmartPlaylistSheet: View {
         }
         .padding(.vertical, DulcetSpacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(isSaving)
     }
 
     @ViewBuilder private var picture: some View {

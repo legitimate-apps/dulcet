@@ -1292,7 +1292,13 @@ Every cached row is keyed by `server_id` (§9.2). Two accounts on one physical s
 `server_id`s.
 
 **Decision (resolves what revision 1 left open):** **queues are per-account, and exactly one account
-is "active" for playback at a time.** A queue may not mix items from different `server_id`s. Account UI lists saved servers directly, with Add Server alongside them. Switching
+is "active" for playback at a time.** A queue may not mix items from different `server_id`s. Account UI lists saved servers directly, with Add Server alongside them. A form
+begun there (another server, another password) never takes the open account's place: covers, downloads and play from
+outside go by the open account while somebody types, and closing the page drops the form and leaves the account as it
+was. A sign-in already on its way goes on, and the page comes back only to say that it failed; a server
+other than the open one is never tried again by itself, except right after the person has allowed the local network
+access it was waiting for. Play from outside takes the place of a form that was begun. On iPhone and
+iPad the keyboard's Return goes on to the first field still empty, and signs in once all three are filled in. Switching
 the active account stops playback, finalizes the current scrobble session, and restores its saved queue
 and resume position; each account keeps its own library and downloads. This
 is chosen because a mixed queue would require per-item credential and capability switching mid-playback
@@ -3757,6 +3763,13 @@ Previous still move the queue by one entry. The entry is held for the server as 
 holds the same song, and a sleep timer set to the end of the queue does not take the dropout for that end. A saved
 account with no connection has nothing to wait for, and its queue finishes as before.
 
+**A song nobody chose doesn't wait while others are here (Apple, 2026-12-25).** Play on a list, Next or the end of a song can
+bring up a song before the app knows that its server is away. Once it knows, and if that song hasn't sounded, the next one
+that is on this device plays. A song tapped in a list or in Up Next stays: it waits for its server, or shows its failure with
+Try Again, and so does a queue with nothing on this device. Where the app keeps no downloads (Apple TV) nothing changes: a
+connection failure never moves the queue on.
+While the saved account is still signing in, a song waits for the answer first.
+
 A song chosen while the app is still signing in to its saved account waits for that sign-in. It is the
 queue's current song at once, shown as opening, and the song before it falls silent. Pause, a call or a
 lost output during the wait keeps it paused. It starts when the sign-in ends, or says why it cannot if
@@ -3787,7 +3800,8 @@ off; with it on, every account playlist is projected except one whose download t
 off, releases only songs no other playlist, My Library member or explicit download still holds.
 Unknown playlist membership never releases a downloaded playlist's songs. A playlist page shows
 progress from the core's count of the playlist's songs, those whose retained file is here (a
-streamed copy never counts) and those still queued or running.
+streamed copy never counts) and those still queued or running. Once nothing is on its way and songs
+have used up their tries, it offers Download again, and that starts them over as their own rows do.
 
 **OBSERVED** (2026-11-24, unit tests `PlaylistDownloadTest`, `PlaylistDownloadSettleTest`): a
 playlist the person adds a song to on this device queues that song at the next projection; removing
@@ -9066,6 +9080,12 @@ exchanged for its 256 kbit/s version, 98,304 bytes of that were read, and in a d
 stopped 2.9 s into it. The loader now reads on in it as it does in a FLAC, in pieces of 128 KB at most, and only while the
 player asks for nothing of the song itself. What it read stays with it until the song is over: the player gets it without
 another request, and waits for a piece that is on its way.
+
+**2026-12-25 — Play on a list in a dead spot goes on with what is on the device (§14.5.1).** OBSERVED in the iPhone simulator
+with a playlist of 15 songs, some of them downloaded: pressed before the app had noticed that the server was silent, Play waited
+at the first song, which wasn't here, for as long as the dead spot lasted. It goes on now with the next song that is here, as it
+would have if the app had known. OBSERVED again with an album of eight songs, the third one downloaded: 21 s until the server
+counted as away, then the third song within 0.5 s.
 
 **2026-12-25 — "Try with Demo Music": a guest account for people without a server (§22.3).** The sign-in page and the
 signed-out Home offer it on iPhone, iPad and Mac. One tap sends `POST /guest` to the project's public demo server

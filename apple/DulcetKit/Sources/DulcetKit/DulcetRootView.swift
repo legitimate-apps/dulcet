@@ -146,7 +146,7 @@ public struct DulcetRootView: View {
         .onChange(of: accountPresented) { _, shows in if !shows { store.joining?.accountClosed() } }
         .modifier(DulcetJoinNotice(model: store.joining, shows: !accountPresented))
         .modifier(DulcetNewDeviceQuestion(store: store, shows: !accountPresented && !playerTransition.isPresented && songLink == nil))
-        .sheet(isPresented: $accountPresented) {
+        .sheet(isPresented: $accountPresented, onDismiss: { store.accountPageClosed() }) {
             NavigationStack {
                 DulcetAccountConnectionView(store: store)
             }
@@ -2244,7 +2244,7 @@ private struct DulcetStateSurface: View {
         case .accountSavedDisconnected:
             if case let .saved(serverName) = snapshot.accountConnection {
                 DulcetSavedAccountLibraryView(serverName: serverName) {
-                    store.submitAccountConnection()
+                    store.reconnectAccount()
                 }
                 .dulcetNavigationTitle(DulcetSidebarDestination.library.windowTitle, keepsTVNavigationBar: true)
             } else {

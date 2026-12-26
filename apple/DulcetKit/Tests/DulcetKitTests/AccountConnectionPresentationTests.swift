@@ -451,6 +451,7 @@ func playbackSurfaceIntentsReachTheSinglePlaybackControllerBoundary() throws {
     let songIntent = try #require(playback.queueIntents.last)
     #expect(songIntent.tracks.map(\.id) == songs[900 ..< 1_500].map(\.id))
     #expect(songIntent.startIndex == 100)
+    #expect(songIntent.isSongChosen)
 
     store.selectDestination(.library)
     libraryBrowser.complete(.loaded(musicFolders: [], artists: [], albums: [album]))
@@ -5174,6 +5175,105 @@ func addingServerKeepsItsDraftIdleWhileTypingBesideASavedAccount() throws {
 }
 
 @Test @MainActor
+func theAccountIsBackOnceItsPageCloses() throws {
+    let saved = DulcetAccountConnectRequest(serverURL: "https://one.example.invalid",
+        username: "alice", password: "one", allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(saved, providerInstanceID: "server-a", serverIdentity: "navidrome")
+    let connector = ControlledAccountConnector()
+    let covers = ControlledArtworkFetcher()
+    let network = ControlledLocalNetworkAccess(), delays = ManualDelays()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        artworkFetcher: covers, localNetworkAccess: network, reconnectDelays: delays))
+    // Somebody types into the page while the app is still connecting, and closes it.
+    store.accountPassword.append("x")
+    store.accountPageClosed()
+    #expect(connector.requests == [saved, saved])
+    connector.complete(.connected(.init(serverName: "Navidrome", normalizedServerURL: saved.serverURL,
+        canonicalUsername: saved.username, serverIdentity: "navidrome")))
+    #expect(store.snapshot.accountConnection.isConnected)
+
+    store.addServer()
+    store.accountServerURL = "https://two.example.invalid"
+    _ = store.loadArtwork(.init(serverID: "server-a", artworkKey: "al-1"), sizeBucket: .pixels256) { _ in }
+    #expect(covers.requests.last?.normalizedServerURL == saved.serverURL && covers.requests.last?.password == saved.password)
+    #expect(covers.requests.last?.cachedOnly == false)
+    store.submitAccountConnection()
+    // Closed before the answer: the sign-in goes on.
+    store.accountPageClosed()
+    #expect(store.snapshot.accountConnection == .connecting)
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .invalidCredentials, serverName: "Two"))))
+    #expect(store.accountServerURL == "https://two.example.invalid")
+    store.accountPageClosed()
+    #expect(store.snapshot.accountConnection.isConnected)
+    #expect(store.accountServerURL == saved.serverURL && store.accountPassword == saved.password)
+
+    // A server that can't be reached is asked about the local network first; that brings the page back as well, and isn't tried again.
+    store.selectDestination(.library)
+    store.addServer()
+    store.accountServerURL = "https://three.example.invalid"
+    store.submitAccountConnection()
+    store.selectDestination(.library)
+    store.accountPageClosed()
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "Three"))))
+    network.answer(.notDenied)
+    #expect(store.snapshot.selectedDestination == .settings)
+    #expect(shownFailureKind(store) == .transportUnreachable)
+    #expect(delays.pending == 0)
+
+    // Another library answers at the open account's own address: it isn't online any more, whatever it was before.
+    store.accountPageClosed()
+    #expect(store.snapshot.accountConnection.isConnected)
+    store.addServer()
+    store.accountServerURL = saved.serverURL
+    store.accountUsername = saved.username
+    store.accountPassword = "typed"
+    store.submitAccountConnection()
+    connector.complete(.connected(.init(serverName: "Navidrome", normalizedServerURL: saved.serverURL,
+        canonicalUsername: saved.username, serverIdentity: "dulcet")))
+    store.cancelServerReplacement()
+    store.accountPageClosed()
+    #expect(!store.snapshot.accountConnection.isConnected && connector.requests.last == saved)
+}
+
+/// It could open somebody else's account.
+@Test @MainActor
+func whatWasCancelledIsNotTriedByItselfAndASignOutMeansTheOpenAccount() async throws {
+    let saved = DulcetAccountConnectRequest(serverURL: "https://one.example.invalid",
+        username: "alice", password: "one", allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(saved, providerInstanceID: "server-a", serverIdentity: "navidrome")
+    let connector = ControlledAccountConnector()
+    let session = DulcetLibrarySession(factory: nil)
+    var removed: [String] = []
+    let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials, librarySession: session,
+        reconnectDelays: ManualDelays(), removeSavedAccountData: { id, _ in removed.append(id); return true })
+    let store = DulcetPresentationStore(source: source)
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "One"))))
+    store.selectDestination(.settings)
+    store.accountServerURL = "https://two.example.invalid"
+    store.accountUsername = "bob"
+    store.accountPassword = "two"
+    store.submitAccountConnection()
+    let asked = connector.requests.count
+    #expect(connector.requests.last?.username == "bob")
+    store.cancelAccountConnection()
+    session.onSavedReconnectRequested?()
+    #expect(connector.requests.count == asked, "somebody comes back to the app")
+    #expect(store.accountUsername == "bob")
+    store.accountPageClosed()
+    #expect(connector.requests.count == asked + 1 && connector.requests.last == saved)
+    connector.complete(.connected(.init(serverName: "Navidrome", normalizedServerURL: saved.serverURL,
+        canonicalUsername: saved.username, serverIdentity: "navidrome")))
+
+    // Add Server was tapped while the changes were still being counted.
+    store.addServer()
+    source.signOut(discarding: 0) { _ in }
+    for _ in 0 ..< 200 where credentials.providerInstanceID != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(removed == ["server-a"] && credentials.providerInstanceID == nil)
+}
+
+@Test @MainActor
 func savedServerSwitcherKeepsEachAccountNamespaceAndNeverDeletesOnSwitch() throws {
     let first = DulcetAccountConnectRequest(serverURL: "https://one.example.invalid", username: "alice", password: "one", allowLocalHTTP: false)
     let second = DulcetAccountConnectRequest(serverURL: "https://two.example.invalid", username: "bob", password: "two", allowLocalHTTP: false)
@@ -5382,8 +5482,11 @@ func savedServerCanSwitchToItsOfflineLibraryWithoutNetworkAndAuthenticationFailu
             #expect(downloads.configuredAccount?.providerInstanceID == "server-b")
             #expect(!downloads.automaticContactPermitted)
             #expect(store.selectedDestination == .listenNow)
-        } else { #expect(credentials.providerInstanceID == "server-a") }
-        #expect(shownFailureKind(store) == failureKind)
+        } else {
+            #expect(credentials.providerInstanceID == "server-a")
+            store.accountPassword = "n"
+        }
+        #expect(shownFailureKind(store) == failureKind, "Typing the new password changes nothing on the page, or the cursor leaves its field")
         #expect(downloads.removeAccountDataCount == 0)
         #expect(credentials.savedProviderInstanceIDs.count == 2)
     }

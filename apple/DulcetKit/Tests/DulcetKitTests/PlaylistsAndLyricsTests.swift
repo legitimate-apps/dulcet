@@ -555,23 +555,15 @@ func aRenameRefusedBecauseThePlaylistIsGoneIsSaidOnItsPage() {
 }
 
 @Test @MainActor
-func aNewPlaylistFromAnAlbumAddsTheAlbumUnderTheLocalIDOnlyOnceCreated() {
+func aNewPlaylistFromAnAlbumIsMadeWithItsSongsInOneStep() {
     let fake = RecordingPlaylists()
     let editor = DulcetPlaylistEditor(editing: fake, session: nil)
     editor.addition = .album("album-7", title: "Album")
 
     editor.createPlaylist(named: "Mix", with: editor.addition)
     #expect(editor.addition == nil)
-    #expect(fake.edits == [.create(name: "Mix", songs: [])])
-
-    fake.complete(0, record: "pending", localID: "local-1")
-    #expect(fake.edits.last == .appendAlbum(playlistID: "local-1", albumID: "album-7"))
-
-    // A refused create adds nothing.
-    editor.addition = .album("album-8", title: "Other")
-    editor.createPlaylist(named: "", with: editor.addition)
-    fake.complete(2, record: "invalid")
-    #expect(fake.edits.count == 3)
+    fake.complete(0, record: "notCached")
+    #expect(fake.edits == [.createFromAlbum(name: "Mix", albumID: "album-7")], "no empty playlist beside it")
 }
 
 @Test @MainActor

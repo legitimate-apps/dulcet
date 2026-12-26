@@ -211,6 +211,22 @@ class PlaylistEditingTest {
         assertEquals(listOf("song-1", "song-10", "song-11", "song-12"), p.entries)
     }
 
+    @Test
+    fun aPlaylistFromAnAlbumIsCreatedWithItsSongsOrNotAtAll() = playlistTest { env ->
+        val session = env.session()
+        val list = env.open(session, LibraryQuery.Playlists)
+        advanceUntilIdle()
+        session.setOnline(false)
+        assertEquals(PlaylistCreateRecord(PlaylistEditRecord.NotCached, null), session.playlists.createFromAlbum("Mix", "album-1"))
+        session.setOnline(true)
+        advanceUntilIdle()
+        assertTrue(env.server.playlists.isEmpty(), "an empty playlist isn't what was asked for")
+        assertEquals(PlaylistEditRecord.Pending, session.playlists.createFromAlbum("Mix", "album-1").record)
+        advanceUntilIdle()
+        assertEquals(listOf("song-10", "song-11", "song-12"), env.server.playlists.single().entries)
+        assertEquals(3, list.last.playlist(env.server.playlists.single().id).songCount)
+    }
+
     // ---- Create, details, delete ---------------------------------------------------------------------
 
     @Test

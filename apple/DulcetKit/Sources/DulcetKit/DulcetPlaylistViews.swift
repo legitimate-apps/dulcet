@@ -1081,7 +1081,7 @@ struct DulcetPlaylistDownloadMenuItem: View {
                         store.downloadPlaylistNow(item.id)
                     }
                     .accessibilityIdentifier("dulcet.playlist.downloadNow")
-                } else if download.isWaitingForSpace, download.automatic {
+                } else if download.isWaitingForSpace && download.automatic || download.hasGivenUp {
                     Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
                         store.setPlaylistDownload(item.id, wanted: true)
                     }
@@ -1115,12 +1115,14 @@ struct DulcetPlaylistDownloadStatus: View {
                     Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
                 } else if download.isWaitingForWiFi {
                     Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
-                } else if !download.isComplete, !download.isDownloading {
+                } else if !download.isComplete, !download.isDownloading, !download.hasGivenUp {
                     Label(DulcetStrings.playlistDownloadWaiting, systemImage: "arrow.down.circle.dotted")
                 }
 #else
                 if download.isComplete {
                     Label(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
+                } else if download.hasGivenUp {
+                    Label(DulcetStrings.downloadFailed, systemImage: "exclamationmark.circle.fill")
                 } else if download.isWaitingForSpace {
                     Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
                 } else if download.isWaitingForWiFi {

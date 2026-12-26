@@ -233,6 +233,26 @@ class PlaylistDownloadTest {
         assertEquals(chosen, f.policy.playlistDownloadIntents("a"), "a seen-cache delete keeps the choices")
     }
 
+    /** Its page showed an unfinished ring for good, and a tap offered only to remove the download. */
+    @Test fun songsThatHaveUsedUpTheirTriesAreCountedAndStartOverWithTheNextDownload() = fixture { f ->
+        f.index("mix")
+        f.detail("mix", "s1", "s2")
+        f.policy.setPlaylistDownload("a", "mix", true, 10)
+        f.policy.reconcileFromSeenCache("a", 1, 10)
+        val here = f.engine.record(f.request("s1").identity)!!
+        f.engine.writeCompletedTemporaryFile(here.downloadId, AUDIO)
+        assertIs<DownloadPromotionResult.Promoted>(f.engine.promote(here.downloadId, metadata()))
+        val failing = f.engine.record(f.request("s2").identity)!!
+        while (!f.engine.isRetryExhausted(f.engine.record(failing.downloadId)!!)) {
+            assertFalse(f.policy.playlistDownloadSummary("a", "mix").hasGivenUp, "it is still being tried")
+            f.engine.recordFailure(failing.downloadId, DomainError.Transport.Unreachable, 12)
+        }
+        val summary = f.policy.playlistDownloadSummary("a", "mix")
+        assertEquals(listOf(1, 0, 1), listOf(summary.downloadedCount, summary.pendingCount, summary.failedCount))
+        assertTrue(summary.hasGivenUp)
+        assertEquals(listOf(failing.identity), f.policy.failedPlaylistDownloads("a", "mix"))
+    }
+
     private class Fixture(
         val engine: DownloadPolicyEngine,
         val policy: OfflineLibraryPolicy,

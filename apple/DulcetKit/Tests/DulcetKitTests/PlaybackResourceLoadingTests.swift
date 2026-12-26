@@ -2156,18 +2156,20 @@ struct ProgressivePlaybackResourceTests {
 
     /// The player looks at a queued song's first seconds and leaves it alone until its turn. By then the rest is here, and
     /// nothing of it is asked for again.
-    @Test @MainActor
-    func aQueuedSongIsReadOnWhileThePlayerLeavesIt() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func aQueuedSongIsReadOnWhileThePlayerLeavesIt(bytesComeOnTheWay: Bool) async throws {
         let body = try Self.nativeMP3Body(), duration = 235.363, second = Int64(Double(body.count) / duration)
-        let source = GatedMediaResource(body, until: .max, isRemote: true)
-        let delegate = DulcetAVAssetResourceLoaderDelegate(resource: source, attemptID: .init("ahead"),
-            expectedContainer: .mp3, traceHandler: nil, failureHandler: { _, _, _ in })
+        // Nothing past 18 s until the player has let go of it: on a busy Mac it lets go late.
+        let source = GatedMediaResource(body, until: 18 * second, isRemote: true)
+        let delegate = DulcetAVAssetResourceLoaderDelegate(resource: bytesComeOnTheWay ? StreamedMediaResource(source: source) : source,
+            attemptID: .init("ahead"), expectedContainer: .mp3, traceHandler: nil, failureHandler: { _, _, _ in })
         let asset = AVURLAsset(url: URL(string: "dulcet-stream://ahead/track.mp3")!)
         asset.resourceLoader.setDelegate(delegate, queue: DispatchQueue(label: "dulcet.tests.ahead"))
         _ = try await asset.load(.isPlayable)
         try #require(await waitFor { !delegate.hasPendingRequests })
         let looked = source.asked.map(\.start).max() ?? 0
         try #require(!delegate.isWhole && looked < 20 * second)
+        source.open()
         for _ in 0..<50 {
             delegate.readOn(whole: false, duration: duration)
             try await Task.sleep(for: .milliseconds(10))
@@ -2241,6 +2243,27 @@ private final class GatedMediaResource: DulcetPlaybackResourceLoading, @unchecke
         return Operation()
     }
     func open() { lock.withLock { until = .max; defer { waiting = [] }; return waiting }.forEach { $0() } }
+}
+
+/// Hands its bytes over on the way, and none at the end.
+private final class StreamedMediaResource: DulcetProgressivePlaybackResourceLoading, @unchecked Sendable {
+    let source: GatedMediaResource
+    var description: String { "StreamedMediaResource" }
+    init(source: GatedMediaResource) { self.source = source }
+    func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool { source.observeTransfers(observer) }
+    func load(_ request: DulcetPlaybackResourceLoadRequest,
+              completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void) -> any DulcetPlaybackResourceLoadOperation {
+        source.load(request, completion: completion)
+    }
+    func loadProgressively(_ request: DulcetPlaybackResourceLoadRequest,
+                           receive: @escaping @Sendable (Data, DulcetPlaybackContentInformation) -> Void,
+                           completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void) -> any DulcetPlaybackResourceLoadOperation {
+        source.load(request) { outcome in
+            guard case let .loaded(data, information) = outcome else { return completion(outcome) }
+            receive(data, information)
+            completion(.loaded(data: Data(), contentInformation: information))
+        }
+    }
 }
 
 private final class HandedOver: @unchecked Sendable {
