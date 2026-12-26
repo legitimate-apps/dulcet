@@ -3492,24 +3492,32 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
 
     /// The engine held the preload, the current item ended, and then the preload FAILED -- so
     /// no AdvancedToPreloaded is coming. The next entry must start fresh, not leave silence under
-    /// a "playing" presentation.
+    /// a "playing" presentation, and a Pause pressed in between holds for it.
     func testAPreloadFailingAtTheBoundaryStartsTheNextEntryFresh() async throws {
-        let fixture = makeFixture(tracks: ["a", "b"])
-        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
-        let first = try await fixture.waitForPrepare(rawID: "a")
-        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
-        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
-        let preload = try await fixture.waitForPreload(rawID: "b")
-        await fixture.waitFor { fixture.controller.preloadLog.contains("in-engine") }
+        for pauses in [false, true] {
+            let fixture = makeFixture(tracks: ["a", "b"])
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            let preload = try await fixture.waitForPreload(rawID: "b")
+            await fixture.waitFor { fixture.controller.preloadLog.contains("in-engine") }
 
-        let preparesBefore = fixture.engine.count("prepare")
-        fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
-        fixture.emit(.failedBeforeStart(attemptID: preload.attempt, error: .transport))
+            let preparesBefore = fixture.engine.count("prepare")
+            fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
+            await fixture.waitFor { fixture.controller.preloadLog.contains("end-held") }
+            // What a real player says of a song that ran out is no Pause.
+            fixture.emit(.paused(attemptID: first, position: 120))
+            await fixture.waitFor { !fixture.controller.wantsPlaybackConnectionRecovery }
+            if pauses { fixture.controller.send(.pause) }
+            fixture.emit(.failedBeforeStart(attemptID: preload.attempt, error: .transport))
 
-        let fresh = try await fixture.waitForPrepare(rawID: "b", after: preparesBefore)
-        XCTAssertNotEqual(fresh, preload.attempt)
-        XCTAssertTrue(fixture.controller.preloadLog.contains("resumed-held-end"),
-                      "the discard must be what restarted playback: \(fixture.controller.preloadLog)")
+            let fresh = try await fixture.waitForPrepare(rawID: "b", after: preparesBefore)
+            XCTAssertNotEqual(fresh, preload.attempt)
+            XCTAssertTrue(fixture.controller.preloadLog.contains("resumed-held-end"),
+                          "the discard must be what restarted playback: \(fixture.controller.preloadLog)")
+            XCTAssertEqual(fixture.controller.wantsPlaybackConnectionRecovery, !pauses, "a Pause between the two songs holds")
+        }
     }
 
     /// The song's own failure says that the server is gone. A tapped song stays, with Try Again; Play on a list goes on with
