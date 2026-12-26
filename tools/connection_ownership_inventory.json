@@ -144,6 +144,12 @@
       "file": "core/src/commonMain/kotlin/com/legitimateapps/dulcet/core/ServerIdentity.kt",
       "kind": "equality",
       "type": "savedServerEndpointMatches",
+      "source": "savedUrl, address"
+    },
+    {
+      "file": "core/src/commonMain/kotlin/com/legitimateapps/dulcet/core/ServerIdentity.kt",
+      "kind": "equality",
+      "type": "savedServerEndpointMatches",
       "source": "savedUrl, connectedUrl"
     },
     {
