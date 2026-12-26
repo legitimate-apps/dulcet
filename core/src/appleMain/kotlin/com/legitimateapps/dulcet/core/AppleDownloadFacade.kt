@@ -555,10 +555,11 @@ public class AppleDownloadClient(
             .executeAsOneOrNull()?.let { maxOf(serverNotBefore, it.retry_not_before_wall_clock ?: 0L) } ?: Long.MAX_VALUE
     } catch (_: Throwable) { Long.MAX_VALUE }
 
-    public fun canCheckOnCellular(allowAll: Boolean): Boolean = try {
+    /** Whether a song that may use mobile data has its turn at [boundary]. */
+    public fun canCheckOnCellular(allowAll: Boolean, boundary: Long): Boolean = try {
         requireReconciled()
         requireNotNull(database).database.downloadsQueries
-            .runnableDownload(account.providerInstanceId, wallClockNow(), if (allowAll) 1L else 0L, METERED_DOWNLOAD_CATEGORY)
+            .runnableDownload(account.providerInstanceId, boundary.coerceIn(clock(), Long.MAX_VALUE - 1), if (allowAll) 1L else 0L, METERED_DOWNLOAD_CATEGORY)
             .executeAsOneOrNull() != null
     } catch (_: Throwable) { false }
 
@@ -590,6 +591,11 @@ public class AppleDownloadClient(
 
     public fun checkServerNow() {
         if (!songsFail) probeNotBefore = 0
+    }
+
+    /** Somebody asked for songs or the network is another one, so also those that failed get their turn now. */
+    public fun tryNow() {
+        probeNotBefore = 0
     }
 
     public fun serverCheckTimedOut() {
@@ -1102,8 +1108,10 @@ public class AppleDownloadClient(
 
     // A signed-in answer proves reachability. Only a delivered song proves the stream works. When none
     // arrives, the fault is taken for the song's once the waits can't grow any more.
+    private val waitsAreOver get() = songsFail && unavailableAttempts >= LONGEST_SERVER_WAIT
+
     private fun anotherSongArrived(id: DownloadId): Boolean {
-        if (songsFail && unavailableAttempts >= LONGEST_SERVER_WAIT) return true
+        if (waitsAreOver) return true
         val delivered = lastDelivery ?: return false
         val row = engine?.record(id) ?: return false
         return row.retryNotBeforeWallClock != null && row.updatedAtWallClock <= delivered
@@ -1120,7 +1128,7 @@ public class AppleDownloadClient(
         requireReconciled()
         val policy = requireNotNull(engine)
         val id = DownloadId(downloadIdentifier)
-        if (receivedBytes > 0 && anotherSongArrived(id)) {
+        if (waitsAreOver || receivedBytes > 0 && anotherSongArrived(id)) {
             return recordResumeData(downloadIdentifier, resumeData, routeBaseUrl, receivedBytes, wallClockMilliseconds)
         }
         val bytes = if (connectionsEnrolled && routeBaseUrl == null) null else resumeData?.toDownloadByteArray()

@@ -297,6 +297,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var automaticDownloadContactPermitted = false
     private var remoteEligible = false
     private var identityRejected = false
+    /// The server turned the sign-in down. Asking again in the background would only lock the account.
+    private var signInRefused = false
     private var identityValidationOperation: (any AppleDownloadOperation)?
     private var identityValidationID: UUID?
     private var identityValidationWaiters: [@MainActor (Bool) -> Void] = []
@@ -465,7 +467,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let isAllowed = allowAutomaticDownloadsOnCurrentNetwork
         if wasAllowed && !isAllowed { cancelDownloadedAssetsSync() }
         let pathChanged = topologyChanged || reachable != wasReachable || (reachable && wasRestricted != effective)
-        if reachable && pathChanged { client?.checkServerNow() }
+        if reachable && pathChanged { client?.tryNow() }
         if pathChanged { needsInitialAssetSync = true; cancelMixes(); restartRemoteValidation() }
         if reachable, pathChanged || !remoteEligible {
             if !canStageWiFiOnlyTasks, !isAllowed {
@@ -898,6 +900,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         publish(status(for: track.id), for: track.id)
         if downloadNow { updateTaskNetworkPolicy() }
+        client?.tryNow()
         if !awaitingInitialMembership { wakeDownloads() }
     }
 
@@ -1232,7 +1235,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     func retryStoppedDownloads() {
         guard reconciled, client?.retryStoppedDownloads(explicit: true) == true else { return }
         stoppedNoticeRawIDs.removeAll()
-        client?.checkServerNow()
+        client?.tryNow()
         notifyDownloadStateChanged()
         wakeDownloads()
     }
@@ -1658,6 +1661,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let generation = reconciliationGeneration
         let validationID = UUID()
         identityValidationID = validationID
+        signInRefused = false
         identityValidationOperation = client.startValidateServerIdentity { [weak self] error in
             Task { @MainActor [weak self] in
                 guard let self, generation == reconciliationGeneration,
@@ -1683,6 +1687,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                         scheduleRetry(at: client.serverNotBefore)
                     } else if error == "cancelled" {
                         scheduleRetry(at: Date().downloadWallClockMilliseconds + 1_000)
+                    } else {
+                        signInRefused = true
                     }
                 }
                 for waiter in waiters where generation == reconciliationGeneration {
@@ -2538,9 +2544,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func scheduleServerCheck(at boundary: Int64) {
-        guard sessionConfiguration.identifier != nil, let client, let account,
+        // Room on the phone is nothing the server could tell about.
+        guard sessionConfiguration.identifier != nil, hold == nil, let client, let account,
               let url = URL(string: client.serverCheckAddress) else { return }
-        let metered = client.canCheckOnCellular(allowAll: automaticDownloadsOnCellular)
+        let metered = client.canCheckOnCellular(allowAll: automaticDownloadsOnCellular, boundary: boundary)
         let stamp = Self.serverCheckPrefix + "\(client.unavailableAttempts),\(boundary),\(client.requestedNotBefore)"
             + ",\(client.songsFail ? 1 : 0)\n\(account.providerInstanceID)"
         if let serverCheck {
@@ -2759,7 +2766,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     // At suspension only a running transfer or a check entrusted to the system can bring us back.
     private func leaveBackgroundWake() {
-        guard sessionConfiguration.identifier != nil, !identityRejected, let client, serverCheck == nil else { return }
+        guard sessionConfiguration.identifier != nil, !identityRejected, !signInRefused, hold == nil, let client, serverCheck == nil else { return }
         let pending = hasPendingBackgroundWork || !waitingDeliveries.isEmpty
         if !pending && knownTasks.values.contains(where: { $0.state == .running && $0.downloadIdentifier != nil }) { return }
         let next = pending ? 0 : client.nextDownloadWork()
