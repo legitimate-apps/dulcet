@@ -61,6 +61,7 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | `scan-on-start` | `true` | Scan once at start. |
 | `covers-ahead` | `on` | Read covers before a page asks for them; `off` turns it off. |
 | `flacs-ahead` | `on` | Make songs in formats the apps can't play (WavPack, AIFF, Monkey's Audio and others) into FLAC before somebody plays them, newest first, one at a time while nothing else needs the computer, up to a third of the 16 GB kept for converted songs; `off` turns it off. |
+| `light-ahead` | `on` | While idle, prepare the first minute for weak connections. The server starts with each listener's 100 most recently played songs, then playlists and favorites, then the newest additions to their libraries. It prepares a start at 96 kbit/s first and adds 128, 192 and 256 only below the song's own rate. Unused starts take up to a third of the conversion cache and go first when space runs short. Below 2 GB free, work pauses. Use `--light-ahead=off` to turn it off. |
 | `playlists-per-day` | `30` | How many playlists one account may have a model make in a day; `0` allows none. |
 | `public-url` | request origin | Legacy single-route server origin for metadata behind a proxy; configured routes take precedence. |
 | `routes` | empty | JSON array of exact client-facing HTTPS bases and publication policy; see [connections](connections.md). |
