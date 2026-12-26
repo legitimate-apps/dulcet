@@ -354,7 +354,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
 
         /** Answered with files, ffmpeg, somebody else's server or work on another thread, which no transaction may wait for. */
         private val OUTSIDE = setOf(
-            "stream", "download", "getCoverArt", "getTranscodeDecision", "getTranscodeStream", "getLyrics", "getLyricsBySongId",
+            "getDulcetStation", "stream", "download", "getCoverArt", "getTranscodeDecision", "getTranscodeStream", "getLyrics", "getLyricsBySongId",
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
             "getDulcetDiscoverAlbumTracks", "getDulcetCompleteAlbum", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt",
             // These may read the whole library, on another thread and in transactions of their own.
