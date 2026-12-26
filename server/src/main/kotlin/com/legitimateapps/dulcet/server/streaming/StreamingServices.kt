@@ -230,13 +230,14 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     fun plays(userId: String, artists: Map<String, Double>, songs: List<Played> = emptyList()) {
         val here = if (songs.isEmpty()) emptyMap() else ctx.radio.held(userId, songs)
         val known = ctx.db.write {
+            if (string("SELECT instance FROM service_source WHERE user_id=? AND server=? AND service=? AND own=1 LIMIT 1", userId, id, APPLE) == null) return@write null
             (execute("DELETE FROM service_taste WHERE user_id=?", userId) > 0).also {
                 batch("INSERT INTO service_taste(user_id,artist,weight) VALUES(?,?,?)", artists.map { (name, weight) -> listOf(userId, name, weight) })
                 execute("DELETE FROM service_loved WHERE user_id=?", userId)
                 batch("INSERT INTO service_loved(user_id,song_id,weight) VALUES(?,?,?)", here.map { (id, weight) -> listOf(userId, id, weight) })
             }
         }
-        if (!known && artists.isNotEmpty()) changed(userId)
+        if (known == false && artists.isNotEmpty()) changed(userId)
     }
 
     // ---- the first time ------------------------------------------------------------------------

@@ -43,6 +43,20 @@ class ServiceSongsTest {
         } finally { root.toFile().deleteRecursively() }
     }
 
+    @Test fun `a late library count cannot bring back listening history after disconnect`() = station {
+        val services = ctx.serviceSongs.services!!
+        assistant.setup = { command, _ -> if (command == "config/providers") 200 to
+            """[{"instance_id":"mine","domain":"apple_music","type":"music","enabled":true,"status":"loaded","access":{"owner":"member"}}]""" else null }
+        services.look()
+        fun count() = ctx.db.read { long("SELECT COUNT(*) FROM service_taste WHERE user_id=?", user) }
+        services.plays(user, mapOf("artist" to 1.0))
+        assertEquals(1L, count())
+        assistant.setup = { _, _ -> null }
+        services.look()
+        services.plays(user, mapOf("artist" to 1.0))
+        assertEquals(0L, count())
+    }
+
     @Test fun `opening ahead neither starts a restricted song nor takes the current song's place`() = station {
         val first = song("first")
         val next = song("next")
