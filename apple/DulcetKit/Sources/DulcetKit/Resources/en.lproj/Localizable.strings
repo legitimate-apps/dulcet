@@ -324,6 +324,10 @@
 "action.playNext" = "Play Next";
 "action.addToQueue" = "Add to Queue";
 "action.goToAlbum" = "Go to Album";
+"album.link.missing" = "This album isn’t in your music";
+"playlist.link.missing" = "This playlist isn’t available";
+"action.shareAlbum" = "Share Album";
+"action.sharePlaylist" = "Share Playlist";
 "action.shareSong" = "Share Song";
 "song.share.title" = "%1$@ by %2$@";
 "song.link.looking" = "Looking for This Song";

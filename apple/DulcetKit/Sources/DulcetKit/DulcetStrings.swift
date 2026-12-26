@@ -520,6 +520,10 @@ enum DulcetStrings {
     static let playNext = text("action.playNext", "Play Next")
     static let addToQueue = text("action.addToQueue", "Add to Queue")
     static let goToLibrary = text("action.goToLibrary", "Go to Library")
+    static let albumLinkMissing = text("album.link.missing", "This album isn’t in your music")
+    static let playlistLinkMissing = text("playlist.link.missing", "This playlist isn’t available")
+    static let shareAlbum = text("action.shareAlbum", "Share Album")
+    static let sharePlaylist = text("action.sharePlaylist", "Share Playlist")
     static let shareSong = text("action.shareSong", "Share Song")
     /// A sent song as its link's preview names it.
     static func songShareTitle(_ title: String, artists: [String]) -> String {
