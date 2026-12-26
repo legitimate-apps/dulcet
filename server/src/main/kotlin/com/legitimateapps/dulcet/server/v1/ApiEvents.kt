@@ -9,6 +9,7 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import java.util.concurrent.CopyOnWriteArrayList
@@ -87,11 +88,16 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
 
     private val expired = "at<? OR seq<(SELECT COALESCE(MAX(seq),0)-10000 FROM api_event)"
 
-    internal fun maintenance() {
+    internal suspend fun maintenance() {
         val cutoff = clock() - 86_400_000
         if (ctx.db.read { long("SELECT EXISTS(SELECT 1 FROM api_event WHERE $expired)", cutoff) } == 0L) return
-        ctx.db.write {
-            execute("DELETE FROM api_event WHERE seq IN (SELECT seq FROM api_event WHERE $expired ORDER BY seq LIMIT 10000)", cutoff)
+        val batch = 10_000
+        while (true) {
+            val removed = ctx.db.write {
+                execute("DELETE FROM api_event WHERE seq IN (SELECT seq FROM api_event WHERE $expired ORDER BY seq LIMIT ?)", cutoff, batch)
+            }
+            if (removed < batch) return
+            delay(25)
         }
     }
 
