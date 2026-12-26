@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.core
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
@@ -43,6 +44,30 @@ class PlaybackQueueControllerTest {
             assertEquals(next.attemptId, kept.snapshot.currentSession?.currentAttempt?.attemptId)
             assertEquals(42.seconds, PersistentResumePositionStore(disk).restore(next.itemId))
             assertEquals(station, controller.takeAutoplayRequest()?.station)
+        } finally {
+            temporary.close()
+            fixture.driver.close()
+        }
+    }
+
+    @Test
+    fun leavingCannotSaveTheNewSongWithoutItsPlace() {
+        val fixture = fixture()
+        val temporary = createTestDriver()
+        try {
+            val controller = fixture.controller
+            controller.replaceAndStart(request(listOf("a", "b")))
+            val disk = DulcetDatabaseStore.open(fixture.driver).database
+            val own = PersistentQueueStore(disk).load(SERVER)
+            controller.beginSharing(PersistentQueueStore(DulcetDatabaseStore.open(temporary).database), hosts = true)
+            controller.showSharedQueue(own.copy(currentIndex = 1), own.entries, start = true, supplies = true)
+            val attempt = assertNotNull(controller.snapshot().currentSession).currentAttempt.attemptId
+            controller.recordPlaybackEvent(PlaybackEngineEvent.Ready(attempt, 180.seconds, PlaybackSeekability.Seekable))
+            controller.recordPlaybackEvent(PlaybackEngineEvent.PositionChanged(attempt, 42.seconds, PlaybackMonotonicTime(42.seconds)))
+            fixture.driver.execute(null, "CREATE TRIGGER refuse_bookmark BEFORE INSERT ON resume_position " +
+                "BEGIN SELECT RAISE(ABORT, 'bookmark refused'); END", 0)
+            assertFails { controller.endSharing() }
+            assertEquals(own, PersistentQueueStore(disk).load(SERVER))
         } finally {
             temporary.close()
             fixture.driver.close()

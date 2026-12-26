@@ -557,6 +557,12 @@ internal class PersistentQueueStore(
         return load(serverId)
     }
 
+    fun restoreSelection(serverId: ServerId, entryId: QueueEntryId, savePosition: () -> Unit) {
+        database.transaction {
+            if (setCurrentEntry(serverId, entryId) != null) savePosition()
+        }
+    }
+
     fun setCurrentIndex(serverId: ServerId, currentIndex: Int?): QueueState {
         val entryId = currentIndex?.let { load(serverId).entries[it].queueEntryId }
         return setCurrentEntry(serverId, entryId) ?: load(serverId)

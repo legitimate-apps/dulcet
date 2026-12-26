@@ -266,9 +266,10 @@ internal class PlaybackQueueController(
         queues = ownQueues
         if (own != null && last != null) {
             val (entry, position) = last
-            ownQueues.setCurrentEntry(own.serverId, entry.queueEntryId)
-            if (position == null) resumePositions.clear(entry.providerItemId)
-            else resumePositions.save(entry.providerItemId, position)
+            ownQueues.restoreSelection(own.serverId, entry.queueEntryId) {
+                if (position == null) resumePositions.clear(entry.providerItemId)
+                else resumePositions.save(entry.providerItemId, position)
+            }
             return changeQueueStore(keepPlaying = playback.currentSession?.queueEntryId == entry.queueEntryId)
         }
         return changeQueueStore(keepPlaying = false)
