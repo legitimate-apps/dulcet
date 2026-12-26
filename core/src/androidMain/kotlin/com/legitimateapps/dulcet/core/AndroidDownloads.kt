@@ -1490,7 +1490,7 @@ public class AndroidDownloadController internal constructor(
                         it.identity !in removed && (it.state == DownloadState.Complete || it.state == DownloadState.Stale)
                     }.mapTo(mutableSetOf()) { it.identity.rawId }
                     val nonCache = rows.filterNot { engine.isCacheOnly(it.identity) }
-                    mutableLacksSpace.value = hold == SpaceHold.DeviceFull && nonCache.any(::heldBySpace)
+                    mutableLacksSpace.value = hold == SpaceHold.DeviceFull
                     mutableReachedAccountLimit.value = hold == SpaceHold.AccountLimit && nonCache.any(::heldBySpace)
                     mutableStatuses.value = nonCache
                         .sortedBy { it.identity.transcodeProfile == DownloadIdentity.ORIGINAL_PROFILE }
