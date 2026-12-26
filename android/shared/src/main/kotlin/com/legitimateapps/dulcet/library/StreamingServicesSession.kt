@@ -145,9 +145,11 @@ public class StreamingServicesSession internal constructor(
         return true
     }
 
-    public fun cancel() {
+    public fun cancel() { giveUp(null) }
+
+    private fun giveUp(problem: StreamingProblem?) {
         val id = mutableState.value.step?.id
-        end()
+        end(problem)
         id?.let(services::cancel)
     }
 
@@ -192,7 +194,7 @@ public class StreamingServicesSession internal constructor(
                 } else {
                     missed++
                     // An answer lost on the way is no end; the first one is.
-                    if (mutableState.value.step == null || missed >= 5) { end(StreamingProblem.Unreachable); return@launch }
+                    if (mutableState.value.step == null || missed >= 5) { giveUp(StreamingProblem.Unreachable); return@launch }
                 }
                 val id = mutableState.value.step?.id ?: return@launch
                 // Keep the form intact while checking whether another device took over.
@@ -200,7 +202,7 @@ public class StreamingServicesSession internal constructor(
                 do {
                     delay(if (editing) 6_000 else STEP_READ_MILLIS)
                     next = read { services.step(id, it) }
-                } while (editing && next?.type != "failed" && next?.type != "done")
+                } while (editing && next != null && next.type != "failed" && next.type != "done")
             }
         }
     }
