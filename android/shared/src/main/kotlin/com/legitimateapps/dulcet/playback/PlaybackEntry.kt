@@ -100,12 +100,20 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
 internal const val OPENING_TIMEOUT_MS = 90_000L
 
 internal class PlaybackStart(
-    val context: Context?, val accountId: String, val title: String, val job: Job, val fromApp: Boolean = false,
+    val context: Context?, accountId: String, val title: String, val job: Job, val fromApp: Boolean = false,
 ) {
     // The activity protects the tap while binding. A background session needs its
     // foreground notification first, then openQueue takes focus before lookup.
     val generation = AndroidPlaybackController.choosePlayback(job, accountId, context, requestFocus = fromApp)
     val controller = CompletableDeferred<AndroidPlaybackController>()
+    var accountId = accountId
+        private set
+
+    fun bind(player: AndroidPlaybackController): Boolean {
+        if (!player.bindPlaybackChoice(job)) return false
+        accountId = player.providerInstanceId
+        return true
+    }
 }
 
 /** The tap outlives the binding. The service can deliver the controller even after ON_STOP. */

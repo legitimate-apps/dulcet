@@ -456,22 +456,17 @@ internal class SystemMediaLibrary(
         // owns the lookup and starts playback itself, independently of that command queue.
         scope.launch {
             val requested = mediaItems.getOrNull(if (startIndex == C.INDEX_UNSET) 0 else startIndex)
-            val choice = AndroidPlaybackController.choosePlayback()
-            val player = awaitPlayback()
-            if (choice != AndroidPlaybackController.playbackChoice || this@SystemMediaLibrary.session !== session) return@launch
-            if (player == null) {
-                session.sendError(controller, signInError())
-                return@launch
-            }
-            val start = PlaybackStart(context, player.providerInstanceId,
+            val start = PlaybackStart(context, saved()?.id.orEmpty(),
                 requested?.mediaMetadata?.title?.toString().orEmpty(), coroutineContext.job)
             fun current() = start.generation == AndroidPlaybackController.playbackChoice &&
-                saved()?.id == start.accountId
+                (start.accountId.isEmpty() || saved()?.id == start.accountId)
             try {
                 ensureActive()
                 if (requested == null) throw CarError(badValueError())
                 PlaybackService.takeOver(start)
                 ensureActive()
+                val player = awaitPlayback() ?: throw CarError(signInError())
+                if (this@SystemMediaLibrary.session !== session || !start.bind(player)) return@launch
                 val finished = withTimeoutOrNull(OPENING_TIMEOUT_MS) {
                     player.openQueue {
                         val reader = reader() ?: throw CarError(signInError())

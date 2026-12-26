@@ -104,7 +104,7 @@ class AndroidAutoAndSystemControlsTest {
         assertSame(session, service.sessions.single())
         if (!pause) await("saved Play") { player.state.value.playWhenReady }
         assertEquals(!pause, player.state.value.playWhenReady)
-        assertEquals(choice + 1, AndroidPlaybackController.playbackChoice)
+        assertEquals(if (pause) choice + 1 else choice, AndroidPlaybackController.playbackChoice)
     }
 
     @Test fun pauseCancelsTheCarsPendingPlayAndItsNextSong() {

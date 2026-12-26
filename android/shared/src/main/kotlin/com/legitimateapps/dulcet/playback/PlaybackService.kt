@@ -372,7 +372,7 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     private fun createSession(player: Player): MediaLibrarySession {
         val callback = SystemMediaLibrary(this, serviceScope, ::installed, { networkAvailable }, ::toggleCurrentFavourite,
-            { preparePlayback().await() }, { installed()?.let { savedAccount } })
+            { installed() ?: preparePlayback().await() }, { installed()?.let { savedAccount } })
             .also { libraryCallback = it }
         val builder = MediaLibrarySession.Builder(this, player, callback)
             .setLibraryErrorReplicationMode(MediaLibrarySession.LIBRARY_ERROR_REPLICATION_MODE_NON_FATAL)
@@ -489,7 +489,6 @@ class PlaybackService : MediaLibraryService() {
 
     /** Ends playback for sign-out (spec §14.7) and always clears the widget, even without a live controller. */
     fun releasePlayback() {
-        earlyPlay = null
         loading?.cancel()
         loading = null
         retirePlayback()
@@ -645,13 +644,19 @@ class PlaybackService : MediaLibraryService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun resumeQueue(controller: AndroidPlaybackController, entry: AndroidQueueEntry? = null) {
+    private fun resumeQueue(bound: AndroidPlaybackController? = null, entry: AndroidQueueEntry? = null) {
         serviceScope.launch {
-            val start = PlaybackStart(this@PlaybackService, controller.providerInstanceId,
-                entry?.track?.title ?: controller.state.value.resumeTitle(this@PlaybackService), coroutineContext.job)
+            val available = installed()
+            val start = PlaybackStart(this@PlaybackService, (bound ?: available)?.providerInstanceId.orEmpty(),
+                entry?.track?.title ?: available?.state?.value?.resumeTitle(this@PlaybackService).orEmpty(), coroutineContext.job)
             try {
                 takeOver(start)
                 if (!start.job.isActive) return@launch
+                val controller = available ?: preparePlayback().await() ?: return@launch
+                if (!start.bind(controller) || bound != null && controller !== bound) return@launch
+                if (bound == null && (!controller.canStartFromMediaButton() ||
+                    controller.providerInstanceId in SavedAccountConnection.waitingForReconnect.value &&
+                    !controller.state.value.playingDownload)) return@launch
                 controller.openQueue {
                     openConnectionForSystemPlay()
                     if (entry == null) AndroidPlaybackController::play else { player -> player.jumpTo(entry.queueEntryId) }
@@ -678,7 +683,7 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     private fun restorePaused() {
-        if (earlyPlay == AndroidPlaybackController.playbackChoice || pending != null || playback?.state?.value?.playWhenReady == true) return
+        if (pending != null || playback?.state?.value?.playWhenReady == true) return
         if (notice === Removed || session == null) {
             removeStart()
             return
@@ -724,7 +729,7 @@ class PlaybackService : MediaLibraryService() {
                 // Notification navigation uses getService. Hardware events can start us in the foreground.
                 val foreground = intent.data == null || toggle || key == KeyEvent.KEYCODE_MEDIA_PLAY
                 val answered = !foreground || answerStart()
-                val playing = earlyPlay == AndroidPlaybackController.playbackChoice || pending != null || playback?.state?.value?.playWhenReady == true
+                val playing = pending != null || playback?.state?.value?.playWhenReady == true
                 when {
                     key == KeyEvent.KEYCODE_MEDIA_PAUSE || toggle && playing -> pauseSelection()
                     toggle || key == KeyEvent.KEYCODE_MEDIA_PLAY -> {
@@ -764,7 +769,7 @@ class PlaybackService : MediaLibraryService() {
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_TIMELINE,
                 Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS).build())
             .setPlaylist(ImmutableList.of(MediaItemData.Builder(MEDIA_BUTTON).build()))
-            .setPlayWhenReady(earlyPlay == AndroidPlaybackController.playbackChoice || pending != null, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setPlayWhenReady(pending != null, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .build()
 
         override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
@@ -777,28 +782,13 @@ class PlaybackService : MediaLibraryService() {
             Futures.immediateVoidFuture()
     }
 
-    private var earlyPlay: Long? = null
-
     private fun pauseSelection() {
-        earlyPlay = null
         playback?.pause() ?: AndroidPlaybackController.choosePlayback()
         restorePaused()
     }
 
     private fun playWhenLoaded() {
-        if (earlyPlay == AndroidPlaybackController.playbackChoice || pending != null || playback?.state?.value?.playWhenReady == true) return
-        val choice = AndroidPlaybackController.choosePlayback()
-        earlyPlay = choice
-        serviceScope.launch {
-            val controller = preparePlayback().await()
-            if (earlyPlay != choice) return@launch
-            earlyPlay = null
-            if (choice != AndroidPlaybackController.playbackChoice) return@launch
-            if (controller != null && controller.canStartFromMediaButton() &&
-                (controller.providerInstanceId !in SavedAccountConnection.waitingForReconnect.value ||
-                    controller.state.value.playingDownload)) resumeQueue(controller)
-            else restorePaused()
-        }
+        if (pending == null && playback?.state?.value?.playWhenReady != true) resumeQueue()
     }
 
     override fun onDestroy() {

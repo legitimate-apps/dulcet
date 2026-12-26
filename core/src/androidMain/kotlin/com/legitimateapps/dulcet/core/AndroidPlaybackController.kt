@@ -770,9 +770,10 @@ public class AndroidPlaybackController internal constructor(
         }
         scope.launch {
             for (work in deliveries) when (work) {
-                is DeliveryWork.Barrier -> work.pending.complete(withContext(AndroidPlaybackStorage.dispatcher) {
-                    outbox.pending(ServerId(account.providerInstanceId)).size
-                })
+                is DeliveryWork.Barrier -> {
+                    fun count() = outbox.pending(ServerId(account.providerInstanceId)).size
+                    work.pending.complete(if (storage == null) count() else withContext(AndroidPlaybackStorage.dispatcher) { count() })
+                }
                 is DeliveryWork.Event -> when (val event = work.event) {
                     // Saved and not connected (§13.1): a downloaded song playing is not announced,
                     // and a finished play waits in the outbox, where capture() already put it.
@@ -1639,6 +1640,13 @@ public class AndroidPlaybackController internal constructor(
     private fun protectStart() {
         if (waitingGuard.isActive) return
         waitingGuard.protectOutput(lookupChoice()?.takeOutput())
+    }
+
+    /** A system Play can own the start before the saved account is known. */
+    public fun bindPlaybackChoice(job: Job): Boolean {
+        val choice = pendingChoice?.takeIf { it.job === job && job.isActive } ?: return false
+        if (choice.accountId.isEmpty()) choice.accountId = providerInstanceId
+        return choice.accountId == providerInstanceId && !closed
     }
 
     private fun lookupChoice() = pendingChoice?.takeIf {
@@ -3015,7 +3023,7 @@ public class AndroidPlaybackController internal constructor(
         public var playbackChoice: Long = 0
             private set
 
-        private class PendingChoice(val job: Job, val accountId: String, context: Context?) {
+        private class PendingChoice(val job: Job, var accountId: String, context: Context?) {
             var player: AndroidPlaybackController? = null
             var output: AndroidPlaybackOutputGuard? = context?.let {
                 val previous = pendingChoice?.takeIf { it.accountId == accountId && it.job.isActive }
