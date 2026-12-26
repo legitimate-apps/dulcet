@@ -215,11 +215,12 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         this["dulcetService"] = song.service
     }
 
-    /** One of [userId]'s new songs for Discovery's picture, or null while there are too few to begin with. It has the library's between them where they are few. */
+    /** One of [userId]'s new songs for Discovery's picture, or null while there are too few to begin with and more are looked for. It has the library's between them where they are few. */
     fun discovery(userId: String): String? {
         if (finder == null || !connected(userId)) return null
         finder.refresh(userId)
-        return finder.picks(userId).takeIf { it.size >= FIRST }?.maxBy { it.weight }?.id
+        val searching = finder.searching(userId, "")
+        return finder.picks(userId).takeIf { it.size >= DISCOVERY_FIRST || !searching }?.maxByOrNull { it.weight }?.id
     }
 
     /** What each station was given so far. An order once given out stays as it is, whatever is found, heard or forgotten later. */
@@ -552,7 +553,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         /** A song nobody reads any more is gone after this long; a paused one is fetched again from where it stopped. */
         private const val IDLE_NANOS = 600_000_000_000L
         private const val AHEAD = 2
-        private const val FIRST = 3
+        private const val FIRST = 5
+        /** With this many new songs Discovery opens while more are looked for. */
+        private const val DISCOVERY_FIRST = 3
         private const val FIRST_MILLIS = 8_000L
         private const val JUST_NOW_MILLIS = 600_000L
         private const val FIRST_LOOK_MILLIS = 250L
