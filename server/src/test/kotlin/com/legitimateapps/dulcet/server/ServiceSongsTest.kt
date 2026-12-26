@@ -84,4 +84,29 @@ class ServiceSongsTest {
         withTimeout(5_000) { while (assistant.reloads.isEmpty()) delay(10) }
         assertEquals(listOf("tidal-a"), assistant.reloads.toList())
     }
+
+    @Test fun `a connection given to someone else never gets a play request`() = station {
+        assistant.owner = "another"
+        assertEquals(0, errorCode(song("first")))
+        assertTrue(assistant.plays.isEmpty())
+    }
+
+    @Test fun `a substitute account is refused before the first request and again when sound arrives`() = station {
+        assistant.provider = { "another" }
+        assertEquals(0, errorCode(song("first")))
+        assertEquals(0, assistant.reads)
+        assistant.provider = { if (assistant.reads == 0) it else "another" }
+        val next = song("next")
+        ctx.db.write { execute("UPDATE service_song SET size=256 WHERE id=?", next) }
+        assertEquals(0, errorCode(next))
+        assertEquals(1, assistant.reads)
+    }
+
+    @Test fun `a song moved to a different connection leaves the old stream behind`() = station {
+        val id = song("moved")
+        assertEquals("x".repeat(256), play(id).bodyAsText())
+        ctx.db.write { execute("UPDATE service_song SET uri='tidal-b://track/moved' WHERE id=?", id) }
+        assertEquals("x".repeat(256), play(id).bodyAsText())
+        assertEquals(listOf("tidal-a://track/moved", "tidal-b://track/moved"), assistant.plays.toList())
+    }
 }

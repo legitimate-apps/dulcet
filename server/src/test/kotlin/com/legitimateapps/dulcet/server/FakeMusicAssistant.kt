@@ -23,12 +23,16 @@ internal class FakeMusicAssistant : AutoCloseable {
     private val playing = mutableMapOf<String, String>()
     val reloads = CopyOnWriteArrayList<String>()
     val plays = CopyOnWriteArrayList<String>()
+    @Volatile var owner = "member"
+    @Volatile var provider: (String) -> String = { it }
+    @Volatile var reads = 0
     @Volatile var status: (String) -> Int = { 200 }
 
     init {
         server.createContext("/info") { it.answer("""{"server_id":"test"}""") }
         server.createContext("/api") { command(it) }
         server.createContext("/song") {
+            reads++
             val end = if (it.requestHeaders.getFirst("Range") == "bytes=0-1") 1 else 255
             it.responseHeaders.add("Content-Range", "bytes 0-$end/256")
             it.answer("x".repeat(end + 1), 206)
@@ -47,14 +51,16 @@ internal class FakeMusicAssistant : AutoCloseable {
         val args = request.getValue("args").jsonObject
         val queue = args.text("queue_id").orEmpty()
         call.answer(when (request.text("command")) {
+            "auth/me" -> if (call.requestHeaders.getFirst("Authorization") == "Bearer listener") """{"user_id":"member"}""" else "{}"
             "auth/user/create" -> """{"user_id":"member"}"""
             "auth/users" -> """[{"user_id":"member"}]"""
             "auth/token/create" -> "\"listener\""
             "config/providers" -> sources.values.joinToString(",", "[", "]")
             "config/providers/reload" -> { reloads += args.text("instance_id")!!; "null" }
-            "config/providers/get" -> sources.getValue(args.text("instance_id")!!)
+            "config/providers/get" -> sources.getValue(args.text("instance_id")!!).replace("member", owner)
             "config/providers/get_entries", "providers/manifests" -> "[]"
             "player_queues/play_media" -> {
+                if (call.requestHeaders.getFirst("Authorization") != "Bearer listener") return call.answer("{}", 403)
                 val uri = args.text("media")!!
                 plays += uri
                 val code = status(uri)
@@ -65,7 +71,7 @@ internal class FakeMusicAssistant : AutoCloseable {
                 player.handed?.complete(Unit)
                 "null"
             }
-            "player_queues/get" -> """{"current_item":{"streamdetails":{"provider":"${playing[queue]}"}}}"""
+            "player_queues/get" -> """{"current_item":{"streamdetails":{"provider":"${provider(playing.getValue(queue))}"}}}"""
             "player_queues/clear" -> { playing.remove(queue); "null" }
             else -> return call.answer("{}", 400)
         })

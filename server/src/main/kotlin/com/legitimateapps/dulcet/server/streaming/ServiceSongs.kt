@@ -33,6 +33,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.net.http.HttpClient
@@ -342,8 +345,10 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private suspend fun open(song: ServiceSong, ahead: Boolean = false): OpenSong? {
         if (ahead && song.service in WAIT_FOR_PLAY) return null
         val it = opening.withLock {
-            // Asked for last, so last to be let go.
-            val held = playing.remove(song.id)?.let { held -> if (held.broken) null.also { close(held) } else held }
+            // A song keeps its id when a new connection takes the old one's place.
+            val held = playing.remove(song.id)?.let { held ->
+                if (held.broken || held.song.uri != song.uri || held.song.userId != song.userId) null.also { close(held) } else held
+            }
             (held ?: run {
                 val players = players ?: throw SubsonicError.notFound("Song")
                 if (players.ready.isEmpty()) throw MusicAssistantFailure(0, "no player is signed on")
@@ -407,24 +412,39 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private class MissingSong : SongFailure("the service has no such song")
     private class SignedOut : SongFailure("its account is switched off or needs a new sign-in")
 
+    /** An administrator can give a connection to somebody else without changing its instance. */
+    private suspend fun checkAccount(song: ServiceSong) {
+        val source = services!!.of(song.userId).firstOrNull { it.instance == song.instance } ?: throw OtherAccount()
+        val config = assistant!!.call("config/providers/get") { put("instance_id", song.instance) } as? JsonObject ?: throw SongFailure("no connection")
+        val status = config.text("status")
+        if (config.text("enabled") != "true" || status == "auth_required") throw SignedOut()
+        if (status != null && status != "loaded" || (config["last_error"] ?: JsonNull) != JsonNull) throw SongFailure("the service is not ready")
+        val owner = (config["access"] as? JsonObject)?.text("owner")
+        if (source.own) {
+            if (owner == null || owner != (services.ask(song.userId, "auth/me") as? JsonObject)?.text("user_id")) throw OtherAccount()
+        } else if (!source.nobodys || owner != null) throw OtherAccount()
+    }
+
     private suspend fun start(players: Players, player: Players.Player, song: ServiceSong): OpenSong {
         val asked = System.nanoTime()
+        suspend fun prove() { if (players.source(player) != song.instance) throw OtherAccount() }
         // As the person it is for, so it comes from their account.
         suspend fun play() = players.play(player, song.uri) { command, timeout, arguments ->
-            // Asked last of all: with that account switched off, Music Assistant plays the song from one that belongs to nobody.
-            if (!services!!.works(song.instance)) throw SignedOut()
-            try { services.ask(song.userId, command, timeout, arguments) } catch (error: MusicAssistantFailure) {
+            checkAccount(song)
+            try { services!!.ask(song.userId, command, timeout, arguments) } catch (error: MusicAssistantFailure) {
                 // A player that went away also gets a 404. Players knows how to find it again.
                 if (error.status == 404 && !error.details.startsWith("Queue ") && !error.details.startsWith("Player ")) throw MissingSong()
                 throw error
             }
-        }.address
-        suspend fun prove() { if (players.source(player) != song.instance) throw OtherAccount() }
-        val size = size(song, play(), ::prove)
+        }.address.also { prove() }
+        val first = play()
+        val size = size(song, first, ::prove)
+        var address: URI? = first
         log.info("{} ready after {} ms", song.service, (System.nanoTime() - asked) / 1_000_000)
         return OpenSong(size, http, scope, ::prove) { broken ->
             // An address stops working when Music Assistant restarts or has let go of the song.
-            player.address?.takeIf { broken == null } ?: play()
+            if (broken != null) address = null
+            address ?: play().also { address = it }
         }
     }
 
