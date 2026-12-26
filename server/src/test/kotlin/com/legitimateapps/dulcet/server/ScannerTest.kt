@@ -399,6 +399,22 @@ class ScannerTest {
             assertEquals(listOf(1, 2), query("SELECT song_count FROM album WHERE name=? ORDER BY song_count", UNKNOWN_ALBUM) { it.int("song_count") })
             assertEquals(1L, long("SELECT COUNT(DISTINCT album_id) FROM track WHERE parent_dir='First'"))
         }
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            val old = string("SELECT album_id FROM track WHERE parent_dir='Second'")!!
+            execute("UPDATE track SET album_id=?", old)
+            execute("DELETE FROM album_artist WHERE album_id<>?", old)
+            execute("DELETE FROM album WHERE id<>?", old)
+            execute("DELETE FROM api_group_identity WHERE type='album'")
+            execute("INSERT INTO api_group_identity VALUES('album',?,?)", Ids.of("album", fold(UNKNOWN_ARTIST), fold(UNKNOWN_ALBUM)), old)
+            execute("INSERT INTO annotation VALUES (?,'album',?,123,4,7,456)", user.id, old)
+            execute("DELETE FROM meta WHERE key='credit_groups_v3'")
+        }
+        assertEquals(3, ctx.scanner.scan(false)!!.unchanged)
+        ctx.db.read {
+            assertEquals(2L, long("SELECT COUNT(*) FROM album"))
+            assertEquals("First", string("SELECT parent_dir FROM track JOIN annotation ON album_id=item_id WHERE starred=123 AND rating=4 AND play_count=7"))
+        }
     }
 
     @Test fun aLaterAlbumCanUseTheFormerArtistAndTitle() {
