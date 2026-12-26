@@ -2056,8 +2056,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let multi = credentialStore as? any DulcetSavedServerCredentialStoring
         let originalID = providerInstanceID
         let originalRequest = try? credentialStore?.load()
-        var targetID = switchingToServerID
-        if targetID == nil, !addingServer, originalRequest == request { targetID = originalID }
+        var targetID: String?
+        if !addingServer, originalRequest == saved { targetID = originalID }
         if targetID == nil, let multi {
             targetID = multi.savedProviderInstanceIDs.first { id in
                 guard let old = savedRecord(id, in: multi).request
@@ -2065,7 +2065,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 return identityPolicy.samePrincipal(old.serverURL, old.username, saved.serverURL, saved.username)
             }
         }
-        if targetID == nil, !addingServer { targetID = originalID }
+        if targetID == nil { targetID = selectedID }
         // Exact saved-credential proof may establish a server-confirmed canonical alias.
         let aliasProof = proof.map {
             $0.providerInstanceID == targetID && $0.request.username == request.username && $0.request.password == request.password &&

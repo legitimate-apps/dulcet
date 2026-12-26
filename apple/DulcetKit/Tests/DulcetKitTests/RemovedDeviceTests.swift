@@ -201,6 +201,24 @@ struct RemovedDeviceTests {
         #expect(connector.requests.suffix(2) == [saved, saved] && !store.offersSignOutWhileRefused)
     }
 
+    @Test func typingTheOpenAccountAfterARefusedSwitchKeepsBothAccounts() throws {
+        let credentials = SavedServerMemoryCredentials()
+        let other = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: "other", password: "two", allowLocalHTTP: false)
+        try credentials.save(other, providerInstanceID: "there")
+        try credentials.save(saved, providerInstanceID: "here")
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials))
+        store.selectSavedServer("there")
+        fail(.invalidCredentials)
+        store.accountUsername = saved.username
+        store.accountPassword = "new"
+        store.submitAccountConnection()
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: saved.username)))
+        #expect(store.snapshot.accountConnection.isConnected && store.pendingDownloadRemovalCount == nil)
+        #expect(credentials.providerInstanceID == "here")
+        #expect(try credentials.load()?.password == "new")
+        #expect(try credentials.load(providerInstanceID: "there") == other)
+    }
+
     @Test func aHandoffAfterARefusedSwitchGoesToItsOwnAccount() async throws {
         let credentials = SavedServerMemoryCredentials()
         let other = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: "other", password: "two", allowLocalHTTP: false)
