@@ -1672,7 +1672,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     /// Sign In Again with nothing typed tries what is saved once more: the refusal may have been a proxy's, or a machine's in between.
     private func savedSignIn(for form: DulcetAccountConnectRequest) -> DulcetAccountConnectRequest? {
-        guard form.password.isEmpty, activeAccountIsRefused || savedAddressHasAnotherServer, let saved = savedForForm,
+        guard form.password.isEmpty, formIsRefused || savedAddressHasAnotherServer, let saved = savedForForm,
               saved.serverURL == form.serverURL, saved.username == form.username else { return nil }
         return saved
     }
@@ -1684,12 +1684,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         return failure.kind == .serverIdentityChanged
     }
 
-    /// Not when the refusal was about another server, on the way to it.
-    private var activeAccountIsRefused: Bool {
-        guard savedServerName != nil, !addingServer, switchingToServerID == nil || switchingToServerID == providerInstanceID,
-              case let .failed(failure) = currentSnapshot.accountConnection else { return false }
+    private var formIsRefused: Bool {
+        guard case let .failed(failure) = currentSnapshot.accountConnection else { return false }
         return failure.kind == .invalidCredentials || failure.kind == .deviceRemoved
     }
+    private var activeAccountIsRefused: Bool { savedServerName != nil && hasRemovableAccount && formIsRefused }
     public var offersSignOutWhileRefused: Bool { accountRemovalStatus == .idle && activeAccountIsRefused }
 
     /// The active account is saved (connected, offline or refused), and not mid-way to another server.
@@ -2550,7 +2549,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             activeOperation = nil
             operation?.cancel()
             // A refused sign-in stays refused until the server has been asked again, and another server stays another one.
-            publishInPlace(status: activeAccountIsRefused || savedAddressHasAnotherServer ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
+            publishInPlace(status: formIsRefused || savedAddressHasAnotherServer ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
             return
         }
         guard let refused = localNetworkRefusedRequest, form != refused else { return }
