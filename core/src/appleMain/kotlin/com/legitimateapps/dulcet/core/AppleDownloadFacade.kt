@@ -575,6 +575,12 @@ public class AppleDownloadClient(
     public fun reconcile(
         outstandingTaskIdentifiers: List<String>,
         credentialGeneration: Long,
+    ): AppleDownloadReconciliationOutcomeDto = reconcile(outstandingTaskIdentifiers, credentialGeneration, emptyList())
+
+    public fun reconcile(
+        outstandingTaskIdentifiers: List<String>,
+        credentialGeneration: Long,
+        protectedRawIds: List<String>,
     ): AppleDownloadReconciliationOutcomeDto = try {
         check(!reconciled)
         require(credentialGeneration >= 0)
@@ -587,6 +593,7 @@ public class AppleDownloadClient(
             currentCredentialGenerations = mapOf(
                 account.providerInstanceId to credentialGeneration,
             ),
+            protectedPlayback = mapOf(account.providerInstanceId to protectedRawIds.toSet()),
             wallClockMilliseconds = wallClockNow(),
         )
         reconciled = true

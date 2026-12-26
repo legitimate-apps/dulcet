@@ -634,6 +634,23 @@ class OfflineLibraryPolicyTest {
         assertNull(engine.record(requested.identity))
     }
 
+    @Test fun changingPasswordKeepsARemovedSongUntilPlaybackReleasesIt() = fixtureDetailed { engine, policy, database ->
+        val row = engine.enqueue(request("playing"))
+        engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
+        assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId, metadata()))
+        policy.setProtectedIdentities(setOf(row.identity))
+        policy.releaseExplicitDownloads("a", listOf("playing"))
+
+        val next = DownloadPolicyEngine(database.database, engine.files)
+        val replacement = OfflineLibraryPolicy(database.database, next)
+        next.reconcile(emptyList(), mapOf("a" to 2L), protectedPlayback = mapOf("a" to setOf("playing")))
+        assertTrue(next.destinationExists(row.downloadId))
+        replacement.setProtectedIdentities(setOf(row.identity))
+        replacement.setProtectedIdentities(emptySet())
+        assertNull(next.record(row.identity))
+        assertFalse(engine.files.destinationExists(row))
+    }
+
     @Test fun removalDuringPlaybackSurvivesRelaunchUnlessTheSongWasKeptAgain() = fixtureDetailed { engine, policy, database ->
         val rows = listOf("playing", "kept").map { id ->
             val row = engine.enqueue(request(id))

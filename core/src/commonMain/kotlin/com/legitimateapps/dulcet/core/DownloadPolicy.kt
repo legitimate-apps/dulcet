@@ -378,6 +378,7 @@ internal class DownloadPolicyEngine(
         outstandingTasks: List<OutstandingDownloadTask>,
         currentCredentialGenerations: Map<String, Long>,
         wallClockMilliseconds: Long? = null,
+        protectedPlayback: Map<String, Set<String>> = emptyMap(),
         resumesTemporaryFile: (DownloadRecord) -> Boolean = { false },
     ): DownloadReconciliationResult {
         check(!reconciled) { "download reconciliation may run only once per subsystem launch" }
@@ -387,7 +388,7 @@ internal class DownloadPolicyEngine(
         currentCredentialGenerations.keys.forEach(::requireMediaBinding)
         check(isMediaBindingCurrent()) { "media binding was revoked" }
         database.offlineLibraryQueries.selectDeferredRemovals(REMOVE_AFTER_PLAYBACK).executeAsList().forEach {
-            if (ownsMediaServer(it.server_id)) {
+            if (ownsMediaServer(it.server_id) && it.raw_id !in protectedPlayback[it.server_id].orEmpty()) {
                 removeOwned(DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile), forceDeleteUnpinnedLyrics = true)
             }
         }

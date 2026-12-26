@@ -1976,7 +1976,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             outstandingTaskIdentifiers: identifiers
                 + ends.compactMap(\.task.downloadIdentifier)
                 + pendingFramingDownloads.compactMap(\.task.downloadIdentifier),
-            credentialGeneration: credentialGeneration
+            credentialGeneration: credentialGeneration,
+            protectedRawIds: Array(Set(protectedPlayback.values))
         )
         guard outcome.errorKind == nil else {
             pendingTracks.forEach { publish(.failed, for: $0.track.id) }
