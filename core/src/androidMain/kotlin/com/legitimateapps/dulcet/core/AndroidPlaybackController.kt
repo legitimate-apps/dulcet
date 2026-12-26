@@ -3515,10 +3515,8 @@ public class AndroidPlaybackController internal constructor(
         val currentIdx = snapshot.currentIndex ?: return
         val next = snapshot.entries.getOrNull(currentIdx + 1)
             ?: (if (snapshot.repeatMode == QueueRepeatMode.All) snapshot.entries.firstOrNull() else null) ?: return
-        val realExo = exo.asRealExoPlayer()
-        val canBeginRemote = realExo == null || boundaries?.prepareSource != null || initialLimit > 0L ||
-            (realExo.playbackState == Player.STATE_READY && realExo.duration != C.TIME_UNSET && realExo.duration > 0 &&
-                (realExo.duration - realExo.currentPosition) <= PRELOAD_LATE_WINDOW_MS)
+        // Near its end, too, a song with little in hand keeps the line: the next one begins once that is all here.
+        val canBeginRemote = exo.asRealExoPlayer() == null || boundaries?.prepareSource != null || initialLimit > 0L
         if (localPlans?.isLocallyPlayable(next.itemId.rawId) != true && !canBeginRemote) return
         val boundary = "${session.currentAttempt.attemptId}:${next.queueEntryId}:$overlapMs:${streamingQuality.currentQuality}:$soundCheckEnabled"
         if (preloadTriedBoundary == boundary) return
@@ -3854,7 +3852,6 @@ private const val METADATA_FILL_LIMIT = 25
 private const val PRELOAD_MIN_HEADROOM_MS = 15_000L
 private const val PRELOAD_IDLE_HEADROOM_MS = 2_000L
 private const val SONG_LINE_FREE_HEADROOM_MS = 30_000L
-private const val PRELOAD_LATE_WINDOW_MS = 20_000L
 private const val PRELOAD_RECONSIDER_REMAINING_MS = 18_000L
 private const val ROUTE_RECOVERY_RESTART_LIMIT = 5
 private const val STUCK_BUFFERING_TIMEOUT_MS = (AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS + 5 * 60 * 1_000L).toInt()
