@@ -74,13 +74,15 @@ enum DulcetAppleProduction {
             downloadController: downloads,
             artworkFetcher: artworkFetcher
         )
+        let store = makeStore(credentialStore: credentialStore, downloads: downloads,
+                              playbackController: playbackController, artworkFetcher: artworkFetcher)
+        if let downloads {
+            store.connectWatch(downloads: downloads, artwork: artworkFetcher) { [weak playbackController] in
+                playbackController?.drainPendingPlays()
+            }
+        }
         return DulcetiOSProductionComposition(
-            store: makeStore(
-                credentialStore: credentialStore,
-                downloads: downloads,
-                playbackController: playbackController,
-                artworkFetcher: artworkFetcher
-            ),
+            store: store,
             downloads: downloads,
             playbackController: playbackController
         )
@@ -1191,6 +1193,21 @@ final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
            offlineLibraryChanged: offlineLibraryChanged)
     }
 }
+
+#if os(iOS)
+extension DulcetCoreLibraryReader: DulcetWatchReporting {
+    func acceptWatchReport(provider: String, raw: String, source: String, sequence: Int64,
+                           began: Int64, heard: Int64, duration: Int64, heart: Int32) async -> Bool {
+        await withCheckedContinuation { done in
+            _ = client.acceptWatchReport(providerInstanceId: provider, rawId: raw, source: source,
+                                         sequence: sequence, beganMillis: began, heardMillis: heard,
+                                         durationMillis: duration, heart: heart) { error in
+                done.resume(returning: error == nil)
+            }
+        }
+    }
+}
+#endif
 
 /// `DulcetLibraryReading` over the core's facade. Each publication is copied field for field into
 /// DulcetKit's values, whose initializers own every decision about a word (§7.1). The facade

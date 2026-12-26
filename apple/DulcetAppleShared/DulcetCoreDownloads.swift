@@ -20,6 +20,17 @@ private struct MainThreadStatuses: @unchecked Sendable {
     let value: [AppleDownloadStatusOutcomeDto]?
 }
 
+#if os(iOS)
+extension DulcetCoreDownloadController: DulcetWatchDownloads {
+    func watchDownload(_ id: DulcetProviderItemID) -> (URL, Int64, DulcetAudioContainer)? {
+        guard activeProviderInstanceID == id.providerInstanceID,
+              let plan = client?.localPlaybackPlan(rawId: id.rawID).plan, !plan.isStreamCache,
+              let container = DulcetAudioContainer(coreName: plan.expectedContainer) else { return nil }
+        return (URL(fileURLWithPath: plan.filePath), plan.exactByteLength, container)
+    }
+}
+#endif
+
 struct DulcetDownloadedAssetTarget: Sendable, Hashable {
     let rawID: String
     let artist: String?

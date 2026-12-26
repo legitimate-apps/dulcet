@@ -1285,8 +1285,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         submit(saved, inPlace: true, automatic: automatic, quiet: quiet)
     }
 
-    private func requestSavedReconnect(quietly: Bool = false) {
-        guard savedReconnectEnabled, reconnectForeground, reconnectReachable,
+#if os(iOS)
+    func reconnectForWatch() {
+        requestSavedReconnect(quietly: true, watchWake: true)
+    }
+#endif
+
+    private func requestSavedReconnect(quietly: Bool = false, watchWake: Bool = false) {
+        guard savedReconnectEnabled, reconnectForeground || watchWake, reconnectReachable,
               pendingConnection == nil, accountRemovalStatus == .idle,
               !currentSnapshot.accountConnection.isConnected,
               currentSnapshot.accountConnection != .connecting else { return }

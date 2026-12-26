@@ -195,6 +195,16 @@ public struct DulcetSignOutOffer: Sendable, Hashable, Identifiable {
 public final class DulcetPresentationStore {
     @ObservationIgnored private let source: any DulcetDataSource
     public var connectionsManager: (any DulcetAccountConnectionsManaging)?
+#if os(iOS)
+    var watch: DulcetWatchCompanion?
+    func wakeForWatch() {
+        if librarySession?.mode == .deviceOnly {
+            (source as? DulcetAccountDataSource)?.reconnectForWatch()
+        } else {
+            librarySession?.reconnect()
+        }
+    }
+#endif
     @ObservationIgnored private var isApplyingSourceSnapshot = false
 #if os(macOS)
     /// Whether the Settings window is open, so account alerts present there instead of the main window.
@@ -791,6 +801,9 @@ public final class DulcetPresentationStore {
         accountAllowLocalHTTP = initialSnapshot.accountForm.allowLocalHTTP
 
         (source as? DulcetAccountDataSource)?.onQueueRemoved = { [weak self] id in
+#if os(iOS)
+            self?.watch?.signOut(id)
+#endif
             if self?.queueFeeder.provider == id { self?.queueFeeder.stop() }
         }
         source.setSnapshotHandler { [weak self] snapshot in
@@ -798,6 +811,9 @@ public final class DulcetPresentationStore {
         }
         (source as? any DulcetDownloadStateReading)?.setDownloadStateChangeHandler { [weak self] in
             self?.downloadStateRevision &+= 1
+#if os(iOS)
+            self?.watch?.schedule()
+#endif
         }
         (source as? any DulcetArtworkLoading)?.setArtworkReplacedHandler { [weak self] in
             self?.artworkRevision &+= 1
