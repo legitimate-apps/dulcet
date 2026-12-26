@@ -40,6 +40,14 @@ public fun DomainError.accountFailurePresentation(hasOwnKey: Boolean): AccountFa
     else -> presentation()
 }
 
+/** In a sign-in form, where another server at the address hasn't been given anything yet. */
+public fun DomainError.signInFailurePresentation(hasOwnKey: Boolean): AccountFailurePresentation =
+    if (this == DomainError.Protocol.ServerIdentityChanged) AccountFailurePresentation(
+        R.string.error_other_server_title,
+        R.string.error_other_server_message,
+        R.string.error_other_server_recovery,
+    ) else accountFailurePresentation(hasOwnKey)
+
 private fun DomainError.presentation(): AccountFailurePresentation = when (this) {
     is DomainError.Input.InvalidServerUrl -> if (
         reason == InvalidServerUrlReason.UnsupportedInternationalizedHost
@@ -87,11 +95,10 @@ private fun DomainError.presentation(): AccountFailurePresentation = when (this)
         R.string.error_security_recovery,
     )
     DomainError.Protocol.ServerIdentityChanged -> AccountFailurePresentation(
-        R.string.account_replacement_title, R.string.account_identity_changed_message, R.string.account_identity_changed_recovery)
+        R.string.error_other_server_title, R.string.account_identity_changed_message, R.string.account_identity_changed_recovery)
     DomainError.Protocol.MalformedEnvelope,
     is DomainError.Protocol.UnexpectedContentType,
     DomainError.Protocol.UnexpectedBinary,
-    is DomainError.Protocol.Incompatible,
     DomainError.Protocol.NotASubsonicServer,
     DomainError.Protocol.TooLarge,
     -> AccountFailurePresentation(
@@ -114,14 +121,25 @@ private fun DomainError.presentation(): AccountFailurePresentation = when (this)
         R.string.error_removed_message,
         R.string.error_removed_recovery,
     )
-    DomainError.Auth.InvalidCredentials,
-    DomainError.Auth.TokenAuthUnsupported,
-    DomainError.Auth.Forbidden,
-    DomainError.Auth.UnsupportedAuthenticationChallenge,
-    -> AccountFailurePresentation(
+    DomainError.Auth.InvalidCredentials -> AccountFailurePresentation(
         R.string.error_auth_title,
         R.string.error_auth_message,
         R.string.error_auth_recovery,
+    )
+    DomainError.Auth.TokenAuthUnsupported -> AccountFailurePresentation(
+        R.string.error_token_title,
+        R.string.error_token_message,
+        R.string.error_token_recovery,
+    )
+    DomainError.Auth.Forbidden -> AccountFailurePresentation(
+        R.string.error_forbidden_title,
+        R.string.error_forbidden_message,
+        R.string.error_forbidden_recovery,
+    )
+    DomainError.Auth.UnsupportedAuthenticationChallenge -> AccountFailurePresentation(
+        R.string.error_proxy_title,
+        R.string.error_proxy_message,
+        R.string.error_proxy_recovery,
     )
     is DomainError.Auth.CrossOriginRedirectRejected -> AccountFailurePresentation(
         R.string.error_cross_origin_title,
@@ -129,7 +147,9 @@ private fun DomainError.presentation(): AccountFailurePresentation = when (this)
         R.string.error_cross_origin_recovery,
         messageArgument = targetHost.value,
     )
-    is DomainError.CapabilityUnsupported -> AccountFailurePresentation(
+    is DomainError.Protocol.Incompatible,
+    is DomainError.CapabilityUnsupported,
+    -> AccountFailurePresentation(
         R.string.error_capability_title,
         R.string.error_capability_message,
         R.string.error_capability_recovery,

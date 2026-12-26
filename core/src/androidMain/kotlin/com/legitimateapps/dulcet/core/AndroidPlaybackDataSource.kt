@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.core
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
@@ -11,9 +12,69 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 
 /** No platform exception/cause or signed URI may cross into Media3's own diagnostics. */
-internal class AndroidPlaybackIOException(val error: DomainError) : IOException("Playback resource rejected")
+internal class AndroidPlaybackIOException(
+    val error: DomainError,
+    val restartAtMediaTime: Boolean = false,
+    /** We cut it ourselves for a better line: asking again at once is right, and it's no loss of the old one. */
+    val cutByUs: Boolean = false,
+) : IOException("Playback resource rejected")
+
+internal object AndroidPlaybackOutagePolicy {
+    const val OUTAGE_MAX_MS = 30L * 60 * 1_000
+    const val OUTAGE_SLOW_AFTER_MS = 10L * 60 * 1_000
+    const val OUTAGE_SLOW_INTERVAL_MS = 60_000L
+    const val TLS_MAX_MS = 60_000L
+    const val SILENCE_TIMEOUT_MS = 5_000L
+
+    fun nextDataSourceDelayMs(losses: Int, elapsedMs: Long): Long? {
+        if (elapsedMs >= OUTAGE_MAX_MS) return null
+        if (losses <= 0) return 0L
+        val base = when { losses <= 4 -> 250L shl losses; losses <= 19 -> 5_000L; else -> 15_000L }
+        val delay = if (elapsedMs >= OUTAGE_SLOW_AFTER_MS) maxOf(base, OUTAGE_SLOW_INTERVAL_MS) else base
+        return delay.takeIf { elapsedMs + it <= OUTAGE_MAX_MS }
+    }
+
+    fun nextRouteRecoveryDelayMs(attemptCount: Int, elapsedMs: Long, isTls: Boolean, immediate: Boolean): Long? {
+        val remaining = (if (isTls) TLS_MAX_MS else OUTAGE_MAX_MS) - elapsedMs
+        if (remaining <= 0L) return null
+        if (isTls) {
+            val scheduled = (2_000L shl minOf(attemptCount, 4)).coerceAtMost(30_000L)
+            return when (val d = PlaybackRetryPolicy.decide(DomainError.Transport.Unreachable,
+                scheduled.milliseconds, Duration.ZERO, elapsedMs.milliseconds)) {
+                is PlaybackRetryDecision.RetryAfter -> if (immediate) 0L else d.delay.inWholeMilliseconds
+                PlaybackRetryDecision.SurfaceFailure -> if (remaining > 2_000L) (if (immediate) 0L else remaining - 1_000L) else null
+            }
+        }
+        if (immediate) return 0L
+        val ramp = when (attemptCount) { 0 -> 2_000L; 1 -> 4_000L; 2 -> 8_000L; else -> 15_000L }
+        return minOf(if (elapsedMs >= OUTAGE_SLOW_AFTER_MS) OUTAGE_SLOW_INTERVAL_MS else ramp, remaining)
+    }
+
+    fun isConnectivityLoss(error: DomainError): Boolean =
+        error == DomainError.Transport.Unreachable || error == DomainError.Transport.Timeout
+
+    fun isGatewayWithoutServer(status: Int, contentType: String?): Boolean =
+        (status in 502..504 || status in 520..524 || status == 530) &&
+            contentType?.lowercase().orEmpty().let { "json" !in it && "xml" !in it }
+}
+
+internal fun strongEtag(value: String?): String? = value?.trim()?.takeIf { tag ->
+    tag.length >= 2 && tag.first() == '"' && tag.last() == '"' &&
+        (1 until tag.lastIndex).all { i -> tag[i].code.let { it == 33 || it in 35..126 || it >= 128 } }
+}
 
 internal class AndroidPlaybackResponse(
     val status: Int,
@@ -34,6 +95,8 @@ internal class AndroidPlaybackResponse(
 
 internal fun interface AndroidPlaybackResource {
     fun open(position: Long, length: Long): AndroidPlaybackResponse
+    fun open(position: Long, length: Long, ifRange: String?): AndroidPlaybackResponse = open(position, length)
+    fun abortOpening() {}
 }
 
 /**
@@ -49,29 +112,60 @@ internal class AndroidPlaybackDataSourceFactory(
     private val resource: AndroidPlaybackResource,
     private val observed: (Long) -> Unit = {},
     private val boundedOriginalRecovery: Boolean = false,
+    private val allowByteResume: Boolean = false,
+    private val isPaused: () -> Boolean = { false },
 ) : DataSource.Factory {
     constructor(expectedContainer: AudioContainer, resource: AndroidPlaybackResource, observed: (Long) -> Unit = {}) :
         this(listOf(expectedContainer), resource, observed)
 
     constructor(plan: RemotePlaybackWirePlan, resource: AndroidPlaybackResource, observed: (Long) -> Unit = {}) :
-        this(plan.acceptedContainers(), resource, observed)
+        this(plan.acceptedContainers(), resource, observed, allowByteResume = !plan.isTranscoded())
 
     constructor(plan: RemotePlaybackWirePlan, resource: AndroidPlaybackResource, observed: (Long) -> Unit = {},
-        boundedOriginalRecovery: Boolean) :
-        this(plan.acceptedContainers(), resource, observed, boundedOriginalRecovery && !plan.isTranscoded())
+        boundedOriginalRecovery: Boolean, isPaused: () -> Boolean = { false }) :
+        this(plan.acceptedContainers(), resource, observed, boundedOriginalRecovery && !plan.isTranscoded(),
+            allowByteResume = !plan.isTranscoded(), isPaused = isPaused)
 
     init {
         require(acceptedContainers.isNotEmpty())
     }
 
     @Volatile private var signatureValidated = false
+    @Volatile private var streamEtag: String? = null
+    @Volatile private var streamTotalLength: Long? = null
+    @Volatile internal var outageStartedAtMillis: Long? = null
+        private set
+    private val restartAtMediaTimeFlag = AtomicBoolean(false)
+    private val activeSources = CopyOnWriteArraySet<ResumableDataSource>()
 
     /** The container the stream's leading bytes proved; null until they have. */
     @Volatile internal var arrivedContainer: AudioContainer? = null
         private set
 
-    override fun createDataSource(): DataSource = object : BaseDataSource(true) {
+    fun consumeRestartAtMediaTime(): Boolean = restartAtMediaTimeFlag.getAndSet(false)
+    fun outageExhausted(): Boolean = outageStartedAtMillis?.let {
+        SystemClock.elapsedRealtime() - it >= AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
+    } == true
+    fun wakeRetries(topologyChanged: Boolean, abortOpening: Boolean = topologyChanged) {
+        activeSources.forEach { it.wakeRetries(topologyChanged, abortOpening) }
+    }
+    fun setPlaybackPaused(paused: Boolean) { activeSources.forEach { it.setPlaybackPaused(paused) } }
+    fun abortAll() { activeSources.forEach { it.abort() } }
+
+    override fun createDataSource(): DataSource = ResumableDataSource()
+
+    private data class OpenedSegment(
+        val response: AndroidPlaybackResponse,
+        val prefix: ByteArray,
+        val exactRemaining: Long?,
+        val total: Long?,
+    )
+
+    private inner class ResumableDataSource : BaseDataSource(true) {
+        private val stateLock = ReentrantLock()
+        private val wakeSignal = stateLock.newCondition()
         private var response: AndroidPlaybackResponse? = null
+        private var reader: SegmentReader? = null
         private var spec: DataSpec? = null
         private var prefix = byteArrayOf()
         private var prefixOffset = 0
@@ -79,114 +173,394 @@ internal class AndroidPlaybackDataSourceFactory(
         private var exactRemaining: Long? = null
         private var started = false
         private var deliveredThisOpen = 0L
+        @Volatile private var aborted = false
+        @Volatile private var closed = false
+        @Volatile private var paused = isPaused()
+        private var wakePending = false
+        private var topologyWoken = false
+        private var besideFuture: Future<*>? = null
+        private var besideResponse: AndroidPlaybackResponse? = null
+        private var hedgedWin: OpenedSegment? = null
+        private var hedgedError: AndroidPlaybackIOException? = null
+        private var segmentGen = 0L
+
+        private fun canResumeInPlace(): Boolean =
+            allowByteResume && signatureValidated && streamEtag != null && streamTotalLength != null
+
+        private fun nextRequestLength(maxRemaining: Long): Long = if (boundedOriginalRecovery) {
+            if (maxRemaining >= 0) minOf(maxRemaining, RECOVERY_CHUNK) else RECOVERY_CHUNK
+        } else maxRemaining
+
+        private inner class SegmentReader(val resp: AndroidPlaybackResponse) {
+            val chunks = ArrayDeque<Any>(4)
+            val space = stateLock.newCondition()
+            var stopped = false
+            val task: Future<*> = IO_POOL.submit {
+                val buf = ByteArray(16_384)
+                try {
+                    while (!stateLock.withLock { stopped }) {
+                        resp.authorizeRead()
+                        val n = resp.input.read(buf, 0, buf.size)
+                        if (n == 0) continue
+                        val item: Any = if (n < 0) EOF else buf.copyOf(n)
+                        val done = stateLock.withLock {
+                            while (chunks.size >= 4 && !stopped) space.await()
+                            if (stopped) return@submit
+                            chunks.addLast(item); wakeSignal.signalAll(); n < 0
+                        }
+                        if (done) return@submit
+                    }
+                } catch (e: Exception) {
+                    stateLock.withLock { if (!stopped) { chunks.addLast(e); wakeSignal.signalAll() } }
+                }
+            }
+
+            fun stop() {
+                val closeIt = stateLock.withLock {
+                    if (stopped) false else { stopped = true; chunks.clear(); space.signalAll(); true }
+                }
+                if (closeIt) { task.cancel(true); IO_POOL.submit { runCatching { resp.close() } } }
+            }
+        }
+
+        private fun openAndValidate(position: Long, requestedLength: Long, isBeside: Boolean = false): OpenedSegment {
+            val expectedTag = if (position > 0L) streamEtag else null
+            val loaded = try {
+                resource.open(position, requestedLength, expectedTag)
+            } catch (_: NetworkChangedFailure) {
+                try { resource.open(position, requestedLength, expectedTag) }
+                catch (_: NetworkChangedFailure) { throw AndroidPlaybackIOException(DomainError.Transport.Unreachable) }
+            }
+            if (isBeside && !stateLock.withLock { if (closed || aborted) false else { besideResponse = loaded; true } }) {
+                runCatching { loaded.close() }; throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+            }
+            try {
+                loaded.authorizeRead()
+                val needsSignature = position == 0L
+                if (!needsSignature && !signatureValidated) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
+                val validatedPrefix = readAndValidatePlaybackPrefix(arrivedContainer?.let(::listOf) ?: acceptedContainers, loaded, needsSignature)
+                if (expectedTag != null && loaded.status == 200) {
+                    if (!isBeside) restartAtMediaTimeFlag.set(true)
+                    throw AndroidPlaybackIOException(DomainError.Transport.Unreachable, restartAtMediaTime = true)
+                }
+                if (needsSignature) arrivedContainer = validatedPrefix.container
+                if (boundedOriginalRecovery && loaded.status != 206) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
+                val total = validateRange(loaded, position, requestedLength)
+                if (expectedTag != null) {
+                    val returnedTag = strongEtag(loaded.headers.etag)
+                    if ((returnedTag != null && returnedTag != expectedTag) || (streamTotalLength != null && total != streamTotalLength)) {
+                        if (!isBeside) restartAtMediaTimeFlag.set(true)
+                        throw AndroidPlaybackIOException(DomainError.Transport.Unreachable, restartAtMediaTime = true)
+                    }
+                }
+                if (position == 0L) {
+                    signatureValidated = true
+                    if (allowByteResume && !loaded.headers.acceptRanges.equals("none", ignoreCase = true) && total != null) {
+                        streamEtag = strongEtag(loaded.headers.etag); streamTotalLength = total
+                    }
+                }
+                val exact = (loaded.headers.contentLength as? PlaybackContentLength.Exact)?.byteCount
+                if (exact != null && validatedPrefix.bytes.size > exact) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
+                loaded.authorizeRead()
+                return OpenedSegment(loaded, validatedPrefix.bytes, exact, total)
+            } catch (error: Exception) {
+                runCatching { loaded.close() }
+                if (!isBeside && !aborted && !closed && error is IOException &&
+                    (error !is AndroidPlaybackIOException || (!error.cutByUs && !error.restartAtMediaTime && error.error.isRouteTransportFailure()))
+                ) loaded.routeTransportFailure?.invoke()
+                if (isBeside) stateLock.withLock { if (besideResponse === loaded) besideResponse = null }
+                throw error
+            }
+        }
+
+        private fun installSegmentLocked(segment: OpenedSegment): SegmentReader? {
+            val old = reader
+            response = segment.response
+            prefix = segment.prefix; prefixOffset = 0; exactRemaining = segment.exactRemaining
+            segmentGen++
+            reader = if (canResumeInPlace()) SegmentReader(segment.response) else null
+            return old
+        }
 
         override fun open(dataSpec: DataSpec): Long = closed {
             check(response == null)
-            // Reject raw URLs even when accidentally supplied by a caller.
             if (dataSpec.uri.scheme != "dulcet" || dataSpec.uri.query != null)
                 throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
+            closed = false; aborted = false; paused = isPaused(); activeSources += this
             transferInitializing(dataSpec)
-            // The extractor needs metadata before it can map the saved media time to bytes.
-            // Bound this request and every continuation; never fetch a whole alternate from zero
-            // merely to learn the seek map. Cold transcodes never enter this path.
-            val requestedLength = if (boundedOriginalRecovery)
-                if (dataSpec.length >= 0) minOf(dataSpec.length, RECOVERY_CHUNK) else RECOVERY_CHUNK
-                else dataSpec.length
-            val loaded = resource.open(dataSpec.position, requestedLength)
-            response = loaded
-            loaded.authorizeRead()
+            var topologyAborts = 0
+            lateinit var opened: OpenedSegment
+            while (true) {
+                try {
+                    opened = openAndValidate(dataSpec.position, nextRequestLength(dataSpec.length))
+                    break
+                } catch (error: AndroidPlaybackIOException) {
+                    if (error.cutByUs && !aborted && !closed && topologyAborts++ < 2) continue
+                    throw error
+                }
+            }
+            stateLock.withLock { installSegmentLocked(opened) }
             spec = dataSpec
-            val needsSignature = dataSpec.position == 0L
-            if (!needsSignature && !signatureValidated)
-                throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
-            val candidates = arrivedContainer?.let(::listOf) ?: acceptedContainers
-            val validatedPrefix = readAndValidatePlaybackPrefix(candidates, loaded, needsSignature)
-            prefix = validatedPrefix.bytes
-            if (needsSignature) arrivedContainer = validatedPrefix.container
-            if (boundedOriginalRecovery && loaded.status != 206)
-                throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
-            val total = validateRange(loaded, dataSpec.position, requestedLength)
-            if (dataSpec.position == 0L) signatureValidated = true
             remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong())
-                minOf(dataSpec.length, total?.minus(dataSpec.position) ?: dataSpec.length)
-                else total?.minus(dataSpec.position) ?: C.LENGTH_UNSET.toLong()
-            exactRemaining = if (loaded.headers.contentLength is PlaybackContentLength.Exact)
-                loaded.headers.contentLength.byteCount else null
-            if (exactRemaining != null && prefix.size > exactRemaining!!)
-                throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
-            prefixOffset = 0
-            deliveredThisOpen = 0
-            loaded.authorizeRead()
-            transferStarted(dataSpec)
-            started = true
+                minOf(dataSpec.length, opened.total?.minus(dataSpec.position) ?: dataSpec.length)
+                else opened.total?.minus(dataSpec.position) ?: C.LENGTH_UNSET.toLong()
+            deliveredThisOpen = 0; transferStarted(dataSpec); started = true
             remaining
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int = closed {
-            checkNotNull(response).authorizeRead()
             if (length == 0) return@closed 0
-            if (remaining == 0L) return@closed C.RESULT_END_OF_INPUT
-            if (boundedOriginalRecovery && exactRemaining == 0L) {
-                // A completed range may continue, but a short response below must fail to the
-                // engine. Reuse the ordinary signature/envelope/framing and authorization checks.
-                val continuation = checkNotNull(spec).buildUpon()
-                    .setPosition(checkNotNull(spec).position + deliveredThisOpen)
-                    .setLength(remaining).build()
-                close()
-                open(continuation)
-            }
-            val maximum = if (remaining >= 0) minOf(length.toLong(), remaining).toInt() else length
-            val count = if (prefixOffset < prefix.size) {
-                minOf(maximum, prefix.size - prefixOffset).also {
-                    prefix.copyInto(buffer, offset, prefixOffset, prefixOffset + it)
-                    prefixOffset += it
+            while (true) {
+                if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+                if (remaining == 0L) return@closed C.RESULT_END_OF_INPUT
+                val current = checkNotNull(response)
+                current.authorizeRead()
+                if (boundedOriginalRecovery && exactRemaining == 0L) {
+                    val cursor = checkNotNull(spec).position + deliveredThisOpen
+                    if (canResumeInPlace()) {
+                        detachReader(); resumeAtCursor(cursor, immediate = true)
+                    } else {
+                        val continuation = checkNotNull(spec).buildUpon().setPosition(cursor).setLength(remaining).build()
+                        close(); open(continuation)
+                    }
+                    continue
                 }
-            } else checkNotNull(response).input.read(buffer, offset, maximum)
-            checkNotNull(response).authorizeRead()
-            if (count < 0) {
-                if (exactRemaining?.let { it > 0 } == true) {
-                    val failedRoute = response?.routeTransportFailure
-                    throw AndroidPlaybackIOException(if (failedRoute != null) DomainError.Transport.Unreachable
-                        else DomainError.Protocol.UnexpectedBinary)
+                val maximum = if (remaining >= 0) minOf(length.toLong(), remaining).toInt() else length
+                if (prefixOffset < prefix.size) {
+                    val count = minOf(maximum, prefix.size - prefixOffset)
+                    prefix.copyInto(buffer, offset, prefixOffset, prefixOffset + count)
+                    prefixOffset += count; current.authorizeRead()
+                    return@closed recordDelivered(count)
                 }
-                return@closed C.RESULT_END_OF_INPUT
+                val activeReader = reader
+                if (activeReader == null) {
+                    val count = current.input.read(buffer, offset, maximum)
+                    current.authorizeRead()
+                    if (count < 0) {
+                        if (exactRemaining?.let { it > 0 } == true) throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+                        return@closed C.RESULT_END_OF_INPUT
+                    }
+                    return@closed recordDelivered(count)
+                }
+                val cursor = checkNotNull(spec).position + deliveredThisOpen
+                val item = nextFromReader(activeReader, cursor)
+                when (item) {
+                    is ByteArray -> { prefix = item; prefixOffset = 0; outageStartedAtMillis = null }
+                    is OpenedSegment -> {
+                        val old = stateLock.withLock { installSegmentLocked(item) }
+                        old?.stop(); outageStartedAtMillis = null
+                    }
+                    EOF -> {
+                        if (exactRemaining?.let { it > 0 } != true) { current.authorizeRead(); return@closed C.RESULT_END_OF_INPUT }
+                        if (!aborted && !closed) current.routeTransportFailure?.invoke()
+                        detachReader(); resumeAtCursor(cursor, immediate = false)
+                    }
+                    TOPOLOGY_RESET -> { detachReader(); resumeAtCursor(cursor, immediate = true) }
+                    is Exception -> {
+                        val ioErr = (item as? AndroidPlaybackIOException) ?: AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+                        if (!AndroidPlaybackOutagePolicy.isConnectivityLoss(ioErr.error) || ioErr.restartAtMediaTime) throw ioErr
+                        if (!aborted && !closed) current.routeTransportFailure?.invoke()
+                        detachReader(); resumeAtCursor(cursor, immediate = false)
+                    }
+                }
             }
-            if (remaining >= 0) remaining -= count
-            exactRemaining = exactRemaining?.minus(count)
-            deliveredThisOpen += count
-            bytesTransferred(count)
-            observed(count.toLong())
-            count
+            @Suppress("UNREACHABLE_CODE") C.RESULT_END_OF_INPUT
         }
 
-        override fun getUri(): Uri? = spec?.uri
+        private fun nextFromReader(activeReader: SegmentReader, cursor: Long): Any {
+            var waitedSince = System.currentTimeMillis()
+            while (true) {
+                var launchBeside: Long? = null; var staleBeside: StaleBeside? = null
+                val result: Any? = stateLock.withLock {
+                    if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+                    hedgedWin?.let { win -> hedgedWin = null; return@withLock win }
+                    hedgedError?.let { err -> hedgedError = null; if (err.restartAtMediaTime) restartAtMediaTimeFlag.set(true); throw err }
+                    if (topologyWoken) { topologyWoken = false; staleBeside = clearBesideLocked(); return@withLock TOPOLOGY_RESET }
+                    if (activeReader.chunks.isNotEmpty()) {
+                        val next = activeReader.chunks.removeFirst()
+                        activeReader.space.signalAll()
+                        staleBeside = clearBesideLocked()
+                        return@withLock next
+                    }
+                    val now = System.currentTimeMillis()
+                    val elapsed = (now - waitedSince).coerceAtLeast(0L)
+                    if (!paused && (elapsed >= AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS || (wakePending && elapsed >= 1_000L))) {
+                        wakePending = false; waitedSince = now
+                        staleBeside = clearBesideLocked(); launchBeside = segmentGen
+                    }
+                    val waitMs = if (paused) AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS
+                        else (AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS - (now - waitedSince)).coerceIn(50L, AndroidPlaybackOutagePolicy.SILENCE_TIMEOUT_MS)
+                    if (launchBeside == null) {
+                        try { wakeSignal.await(waitMs, TimeUnit.MILLISECONDS) }
+                        catch (_: InterruptedException) { Thread.currentThread().interrupt(); throw AndroidPlaybackIOException(DomainError.Transport.Cancelled) }
+                    }
+                    null
+                }
+                staleBeside?.dispose()
+                launchBeside?.let { gen -> submitBeside(gen, cursor, nextRequestLength(remaining)) }
+                if (result != null) return result
+            }
+        }
 
-        /** Names the file's kind, so the player opens it as that instead of trying every kind on its first bytes. */
+        private fun detachReader() {
+            val old = stateLock.withLock { val r = reader; reader = null; response = null; r }
+            old?.stop()
+        }
+
+        private fun recordDelivered(count: Int): Int {
+            if (remaining >= 0) remaining -= count
+            exactRemaining = exactRemaining?.minus(count)
+            deliveredThisOpen += count; bytesTransferred(count); observed(count.toLong())
+            return count
+        }
+
+        private fun resumeAtCursor(cursor: Long, immediate: Boolean) {
+            var losses = 0; var tryNow = immediate
+            val started = outageStartedAtMillis ?: SystemClock.elapsedRealtime().also { outageStartedAtMillis = it }
+            fun awaitWake(timeoutMs: Long?) {
+                try { if (timeoutMs == null) wakeSignal.await() else wakeSignal.await(timeoutMs, TimeUnit.MILLISECONDS) }
+                catch (_: InterruptedException) { Thread.currentThread().interrupt(); throw AndroidPlaybackIOException(DomainError.Transport.Cancelled) }
+            }
+            while (true) {
+                val ready = stateLock.withLock {
+                    if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+                    if (tryNow) { tryNow = false; wakePending = false; topologyWoken = false; true }
+                    else if (paused) {
+                        while (paused && !aborted && !closed) awaitWake(null)
+                        if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+                        outageStartedAtMillis = SystemClock.elapsedRealtime(); losses = 0; wakePending = false; topologyWoken = false; true
+                    } else if (wakePending) { wakePending = false; topologyWoken = false; true }
+                    else {
+                        val elapsed = (SystemClock.elapsedRealtime() - (outageStartedAtMillis ?: started)).coerceAtLeast(0L)
+                        val delay = AndroidPlaybackOutagePolicy.nextDataSourceDelayMs(losses, elapsed)
+                            ?: throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+                        if (delay > 0L) {
+                            awaitWake(delay)
+                            if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+                            if (paused) return@withLock false
+                            wakePending = false
+                        }
+                        topologyWoken = false
+                        true
+                    }
+                }
+                if (!ready) continue
+                try {
+                    val segment = openAndValidate(cursor, nextRequestLength(remaining))
+                    stateLock.withLock {
+                        if (aborted || closed) { runCatching { segment.response.close() }; throw AndroidPlaybackIOException(DomainError.Transport.Cancelled) }
+                        installSegmentLocked(segment); outageStartedAtMillis = null
+                    }
+                    return
+                } catch (error: AndroidPlaybackIOException) {
+                    if (error.cutByUs && !aborted && !closed) continue
+                    if (error.restartAtMediaTime) restartAtMediaTimeFlag.set(true)
+                    if (!AndroidPlaybackOutagePolicy.isConnectivityLoss(error.error) || error.restartAtMediaTime) throw error
+                    losses++
+                } catch (_: Exception) { losses++ }
+            }
+        }
+
+        private fun submitBeside(gen: Long, cursor: Long, reqLen: Long) {
+            val future = IO_POOL.submit {
+                try {
+                    val segment = openAndValidate(cursor, reqLen, isBeside = true)
+                    stateLock.withLock {
+                        besideResponse = null; besideFuture = null
+                        if (closed || aborted || segmentGen != gen || hedgedWin != null) IO_POOL.submit { runCatching { segment.response.close() } }
+                        else { hedgedWin = segment; wakeSignal.signalAll() }
+                    }
+                } catch (error: AndroidPlaybackIOException) {
+                    if (error.restartAtMediaTime) stateLock.withLock {
+                        besideResponse = null; besideFuture = null
+                        if (!closed && !aborted && segmentGen == gen && hedgedWin == null && hedgedError == null) {
+                            hedgedError = error; wakeSignal.signalAll()
+                        }
+                    }
+                } catch (_: Exception) { /* beside probe failure is neither the song's nor the address's */ }
+            }
+            if (!stateLock.withLock { if (closed || aborted || segmentGen != gen) false else { besideFuture = future; true } }) future.cancel(true)
+        }
+
+        private inner class StaleBeside(
+            val future: Future<*>?,
+            val response: AndroidPlaybackResponse?,
+            val win: OpenedSegment?,
+        ) {
+            fun dispose() {
+                future?.cancel(true)
+                response?.let { IO_POOL.submit { runCatching { it.close() } } }
+                win?.response?.let { IO_POOL.submit { runCatching { it.close() } } }
+            }
+        }
+
+        private fun clearBesideLocked(): StaleBeside {
+            segmentGen++
+            return StaleBeside(besideFuture, besideResponse, hedgedWin).also {
+                besideFuture = null; besideResponse = null; hedgedWin = null; hedgedError = null
+            }
+        }
+
+        fun wakeRetries(topologyChanged: Boolean, abortOpening: Boolean = topologyChanged) {
+            var shouldAbortOpen = false
+            stateLock.withLock {
+                if (closed || aborted) return
+                wakePending = true
+                if (topologyChanged) topologyWoken = true
+                shouldAbortOpen = abortOpening
+                wakeSignal.signalAll()
+            }
+            if (shouldAbortOpen) resource.abortOpening()
+        }
+
+        fun setPlaybackPaused(value: Boolean) = stateLock.withLock {
+            paused = value; if (!value) wakePending = true; wakeSignal.signalAll()
+        }
+
+        private fun releaseHandles(closing: Boolean) {
+            val oldReader: SegmentReader?; val primaryToClose: AndroidPlaybackResponse?; val staleBeside: StaleBeside
+            stateLock.withLock {
+                if (closing) closed = true else aborted = true
+                staleBeside = clearBesideLocked()
+                oldReader = reader; if (closing) reader = null
+                primaryToClose = if (oldReader == null) response else null
+                if (closing) response = null
+                wakeSignal.signalAll()
+            }
+            staleBeside.dispose()
+            resource.abortOpening()
+            oldReader?.stop()
+            primaryToClose?.let { runCatching { it.close() } }
+        }
+
+        fun abort() = releaseHandles(closing = false)
+
+        override fun getUri(): Uri? = spec?.uri
         override fun getResponseHeaders(): Map<String, List<String>> =
             response?.headers?.contentType?.let { mapOf("Content-Type" to listOf(it)) }.orEmpty()
 
         override fun close() {
-            try { response?.close?.invoke() } catch (_: Exception) { /* nothing diagnostic escapes */ }
-            response = null
-            spec = null
-            prefix = byteArrayOf()
-            if (started) transferEnded()
-            started = false
+            activeSources -= this; releaseHandles(closing = true)
+            spec = null; prefix = byteArrayOf()
+            if (started) transferEnded(); started = false
         }
 
         private inline fun <T> closed(block: () -> T): T = try { block() }
         catch (error: AndroidPlaybackIOException) {
-            if (error.error.isRouteTransportFailure()) response?.routeTransportFailure?.invoke()
+            if (!aborted && !closed && error.error.isRouteTransportFailure()) response?.routeTransportFailure?.invoke()
             close(); throw error
         }
         catch (_: Exception) {
-            response?.routeTransportFailure?.invoke()
+            if (!aborted && !closed) response?.routeTransportFailure?.invoke()
             close(); throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
         }
     }
 
-    private companion object {
-        const val RECOVERY_CHUNK = 262144L
+    internal companion object {
+        private const val RECOVERY_CHUNK = 262144L
+        private val EOF = Any()
+        private val TOPOLOGY_RESET = Any()
+        internal val IO_POOL = Executors.newCachedThreadPool(ThreadFactory { r -> Thread(r, "dulcet-stream-io").apply { isDaemon = true } })
     }
 }
 
@@ -214,14 +588,22 @@ internal fun readAndValidatePlaybackPrefix(
             buffer.write(scratch, 0, count)
         }
         prefix = buffer.toByteArray()
+        val declaredExact = (loaded.headers.contentLength as? PlaybackContentLength.Exact)?.byteCount
         if (prefix.inspectSubsonicBinaryEnvelope() == SubsonicBinaryEnvelopeInspection.Unknown) {
             if (hitEof) {
-                if (loaded.status in 200..299) throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
+                if (loaded.status in 200..299) {
+                    val truncated = declaredExact != null && prefix.size < declaredExact
+                    throw AndroidPlaybackIOException(if (truncated) DomainError.Transport.Unreachable else DomainError.Protocol.UnexpectedBinary)
+                }
             } else continue
         }
         when (val validation = validateAndroidPlaybackPrefix(candidates, loaded, prefix, requiresSignature)) {
             is PlaybackStreamValidationResult.Audio -> arrived = validation.container
             is PlaybackStreamValidationResult.Failure -> {
+                if (hitEof && loaded.status in 200..299 && validation.error == DomainError.Protocol.UnexpectedBinary &&
+                    declaredExact != null && prefix.size < declaredExact) {
+                    throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+                }
                 if (validation.error != DomainError.Protocol.UnexpectedBinary || hitEof ||
                     !requiresSignature || AudioContainer.Flac !in candidates ||
                     !prefix.take(3).toByteArray().contentEquals("ID3".toByteArray()))
@@ -296,7 +678,20 @@ internal class AndroidHttpPlaybackResource(
     private val fixtureRequestOrigin: String? = null,
     private val currentAuthorizer: (() -> AuthenticatedEndpointClient?)? = null,
 ) : AndroidPlaybackResource {
-    override fun open(position: Long, length: Long): AndroidPlaybackResponse = try {
+    private val openingConnections = ConcurrentHashMap<HttpURLConnection, AtomicBoolean>()
+
+    override fun abortOpening() {
+        val active = openingConnections.entries.mapNotNull { (conn, flag) ->
+            if (flag.compareAndSet(false, true)) conn else null
+        }
+        if (active.isNotEmpty()) {
+            AndroidPlaybackDataSourceFactory.IO_POOL.submit { active.forEach { runCatching { it.disconnect() } } }
+        }
+    }
+
+    override fun open(position: Long, length: Long): AndroidPlaybackResponse = open(position, length, null)
+
+    override fun open(position: Long, length: Long, ifRange: String?): AndroidPlaybackResponse = try {
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
             ?: throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
         fun requireAuthorization() {
@@ -334,11 +729,14 @@ internal class AndroidHttpPlaybackResource(
         // connection uses: judged by IP, a redirect to another name on the same address would keep
         // credentials, and one back to the account's own name would lose them.
         var logical = playbackLogicalUrl(url, hostHeader)
+        var askedOn = prepared.askedOn
         var redirects = 0
         while (true) {
             requireAuthorization()
             requireRouteAuthorization()
             val connection = URL(url).openConnection() as HttpURLConnection
+            val abortedByUs = AtomicBoolean(false)
+            openingConnections[connection] = abortedByUs
             try {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 15_000
@@ -347,10 +745,23 @@ internal class AndroidHttpPlaybackResource(
                 hostHeader?.let { connection.setRequestProperty("Host", it) }
                 keyHeader?.let { connection.setRequestProperty("Authorization", it) }
                 range?.let { connection.setRequestProperty("Range", it) }
+                if (range != null && ifRange != null) connection.setRequestProperty("If-Range", ifRange)
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 fixtureRequestOrigin?.let { connection.setRequestProperty("X-Dulcet-Playback-Origin", it) }
+                if (askedOn != null) {
+                    // Android sends a request again by itself when a connection it used before has died, by then perhaps over another
+                    // network. So each one is new, and nothing is sent on it before it stands on the network the server was asked on.
+                    // (Not bound to that network: a server behind the phone's own hotspot can't be reached that way.)
+                    connection.setRequestProperty("Connection", "close")
+                    connection.connect()
+                    if (!ConnectionNetworkEvents.stillOn(askedOn)) throw NetworkChangedFailure()
+                }
                 val status = connection.responseCode
                 requireAuthorization()
+                if (AndroidPlaybackOutagePolicy.isGatewayWithoutServer(status, connection.contentType)) {
+                    throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+                }
+                ConnectionNetworkEvents.heard()
                 if (status in listOf(301, 302, 303, 307, 308)) {
                     val location = connection.getHeaderField("Location")
                         ?: throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
@@ -362,7 +773,8 @@ internal class AndroidHttpPlaybackResource(
                         throw AndroidPlaybackIOException(DomainError.Security.ResourceOutsideRoute)
                     }
                     when (val decision = AccountConnectionContract.redirectDecision(logical, proposed, redirects)) {
-                        RedirectPolicyDecision.PreserveCredentials -> Unit
+                        RedirectPolicyDecision.PreserveCredentials ->
+                            if (prepared.routeGeneration == null) askedOn = runBlocking { selectedAuthorizer.askSavedAddress() }
                         is RedirectPolicyDecision.Reject -> {
                             if (decision.reason != RedirectRejectionReason.CrossOrigin)
                                 throw AndroidPlaybackIOException(DomainError.Protocol.UnexpectedBinary)
@@ -381,6 +793,7 @@ internal class AndroidHttpPlaybackResource(
                     hostHeader = target.hostHeader
                     logical = proposed
                     redirects++
+                    openingConnections.remove(connection)
                     connection.disconnect()
                     continue
                 }
@@ -392,29 +805,35 @@ internal class AndroidHttpPlaybackResource(
                     declaredLength?.let(PlaybackContentLength::Exact),
                     connection.getHeaderField("Retry-After"), connection.getHeaderField("Accept-Ranges"),
                     connection.getHeaderField("Content-Range"),
+                    etag = connection.getHeaderField("ETag"),
                 )
                 val input = if (status >= 400) connection.errorStream ?: java.io.ByteArrayInputStream(byteArrayOf())
                     else connection.inputStream
                 requireAuthorization()
+                openingConnections.remove(connection)
                 val guardedInput = object : java.io.FilterInputStream(input) {
                     override fun read(): Int {
                         requireAuthorization()
-                        return super.read().also { requireAuthorization() }
+                        return super.read().also { requireAuthorization(); if (it >= 0) ConnectionNetworkEvents.heard() }
                     }
                     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                         requireAuthorization()
-                        return input.read(buffer, offset, length).also { requireAuthorization() }
+                        return input.read(buffer, offset, length).also { requireAuthorization(); if (it > 0) ConnectionNetworkEvents.heard() }
                     }
                 }
                 return AndroidPlaybackResponse(status, headers, guardedInput, {
                     requireAuthorization(); requireRouteAuthorization()
                 }) {
-                    try { input.close() } finally { connection.disconnect() }
+                    // Disconnect first so an active blocking read() unblocks instead of deadlocking input.close().
+                    try { connection.disconnect() } finally { runCatching { input.close() } }
                 }.also { response ->
                     if (prepared.routeGeneration != null) response.routeTransportFailure = ::reportRouteFailure
                 }
             } catch (error: Exception) {
+                openingConnections.remove(connection)
                 connection.disconnect()
+                if (abortedByUs.get()) throw AndroidPlaybackIOException(DomainError.Transport.Unreachable, cutByUs = true)
+                if (error.isNetworkChanged()) throw NetworkChangedFailure()
                 if (error is AndroidPlaybackIOException) {
                     if (error.error.isRouteTransportFailure()) reportRouteFailure()
                 } else if (error is IOException) reportRouteFailure()
@@ -422,9 +841,13 @@ internal class AndroidHttpPlaybackResource(
             }
         }
         @Suppress("UNREACHABLE_CODE") throw IllegalStateException()
-    } catch (error: AndroidPlaybackIOException) { throw error }
+    } catch (error: NetworkChangedFailure) { throw error }
+    catch (error: AndroidPlaybackIOException) { throw error }
     catch (error: AuthenticatedEndpointFailure) { throw AndroidPlaybackIOException(error.error) }
-    catch (_: Exception) { throw AndroidPlaybackIOException(DomainError.Transport.Unreachable) }
+    catch (error: Exception) {
+        if (error.isNetworkChanged()) throw NetworkChangedFailure()
+        throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+    }
 }
 
 /** The URL as the account names it: the pinned connection URL with its logical authority restored. */

@@ -133,6 +133,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.OutlinedIconButton
 import androidx.tv.material3.Surface
+import androidx.tv.material3.Switch
 import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.TabDefaults
@@ -144,12 +145,14 @@ import com.legitimateapps.dulcet.downloads.AlbumDownloads
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.downloads.DownloadRequests
 import com.legitimateapps.dulcet.downloads.DownloadSettings
+import com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck
 import com.legitimateapps.dulcet.downloads.albumDownloadLine
 import com.legitimateapps.dulcet.downloads.downloadItem
 import com.legitimateapps.dulcet.downloads.downloadLine
 import com.legitimateapps.dulcet.downloads.label
 import com.legitimateapps.dulcet.downloads.playlistDownloadLine
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
+import com.legitimateapps.dulcet.downloads.rememberLacksDownloadSpace
 import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.downloads.rememberPlaylistDownload
@@ -172,6 +175,7 @@ import com.legitimateapps.dulcet.library.LibraryHomeRowSurface
 import com.legitimateapps.dulcet.library.LibraryLifecycle
 import com.legitimateapps.dulcet.library.LibraryObservation
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
 import com.legitimateapps.dulcet.library.LibrarySurface
@@ -213,6 +217,7 @@ import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
 import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.playback.SoundCheckSettings
 import com.legitimateapps.dulcet.playback.StreamingQualitySettings
 import com.legitimateapps.dulcet.playback.label
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -322,6 +327,7 @@ internal fun TvLibraryEntry(
             } catch (_: Throwable) { }
         }
     }
+    DownloadSpaceRecheck(account.providerInstanceId)
     val session = remember(account) { LibrarySession(context, account, foreground, restoredAccount) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // and the catalog moves to Browse; without it, everything is exactly as it always was.
@@ -369,7 +375,7 @@ internal fun TvLibraryEntry(
     // A station is made on the server as it plays: without one there is nothing to start.
     val createStation = { rawId: String, title: String, first: AndroidLibraryItem.Track? ->
         startTvStation(context, session.radio, AndroidRadioStation.ofArtist(rawId, title), plays, first?.toTrack(account.providerInstanceId))
-    }.takeIf { connected is LibraryConnectionState.Online }
+    }.takeIf { connected.isReading }
     // The library screens are lists and grids, not Surfaces: paint the background and set the content
     // colour here, or every uncoloured heading falls back to black on the dark background.
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
@@ -815,8 +821,10 @@ private fun TvStreamingQuality(defaultFocus: Boolean = false) {
     val context = LocalContext.current
     val settings = remember(context) { StreamingQualitySettings.get(context) }
     val downloadSettings = remember(context) { DownloadSettings.get(context) }
+    val soundCheckSettings = remember(context) { SoundCheckSettings.get(context) }
     val preference by settings.preference.collectAsStateWithLifecycle()
     val downloadQuality by downloadSettings.quality.collectAsStateWithLifecycle()
+    val soundCheckEnabled by soundCheckSettings.enabled.collectAsStateWithLifecycle()
     var choosing by remember { mutableStateOf<String?>(null) }
     Column(Modifier.testTag("quality.section"), verticalArrangement = Arrangement.spacedBy(TvSpacing.xs)) {
         TvSettingsHeader(stringResource(R.string.tv_settings_playback))
@@ -834,6 +842,23 @@ private fun TvStreamingQuality(defaultFocus: Boolean = false) {
             stringResource(SharedR.string.download_quality_row), "quality.downloads",
             value = downloadQuality.label(context),
         ) { choosing = "downloads" }
+        ListItem(
+            scale = TvRowScale,
+            selected = false,
+            onClick = { soundCheckSettings.setEnabled(!soundCheckEnabled) },
+            modifier = Modifier.tvFocus("playback.sound_check"),
+            supportingContent = {
+                Text(
+                    stringResource(SharedR.string.playback_sound_check_description),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tvRowLineColor(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            trailingContent = { Switch(checked = soundCheckEnabled, onCheckedChange = null) },
+            headlineContent = { Text(stringResource(SharedR.string.playback_sound_check), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        )
     }
     val which = choosing
     if (which == "downloads") {
@@ -1477,7 +1502,7 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(verticalArrangement = Arrangement.spacedBy(TvSpacing.s)) {
                 val filtered = filters?.filter?.takeIf {
-                    settledEmpty && it.isNotBlank() && it != "all" && !filters.category.endsWith("playlists")
+                    settledEmpty && it.isNotBlank() && it != "all"
                 }
                 TvPageHeader(rows?.title ?: stringResource(title), listSpacing = when {
                     filtered != null || !settledEmpty && controls != null -> TvSpacing.l
@@ -1491,7 +1516,7 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
                     val message = when (filtered) {
                         "favorites" -> empty.filtered ?: empty.plain
                         "downloaded" -> empty.downloaded ?: empty.plain
-                        else -> empty.plain
+                        else -> empty.filtered ?: empty.plain
                     }
                     when {
                         filtered != null ->
@@ -1896,6 +1921,7 @@ internal fun TvAlbumScreen(
                                 item.downloadItem() != null -> { { requests.download(listOf(item)) } }
                                 else -> null
                             },
+                            onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
                             onDownloadNow = { requests.downloadNow(listOf(item)) }.takeIf { item.downloadItem() != null },
                             account = account,
                             queue = tvTrackAddition(context, playback, provider, item, album),
@@ -1937,7 +1963,7 @@ internal fun TvAlbumScreen(
                             })
                         })
                     }
-                    if (!downloadState.anyRequested && downloadState.downloadable > 0) {
+                    if (!downloadState.complete && (downloadState.pending == 0 || downloadState.isWaitingForSpace) && downloadState.downloadable > 0) {
                         add(TvQueueChoice(resources.getString(SharedR.string.download_album), "album.download") { requests.download(albumTracks) })
                     }
                 }
@@ -2187,6 +2213,7 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
                        onUnavailable: () -> Unit, onFavourite: (() -> Unit)? = null, tagPrefix: String = "album.track",
                        default: Boolean = false, byPosition: Boolean = false, entry: FocusRequester? = null,
                        download: AndroidDownloadStatus? = null, onDownloadToggle: (() -> Unit)? = null,
+                       onDownload: (() -> Unit)? = null,
                        onDownloadNow: (() -> Unit)? = null,
                        account: SearchAccount? = null, queue: TvQueueAddition? = null,
                        session: LibrarySession? = null, library: TvLibraryToggle? = null,
@@ -2217,6 +2244,10 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
         if (download?.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForWiFi && onDownloadNow != null) {
             add(TvQueueChoice(resources.getString(SharedR.string.download_now),
                 "$tagPrefix.$position.actions.downloadNow", onDownloadNow))
+        }
+        if (download?.state == com.legitimateapps.dulcet.core.AndroidDownloadState.WaitingForSpace && onDownload != null) {
+            add(TvQueueChoice(resources.getString(SharedR.string.download_track),
+                "$tagPrefix.$position.actions.downloadRetry", onDownload))
         }
         if (onDownloadToggle != null) {
             add(TvQueueChoice(
@@ -2309,12 +2340,15 @@ internal fun TvTrackRow(
     leading: @Composable () -> Unit,
     supporting: String? = null,
     supportingModifier: Modifier = Modifier,
+    lyricLine: androidx.compose.ui.text.AnnotatedString? = null,
+    spokenSupporting: String? = null,
     titleMaxLines: Int = 1,
     selected: Boolean = false,
     muted: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val ink = if (muted && !selected) Modifier.alpha(TV_UNAVAILABLE_TRACK_ALPHA) else Modifier
+    val hasSupporting = !supporting.isNullOrEmpty() || lyricLine != null
     ListItem(
         scale = TvRowScale,
         selected = selected,
@@ -2325,10 +2359,22 @@ internal fun TvTrackRow(
         headlineContent = {
             Text(title, ink, style = MaterialTheme.typography.titleMedium, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
         },
-        supportingContent = supporting?.takeIf { it.isNotEmpty() }?.let { line -> {
-            Text(line, supportingModifier.then(ink), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, color = tvRowLineColor())
-        } },
+        supportingContent = if (hasSupporting) ({
+            val lineColor = tvRowLineColor()
+            Column {
+                supporting?.takeIf { it.isNotEmpty() }?.let { line ->
+                    val speech = if (spokenSupporting != null) Modifier.semantics {
+                        this.text = androidx.compose.ui.text.AnnotatedString(spokenSupporting)
+                    } else Modifier
+                    Text(line, supportingModifier.then(ink).then(speech), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = lineColor)
+                }
+                if (lyricLine != null) {
+                    Text(lyricLine, ink.clearAndSetSemantics {}, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = lineColor)
+                }
+            }
+        }) else null,
         trailingContent = trailing,
     )
 }
@@ -2382,7 +2428,7 @@ private fun TvPlaylistsGrid(account: SearchAccount, session: LibrarySession, nav
         }
     }
     TvBrowseGrid(account, session, surface, "library.playlists", R.string.tv_library_playlists,
-        empty = TvEmptyCopy(stringResource(R.string.tv_empty_playlists), null, null,
+        empty = TvEmptyCopy(stringResource(R.string.tv_empty_playlists), stringResource(R.string.tv_search_empty), null,
             hint = stringResource(R.string.tv_empty_playlists_hint), icon = TvEmptyIcons.Playlists),
         emptyActionLabel = stringResource(R.string.tv_new_playlist), onEmptyAction = { creating = true },
         filters = filters,
@@ -2415,6 +2461,7 @@ private fun TvPlaylistScreen(
     val context = LocalContext.current
     val requests = remember(context) { AccountDownloadRequests.of(context) }
     val downloads = rememberDownloadStatuses(requests)
+    val lacksSpace = rememberLacksDownloadSpace(requests)
     EnterRoute()
     val created by session.createdPlaylists.collectAsState()
     LaunchedEffect(created[rawId]) { created[rawId]?.let { navigator.replace(PLAYLIST + rawId, PLAYLIST + it) } }
@@ -2465,7 +2512,7 @@ private fun TvPlaylistScreen(
                             val parts = mutableListOf<String>()
                             playlist.songCount?.let { parts += pluralStringResource(R.plurals.tv_track_count, it, it) }
                             playlist.durationMilliseconds?.let { tvLongDuration(it) }?.let { parts += it }
-                            resources.playlistDownloadLine(playlistDownload)?.let { parts += it }
+                            resources.playlistDownloadLine(playlistDownload, lacksSpace)?.let { parts += it }
                             if (parts.isNotEmpty()) {
                                 Text(parts.joinToString(" · "), Modifier.testTag("playlist.meta"),
                                     style = tvMetaLineStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2526,6 +2573,7 @@ private fun TvPlaylistScreen(
                             item.downloadItem() != null -> { { requests.download(listOf(item)) } }
                             else -> null
                         },
+                        onDownload = { requests.download(listOf(item)) }.takeIf { item.downloadItem() != null },
                         onDownloadNow = { requests.downloadNow(listOf(item)) }.takeIf { item.downloadItem() != null },
                         account = account,
                         queue = tvTrackAddition(context, playback, provider, item, null, playlist),
@@ -2541,7 +2589,8 @@ private fun TvPlaylistScreen(
         TvQueueMenu(
             "playlist.menu", playlist.name,
             buildList {
-                if (!wanted) {
+                if (!wanted || (lacksSpace && playlistDownload.pendingCount > 0 &&
+                        !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount))) {
                     add(TvQueueChoice(resources.getString(SharedR.string.download_album),
                         "playlist.download") { requests.setPlaylistDownload(rawId, true) })
                 }
@@ -2722,6 +2771,7 @@ private fun TvArtistScreen(
             finished = true
             collecting = null
             note = when (result) {
+                ArtistPlayResult.Cancelled -> null
                 ArtistPlayResult.Played -> { showNowPlaying(context); null }
                 // Some album holds tracks this device could play once it reconnects.
                 ArtistPlayResult.NeedsConnection -> resources.getString(SharedR.string.library_plays_on_reconnect)

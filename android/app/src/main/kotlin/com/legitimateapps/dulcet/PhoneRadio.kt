@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.playback.playFromApp
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.Image
@@ -58,6 +59,7 @@ import com.legitimateapps.dulcet.core.AndroidRadioSection
 import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
 import com.legitimateapps.dulcet.library.RadioSession
@@ -102,7 +104,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
     val starting by radio.starting.collectAsState()
     val connection by session.connection.collectAsState()
     val offline = connection is LibraryConnectionState.Offline || (connection as? LibraryConnectionState.Failed)?.readerOffline == true
-    val online = connection is LibraryConnectionState.Online
+    val online = connection.isReading
     LaunchedEffect(radio, online) { radio.refresh(online) }
     var pulled by remember { mutableStateOf(false) }
     LaunchedEffect(page.loading) { if (!page.loading) pulled = false }
@@ -111,7 +113,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
     fun actions(station: AndroidRadioStation): StationActions {
         val playing = playbackState.playWhenReady.takeIf { playbackState.hasSession && playbackState.station?.key == station.key }
         return StationActions(playing, starting == station.key) {
-            if (playing != null && playback != null) { if (playing) playback.pause() else playback.play() }
+            if (playing != null && playback != null) { if (playing) playback.pause() else playback.playFromApp() }
             else startStation(context, radio, station, plays)
         }
     }

@@ -8,6 +8,7 @@ import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.api.SendingRequest
 import io.ktor.client.plugins.api.createClientPlugin
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.forms.submitForm
@@ -18,6 +19,7 @@ import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.util.AttributeKey
 import io.ktor.utils.io.readAvailable
 import io.ktor.http.HttpHeaders
 import io.ktor.http.Parameters
@@ -172,7 +174,8 @@ public data class ConnectedAccount(
 
 public sealed interface AccountConnectionResult {
     public data class Connected(val account: ConnectedAccount) : AccountConnectionResult
-    public data class Failed(val error: DomainError) : AccountConnectionResult
+    /** [plainHttpAddress]: nothing speaks HTTPS at the typed home address, but music answers here without encryption. A person decides. */
+    public data class Failed(val error: DomainError, val plainHttpAddress: String? = null) : AccountConnectionResult
 }
 
 public enum class InvalidServerUrlReason {
@@ -456,7 +459,7 @@ public fun interface SaltSource {
 }
 
 /** Account-connect entry point shared by every platform shell. */
-public class AccountConnector private constructor(
+public class AccountConnector internal constructor(
     private val saltSource: SaltSource? = null,
     private val logSink: LogSink? = null,
     hostResolver: HostResolver = systemHostResolver(),
@@ -490,8 +493,74 @@ public class AccountConnector private constructor(
 
     private val localHttpPolicy = LocalHttpConnectionPolicy(hostResolver)
 
-    public suspend fun connect(request: AccountConnectionRequest): AccountConnectionResult =
-        logSink.accountPhase("connect") { connectThroughSavedRoute(request, false, "") }
+    /**
+     * [savedIdentity] is what a saved account knows about its server, when the app connects by itself: an address without encryption
+     * then says first who it is, and gets no sign-in if that is somebody else. Without it a person has just typed the sign-in for
+     * whatever answers there. [typed]: a person just entered this address and may be asked about a home without encryption.
+     */
+    public suspend fun connect(request: AccountConnectionRequest, savedIdentity: String = "", typed: Boolean = false): AccountConnectionResult =
+        logSink.accountPhase("connect") {
+            if (!typed) connectThroughSavedRoute(request, false, savedIdentity)
+            else offeringPlainHttp(request, ::askPlain) { connectThroughSavedRoute(it, false, savedIdentity) }
+        }
+
+    /** What is at [baseUrl], a home address without encryption. It hears nothing about the account. */
+    private suspend fun askPlain(baseUrl: String): PlainAnswer {
+        val client = createAccountHttpClient(clientTransport) {
+            expectSuccess = false
+            followRedirects = false
+            install(HttpTimeout) {
+                connectTimeoutMillis = PLAIN_QUESTION_TIMEOUT_MILLIS
+                requestTimeoutMillis = PLAIN_QUESTION_TIMEOUT_MILLIS
+                socketTimeoutMillis = PLAIN_QUESTION_TIMEOUT_MILLIS
+            }
+        }
+        return try {
+            val target = localHttpPolicy.targetFor("$baseUrl/rest/ping.view", allowLocalHttp = true)
+            client.prepareGet(target.url) {
+                target.hostHeader?.let { header(HttpHeaders.Host, it) }
+                parameter("v", AccountConnectionContract.protocolVersion)
+                parameter("c", CLIENT_NAME)
+                parameter("f", "json")
+            }.execute { response ->
+                if (response.status.value in 300..399) httpsOnTheSameMachine(baseUrl, response.headers[HttpHeaders.Location])
+                else if (parseEnvelope(smallBody(response)) != null) PlainAnswer.Music(baseUrl)
+                else PlainAnswer.None
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            PlainAnswer.None
+        } finally {
+            client.close()
+        }
+    }
+
+    /** Which server is at [baseUrl]. Nothing about the account goes there. */
+    internal suspend fun whoAnswers(baseUrl: String, allowLocalHttp: Boolean): ServerAnswer {
+        val client = createAccountHttpClient(clientTransport) {
+            expectSuccess = false
+            followRedirects = false
+            install(HttpTimeout) {
+                connectTimeoutMillis = ACCOUNT_REQUEST_TIMEOUT_MILLIS
+                requestTimeoutMillis = ACCOUNT_REQUEST_TIMEOUT_MILLIS
+                socketTimeoutMillis = ACCOUNT_REQUEST_TIMEOUT_MILLIS
+            }
+        }
+        return try {
+            ServerAnswer.Named(discoverInstanceId(client, baseUrl, allowLocalHttp, firstContact = true))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: RedirectPolicyFailure) {
+            if (failure.error is DomainError.Server) ServerAnswer.Failed(failure.error) else ServerAnswer.Nameless
+        } catch (failure: LocalHttpPolicyFailure) {
+            ServerAnswer.Failed(failure.error)
+        } catch (failure: Throwable) {
+            ServerAnswer.Failed(mapAccountConnectionFailure(failure))
+        } finally {
+            client.close()
+        }
+    }
 
     /** Authenticated identity-only probe for reconnects; permissions and canonical spelling are
      * negotiated on the account form, never needed to decide whether old opaque IDs can be sent. */
@@ -548,6 +617,8 @@ public class AccountConnector private constructor(
 
     private data class SavedRouteScope(val anchorBase: String, val username: String, val lease: RouteLease?,
         val asksIdentity: Boolean = false) {
+        /** The network on which the saved address said who it is ([KnownServers]). */
+        var askedOn: Long? = null
         fun checkCurrent() {
             if (lease == null) {
                 // Fresh input may be scheme-less or carry a legacy spelling. Its parser owns
@@ -653,9 +724,23 @@ public class AccountConnector private constructor(
         songs: HeldSongLookup? = null,
     ): AccountConnectionResult {
         val deviceKey = DeviceKey.of(request.password)
-        // A key goes only to the server it came from, so that one says first who it is.
-        val confirmed = deviceKey?.let { discoverInstanceId(client, baseUrl, request.allowLocalHttp, routeScope, firstContact = true) }
-        if (confirmed != deviceKey?.instanceId) return AccountConnectionResult.Failed(DomainError.Protocol.ServerIdentityChanged)
+        // A key goes only to the server it came from, and a saved password without encryption only to the one it was saved for, so that
+        // one says first who it is.
+        val expected = deviceKey?.instanceId ?: ConnectionEnrollmentStore.lineage(expectedIdentity)
+            .takeIf { it.isNotBlank() && KnownServers.isPlain(baseUrl) }
+        val asked = KnownServers.shared.moment()
+        val confirmed = expected?.let {
+            try { discoverInstanceId(client, baseUrl, request.allowLocalHttp, routeScope, firstContact = true) }
+            catch (failure: RedirectPolicyFailure) {
+                // Some other machine's page at the saved address: the server isn't here, and nothing says it was replaced.
+                throw if (deviceKey == null && failure.error is DomainError.Protocol) RedirectPolicyFailure(DomainError.Transport.Unreachable) else failure
+            }
+        }
+        if (confirmed != expected) return AccountConnectionResult.Failed(DomainError.Protocol.ServerIdentityChanged)
+        if (confirmed != null) {
+            KnownServers.shared.saw(baseUrl, confirmed, asked)
+            if (KnownServers.isPlain(baseUrl)) routeScope?.askedOn = asked.name
+        }
         val extensionResponse = if (identityOnly) WireResponse(404, "", "") else request(
             client = client,
             baseUrl = baseUrl,
@@ -814,6 +899,24 @@ public class AccountConnector private constructor(
         )
     }
 
+    /** What a machine nobody knows yet says, 64 KB at most. */
+    private suspend fun smallBody(response: HttpResponse): String {
+        if ((response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) > 65_536) {
+            throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
+        }
+        val bytes = ByteArray(65_537)
+        var size = 0
+        val channel = response.bodyAsChannel()
+        while (true) {
+            val count = channel.readAvailable(bytes, size, bytes.size - size)
+            if (count < 0) break
+            size += count
+            if (size > 65_536) throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
+        }
+        return try { bytes.decodeToString(0, size, throwOnInvalidSequence = true) }
+        catch (_: Exception) { throw RedirectPolicyFailure(DomainError.Protocol.MalformedEnvelope) }
+    }
+
     /** Same-origin, unauthenticated, no redirects: discovery cannot forward credentials or trust
      * another host's lineage. TLS/local-network policy is the account connection's own policy. */
     private suspend fun discoverInstanceId(client: HttpClient, baseUrl: String, allowLocalHttp: Boolean,
@@ -822,25 +925,18 @@ public class AccountConnector private constructor(
         val target = localHttpPolicy.targetFor(origin, allowLocalHttp)
         val body = client.prepareGet(target.url) {
             target.hostHeader?.let { header(HttpHeaders.Host, it) }
+            // Everything else waits for this word.
+            if (firstContact) timeout {
+                connectTimeoutMillis = FIRST_CONTACT_TIMEOUT_MILLIS
+                requestTimeoutMillis = FIRST_CONTACT_TIMEOUT_MILLIS
+                socketTimeoutMillis = FIRST_CONTACT_TIMEOUT_MILLIS
+            }
         }.execute { response ->
             // Asked before anything else, a busy server or a gateway's page is "not now", as it is for a ping.
             if (firstContact && response.status.value.let { it == 429 || it in 500..599 })
                 throw RedirectPolicyFailure(statusWithoutEnvelope(response.status.value, response.headers[HttpHeaders.RetryAfter]))
             if (response.status.value != 200) throw RedirectPolicyFailure(DomainError.Protocol.MalformedEnvelope)
-            if ((response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) > 65_536) {
-                throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
-            }
-            val bytes = ByteArray(65_537)
-            var size = 0
-            val channel = response.bodyAsChannel()
-            while (true) {
-                val count = channel.readAvailable(bytes, size, bytes.size - size)
-                if (count < 0) break
-                size += count
-                if (size > 65_536) throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
-            }
-            try { bytes.decodeToString(0, size, throwOnInvalidSequence = true) }
-            catch (_: Exception) { throw RedirectPolicyFailure(DomainError.Protocol.MalformedEnvelope) }
+            smallBody(response)
         }
         routeScope?.checkCurrent()
         val document = try { Json.parseToJsonElement(body) as? JsonObject } catch (_: Exception) { null }
@@ -934,6 +1030,7 @@ public class AccountConnector private constructor(
                     useForm = useForm,
                     allowLocalHttp = allowLocalHttp,
                     authorization = authorization,
+                    askedOn = routeScope?.askedOn,
                 )
             }
             routeScope?.checkCurrent()
@@ -1016,6 +1113,7 @@ public class AccountConnector private constructor(
         useForm: Boolean,
         allowLocalHttp: Boolean,
         authorization: String?,
+        askedOn: Long?,
     ): HttpResponse {
         val target = logSink.accountPhase("local-http-policy") {
             localHttpPolicy.targetFor(url, allowLocalHttp)
@@ -1026,6 +1124,7 @@ public class AccountConnector private constructor(
                 formParameters = formParameters,
                 encodeInQuery = false,
             ) {
+                askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                 target.hostHeader?.let { header(HttpHeaders.Host, it) }
                 authorization?.let { header(HttpHeaders.Authorization, it) }
                 queryParameters.entries().forEach { (key, values) ->
@@ -1034,6 +1133,7 @@ public class AccountConnector private constructor(
             }
         } else {
             client.get(target.url) {
+                askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                 target.hostHeader?.let { header(HttpHeaders.Host, it) }
                 authorization?.let { header(HttpHeaders.Authorization, it) }
                 queryParameters.entries().forEach { (key, values) ->
@@ -1072,6 +1172,8 @@ public class AccountConnector private constructor(
     private companion object {
         const val CLIENT_NAME = "Dulcet"
         const val ACCOUNT_REQUEST_TIMEOUT_MILLIS = 30_000L
+        const val FIRST_CONTACT_TIMEOUT_MILLIS = 10_000L
+        const val PLAIN_QUESTION_TIMEOUT_MILLIS = 5_000L
         val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         val SALT_PATTERN = Regex("[0-9a-f]{32}")
     }
@@ -1091,6 +1193,9 @@ internal fun mapAccountConnectionFailure(failure: Throwable): DomainError = when
 internal class RequestTracePluginConfig {
     lateinit var observe: (HttpRequestBuilder, OutgoingContent) -> Unit
 }
+
+/** The network on which the address said who it is. An engine that can compares it once more when the connection stands. */
+internal val ASKED_ON_ATTRIBUTE = AttributeKey<Long>("dulcet.askedOn")
 
 internal expect fun createAccountHttpClient(
     transport: AccountClientTransport,
@@ -1617,7 +1722,7 @@ private object SecureSaltSource : SaltSource {
     override fun nextSalt(): String = secureRandomBytes(16).toLowerHex()
 }
 
-private sealed interface NormalizedServerUrl {
+internal sealed interface NormalizedServerUrl {
     data class Valid(val candidates: List<String>) : NormalizedServerUrl
     data class Invalid(val error: DomainError) : NormalizedServerUrl
 }
@@ -1628,7 +1733,7 @@ internal fun savedServerEndpointMatches(savedInput: String, connectedUrl: String
     (normalizeServerUrl(savedInput, allowLocalHttp = true) as? NormalizedServerUrl.Valid)
         ?.candidates?.any { MediaBindingIdentity.sameEndpoint(it, connectedUrl) } == true
 
-private fun normalizeServerUrl(input: String, allowLocalHttp: Boolean): NormalizedServerUrl {
+internal fun normalizeServerUrl(input: String, allowLocalHttp: Boolean): NormalizedServerUrl {
     val trimmed = input.trim()
     if (trimmed.isEmpty()) {
         return NormalizedServerUrl.Invalid(

@@ -8,11 +8,17 @@ import java.util.concurrent.ConcurrentHashMap
 internal class WaitingRequests {
     private val since = ConcurrentHashMap<Any, Long>()
 
+    @Volatile private var last = System.nanoTime() - 1_000_000_000L
+
+    // A ready range may come and go between two checks of the encoder.
+    fun active(): Boolean = since.isNotEmpty() || System.nanoTime() - last < 1_000_000_000L
+
     suspend fun during(call: ApplicationCall, answer: suspend () -> Unit) {
         // These stay open for as long as an app does, and wait for no file.
         if (call.request.path().let { it.endsWith("/events") || it.endsWith("/mcp") }) return answer()
         val key = Any()
-        since[key] = System.nanoTime()
+        last = System.nanoTime()
+        since[key] = last
         try { answer() } finally { since.remove(key) }
     }
 

@@ -209,6 +209,7 @@ public object ConnectionEnrollmentSources {
 
 /** New UUID accounts only: establish a nonce without binding, replacing or deleting any owned data. */
 internal fun initializeFreshConnectionOwnership(database: DulcetDatabase, anchor: OwnershipAnchor): Boolean {
+    KnownServers.shared.know(anchor.normalizedBaseUrl, anchor.username, anchor.serverIdentity)
     var initialized = false
     database.transaction {
         if (!MediaBindingIdentity.isValidBinding(anchor.accountId, anchor.normalizedBaseUrl, anchor.username) ||
@@ -243,8 +244,10 @@ internal data class ConnectionOwnershipFence(
     val mediaEpoch: String?,
     val acceptedIdentity: String,
 ) {
+    /** The library may open meanwhile: a cache of the same account that wasn't there before is no other owner. */
     fun checkCurrent(database: DulcetDatabase, anchor: OwnershipAnchor) {
-        if (capture(database, anchor) != this) throw ConnectionEnrollmentFailure(DomainError.Transport.Cancelled)
+        val now = capture(database, anchor)
+        if ((if (cacheScope == null) now.copy(cacheScope = null) else now) != this) throw ConnectionEnrollmentFailure(DomainError.Transport.Cancelled)
     }
     companion object {
         fun capture(database: DulcetDatabase, anchor: OwnershipAnchor): ConnectionOwnershipFence {
@@ -317,7 +320,11 @@ internal class ConnectionEnrollmentService(
     private val nowEpochMilliseconds: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     private val store = ConnectionEnrollmentStore(database)
-    fun restore(anchor: OwnershipAnchor): ConnectionSnapshot = store.restore(anchor)
+    /** The first word about a saved account in every process: the screens', the player's and the downloads'. */
+    fun restore(anchor: OwnershipAnchor): ConnectionSnapshot {
+        KnownServers.shared.know(anchor.normalizedBaseUrl, anchor.username, anchor.serverIdentity)
+        return store.restore(anchor)
+    }
     fun snapshot(anchor: OwnershipAnchor): ConnectionSnapshot = store.snapshot(anchor)
     fun remove(anchor: OwnershipAnchor, routeId: String): ConnectionSnapshot = store.remove(anchor, routeId)
 

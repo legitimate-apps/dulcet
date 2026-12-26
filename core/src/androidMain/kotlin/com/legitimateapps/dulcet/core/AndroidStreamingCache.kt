@@ -31,8 +31,11 @@ internal class AndroidCachingPlaybackResource(
     private var gatheredCount = 0
     private var gatheredFrom = 0L
 
-    override fun open(position: Long, length: Long): AndroidPlaybackResponse {
-        val response = upstream.open(position, length)
+    override fun open(position: Long, length: Long): AndroidPlaybackResponse = open(position, length, null)
+    override fun abortOpening() = upstream.abortOpening()
+
+    override fun open(position: Long, length: Long, ifRange: String?): AndroidPlaybackResponse {
+        val response = upstream.open(position, length, ifRange)
         val bodyLength = (response.headers.contentLength as? PlaybackContentLength.Exact)?.byteCount
         val range = if (response.status == 206) Regex("bytes (\\d+)-(\\d+)/(\\d+)")
             .matchEntire(response.headers.contentRange.orEmpty().trim())?.groupValues?.drop(1)?.map { it.toLongOrNull() } else null
@@ -100,7 +103,7 @@ internal class AndroidCachingPlaybackResource(
                 else if (bodyLength != null && readBytes < bodyLength && response.status == 200) abortLocked()
             }
             response.close()
-        }
+        }.also { it.routeTransportFailure = response.routeTransportFailure }
     }
 
     private fun gatherLocked(bytes: ByteArray, offset: Int, count: Int, resourceOffset: Long) {

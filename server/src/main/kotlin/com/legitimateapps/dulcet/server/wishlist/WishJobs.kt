@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.wishlist
 
+import com.legitimateapps.dulcet.server.scan.firstImportGoesOn
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.db.Db
@@ -200,7 +201,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
     }
 
     /** Whether there is an album to hand out now. */
-    fun waiting(): Boolean = db.read { long("SELECT COUNT(*) FROM api_wish_job WHERE (state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?)", clock(), clock() - SILENT_AFTER) } > 0
+    fun waiting(): Boolean = db.read { !firstImportGoesOn() && long("SELECT COUNT(*) FROM api_wish_job WHERE (state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?)", clock(), clock() - SILENT_AFTER) > 0 }
 
     // ---- what a worker does ------------------------------------------------------------------------------------------
 
@@ -211,20 +212,26 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
             val now = clock()
             val next = db.read {
                 val worker = asking.live(ctx)
-                if (delivery(this).to != (worker.inside ?: WORKER)) null
+                if (delivery(this).to != (worker.inside ?: WORKER) || firstImportGoesOn()) null
                 else query("SELECT * FROM api_wish_job WHERE (state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?) ORDER BY created,id", now, now - SILENT_AFTER, map = ::job).firstOrNull { it.id !in passed }
             } ?: return null
             try {
                 if (arrived(next)) continue
                 // A second copy of what is here could only take its place, whoever may see it.
                 if (db.read { wishes(this, next.id) }.any { ctx.wishFulfilment.isInTheHouse(it) }) { passed += next.id; continue }
-            } catch (_: UpstreamUnavailable) { passed += next.id; continue }
-            val taken = db.write {
-                val worker = asking.live(ctx)
-                if (delivery(this).to != (worker.inside ?: WORKER)) return@write null
-                val got = execute("UPDATE api_wish_job SET state='working',worker_id=?,worker_name=?,token=?,taken=0,reference=NULL,alive=?,updated=? WHERE id=? AND ((state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?))", workerId, workerName, worker.token, now, now, next.id, now, now - SILENT_AFTER)
-                if (got > 0) json(this, single("SELECT * FROM api_wish_job WHERE id=?", next.id, map = ::job)!!, worker.seesAll) else null
-            }
+            } catch (e: CancellationException) { throw e }
+              catch (_: UpstreamUnavailable) { passed += next.id; continue }
+              catch (e: Exception) { log.warn("Passing over wish job {}: {}", next.id, e.toString()); passed += next.id; continue }
+            val taken = try {
+                db.write {
+                    val worker = asking.live(ctx)
+                    if (delivery(this).to != (worker.inside ?: WORKER)) return@write null
+                    val got = execute("UPDATE api_wish_job SET state='working',worker_id=?,worker_name=?,token=?,taken=0,reference=NULL,alive=?,updated=? WHERE id=? AND ((state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?))", workerId, workerName, worker.token, now, now, next.id, now, now - SILENT_AFTER)
+                    if (got > 0) json(this, single("SELECT * FROM api_wish_job WHERE id=?", next.id, map = ::job)!!, worker.seesAll) else null
+                }
+            } catch (e: ApiProblem) { throw e }
+              catch (e: CancellationException) { throw e }
+              catch (e: Exception) { log.warn("Passing over wish job {}: {}", next.id, e.toString()); null }
             if (taken != null) return taken
             passed += next.id
         }
@@ -291,7 +298,9 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         if (state != null && state !in STATES) throw ApiProblem(400, "invalid-request", "Unknown state")
         val worker = asking.live(ctx)
         val rows = if (state != null) query("SELECT * FROM api_wish_job WHERE state=? ORDER BY created DESC,id", state, map = ::job) else query("SELECT * FROM api_wish_job WHERE state NOT IN ('done','cancelled') ORDER BY created DESC,id", map = ::job)
-        j("items" to rows.filter { visible(worker, it) }.take(500).map { json(this, it, worker.seesAll) })
+        j("items" to rows.filter { visible(worker, it) }.take(500).mapNotNull { row ->
+            try { json(this, row, worker.seesAll) } catch (e: Exception) { log.warn("Omitting unreadable wish job {}: {}", row.id, e.toString()); null }
+        })
     }
 
     private fun visible(worker: Worker, job: Job) = worker.seesAll || job.token == worker.token || job.state in setOf("waiting", "working")
@@ -402,7 +411,8 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         val asked = wishes(s, job.id)
         val song = if (asked.any { it.kind == DiscoverKind.Album }) null else asked.firstOrNull { it.kind == DiscoverKind.Song }
         val album = j("musicbrainzReleaseGroupId" to job.mbid, "title" to job.title, "artist" to job.artist, "musicbrainzArtistId" to job.artistMbid, "year" to job.year).filterValues { it != JsonNull }
-        val fields = j("id" to job.id, "state" to job.state, "album" to JsonObject(album), "song" to song?.let { j("musicbrainzRecordingId" to it.externalIds.getValue(DiscoverKind.Song.registryKey), "title" to it.snapshot.title) },
+        val songJson = song?.let { JsonObject(j("musicbrainzRecordingId" to it.externalIds[DiscoverKind.Song.registryKey], "title" to it.snapshot.title).filterValues { v -> v != JsonNull }) }
+        val fields = j("id" to job.id, "state" to job.state, "album" to JsonObject(album), "song" to songJson,
             "reference" to job.reference, "note" to job.note, "createdAt" to iso(job.created), "updatedAt" to iso(job.updated), "aliveEverySeconds" to ALIVE_EVERY)
         return if (all) JsonObject(fields + j("worker" to job.worker?.let { j("id" to it.first, "name" to it.second) })) else fields
     }

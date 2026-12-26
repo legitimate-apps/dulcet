@@ -178,6 +178,8 @@ public data class AndroidMyLibrarySong(
     val artworkKey: String?,
     val pending: Boolean,
     val playability: AndroidLibraryPlayability = AndroidLibraryPlayability.Streamable,
+    val trackGainDb: Double? = null,
+    val trackPeak: Double? = null,
 )
 
 /** One state of My Library. Lists hold items whose details the device has; [membership] covers every item. */
@@ -258,6 +260,7 @@ internal fun MyLibrarySnapshot.toAndroid(
             AndroidMyLibrarySong(
                 song.record.rawId, song.record.title, song.record.albumRawId, song.record.albumTitle,
                 song.record.credits.firstOrNull()?.name, song.record.durationMilliseconds, song.record.artworkKey, song.pending, playability(song.record.rawId),
+                song.record.trackGainDb, song.record.trackPeak,
             )
         },
         snapshot = this,

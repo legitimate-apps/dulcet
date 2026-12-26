@@ -272,7 +272,7 @@ class PlaylistMakerTest {
             ctx.db.write { execute("INSERT INTO annotation(user_id,item_type,item_id,play_count,played) VALUES(?,'song','R1/1',1,?)", alice.id, now - 1000) }
             maker.pass(alice, maker.list(alice)[0].said("id")); assertEquals(listOf("Night Drive"), titles())
             val next = maker.claim(alice, "worker", makers)!!; assertContains(next.said("prompt"), "Kitchen Soul"); maker.finish(alice, next.said("id"), true, ideas("kitchen soul", "Night Drive", "Something New"))
-            assertEquals(listOf("Something New", "Night Drive"), titles()); now += 5 * 24 * 3_600_000L; assertEquals(emptyList(), titles(), "an outline that has had its time is gone")
+            assertEquals(listOf("Something New", "Night Drive"), titles()); now += 5 * 24 * 3_600_000L; assertEquals(listOf("Something New"), titles(), "an outline that has had its time is gone, but the last ideas stay")
             // An answer that isn't one changes nothing and isn't asked for again at once.
             ctx.db.write { execute("UPDATE annotation SET played=?", now - 1000) }; val last = maker.claim(alice, "worker", makers)!!; assertEquals("failed", maker.finish(alice, last.said("id"), true, "I'd rather not.")); assertNull(maker.claim(alice, "worker", makers))
         } finally { maker.close() }

@@ -3,6 +3,7 @@
      (spec §16.14, §16.15). Words the person sees are "Available offline", "Downloaded" and
      "Not available offline"; never "cached" or "sync". -->
 <resources>
+    <string name="now_playing_failed">Playback failed. Check your connection, then press Play to try again.</string>
     <string name="library_seen_at">Last\u00A0updated\u00A0%1$s</string>
     <string name="library_seen_unknown_age">Showing what this device had saved, age unknown</string>
     <string name="library_reason_then_age">%1$s. %2$s</string>
@@ -13,6 +14,7 @@
     <string name="library_reason_internal">something went wrong on this device</string>
 
     <string name="library_error_unreachable">couldn’t reach your server</string>
+    <string name="library_error_other_server">a different server answers at your server’s address</string>
     <string name="library_error_timeout">your server didn\'t answer in time</string>
     <string name="library_error_credentials">your server didn\'t accept your sign-in</string>
     <string name="library_error_forbidden">your account isn\'t allowed to see this</string>
@@ -68,6 +70,7 @@
     <string name="download_downloaded">Downloaded</string>
     <string name="download_queued">Waiting to download</string>
     <string name="download_waiting_for_wifi">Downloads on Wi-Fi</string>
+    <string name="download_not_enough_space">Not enough space</string>
     <string name="download_now">Download now</string>
     <string name="download_kept_by_automatic">Still kept by Automatic Downloads or a downloaded playlist.</string>
     <string name="download_in_progress">Downloading</string>
@@ -86,7 +89,7 @@
     <string name="library_saved_server_unreachable">Can\'t reach your server. Showing music on this device.</string>
     <string name="library_saved_connecting">Showing what\'s on this device while Dulcet reconnects…</string>
     <string name="library_reconnect">@string/library_try_again</string>
-    <string name="now_playing_needs_reconnect">This song needs a connection to your server. Dulcet is reconnecting automatically.</string>
+    <string name="now_playing_needs_reconnect">This song needs a connection to your server.</string>
     <string name="library_connection_failed">Couldn\'t connect to your server — %1$s</string>
     <string name="library_no_epoch">Your server doesn\'t say when its library changes, so lists may be out of date until you refresh.</string>
     <plurals name="library_discarded_changes">
@@ -243,10 +246,10 @@
     <string name="error_invalid_url_recovery">Enter all of it, such as https://music.example.com.</string>
     <string name="error_internationalized_url_title">Write the address without special letters</string>
     <string name="error_internationalized_url_message">Dulcet can’t open an address with letters such as ü in it.</string>
-    <string name="error_internationalized_url_recovery">Enter it as punycode, such as xn--msik-0ra.example.invalid for müsik.example.invalid.</string>
+    <string name="error_internationalized_url_recovery">Enter it as punycode, such as xn--msik-0ra.example.com for müsik.example.com.</string>
     <string name="error_unreachable_title">Can’t reach the server</string>
     <string name="error_unreachable_message">Nothing answered at this address.</string>
-    <string name="error_unreachable_recovery">Check the address, and that the server is turned on.</string>
+    <string name="error_unreachable_recovery">Check the address and your network, and that the server is turned on.</string>
     <string name="error_timeout_title">The server took too long to respond</string>
     <string name="error_timeout_message">It may be busy, or the connection slow.</string>
     <string name="error_timeout_recovery">Try again in a moment.</string>
@@ -268,12 +271,24 @@
     <string name="error_server_title">The server couldn’t sign you in</string>
     <string name="error_server_message">It answered with an error of its own.</string>
     <string name="error_server_recovery">Try again. If it stays that way, look at the server.</string>
-    <string name="error_auth_title">The server didn’t accept your sign-in</string>
-    <string name="error_auth_message">The username or password may be wrong.</string>
+    <string name="error_auth_title">Wrong username or password</string>
+    <string name="error_auth_message">The server didn’t accept them.</string>
     <string name="error_auth_recovery">Check both, then try again.</string>
+    <string name="error_token_title">Dulcet can’t sign in to this account</string>
+    <string name="error_token_message">The server wants its password sent in a way Dulcet doesn’t support.</string>
+    <string name="error_token_recovery">Turn on token authentication on the server, or use another account.</string>
+    <string name="error_forbidden_title">This account isn’t allowed to connect</string>
+    <string name="error_forbidden_message">The server knows the account, but turned it away.</string>
+    <string name="error_forbidden_recovery">Ask whoever runs the server to allow apps for this account.</string>
+    <string name="error_proxy_title">Another sign-in is in the way</string>
+    <string name="error_proxy_message">Something in front of the server asks for a sign-in of its own, which Dulcet can’t give.</string>
+    <string name="error_proxy_recovery">Ask whoever runs the server for an address without it.</string>
+    <string name="error_other_server_title">A different server answered</string>
+    <string name="error_other_server_message">This address leads to another server now, so Dulcet didn’t sign in.</string>
+    <string name="error_other_server_recovery">On another network, go back to yours. If you changed servers, enter your password to connect to the new one.</string>
     <string name="error_cross_origin_title">Sign-in goes through another site</string>
     <string name="error_cross_origin_message">The server sends you to %1$s first.</string>
-    <string name="error_cross_origin_recovery">Enter an address that leads straight to the music server, without that site’s SSO.</string>
+    <string name="error_cross_origin_recovery">Enter an address that leads straight to the music server, or let /rest/ through without that site’s SSO.</string>
     <string name="error_capability_title">This server is too old for Dulcet</string>
     <string name="error_capability_message">It lacks something Dulcet needs to sign in.</string>
     <string name="error_capability_recovery">Update the server, then try again.</string>
@@ -332,6 +347,9 @@
     <string name="library_depth_save_failed">Couldn’t save this Library choice on this device. Try the change again.</string>
     <string name="offline_storage_title">Offline music</string>
     <string name="offline_automatic_downloads">Automatic downloads</string>
+    <string name="offline_automatic_off_title">Turn off automatic downloads?</string>
+    <string name="offline_automatic_off_action">Turn off</string>
+    <string name="offline_automatic_off_body">%1$s (%2$s) will be removed from this device. Music you downloaded yourself stays.</string>
     <string name="offline_download_over_mobile_data">Download over mobile data</string>
     <string name="offline_automatic_waiting_for_wifi">%1$d downloaded · %2$d to download on Wi-Fi</string>
     <string name="offline_automatic_waiting_for_wifi_only">%1$d to download on Wi-Fi</string>
@@ -350,11 +368,15 @@
     <string name="offline_cache_limit">Cache limit: %1$s</string>
     <string name="offline_clear_cache">Clear cache</string>
     <string name="account_add_server">Add server</string>
-    <string name="account_replacement_title">Replace this server?</string>
+    <string name="plain_offer_title">Connect without encryption?</string>
+    <string name="plain_offer_body">%1$s has no encrypted connection. Others on this network could listen in and get into your account. Connect only if this is your server at home.</string>
+    <string name="plain_offer_confirm">Connect</string>
+    <string name="account_replacement_title">Replace %1$s?</string>
+    <string name="account_replacement_warning">Its unsent plays and changes on this device will be deleted.</string>
     <string name="account_replacement_body">The server at this address has changed. Replacing it removes %1$d downloads from this device, along with its saved library and queue. Cancel keeps your account unchanged.</string>
     <string name="account_replacement_confirm">Replace server</string>
-    <string name="account_identity_changed_message">This address now belongs to a different server. Your saved content is kept offline.</string>
-    <string name="account_identity_changed_recovery">Open Account, choose Add server, and connect again to review the replacement.</string>
+    <string name="account_identity_changed_message">A different server answers at your server’s address. What is on this device stays here.</string>
+    <string name="account_identity_changed_recovery">On another network, this ends when you’re back on yours. If you changed servers, open Account, choose Add server and connect again.</string>
     <string name="offline_cache_clear_failed">Could not clear streaming cache. Try again.</string>
     <string name="offline_cache_cleared">Cache cleared, except songs playing or up next</string>
     <string name="library_downloads_heading">Downloads</string>
@@ -395,4 +417,6 @@
     <string name="car_error_nothing_downloaded">Nothing downloaded matches “%1$s”</string>
     <string name="car_error_nothing_playable">Nothing playable here</string>
     <string name="car_error_unavailable">Not available</string>
+    <string name="playback_sound_check">Sound Check</string>
+    <string name="playback_sound_check_description">Evens out volume between songs.</string>
 </resources>

@@ -219,6 +219,7 @@ class RadioStationsTest {
         ready()
         annotate(alice, "song", "R1/1", plays = 1)
         val first = ctx.radio.station(alice.id, "unheard", null, "s", 0, 25, december)!!
+        assertEquals(first.songs, ctx.radio.station(alice.id, "unheard", null, "s", 0, 25, december + 4_000)!!.songs, "the first page asked for again by an app that got no answer")
         val untouched = ctx.radio.station(alice.id, "unheard", null, first.session, 25, 25, december + 60_000)!!.songs
         // The first page is played through: each song's count and time move on, as a scrobble does.
         ctx.db.write { for (id in first.songs) execute("INSERT OR REPLACE INTO annotation(user_id,item_type,item_id,play_count,played) VALUES(?,'song',?,1,?)", alice.id, id, december + 30_000) }

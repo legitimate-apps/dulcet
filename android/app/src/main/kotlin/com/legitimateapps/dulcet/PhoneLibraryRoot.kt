@@ -116,8 +116,8 @@ internal fun LibraryRoutePage(
     }
     when (route) {
         "mostPlayed" -> MostPlayedPage(account, session, actions)
-        "recentlyAdded" -> RecentAlbumsPage(account, session, actions, AndroidAlbumListType.Newest)
-        "recentlyPlayed" -> RecentAlbumsPage(account, session, actions, AndroidAlbumListType.Recent)
+        "recentlyAdded" -> RecentAlbumsPage(account, session, actions, AndroidAlbumListType.Newest, myLibrary)
+        "recentlyPlayed" -> RecentAlbumsPage(account, session, actions, AndroidAlbumListType.Recent, myLibrary)
         "pinned" -> PinnedPage(account, session, actions)
         else -> if (title != null) LibraryPage(session, stringResource(title), "library.$route.back", actions.back,
             refreshing = false, onRefresh = session::refresh, line = libraryLine(route, myLibrary),
@@ -133,7 +133,7 @@ internal fun LibraryRoutePage(
                 "artists" -> ArtistsList(account, session, actions, myLibrary)
                 "songs", "songsBrowse" -> DeviceSongs(account, session, actions, false, playingRawId)
                 "genres" -> GenresList(session, actions)
-                "downloaded" -> DeviceSongs(account, session, actions, true, playingRawId)
+                "downloaded" -> PhoneDownloadedPage(account, session, actions, playingRawId, myLibrary)
                 "favourites" -> FavouritesList(account, session, actions, playingRawId, myLibrary)
                 "playlists" -> PlaylistsList(account, session, actions, createPlaylistOpen) { createPlaylistOpen = it }
                 "myLibraryPlaylists" -> PlaylistsList(account, session, actions, createPlaylistOpen, ofServer = false, myLibrary = myLibrary) { createPlaylistOpen = it }
@@ -362,7 +362,7 @@ private fun MostPlayedMenu(album: AndroidLibraryItem.Album, actions: PhoneAction
 
 /** The reader's recent window, with no competing sort or filters. */
 @Composable
-internal fun RecentAlbumsPage(account: SearchAccount, session: LibrarySession, actions: PhoneActions, type: AndroidAlbumListType) {
+internal fun RecentAlbumsPage(account: SearchAccount, session: LibrarySession, actions: PhoneActions, type: AndroidAlbumListType, myLibrary: MyLibrarySession? = null) {
     val surface = rememberSurface(session, "albums:$type") { openAlbums(type) }
     val publication by surface.state.collectAsState()
     val tag = if (type == AndroidAlbumListType.Newest) "recentlyAdded" else "recentlyPlayed"
@@ -398,7 +398,7 @@ internal fun RecentAlbumsPage(account: SearchAccount, session: LibrarySession, a
                     }
                 }
                 gridItemsIndexed(albums, key = { _, item -> item.rawId }) { index, album ->
-                    AlbumCard(account, album, Modifier.testTag("$tag.item.$index")) { actions.openAlbum(album.rawId) }
+                    AlbumCard(account, album, Modifier.testTag("$tag.item.$index"), library = libraryAction(myLibrary, album, "$tag.item.$index")) { actions.openAlbum(album.rawId) }
                 }
             }
         }

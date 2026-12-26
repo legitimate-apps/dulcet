@@ -1,16 +1,16 @@
 package com.legitimateapps.dulcet
 
 import android.os.Looper
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.LibrarySession
-import com.legitimateapps.dulcet.search.conformance.PlatformNetwork
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.search.conformance.PlatformNetwork
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.time.Duration
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -54,24 +54,13 @@ class LibraryReachabilityGraceTest {
 
     @After fun close() {
         session.close()
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
 
     private fun settle(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!done()) {
-            shadowOf(Looper.getMainLooper()).idle()
-            check(System.nanoTime() < deadline) { "never: $what; ${session.observation.value.connections}" }
-            Thread.sleep(5)
-        }
+        waitOnMain(what, pollMillis = 5, detail = { "${session.observation.value.connections}" }, condition = done)
     }
 
     private fun advance(millis: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis))

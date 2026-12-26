@@ -2,11 +2,28 @@ package com.legitimateapps.dulcet.tv
 
 import com.legitimateapps.dulcet.library.canBeQueued
 import com.legitimateapps.dulcet.ui.sortControlSemantics
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -29,6 +46,7 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.AssistChip
 import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.core.*
+import com.legitimateapps.dulcet.downloads.rememberLacksDownloadSpace
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
@@ -53,14 +71,46 @@ internal fun TvLibraryCategoryControls(state: LibraryCategoryState, showSort: Bo
             Spacer(Modifier.width(TvSpacing.l))
         }
         if (state.category.endsWith("playlists")) {
+            val focusManager = LocalFocusManager.current
+            val softKeyboard = LocalSoftwareKeyboardController.current
             var focused by remember { mutableStateOf(false) }
+            var editing by remember { mutableStateOf(false) }
+            LaunchedEffect(editing) {
+                if (editing) { withFrameNanos { }; softKeyboard?.show() }
+            }
             val outline = if (focused) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.border
-            androidx.compose.foundation.text.BasicTextField(
+            BasicTextField(
                 value = state.filter.takeUnless { it == "all" }.orEmpty(),
                 onValueChange = state::filter,
+                readOnly = !editing,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    editing = false
+                    focusManager.moveFocus(FocusDirection.Down)
+                }),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.width(TV_PLAYLIST_FILTER_WIDTH).height(TV_CONTROL_HEIGHT)
-                    .tvFocus("library.${state.category}.filter").onFocusChanged { focused = it.isFocused }
+                    .tvFocus("library.${state.category}.filter")
+                    .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            editing = true
+                        }
+                    }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                if (editing) softKeyboard?.show() else editing = true
+                                true
+                            }
+                            Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
+                            Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Up)
+                            else -> false
+                        }
+                    }
                     .border(1.dp, outline, RoundedCornerShape(TV_CONTROL_RADIUS)),
                 decorationBox = { inner ->
                     Box(Modifier.fillMaxSize().padding(horizontal = TvSpacing.l), contentAlignment = Alignment.CenterStart) {
@@ -166,6 +216,7 @@ internal fun TvDeviceSongs(account: SearchAccount, session: LibrarySession, play
     }
     val publication by surface.state.collectAsState()
     val context = LocalContext.current
+    val lacksSpace = if (downloaded) rememberLacksDownloadSpace() else false
     val plays = rememberPlaybackBinding(playback)
     val rawTracks = publication?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Track>()
     val tracks = if (downloaded) projectDownloadedTracks(rawTracks, controls.sort, controls.filter) else rawTracks
@@ -200,8 +251,8 @@ internal fun TvDeviceSongs(account: SearchAccount, session: LibrarySession, play
                             actionTag = "library.$key.showAll") { controls.filterChoice("all") }
                     } else if (downloaded) {
                         TvEmptyState(
-                            stringResource(R.string.tv_downloads_empty_title),
-                            stringResource(R.string.tv_downloads_empty_hint),
+                            stringResource(if (lacksSpace) SharedR.string.download_not_enough_space else R.string.tv_downloads_empty_title),
+                            if (lacksSpace) null else stringResource(R.string.tv_downloads_empty_hint),
                             "library.$key.empty",
                             actionLabel = stringResource(R.string.tv_go_to_library),
                             actionTag = "library.$key.goLibrary", icon = DulcetIcons.Download) { navigator.showRoot(ROUTE_LIBRARY) }
@@ -216,7 +267,7 @@ internal fun TvDeviceSongs(account: SearchAccount, session: LibrarySession, play
                         Button(
                             onClick = {
                                 if (downloaded || offline) playTracks(plays, account.providerInstanceId, tracks, null, title, true) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
-                                else shuffle.start { playTracks(plays, account.providerInstanceId, it, null, title, true) { context.startActivity(PlaybackIntents.showNowPlaying(context)) } }
+                                else shuffle.start(plays, account.providerInstanceId, title) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
                             },
                             enabled = !shuffle.busy && (!downloaded && !offline || tracks.any { it.canBeQueued() }),
                             modifier = Modifier.height(TV_CONTROL_HEIGHT).tvFocus("library.$key.shuffleAll"),

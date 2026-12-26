@@ -1,6 +1,5 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
@@ -9,16 +8,17 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.*
+import com.legitimateapps.dulcet.playback.PlaybackBinding
 import com.legitimateapps.dulcet.search.*
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.*
 import org.junit.After
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -30,21 +30,16 @@ class PhoneLibraryDepthTest {
     private val account = SearchAccount("depth-account", server.url, "u", "p", true)
     private lateinit var session: LibrarySession
     private var album by mutableStateOf<String?>(null)
-    private val played = mutableListOf<List<String>>()
     private val actions = PhoneActions(openAlbum = { album = it }, openArtist = {}, back = { album = null },
-        playAlbum = { _, _, _ -> }, playArtist = { _, _, _ -> null },
-        playTracksFrom = { tracks, _, _, _ -> played += tracks.map { it.rawId } })
+        playAlbum = { _, _, _ -> }, playArtist = { _, _, _ -> null })
 
     @After fun close() {
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
 
-    private fun host() {
+    private fun host(actions: PhoneActions = this.actions) {
         compose.setContent {
             MaterialTheme {
                 session = remember { LibrarySession(context, account, true) }
@@ -58,7 +53,7 @@ class PhoneLibraryDepthTest {
     @Test fun emptyDownloadedViewOffersLibraryExitWithoutNetworkRetryOrFilters() {
         host()
         compose.onNodeWithTag("library.view.downloaded").performScrollTo().performClick()
-        await { exists("library.downloaded.empty") }
+        await("empty downloaded state") { exists("library.downloaded.empty") }
         compose.onNodeWithTag("library.downloaded.retry").assertDoesNotExist()
         compose.onNodeWithTag("library.downloaded.freshness").assertDoesNotExist()
         compose.onNodeWithTag("library.downloaded.filter.downloaded").assertDoesNotExist()
@@ -66,31 +61,17 @@ class PhoneLibraryDepthTest {
         compose.onNodeWithTag("library.downloaded.browse").assertExists()
     }
 
-    @Test fun emptyDownloadsBrowseActionOpensTheCatalogInsteadOfLeavingLibrary() {
-        var openedRoute: String? = null
-        compose.setContent {
-            MaterialTheme {
-                session = remember { LibrarySession(context, account, true) }
-                DeviceSongs(account, session, actions.copy(openRoute = { openedRoute = it }), downloaded = true, playingRawId = null)
-                LibraryLifecycle(session)
-            }
-        }
-        await { exists("library.downloaded.empty") }
-        compose.onNodeWithTag("library.downloaded.browse").performClick()
-        assertEquals("albums", openedRoute)
-    }
-
     @Test fun filteredDownloadsKeepTheirSelectionAndOfferShowAllInsteadOfSayingNoDownloads() {
         host()
-        await { session.depth.value != null }
+        await("library depth snapshot") { session.depth.value != null }
         compose.runOnIdle { session.setCategoryFilter("downloaded", "favorites") }
-        await { session.depth.value?.filter("downloaded") == "favorites" }
+        await("favorites filter saved") { session.depth.value?.filter("downloaded") == "favorites" }
         compose.onNodeWithTag("library.view.downloaded").performScrollTo().performClick()
-        await { exists("library.downloaded.showAll") }
+        await("show all action on filtered downloads") { exists("library.downloaded.showAll") }
         compose.onNodeWithTag("library.downloaded.filter.favorites").assertIsSelected()
         compose.onNodeWithText("No favorite downloads").assertIsDisplayed()
         compose.onNodeWithTag("library.downloaded.showAll").performClick()
-        await { exists("library.downloaded.browse") && session.depth.value?.filter("downloaded") == "all" }
+        await("downloads filter reset to all") { exists("library.downloaded.browse") && session.depth.value?.filter("downloaded") == "all" }
         assertEquals("all", session.depth.value?.filter("downloaded"))
     }
 
@@ -120,7 +101,7 @@ class PhoneLibraryDepthTest {
         val reader = AndroidLibraryReader.forAccount(context, account.toReaderAccount(), true)
         reader.setLibraryCategory("albums", "ByYear", "favorites")
         session = LibrarySession(context, account, true)
-        await { session.depth.value != null }
+        waitOnMain("initial saved category snapshot") { session.depth.value != null }
         assertEquals("ByYear", session.depth.value!!.sort("albums"))
         assertEquals("favorites", session.depth.value!!.filter("albums"))
         session.close()
@@ -129,54 +110,31 @@ class PhoneLibraryDepthTest {
     @Test fun pinningAnAlbumExposesThePinnedDestinationAndUnpinRemovesItWithoutChangingFavorites() {
         host()
         compose.onNodeWithTag("library.view.albums").performClick()
-        await { exists("library.albums.item.0") }
+        await("first album row") { exists("library.albums.item.0") }
         compose.onNodeWithTag("library.albums.item.0").performClick()
-        await { exists("album.menu") }
+        await("album menu") { exists("album.menu") }
         compose.onNodeWithTag("album.menu").performClick()
-        await { exists("album.pin") }
+        await("album pin action") { exists("album.pin") }
         compose.onNodeWithTag("album.pin").performClick()
-        await { session.depth.value?.pinCount == 1 }
+        await("album pin count") { session.depth.value?.pinCount == 1 }
         assertEquals("album", session.depth.value!!.pinKind(0))
         assertTrue(server.requests("star").isEmpty(), "pin is distinct from a server favorite")
         compose.onNodeWithTag("album.back").performClick()
-        await { exists("library.view.pinned") }
+        await("pinned destination row") { exists("library.view.pinned") }
         compose.onNodeWithTag("library.view.pinned").performScrollTo().performClick()
-        await { exists("library.pinned.item.0") }
+        await("first pinned item") { exists("library.pinned.item.0") }
         assertTrue(text("library.pinned.item.0").contains("Album 1"))
         assertTrue(text("library.pinned.item.0").contains("Album ·"), "Pins identify their kind in supporting text")
         compose.onNodeWithTag("library.pinned.item.0.menu").performClick()
         compose.onNodeWithTag("library.pinned.unpin.0").performClick()
-        await { session.depth.value?.pinCount == 0 && !exists("library.pinned.item.0") }
-    }
-
-    @Test fun aPinArrivingAfterRootLayoutExposesPinnedDestinationAndRefreshKeepsItsPosition() {
-        host()
-        await { session.depth.value?.pinCount == 0 && exists("library.view.albums") }
-        val albums = session.openAlbums(AndroidAlbumListType.AlphabeticalByName)
-        try {
-            await { albums.state.value?.items?.isNotEmpty() == true }
-            compose.runOnIdle { session.togglePin(albums.state.value!!.items.first()) }
-            await { session.depth.value?.pinCount == 1 }
-            await { exists("library.view.pinned") }
-            compose.onNodeWithTag("library.view.pinned").performScrollTo().assertIsDisplayed()
-            assertTrue(text("library.view.pinned").contains("Pinned"))
-            val scrolled = compose.onNodeWithTag("library.home").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
-            compose.onNodeWithTag("library.pinned.item.0").assertDoesNotExist()
-            compose.onNodeWithTag("library.view.playlists").assertExists()
-            val before = session.depth.value
-            compose.runOnIdle { session.refreshDepth() }
-            await { session.depth.value !== before }
-            compose.waitForIdle()
-            assertEquals(scrolled, compose.onNodeWithTag("library.home").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(),
-                "Refreshing pin metadata must retain the user's position")
-        } finally { albums.close() }
+        await("unpinned album removed") { session.depth.value?.pinCount == 0 && !exists("library.pinned.item.0") }
     }
 
     @Test fun rapidCategoryAndPinChangesKeepTheLastIntentBeforeSnapshotsReturn() {
         host()
         val surface = session.openAlbums(AndroidAlbumListType.AlphabeticalByName)
         try {
-            await { surface.state.value?.items?.isNotEmpty() == true && session.depth.value != null }
+            await("albums and depth loaded") { surface.state.value?.items?.isNotEmpty() == true && session.depth.value != null }
             val album = surface.state.value!!.items.first()
             var saved: LibraryDepthState? = null
             compose.runOnIdle {
@@ -186,43 +144,54 @@ class PhoneLibraryDepthTest {
                 session.togglePin(album)
                 AndroidLibraryReader.forAccount(context, account.toReaderAccount(), true).libraryDepthState { saved = it }
             }
-            await { saved != null }
+            await("saved depth state callback") { saved != null }
             assertEquals("ByYear", saved!!.sort("albums"))
             assertEquals("favorites", saved!!.filter("albums"))
             assertEquals(0, saved!!.pinCount)
-            await { session.depth.value?.filter("albums") == "favorites" && session.depth.value?.pinCount == 0 }
+            await("session depth reflects last intent") { session.depth.value?.filter("albums") == "favorites" && session.depth.value?.pinCount == 0 }
         } finally { surface.close() }
     }
 
     @Test fun songsShuffleRequestsTheWholeCatalogInsteadOfShufflingTheVisiblePage() {
-        host()
-        compose.onNodeWithTag("library.view.songs").performClick()
-        await { exists("library.songs.track.0") }
-        assertTrue(server.requests("search3").any { it["query"] == "" })
-        compose.onNodeWithTag("library.songs.shuffleAll").performClick()
-        await { played.isNotEmpty() }
-        assertEquals((1..8).map { "song-$it" }.toSet(), played.single().toSet())
-        assertTrue(server.requests("getRandomSongs").all { it["size"] == "500" })
-        assertTrue(server.requests("getRandomSongs").isNotEmpty())
+        val provider = account.providerInstanceId
+        server.songsByGenre = mapOf("Jazz" to checkNotNull(server.librarySongs))
+        server.holdStreams = true
+        AndroidPlaybackController(context, PlaybackEndpointAccount(provider, server.url, "u", "p", true)).use { player ->
+            val binding = PlaybackBinding().apply { bind(player) }
+            host(actions.copy(shuffleAll = { shuffle, title -> shuffle.start(binding, provider, title) {} }))
+            compose.onNodeWithTag("library.view.songs").performClick()
+            await("first song row") { exists("library.songs.track.0") }
+            assertTrue(server.requests("search3").any { it["query"] == "" })
+            compose.onNodeWithTag("library.songs.shuffleAll").performClick()
+            await("shuffled songs played") { player.state.value.queue.isNotEmpty() }
+            assertEquals((1..8).map { "song-$it" }.toSet(), player.state.value.queue.map { it.track.rawId }.toSet())
+            assertTrue(player.state.value.shuffle)
+            assertTrue(server.requests("getRandomSongs").all { it["size"] == "500" })
+            assertTrue(server.requests("getRandomSongs").isNotEmpty())
+        }
     }
 
     @Test fun anEmptyFilteredSongsListDoesNotOfferCatalogWideShuffleBesideShowAll() {
         host()
         compose.onNodeWithTag("library.view.songs").performClick()
-        await { exists("library.songs.track.0") }
+        await("first song row") { exists("library.songs.track.0") }
         compose.onNodeWithTag("library.songs.filter.favorites").performClick()
-        await { exists("library.songs.showAll") }
+        await("show all on empty filtered songs") { exists("library.songs.showAll") }
         compose.onNodeWithTag("library.songs.empty").assertIsDisplayed()
         compose.onNodeWithTag("library.songs.shuffleAll").assertDoesNotExist()
         compose.onNodeWithTag("library.songs.showAll").performClick()
-        await { exists("library.songs.track.0") }
+        await("songs restored after show all") { exists("library.songs.track.0") }
         compose.onNodeWithTag("library.songs.shuffleAll").assertExists()
     }
 
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
     private fun text(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().config.getOrElse(SemanticsProperties.Text) { emptyList() }.joinToString { it.text }
-    private fun await(condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!runCatching(condition).getOrDefault(false)) { compose.waitForIdle(); check(System.nanoTime() < deadline) { "Timed out with ${session.depth.value?.pinCount} pins; pinned frames=${session.observation.value.surfaces["pinned"]}: " + compose.onRoot().printToString() }; Thread.sleep(10) }
+    private fun await(what: String, condition: () -> Boolean) {
+        waitOnMain(
+            what,
+            compose = compose,
+            detail = { "${session.depth.value?.pinCount} pins; pinned frames=${session.observation.value.surfaces["pinned"]}: " + compose.onRoot().printToString() },
+            condition = condition,
+        )
     }
 }

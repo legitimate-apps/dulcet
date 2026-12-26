@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.library
 
+import com.legitimateapps.dulcet.playback.playFromApp
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
@@ -39,7 +40,7 @@ public fun playAlbum(
     if (tracks.isEmpty()) return false
     val start = if (trackRawId == null) 0 else tracks.indexOfFirst { it.rawId == trackRawId }
     if (start < 0) return false
-    playback.play { controller ->
+    playback.play(providerInstanceId, if (shuffle) album.title else tracks[start].title.ifBlank { album.title }) { controller ->
         controller.playQueue(tracks, start, AndroidQueueSource.Album, album.title, album.rawId, shuffle)
         started()
     }
@@ -64,22 +65,27 @@ public fun playArtist(
     val artist = publication.header as? AndroidLibraryItem.Artist ?: return null
     val albums = publication.items.filterIsInstance<AndroidLibraryItem.Album>()
     if (albums.isEmpty()) return null
-    var abandoned = false
-    val collecting = library.collectAlbums(albums.map { it.rawId }) { details ->
+    var collecting = true
+    val job = playback.prepare(providerInstanceId, artist.name) {
+        val details = library.albumsForPlayback(albums.map { it.rawId })
         val tracks = details.flatMap { it.playableTracks(providerInstanceId) }
         if (tracks.isEmpty()) {
+            collecting = false
             done(if (details.any { it.heldBackOffline() }) ArtistPlayResult.NeedsConnection else ArtistPlayResult.NothingPlayable)
-        } else playback.play { controller ->
-            if (abandoned) return@play
+            return@prepare null
+        }
+        return@prepare { controller ->
+            collecting = false
             controller.playQueue(tracks, 0, AndroidQueueSource.Artist, artist.name, artist.rawId, shuffle)
             done(ArtistPlayResult.Played)
         }
     }
-    return AutoCloseable { abandoned = true; collecting.close() }
+    job.invokeOnCompletion { if (collecting) done(ArtistPlayResult.Cancelled) }
+    return AutoCloseable { if (collecting) job.cancel() }
 }
 
 /** How playing an artist ended, for the line an artist screen shows when nothing played. */
-public enum class ArtistPlayResult { Played, NeedsConnection, NothingPlayable }
+public enum class ArtistPlayResult { Played, NeedsConnection, NothingPlayable, Cancelled }
 
 /**
  * The playable tracks among a list's [items] — a home row holding tracks, the favourites, a genre's
@@ -101,7 +107,7 @@ public fun playTracks(
         .mapNotNull { it.toTrack(providerInstanceId) }
     val start = if (trackRawId == null) 0.takeIf { tracks.isNotEmpty() } ?: -1 else tracks.indexOfFirst { it.rawId == trackRawId }
     if (start < 0) return false
-    playback.play { controller ->
+    playback.play(providerInstanceId, if (shuffle) sourceName else tracks[start].title.ifBlank { sourceName }) { controller ->
         controller.playQueue(tracks, start, AndroidQueueSource.Library, sourceName, null, shuffle)
         started()
     }
@@ -135,11 +141,13 @@ public fun queueAlbum(
     providerInstanceId: String,
     publication: AndroidLibraryPublication,
     insertion: AndroidQueueInsertion,
+    forChoice: Long? = null,
 ): Boolean {
     val album = publication.header as? AndroidLibraryItem.Album ?: return false
     val tracks = publication.playableTracks(providerInstanceId)
     if (playback == null || tracks.isEmpty()) return false
-    return playback.addToQueue(tracks, insertion, AndroidQueueSource.Album, album.title, album.rawId)
+    if (forChoice != null) return playback.addToQueue(tracks, insertion, AndroidQueueSource.Album, album.title, album.rawId, forChoice)
+    return playback.queueFromApp(tracks, insertion, AndroidQueueSource.Album, album.title, album.rawId)
 }
 
 /**
@@ -157,7 +165,17 @@ public fun queueTrack(
     if (playback == null || !track.canBeQueued()) return false
     val queued = track.toTrack(providerInstanceId, album) ?: return false
     val from = track.queueSource(album, libraryName)
-    return playback.addToQueue(listOf(queued), insertion, from.source, from.name, from.rawId)
+    return playback.queueFromApp(listOf(queued), insertion, from.source, from.name, from.rawId)
+}
+
+internal fun AndroidPlaybackController.queueFromApp(
+    tracks: List<AndroidTrack>, insertion: AndroidQueueInsertion, source: AndroidQueueSource,
+    name: String, rawId: String? = null,
+): Boolean {
+    if (!additionStartsPlayback) return addToQueue(tracks, insertion, source, name, rawId)
+    if (isClosed || tracks.isEmpty() || tracks.any { it.providerInstanceId != providerInstanceId }) return false
+    playFromApp(tracks.first().title.ifBlank { name }) { it.playQueue(tracks, 0, source, name, rawId) }
+    return true
 }
 
 /** Where a queued track says it came from (spec §14.1 `sourceContext`). */
@@ -191,7 +209,7 @@ public fun queueSearchResult(
 ): Boolean {
     if (playback == null) return false
     val track = result.toQueueTrack(providerInstanceId) ?: return false
-    return playback.addToQueue(listOf(track), insertion, AndroidQueueSource.Search, searchName)
+    return playback.queueFromApp(listOf(track), insertion, AndroidQueueSource.Search, searchName)
 }
 
 public fun SearchResultItem.toQueueTrack(providerInstanceId: String): AndroidTrack? {
@@ -199,7 +217,8 @@ public fun SearchResultItem.toQueueTrack(providerInstanceId: String): AndroidTra
     val artist = credits.singleOrNull { it.role == CreditRole.Artist }?.name?.takeIf { it.isNotBlank() }
     return AndroidTrack(providerInstanceId, id.rawId, title, artist, albumTitle?.takeIf { it.isNotBlank() },
         duration?.inWholeMilliseconds, artworkKey = artworkKey, albumRawId = albumRawId,
-        artistRawId = credits.firstNotNullOfOrNull { it.id?.rawId })
+        artistRawId = credits.firstNotNullOfOrNull { it.id?.rawId },
+        trackGainDb = trackGainDb, trackPeak = trackPeak)
 }
 
 /** An album whose tracks this device cannot play only because it is offline (§16.14). */

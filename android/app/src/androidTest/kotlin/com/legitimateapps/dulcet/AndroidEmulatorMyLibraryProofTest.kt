@@ -106,8 +106,10 @@ class AndroidEmulatorMyLibraryProofTest {
                     click("library.open")
                     click("library.view.albums")
                     awaitTag("library.albums.item.0")
-                    compose.onNodeWithTag("library.albums").performScrollToNode(
-                        androidx.compose.ui.test.hasText(albumName))
+                    // The first albums stand there before the rest of the list has come.
+                    compose.waitUntil("$albumName in the list", 30_000) {
+                        runCatching { compose.onNodeWithTag("library.albums").performScrollToNode(androidx.compose.ui.test.hasText(albumName)) }.isSuccess
+                    }
                     compose.onNode(androidx.compose.ui.test.hasText(albumName)
                         .and(androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("library.albums"))))
                         .performClick()

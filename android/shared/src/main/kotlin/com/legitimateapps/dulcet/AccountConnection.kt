@@ -5,11 +5,37 @@ import com.legitimateapps.dulcet.core.AccountConnectionResult
 import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.library.SavedAccountConnection
 import java.net.URI
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+internal object AccountEnrollment {
+    private val jobs = mutableMapOf<String, Job>()
+
+    @Synchronized fun cancel(id: String) { jobs.remove(id)?.cancel() }
+
+    fun retry(store: AndroidAccountCredentialStore, id: String) {
+        if (store.enrollmentDue(id)) start(store, id)
+    }
+
+    @Synchronized fun start(store: AccountCredentialStore, id: String, request: AccountConnectionRequest? = null) {
+        if (id in jobs) return
+        val job = afterwards.launch(Dispatchers.IO) {
+            runCatching {
+                val account = store.load()?.takeIf { it.id == id } ?: return@runCatching
+                store.enrollConnections(account, request ?: account.request())
+            }
+        }
+        jobs[id] = job
+        job.invokeOnCompletion { synchronized(this) { jobs.remove(id, job) } }
+    }
+}
 
 /** What connecting an account ended in. Carries no credential and no URL beyond the saved server's. */
 public sealed interface AccountConnectOutcome {
     public data class Connected(val serverName: String, val normalizedBaseUrl: String) : AccountConnectOutcome
-    public data class Failed(val error: DomainError) : AccountConnectOutcome
+    /** [plainHttpAddress] as in [AccountConnectionResult.Failed]. */
+    public data class Failed(val error: DomainError, val plainHttpAddress: String? = null) : AccountConnectOutcome
     public data object PersistenceFailed : AccountConnectOutcome
     /** The caller withdrew the attempt (cancelled, or replaced it) before it finished. Nothing was saved. */
     public data object Superseded : AccountConnectOutcome
@@ -26,7 +52,7 @@ public suspend fun connectAndSaveAccount(
     store: AccountCredentialStore,
     stillWanted: () -> Boolean = { true },
     replacement: AccountReplacement? = null,
-    checkLibrary: suspend (StoredAccount, AccountConnectionRequest) -> DomainError? = store::checkLibrary,
+    checkLibrary: suspend (StoredAccount, AccountConnectionRequest, String) -> DomainError? = store::checkLibrary,
     /** [request]'s own device key at the address that gave it, when that is another one: there it can be ended for sure. */
     joined: AccountConnectionRequest? = null,
     /** Hears of every device key that nobody holds after this: one that wasn't saved, and one that another took the place of. */
@@ -40,19 +66,28 @@ public suspend fun connectAndSaveAccount(
     try {
         return connectAndSave(request, connect, store, stillWanted, replacement, checkLibrary, previousActive, savedAccounts).also { outcome = it }
     } finally {
-        // The server may just be out of reach; then the same key is tried again from the form.
-        val again = (outcome as? AccountConnectOutcome.Failed)?.error is DomainError.Transport
+        // The key just saved is held. The server may also just be out of reach; then it is tried again from the form.
+        val goesOn = outcome is AccountConnectOutcome.Connected || (outcome as? AccountConnectOutcome.Failed)?.error is DomainError.Transport
         val keys = ((savedAccounts + listOfNotNull(previousActive)).map(StoredAccount::request) + request)
-            .filter { isDeviceKey(it.password) && !(again && it == request) }.distinct()
-        if (keys.isNotEmpty()) readingSaved { heldKeys(store) }?.let { now -> keys.filterNot { it.password in now }
-            .forEach { endKey(if (it.password == joined?.password) joined else it) } }
+            .filter { isDeviceKey(it.password) && !(goesOn && it == request) }.distinct()
+        suspend fun endUnusedKeys() {
+            val held = readingSaved { heldKeys(store) } ?: return
+            keys.filterNot { it.password in held }.forEach {
+                endKey(if (it.password == joined?.password) joined else it)
+            }
+        }
+        if (keys.isNotEmpty()) {
+            // Post past the form's current turn so Cancel retires together with a successful save.
+            if (outcome is AccountConnectOutcome.Connected) afterwards.launch(Dispatchers.Main) { endUnusedKeys() }
+            else endUnusedKeys()
+        }
     }
 }
 
 private fun StoredAccount.request() = AccountConnectionRequest(serverUrl, username, password, allowLocalHttp)
 
 /** Null when what is saved can't be read: then nothing is known to be nobody's. */
-private fun heldKeys(store: AccountCredentialStore): Set<String>? = try {
+internal fun heldKeys(store: AccountCredentialStore): Set<String>? = try {
     val saved = store.savedAccounts()
     // An account that can't be read just now is left out of the list.
     if (saved.size != store.savedAccountIds().size) null
@@ -67,7 +102,7 @@ private suspend fun connectAndSave(
     store: AccountCredentialStore,
     stillWanted: () -> Boolean,
     replacement: AccountReplacement?,
-    checkLibrary: suspend (StoredAccount, AccountConnectionRequest) -> DomainError?,
+    checkLibrary: suspend (StoredAccount, AccountConnectionRequest, String) -> DomainError?,
     previousActive: StoredAccount?,
     savedAccounts: List<StoredAccount>,
 ): AccountConnectOutcome {
@@ -76,7 +111,7 @@ private suspend fun connectAndSave(
     // cancelled or replaced must never leave credentials behind, even when the server accepted them.
     if (!stillWanted()) return AccountConnectOutcome.Superseded
     return when (result) {
-        is AccountConnectionResult.Failed -> AccountConnectOutcome.Failed(result.error)
+        is AccountConnectionResult.Failed -> AccountConnectOutcome.Failed(result.error, result.plainHttpAddress)
         is AccountConnectionResult.Connected -> {
             val serverName = result.account.serverType.ifBlank {
                 runCatching { URI(result.account.normalizedBaseUrl).host }
@@ -95,7 +130,7 @@ private suspend fun connectAndSave(
                 if (store.load() != previousActive) return AccountConnectOutcome.Superseded
                 var previousIdentity = previous?.let(store::acceptedServerIdentity).orEmpty()
                 if (previous != null && policy.mayHoldTheSameLibrary(previousIdentity, result.account.serverIdentity)) {
-                    val error = checkLibrary(previous, request.copy(serverUrl = previous.serverUrl))
+                    val error = checkLibrary(previous, request.copy(serverUrl = previous.serverUrl), result.account.serverIdentity)
                     if (!stillWanted()) return AccountConnectOutcome.Superseded
                     if (error == null) previousIdentity = result.account.serverIdentity
                     else if (error != DomainError.Protocol.ServerIdentityChanged) return AccountConnectOutcome.Failed(error)
@@ -119,21 +154,21 @@ private suspend fun connectAndSave(
                 val changesSelection = previous?.id != previousActive?.id || !continuesSaved
                 if (previousActive != null && changesSelection && (previous == null || continuesSaved) && replacement?.retirePlayback() == false)
                     return AccountConnectOutcome.PersistenceFailed
+                if (!stillWanted()) return AccountConnectOutcome.Superseded
+                val enroll = 1 in result.account.capabilities.extensions["dulcetRoutes"].orEmpty() &&
+                    confirmed.serverUrl.startsWith("https://")
                 val continued = if (continuesSaved) {
-                    store.saveAuthenticatedContinuation(requireNotNull(previous), confirmed)
+                    store.saveAuthenticatedContinuation(requireNotNull(previous), confirmed, enroll)
                 } else null
                 val saved = if (continued != null) {
                     if (continued.id != store.activeAccountId() && store.activate(continued.id) == null)
                         return AccountConnectOutcome.PersistenceFailed
                     continued
-                } else store.saveAdditional(confirmed)
+                } else store.saveAdditional(confirmed, enroll)
                 // The person chose Connect: the library this opens reads the server (spec §13.1).
                 SavedAccountConnection.connectedOnTheForm(saved.id)
-                if (1 in result.account.capabilities.extensions["dulcetRoutes"].orEmpty() &&
-                    saved.serverUrl.startsWith("https://")) {
-                    // A failed directory leaves the authenticated single route and owned state.
-                    runCatching { store.enrollConnections(saved, request) }
-                }
+                if (continued != null && store is AndroidAccountCredentialStore) store.resumeDownloads(saved.id)
+                if (enroll) AccountEnrollment.start(store, saved.id, request)
                 AccountConnectOutcome.Connected(serverName, result.account.normalizedBaseUrl)
             } catch (_: CredentialStoreException) {
                 AccountConnectOutcome.PersistenceFailed

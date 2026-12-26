@@ -37,10 +37,27 @@ class PlaybackServiceOwnershipTest {
         } finally { lifecycle.destroy() }
         assertTrue(service.sessions.isEmpty())
     }
+
+    @Test fun aDetachedSessionCanBeUsedAgainOrReleased() {
+        val lifecycle = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = lifecycle.get()
+        try {
+            val player = assertNotNull(service.ensurePlayback())
+            val session = service.sessions.single()
+            service.removeSession(session)
+            assertSame(player, service.ensurePlayback())
+            assertSame(session, service.sessions.single())
+            service.removeSession(session)
+            service.releasePlayback()
+            assertTrue(player.isClosed)
+        } finally { lifecycle.destroy() }
+    }
+
     @Test fun mediaBrowserCanSubscribeToTheBrowseRootAndBuiltInFolders() {
         val lifecycle = Robolectric.buildService(PlaybackService::class.java).create()
         val service = lifecycle.get()
         val context = org.robolectric.RuntimeEnvironment.getApplication()
+        service.ensurePlayback()
         val session = service.sessions.single()
         val future = androidx.media3.session.MediaBrowser.Builder(context, session.token).buildAsync()
         fun drain() = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -73,6 +90,7 @@ class PlaybackServiceOwnershipTest {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
         try {
+            lifecycle.get().ensurePlayback()
             val callback = com.legitimateapps.dulcet.playback.SystemMediaLibrary(context, scope) { null }
             val claimedIdentity = androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
                 context.packageName, 12345, 12345, 1, 1, false, android.os.Bundle.EMPTY, false)
@@ -109,7 +127,7 @@ class PlaybackServiceStreamingQualityTest {
             com.legitimateapps.dulcet.core.StreamingQuality.Original, com.legitimateapps.dulcet.core.StreamingQuality.Kbps192))
         val lifecycle = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val playback = assertNotNull(lifecycle.get().playback)
+            val playback = assertNotNull(lifecycle.get().ensurePlayback())
             val connectivity = org.robolectric.Shadows.shadowOf(
                 application.getSystemService(android.net.ConnectivityManager::class.java))
             val callback = connectivity.networkCallbacks.single()
@@ -140,7 +158,7 @@ class PlaybackServiceStreamingQualityTest {
             "the service's network callback is removed with the service")
     }
 
-    /** The first song must not resolve before the network is classified: onCreate reads it. */
+    /** The first song must not resolve before the network is classified: the controller reads it at creation. */
     @Test fun theNetworkIsClassifiedWhenTheServiceIsCreatedBeforeAnyCallback() {
         val application = org.robolectric.RuntimeEnvironment.getApplication()
         val settings = com.legitimateapps.dulcet.playback.StreamingQualitySettings.get(application)
@@ -153,7 +171,7 @@ class PlaybackServiceStreamingQualityTest {
         shadow.setNetworkCapabilities(manager.activeNetwork, wifi)
         val lifecycle = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val playback = assertNotNull(lifecycle.get().playback)
+            val playback = assertNotNull(lifecycle.get().ensurePlayback())
             // No callback has been delivered: the looper is not idled and none is invoked.
             assertEquals(com.legitimateapps.dulcet.core.StreamingQuality.Original, playback.nextStreamingQuality)
         } finally {

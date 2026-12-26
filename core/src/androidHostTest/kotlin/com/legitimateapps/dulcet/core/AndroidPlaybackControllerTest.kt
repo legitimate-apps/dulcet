@@ -1,7 +1,9 @@
 package com.legitimateapps.dulcet.core
 
+import android.media.AudioManager
 import android.os.Looper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -73,8 +75,8 @@ class AndroidPlaybackControllerTest {
             Fixture(accountOwner = owner, serverContact = contact, localPlans = { null }, loadSong = { reads += it; song(it) }).use { f ->
                 assertTrue(contact.isOpen(), "Control: the account starts verified and connected")
                 kotlinx.coroutines.runBlocking {
-                    assertEquals(DomainError.Transport.Unreachable,
-                        AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable })
+                    assertEquals(DomainError.Auth.InvalidCredentials,
+                        AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials })
                 }
                 AndroidPlaybackController.notifyServerAvailable(owner, false)
                 assertTrue(contact.isChosen(), "Control: a transient failure did not withdraw the connection choice")
@@ -123,7 +125,7 @@ class AndroidPlaybackControllerTest {
                 replacementReachedBeforeReturn = true
                 song(it)
             }).use { f ->
-                kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                 AndroidPlaybackController.notifyServerAvailable(owner, false)
                 fun select(id: String) = f.controller.playQueue(listOf(AndroidTrack(owner, id, id, durationMilliseconds = 40_000)),
                     0, AndroidQueueSource.Album, "Album", "album")
@@ -165,7 +167,7 @@ class AndroidPlaybackControllerTest {
                     localPlans = { rawId -> if (rawId != "down") null else LocalPlaybackPlan(DownloadId("download:down"),
                         DownloadIdentity(owner, "down", DownloadIdentity.ORIGINAL_PROFILE), AudioContainer.Wav, 44, file.path) }
                 ).use { f ->
-                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                     AndroidPlaybackController.notifyServerAvailable(owner, false)
                     assertFalse(contact.isOpen(), "Control: the chosen account is unverified while the OS network stays available")
                     fun tracks(vararg ids: String) = ids.map { AndroidTrack(owner, it, "Title $it", durationMilliseconds = 40_000) }
@@ -209,7 +211,7 @@ class AndroidPlaybackControllerTest {
             }
             try {
                 Fixture(accountOwner = owner, serverContact = contact, localPlans = source).use { f ->
-                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                     AndroidPlaybackController.notifyServerAvailable(owner, false)
                     f.controller.playQueue(listOf("first", "second").map { AndroidTrack(owner, it, "Title $it", durationMilliseconds = 40_000) },
                         0, AndroidQueueSource.Library, "Library")
@@ -222,15 +224,20 @@ class AndroidPlaybackControllerTest {
                     assertEquals(listOf("first"), (f.prepared.map { it.itemId.rawId } + f.preparedLocal.map { it.itemId.rawId }),
                         "Contact opening before the authorization wait still resumes despite the reader's lagging outage hint")
                     assertFalse(f.controller.state.value.needsReconnect)
-                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                     AndroidPlaybackController.notifyServerAvailable(owner, false)
                     f.controller.next()
-                    assertFalse(f.controller.state.value.needsReconnect,
-                        "A later outage cannot reactivate the completed held-selection admission")
+                    assertTrue(f.controller.state.value.needsReconnect,
+                        "Next waits on the chosen connection while contact is closed")
+                    assertEquals(listOf("first"), (f.prepared.map { it.itemId.rawId } + f.preparedLocal.map { it.itemId.rawId }),
+                        "Nothing is prepared for the next song before contact returns")
                     kotlinx.coroutines.runBlocking { assertNull(AndroidServerIdentity.validate(owner) { null }) }
                     settle(5)
-                    assertEquals(listOf("first"), (f.prepared.map { it.itemId.rawId } + f.preparedLocal.map { it.itemId.rawId }),
-                        "Ordinary offline continuation cannot revive a remote-only next entry")
+                    assertEquals(setOf("first", "second"), (f.prepared.map { it.itemId.rawId } + f.preparedLocal.map { it.itemId.rawId }).toSet(),
+                        "Next plays its song once contact returns")
+                    assertEquals("second", f.prepared.last().itemId.rawId)
+                    assertFalse(f.controller.state.value.needsReconnect)
+                    assertTrue(f.probe.requested)
                 }
             } finally { release.complete(Unit); file.delete(); AndroidServerIdentity.requireValidation(owner) }
         }
@@ -256,7 +263,7 @@ class AndroidPlaybackControllerTest {
                 f.controller.playQueue(listOf(AndroidTrack(owner, "first", "First", null, "Album", 40_000)),
                     0, AndroidQueueSource.Album, "Album", "album")
                 assertEquals(1, reads, "Control: the selection's actual metadata read is suspended")
-                kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                 AndroidPlaybackController.notifyServerAvailable(owner, false)
                 assertFalse(contact.isOpen(), "Control: contact closes while that reply is held")
                 release.complete(Unit)
@@ -286,7 +293,7 @@ class AndroidPlaybackControllerTest {
             val reads = mutableListOf<String>()
             try {
                 Fixture(accountOwner = owner, serverContact = contact, localPlans = { null }, loadSong = { reads += it; song(it) }).use { f ->
-                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                    kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                     AndroidPlaybackController.notifyServerAvailable(owner, false)
                     assertFalse(contact.isOpen(), "Control: $action starts with chosen contact closed")
                     fun select(rawId: String) = f.controller.playQueue(
@@ -395,6 +402,27 @@ class AndroidPlaybackControllerTest {
                 assertEquals(if (rejectAndAccept) 1 else 2, f.prepared.size,
                     "Explicit consent cannot prepare the retired selection; a transient probe can")
             } finally { release.complete(Unit) }
+        }
+    }
+
+    @Test fun aLateAutoplayPageCannotTakeFocusBackFromAnotherApp() {
+        val page = kotlinx.coroutines.CompletableDeferred<List<AndroidTrack>>()
+        Fixture(candidates = { _, _, _ -> page.await() }).use { f ->
+            val audio = shadowOf(f.controller.playbackContext.getSystemService(AudioManager::class.java)!!)
+            f.controller.setAutoplay(true)
+            f.controller.playSong(OWNER, "a", "A")
+            val focus = assertNotNull(audio.lastAudioFocusRequest)
+            ready(f)
+            f.probe.state = androidx.media3.common.Player.STATE_ENDED
+            f.probe.events()
+            assertTrue(f.controller.state.value.playWhenReady)
+            assertNotSame(focus.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+            focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+            page.complete(listOf(AndroidTrack(OWNER, "b", "B", durationMilliseconds = 40_000)))
+            assertEquals(listOf("a", "b"), f.controller.state.value.queue.map { it.track.rawId })
+            assertFalse(f.controller.state.value.playWhenReady)
+            assertSame(focus, audio.lastAudioFocusRequest)
+            assertSame(focus.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
         }
     }
 
@@ -637,6 +665,85 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun anAlbumTappedWhileACheckFindsTheLineGoneWaitsAndThenPlays() {
+        val owner = "provider:line-lost-at-tap:${java.util.UUID.randomUUID()}"
+        kotlinx.coroutines.runBlocking { assertNull(AndroidServerIdentity.validate(owner) { null }) }
+        val contact = object : AndroidServerContact {
+            override fun isChosen() = true
+            override fun isOpen() = AndroidServerIdentity.isVerified(owner)
+            override suspend fun awaitValidation() { AndroidServerIdentity.awaitValidation(owner) }
+            override suspend fun awaitOpen() { AndroidServerIdentity.verified.first { owner in it } }
+        }
+        val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val checks = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate)
+        var reachable = false
+        try {
+            Fixture(accountOwner = owner, serverContact = contact, localPlans = { null }, loadSong = {
+                if (!reachable) throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+                song(it)
+            }).use { f ->
+                checks.launch { AndroidServerIdentity.validate(owner) { answer.await(); DomainError.Transport.Unreachable } }
+                f.controller.playQueue(listOf(AndroidTrack(owner, "first", "First", null, "Album", 40_000)),
+                    0, AndroidQueueSource.Album, "Album", "album")
+                settle(1)
+                assertTrue(f.controller.state.value.queue.isEmpty(), "Control: the tap waits for the check")
+                answer.complete(Unit)
+                settle(1)
+                AndroidPlaybackController.notifyServerAvailable(owner, false)
+                settle(5)
+                assertTrue(contact.isOpen(), "Control: a dead spot leaves a known server open")
+                val waiting = f.controller.state.value
+                assertEquals(listOf("first"), waiting.queue.map { it.track.rawId })
+                assertTrue(waiting.playWhenReady)
+                assertNull(waiting.error)
+                assertTrue(f.prepared.isEmpty())
+                reachable = true
+                AndroidPlaybackController.notifyServerAvailable(owner, true)
+                settle(5)
+                assertEquals(listOf("first"), f.prepared.map { it.itemId.rawId })
+                assertTrue(f.probe.requested)
+            }
+        } finally { answer.complete(Unit); checks.cancel(); AndroidServerIdentity.requireValidation(owner) }
+    }
+
+    @Test fun aSongWaitingForTheFirstContactGivesUpAfterTheOutageLimitAndPlaysWhenAskedAgain() {
+        val owner = "provider:contact-limit:${java.util.UUID.randomUUID()}"
+        val contact = object : AndroidServerContact {
+            override fun isChosen() = true
+            override fun isOpen() = AndroidServerIdentity.isVerified(owner)
+            override suspend fun awaitOpen() { AndroidServerIdentity.verified.first { owner in it } }
+        }
+        val limit = AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
+        fun pass(milliseconds: Long) {
+            mainScheduler.advanceTimeBy(milliseconds)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(milliseconds))
+        }
+        try {
+            Fixture(savedOwner = owner, accountOwner = owner, serverContact = contact, localPlans = { null }).use { f ->
+                assertEquals(listOf("saved-song"), f.controller.state.value.queue.map { it.track.rawId },
+                    "A new controller shows its saved queue before anything is looked up")
+                settle(5)
+                pass(limit + 1_000)
+                assertFalse(f.controller.state.value.playWhenReady)
+                f.controller.play()
+                settle(5)
+                assertTrue(f.controller.state.value.playWhenReady, "Control: the paused wait had no end")
+                pass(limit - 60_000)
+                assertTrue(f.controller.state.value.playWhenReady)
+                pass(120_000)
+                assertFalse(f.controller.state.value.playWhenReady, "Nobody hears a song that starts hours later")
+                assertTrue(f.controller.state.value.needsReconnect)
+                assertTrue(f.prepared.isEmpty())
+                kotlinx.coroutines.runBlocking { assertNull(AndroidServerIdentity.validate(owner) { null }) }
+                settle(5)
+                assertFalse(f.probe.requested, "The server's return does not start it")
+                f.controller.play()
+                settle(5)
+                assertTrue(f.probe.requested)
+            }
+        } finally { AndroidServerIdentity.requireValidation(owner) }
+    }
+
     @Test fun aNewSelectionSupersedesAPlayWaitingForIdentityValidation() {
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         var open = false
@@ -692,7 +799,7 @@ class AndroidPlaybackControllerTest {
         }
     }
 
-    @Test fun pauseWhileMetadataLoadsAfterStopOverridesThePreviousPlayIntent() {
+    @Test fun pauseWhileMetadataLoadsAfterStopCancelsTheNewSelection() {
         var pending: Continuation<AuthenticatedEndpointResponse>? = null
         Fixture(loadSong = { id ->
             if (id == "second") suspendCoroutine { pending = it } else song(id)
@@ -704,10 +811,12 @@ class AndroidPlaybackControllerTest {
             val delayed = assertNotNull(pending)
             f.controller.pause()
             delayed.resume(song("second"))
-            assertEquals(listOf("first", "second"), f.prepared.map { it.itemId.rawId })
-            assertFalse(f.probe.requested, "Preparing the second selection must honor Pause")
+            assertEquals(listOf("first"), f.prepared.map { it.itemId.rawId })
+            assertFalse(f.probe.requested)
+            assertEquals("first", f.controller.state.value.queue.single().track.rawId)
             f.controller.play()
             assertTrue(f.probe.requested)
+            assertEquals("first", f.prepared.last().itemId.rawId)
         }
     }
 
@@ -749,6 +858,31 @@ class AndroidPlaybackControllerTest {
                     assertFalse(f.probe.requested)
                 }
             }
+        }
+    }
+
+    @Test fun playAfterStopWaitsForReceptionUntilPauseOrTheOutageLimit() {
+        for (until in listOf("reception", "pause", "timeout")) Fixture().use { f ->
+            val player = f.controller.sessionPlayer
+            f.controller.playSong(OWNER, "a", "A")
+            player.stop()
+            f.controller.setNetworkAvailable(false)
+            assertTrue(f.controller.canStartFromMediaButton())
+            player.play()
+            assertTrue(f.controller.state.value.playWhenReady)
+            assertEquals("Buffering", f.controller.state.value.phase)
+            assertFalse(f.probe.requested)
+            if (until == "pause") player.pause()
+            if (until == "timeout") {
+                val limit = AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(limit))
+                mainScheduler.advanceTimeBy(limit + 1)
+                assertEquals(DomainError.Transport.Unreachable, f.controller.state.value.error)
+            }
+            f.controller.setNetworkAvailable(true)
+            assertEquals(until == "reception", f.probe.requested)
+            assertEquals(until == "reception", f.controller.state.value.playWhenReady)
+            assertEquals(if (until == "reception") 2 else 1, f.prepared.size)
         }
     }
 
@@ -1322,13 +1456,13 @@ class AndroidPlaybackControllerTest {
                 Fixture(accountOwner = owner, serverContact = contact, localPlans = { null }, loadSong = {
                     reads++
                     if (closesDuringRead && reads == 1) {
-                        kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                        kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                         AndroidPlaybackController.notifyServerAvailable(owner, false)
                     }
                     song(it)
                 }).use { f ->
                     if (!closesDuringRead) {
-                        kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Transport.Unreachable } }
+                        kotlinx.coroutines.runBlocking { AndroidServerIdentity.validate(owner) { DomainError.Auth.InvalidCredentials } }
                         AndroidPlaybackController.notifyServerAvailable(owner, false)
                     }
                     f.controller.playSong(owner, "selected", "")
@@ -1711,6 +1845,144 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun becomingNoisyOrFocusLossWhileFetchingNextTrackKeepsItPaused() {
+        for (reason in listOf(
+            androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
+            androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
+        )) {
+            val releaseSecond = kotlinx.coroutines.CompletableDeferred<Unit>()
+            Fixture(loadSong = { id ->
+                if (id == "b") releaseSecond.await()
+                song(id)
+            }).use { f ->
+                f.controller.playQueue(album("a", "b"), 0, AndroidQueueSource.Album, "Album", "album-id")
+                assertTrue(f.probe.requested)
+                f.controller.next()
+                // Outgoing track is stopped while fetching "b" (engine has no current attempt).
+                f.probe.systemPause(reason)
+                releaseSecond.complete(Unit)
+                assertEquals(listOf("a", "b"), f.prepared.map { it.itemId.rawId })
+                assertFalse(f.probe.requested, "Fetching song must stay paused after $reason")
+                assertFalse(f.controller.state.value.playWhenReady)
+                f.controller.play()
+                assertTrue(f.probe.requested, "Explicit Play brings playback back")
+            }
+        }
+    }
+
+    @Test fun theNextSongWaitsForTheNewChoiceAndOnlyPlaysIfItFails() {
+        for (accepted in listOf(true, false)) {
+            val answer = kotlinx.coroutines.CompletableDeferred<AuthenticatedEndpointResponse>()
+            val reads = mutableListOf<String>()
+            Fixture(loadSong = { id ->
+                reads += id
+                if (id == "b") answer.await() else song(id)
+            }).use { f ->
+                f.controller.playQueue(album("a", "c"), 0, AndroidQueueSource.Library, "Songs")
+                ready(f)
+                f.controller.playSong(OWNER, "b", "B")
+                f.probe.state = androidx.media3.common.Player.STATE_ENDED
+                f.probe.events()
+                assertEquals(listOf("a", "b"), reads)
+                answer.complete(if (accepted) song("b") else missingSong())
+                assertEquals(listOf("a", if (accepted) "b" else "c"), f.prepared.map { it.itemId.rawId })
+                assertTrue(f.probe.requested)
+            }
+        }
+    }
+
+    @Test fun failedReplacementOfAnUnpreparedSongReleasesFocus() {
+        Fixture(loadSong = { if (it == "b") missingSong() else song(it) },
+            resolve = { kotlinx.coroutines.awaitCancellation() }).use { f ->
+            val audio = shadowOf(f.controller.playbackContext.getSystemService(AudioManager::class.java)!!)
+            f.controller.playSong(OWNER, "a", "A")
+            val focus = assertNotNull(audio.lastAudioFocusRequest).audioFocusRequest
+            f.controller.playSong(OWNER, "b", "B")
+            assertNotNull(f.controller.state.value.error)
+            assertFalse(f.controller.state.value.playWhenReady)
+            assertSame(focus, audio.lastAbandonedAudioFocusRequest)
+        }
+    }
+
+    @Test fun playWhileResolvingANewSelectionNeverUnpausesTheOldPausedTrack() {
+        val releaseNew = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Fixture(loadSong = { id ->
+            if (id == "b") {
+                releaseNew.await()
+                throw AndroidPlaybackIOException(DomainError.Transport.Unreachable)
+            }
+            song(id)
+        }).use { f ->
+            f.controller.playQueue(album("a"), 0, AndroidQueueSource.Album, "Album A", "album-a")
+            f.controller.pause()
+            assertFalse(f.probe.requested)
+            assertFalse(f.controller.state.value.playWhenReady)
+            val titleBefore = f.controller.state.value.title
+
+            f.controller.playQueue(album("b"), 0, AndroidQueueSource.Album, "Album B", "album-b")
+            // Mirrors Media3 calling play() immediately after onSetMediaItems while resolution is still suspended.
+            f.controller.play()
+            assertFalse(f.probe.requested, "Old paused track must not unpause while new selection resolves")
+            assertFalse(f.controller.state.value.playWhenReady)
+
+            releaseNew.complete(Unit)
+            assertFalse(f.probe.requested, "Old paused track must stay paused when new selection fails")
+            assertFalse(f.controller.state.value.playWhenReady)
+            assertEquals(titleBefore, f.controller.state.value.title)
+            assertEquals(listOf("a"), f.prepared.map { it.itemId.rawId })
+        }
+
+        val releaseGood = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Fixture(loadSong = { id ->
+            if (id == "b") releaseGood.await()
+            song(id)
+        }).use { f ->
+            f.controller.playQueue(album("a"), 0, AndroidQueueSource.Album, "Album A", "album-a")
+            f.controller.pause()
+            f.controller.playQueue(album("b"), 0, AndroidQueueSource.Album, "Album B", "album-b")
+            f.controller.play()
+            assertFalse(f.probe.requested, "Old paused track must stay silent while new track loads")
+            releaseGood.complete(Unit)
+            assertEquals(listOf("a", "b"), f.prepared.map { it.itemId.rawId })
+            assertTrue(f.probe.requested, "New track plays once resolved")
+            assertTrue(f.controller.state.value.playWhenReady)
+        }
+    }
+
+    @Test fun jumpingToAnUnavailableOrMissingQueueEntryLeavesCurrentTrackPlaying() {
+        val file = java.io.File.createTempFile("dulcet-jump-local", ".wav")
+        val downloads = object : AndroidLocalPlaybackSource {
+            override fun isLocallyPlayable(rawId: String) = rawId == "down"
+            override suspend fun localPlan(rawId: String) = if (rawId != "down") null else LocalPlaybackPlan(
+                DownloadId("download:down"), DownloadIdentity(OWNER, "down", DownloadIdentity.ORIGINAL_PROFILE),
+                AudioContainer.Wav, 44, file.path)
+        }
+        try {
+            Fixture(localPlans = downloads).use { f ->
+                f.controller.playQueue(album("down", "net"), 0, AndroidQueueSource.Album, "Album", "album-id")
+                assertTrue(f.probe.requested)
+                f.probe.state = androidx.media3.common.Player.STATE_READY
+                f.probe.events()
+                f.controller.setNetworkAvailable(false)
+                val secondId = f.controller.state.value.queue[1].queueEntryId
+
+                assertFalse(f.controller.jumpTo(secondId), "Jumping to a non-downloaded entry offline must be refused")
+                assertTrue(f.probe.requested, "Current downloaded track must keep playing")
+                assertTrue(f.controller.state.value.playWhenReady)
+                assertEquals(0, f.controller.state.value.currentIndex)
+                assertEquals("Ready", f.controller.state.value.phase)
+                assertNull(f.controller.state.value.error)
+
+                assertFalse(f.controller.jumpTo("missing-entry"), "Jumping to a removed entry must be refused")
+                assertTrue(f.probe.requested, "Current track must keep playing after jumping to a missing entry")
+                assertEquals(0, f.controller.state.value.currentIndex)
+                assertEquals("Ready", f.controller.state.value.phase)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun anUnplayableFormatIsTranscodedAndItsStreamIsNotSeekable() {
         Fixture(loadSong = { id -> song(id, suffix = "wma") }).use { f ->
             f.controller.playSong(OWNER, "wma-song", "Legacy format")
@@ -2028,10 +2300,11 @@ class AndroidPlaybackControllerTest {
             assertEquals(1, submitted.size, "The control requires 25 s of a 40 s track to have crossed the threshold")
             f.probe.fail(androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(DomainError.Transport.Unreachable, f.controller.state.value.error, "The control requires the failure line")
-            f.controller.togglePlayPause()
+            assertEquals("Buffering", f.controller.state.value.phase, "Recovery waits without surfacing an error")
+            assertNull(f.controller.state.value.error)
+            mainScheduler.advanceTimeBy(2_001)
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(listOf("t1", "t1"), f.prepared.map { it.itemId.rawId }, "Play begins a further attempt for the entry")
+            assertEquals(listOf("t1", "t1"), f.prepared.map { it.itemId.rawId }, "Recovery begins a further attempt for the entry")
             assertEquals(f.prepared[0].playbackSessionId, f.prepared[1].playbackSessionId, "The retry is the same play, in the same session")
             // The engine loads the retried item from its start; the controller moves it to the saved position.
             f.probe.position = 0
@@ -2070,11 +2343,11 @@ class AndroidPlaybackControllerTest {
             ready(f)
             progress(f, 0, first)
             failConnection(f)
-            play(f)
+            mainScheduler.advanceTimeBy(2_001); shadowOf(Looper.getMainLooper()).idle()
             ready(f)
             progress(f, first, first + second)
             failConnection(f)
-            play(f)
+            mainScheduler.advanceTimeBy(2_001); shadowOf(Looper.getMainLooper()).idle()
             ready(f)
             assertEquals(3, f.prepared.size, "two failures, each retried: one attempt plus two retries")
             assertEquals(1, f.prepared.map { it.playbackSessionId }.toSet().size,

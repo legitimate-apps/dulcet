@@ -73,7 +73,7 @@ class WishFulfilment(private val ctx:ServerContext,private val clock:()->Long=Sy
         val open=wish.externalIds[DEEZER_ALBUM]?.let { try { ctx.deezer.album(it).value.songs } catch(_:UpstreamNotFound) { null } }
         if(open!=null)return on(open)
         val group=wish.externalIds[DiscoverKind.Album.registryKey] ?: return null
-        return ctx.musicBrainz.editions(group).value.firstNotNullOfOrNull { on(it.tracks) }
+        return try { ctx.musicBrainz.editions(group).value } catch(_:UpstreamNotFound) { null }?.firstNotNullOfOrNull { on(it.tracks) }
     }
     private suspend fun byItsName(wish:Wish):Availability? {
         if(wish.kind!=DiscoverKind.Album)return ctx.discoverMatcher.match(wish.userId,DiscoverItem(kind=wish.kind,title=wish.snapshot.title,artist=wish.snapshot.artist,year=wish.snapshot.year,externalIds=wish.externalIds))

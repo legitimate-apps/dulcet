@@ -22,14 +22,16 @@ import java.time.Duration
 /**
  * Where Music Assistant runs, the separate program that plays the streaming services people connect.
  * [playerUrl] is this server's own address as Music Assistant reaches it: Dulcet signs on there as
- * players and is handed the address of each song.
+ * players and is handed the address of each song. Null has the server find it out ([ownAddress]).
  */
 data class MusicAssistantSettings(
-    val url: String, val playerUrl: String,
+    val url: String, val playerUrl: String?,
     /** An administrator's token; null where Dulcet Server is to set a new Music Assistant up by itself. */
     internal val apiKey: String? = null,
     /** The names of the accounts that get songs from its services; nobody else does. */
     val users: Set<String> = emptySet(),
+    /** Where Music Assistant finds the helper YouTube Music needs beside it; null where there is none, and then nobody is offered it. */
+    val youTubeHelper: String? = null,
 ) {
     override fun toString() = "MusicAssistantSettings(configured)"
     companion object {
@@ -39,13 +41,25 @@ data class MusicAssistantSettings(
             val key = text("api-key")
             val playerUrl = text("player-url")
             if (url == null && key == null && playerUrl == null) return null
-            require(url != null && playerUrl != null) { "integration-music-assistant-url and -player-url are set together" }
-            com.legitimateapps.dulcet.server.discover.DiscoverSettings.validateBase(playerUrl)
+            require(url != null) { "integration-music-assistant-url is missing" }
+            playerUrl?.let(com.legitimateapps.dulcet.server.discover.DiscoverSettings::validateBase)
             // Checks both the way every other address and key is.
             ServiceEndpoint(url, key ?: "none")
-            return MusicAssistantSettings(url, playerUrl, key, text("users").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet())
+            return MusicAssistantSettings(url, playerUrl, key, text("users").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet(), text("youtube-helper-url"))
         }
     }
+}
+
+/**
+ * This server's address on the network that leads to [url]: right for two containers beside each other and for two programs in one
+ * home, wrong only where something between them translates addresses. An address and not a name, because Music Assistant keeps a
+ * "no such name" it once got. Connecting a datagram socket sends nothing; it only has the system choose the way.
+ */
+internal fun ownAddress(url: String, port: Int): String = java.net.DatagramSocket().use { socket ->
+    val there = java.net.URI(url)
+    socket.connect(java.net.InetSocketAddress(java.net.InetAddress.getByName(there.host.trim('[', ']')), there.port.takeIf { it > 0 } ?: 80))
+    val own = socket.localAddress
+    "http://${if (own is java.net.Inet6Address) "[${own.hostAddress.substringBefore('%')}]" else own.hostAddress}:$port"
 }
 
 /** Music Assistant answered with an error, or did not answer. [status] is its HTTP status, 0 without one; its own words are in [details], which no log gets. */
@@ -67,6 +81,12 @@ internal class MusicAssistant(private val url: String, @Volatile var token: Stri
             send(next, command, timeout, arguments)
         }
     }
+
+    /** What [name] says in the answer from [address]: empty where it says nothing, null where nobody there has such a page. */
+    suspend fun header(address: String, name: String): String? = try {
+        http.sendAsync(HttpRequest.newBuilder(URI(address)).timeout(Duration.ofSeconds(3)).build(), HttpResponse.BodyHandlers.discarding()).await()
+            .takeIf { it.statusCode() == 200 }?.headers()?.firstValue(name)?.orElse("")
+    } catch (_: java.io.IOException) { null }
 
     private suspend fun send(token: String, command: String, timeout: Duration, arguments: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonElement {
         val body = buildJsonObject { put("message_id", "1"); put("command", command); put("args", buildJsonObject(arguments)) }

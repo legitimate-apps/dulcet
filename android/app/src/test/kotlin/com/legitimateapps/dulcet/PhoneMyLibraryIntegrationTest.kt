@@ -1,27 +1,27 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ActivityScenario
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
 import com.legitimateapps.dulcet.search.conformance.PlatformNetwork
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.settleOnMain
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -31,7 +31,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -59,15 +58,7 @@ class PhoneMyLibraryIntegrationTest {
         context.getSharedPreferences("dulcet.ui", 0).edit().clear().commit()
     }
 
-    private fun closeReader() {
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
-    }
+    private fun closeReader() = closeLibraryReader()
 
     private fun host(restoredAccount: Boolean = false): ActivityScenario<ComponentActivity> {
         val dependencies = object : SearchHostDependencies {
@@ -161,7 +152,7 @@ class PhoneMyLibraryIntegrationTest {
         compose.waitForIdle()
         click("album.library")
         await("the check with nothing sent yet") { selected("album.library") }
-        Thread.sleep(500)
+        settleOnMain(500, compose = compose)
         assertTrue(server.requests("addToDulcetLibrary").isEmpty(), "offline, the add waits in the outbox")
         // Offline, the add is already the library the person sees.
         click("album.back")
@@ -182,8 +173,7 @@ class PhoneMyLibraryIntegrationTest {
         click("library.open")
         await("the catalog, as today") { exists("library.surface") }
         await("its albums read") { server.requests("getAlbumList2").isNotEmpty() }
-        compose.waitForIdle()
-        Thread.sleep(500)
+        settleOnMain(500, compose = compose)
         assertFalse(exists("mylibrary.surface"))
         assertTrue(server.requests("getDulcetLibrary").isEmpty(), "the library endpoint is never called")
         assertTrue(server.requests("addToDulcetLibrary").isEmpty())
@@ -227,7 +217,10 @@ class PhoneMyLibraryIntegrationTest {
     }
 
     private fun click(tag: String) {
-        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag(if (exists("mylibrary.surface")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
+        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) {
+            await("the library") { exists("mylibrary.surface") || exists("library.home") }
+            compose.onNodeWithTag(if (exists("mylibrary.surface")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
+        }
         if (tag == "album.back" && exists("album.actions.sheet")) {
             compose.onNodeWithTag("album.actions.sheet").performSemanticsAction(SemanticsActions.Dismiss) { it() }
             compose.waitForIdle()
@@ -242,11 +235,6 @@ class PhoneMyLibraryIntegrationTest {
         .any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Selected) { false } }
 
     private fun await(what: String, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!runCatching(condition).getOrDefault(false)) {
-            compose.waitForIdle()
-            check(System.nanoTime() < deadline) { "never: $what; requests=${server.endpoints()}" }
-            Thread.sleep(10)
-        }
+        waitOnMain(what, compose = compose, detail = { "requests=${server.endpoints()}" }, condition = condition)
     }
 }

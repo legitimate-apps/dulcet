@@ -27,6 +27,46 @@ class LibraryAlbumSongsTest {
         }
     }
 
+    @Test fun snapshotsFollowTheListenerAndTheirVisibleFolders() = HomeStorefrontTest().world {
+        val first = ctx.users.create("first", "password", false)
+        val second = ctx.users.create("second", "password", false)
+        ctx.db.write { execute("INSERT INTO music_folder(id,name,path) VALUES(2,'Private','/private')") }
+        artist("A", "00000000-0000-4000-8000-000000000001")
+        album("Open", "A", songs = 1)
+        album("Hidden", "A", songs = 1, folder = 2)
+        add(first, "album", "Hidden")
+        add(second, "album", "Open")
+        add(second, "album", "Hidden")
+        ctx.db.write { execute("INSERT OR REPLACE INTO meta VALUES('discover_scan_stamp','one')") }
+        val both = ctx.librarySnapshots.of(second.id)
+        assertEquals(2, both.songs.size)
+        assertEquals(listOf("Hidden/1"), ctx.librarySnapshots.of(first.id).songs.map { it.id })
+        assertTrue(both === ctx.librarySnapshots.of(second.id))
+        ctx.db.write { execute("INSERT OR REPLACE INTO api_user_access(user_id,source_ids) VALUES(?,'[\"1\"]')", second.id) }
+        val restricted = ctx.librarySnapshots.of(second.id)
+        assertEquals(listOf("Open/1"), restricted.songs.map { it.id })
+        assertEquals(1, restricted.albums)
+        assertNotEquals(both.set, restricted.set)
+    }
+
+    @Test fun aSongAddedBetweenPagesChangesThePageAndItsTotalsTogether() = library { call ->
+        val user = ctx.users.create("alice", "password", false)
+        artist("A", "00000000-0000-4000-8000-000000000001")
+        album("Open", "A", songs = 3)
+        add(user, "song", "Open/1", at = 2)
+        add(user, "song", "Open/2", at = 1)
+        ctx.db.write { execute("INSERT OR REPLACE INTO meta VALUES('discover_scan_stamp','one')") }
+        suspend fun page(offset: Int) = call("getDulcetLibrary", arrayOf("albumSongs" to "true", "type" to "song", "size" to "1", "offset" to "$offset"))
+        val before = page(0)
+        assertEquals("2", before.text("songCount"))
+        call("addToDulcetLibrary", arrayOf("id" to "Open/3"))
+        val after = page(1)
+        assertEquals(listOf("Open/1"), after.songIds())
+        assertEquals("3", after.text("songCount"))
+        assertNotEquals(before.text("songSet"), after.text("songSet"))
+        assertEquals(after.text("songSet"), page(0).text("songSet"))
+    }
+
     @Test
     fun `an added album's songs are listed and counted, each once, and only where asked for`() = library { call ->
         val alice = ctx.users.create("alice", "password", false)
@@ -82,6 +122,29 @@ class LibraryAlbumSongsTest {
         assertEquals(listOf("album Old 2000", "song Old/2 ${now - 60_000}", "song Old/3 3000"), rows("Old"), "added again since, so it stays")
         call("removeFromDulcetLibrary", arrayOf("albumId" to "Old", "albumSongs" to "true", "removedAgo" to "600000"))
         assertEquals(listOf("song Old/2 ${now - 60_000}"), rows("Old"), "the album goes with what was there when it was removed")
+    }
+
+    @Test
+    fun `offline removal with removedAgo keeps artists, playlists, vanished ids and albumSongs-false items added again since`() = library { call ->
+        val alice = ctx.users.create("alice", "password", false)
+        val bob = ctx.users.create("bob", "password", false)
+        artist("A", "00000000-0000-4000-8000-000000000001")
+        artist("B", "00000000-0000-4000-8000-000000000002")
+        album("Rec", "A", songs = 2)
+        val now = System.currentTimeMillis()
+        ctx.db.write {
+            execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES('pl-new',?,'New',1,1000,1000)", bob.id)
+            execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES('pl-old',?,'Old',1,1000,1000)", bob.id)
+        }
+        // Items added recently (after the offline removal ten minutes ago) vs long ago.
+        add(alice, "artist", "A", at = now - 60_000); add(alice, "artist", "B", at = 3_000)
+        add(alice, "playlist", "pl-new", at = now - 60_000); add(alice, "playlist", "pl-old", at = 3_000)
+        add(alice, "song", "Rec/1", at = now - 60_000); add(alice, "song", "Rec/2", at = 3_000)
+        add(alice, "song", "vanished-new", at = now - 60_000); add(alice, "song", "vanished-old", at = 3_000)
+
+        call("removeFromDulcetLibrary", arrayOf("artistId" to "A", "artistId" to "B", "playlistId" to "pl-new", "playlistId" to "pl-old", "id" to "Rec/1", "id" to "Rec/2", "id" to "vanished-new", "id" to "vanished-old", "removedAgo" to "600000"))
+        val kept = ctx.db.read { query("SELECT item_type,item_id FROM library_item WHERE user_id=? ORDER BY item_type,item_id", alice.id) { "${it.string("item_type")} ${it.string("item_id")}" } }
+        assertEquals(listOf("artist A", "playlist pl-new", "song Rec/1", "song vanished-new"), kept)
     }
 
     @Test

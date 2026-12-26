@@ -1453,12 +1453,13 @@ internal class LibraryReader(
             throw failure
         } catch (failure: Throwable) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
-            val error = failure.asReaderError()
+            // The local-HTTP policy refuses before any socket opens, and an address says who it is before a sign-in goes there, so
+            // nothing they stop was sent.
+            val neverSent = failure is LocalHttpPolicyFailure || failure is SavedAddressFailure || provesNeverConnected(failure)
+            val error = failure.asReaderError().let { if (neverSent && it == DomainError.Transport.Timeout) DomainError.Transport.Unreachable else it }
             if (!whileOffline && online && (error == DomainError.Transport.Unreachable || error == DomainError.Transport.Timeout)) {
                 suspectServerUnreachable()
             }
-            // The local-HTTP policy refuses before any socket opens, so nothing it stops was sent.
-            val neverSent = failure is LocalHttpPolicyFailure || provesNeverConnected(failure)
             throw LibraryRequestFailure(error, mayHaveArrived = error == DomainError.Transport.Unreachable && !neverSent)
         } finally {
             if (watched) stoppedWaiting()
@@ -2215,6 +2216,8 @@ internal sealed interface LibraryItem {
         val isrc: String? = null,
         /** Only on the page of a playlist that several people share: who put it in. */
         val addedBy: PlaylistAdder? = null,
+        /** The artist this song is filed under in Downloaded, which can differ from the performer. */
+        val downloadedArtistRawId: String? = null,
     ) : LibraryItem
 
     data class Playlist(

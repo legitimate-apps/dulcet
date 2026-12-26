@@ -14,9 +14,23 @@ import com.legitimateapps.dulcet.core.*
 internal class SessionSurfacePlayer(
     context: Context,
     private val controller: AndroidPlaybackController,
+    private val onPlayRequested: (AndroidQueueEntry?) -> Unit,
 ) : ForwardingSimpleBasePlayer(controller.sessionPlayer) {
     private val appContext = context.applicationContext
     private var lastState = controller.state.value
+    private var pending: MediaItemData? = null
+
+    fun show(start: PlaybackStart?) {
+        pending = start?.let {
+            val title = it.title.ifBlank { appContext.getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) }
+            val metadata = MediaMetadata.Builder().setTitle(title).build()
+            MediaItemData.Builder(it.generation)
+                .setMediaItem(MediaItem.Builder().setMediaId(it.generation.toString()).setMediaMetadata(metadata).build())
+                .setMediaMetadata(metadata).build()
+        }
+        sync(controller.state.value)
+    }
+
     private var lastQueueKey: QueueKey? = null
     private var lastArtwork: ByteArray? = null
     private var windowEntries: List<AndroidQueueEntry> = emptyList()
@@ -85,7 +99,13 @@ internal class SessionSurfacePlayer(
         gate(windowEntries.size > 1, Player.COMMAND_SEEK_TO_MEDIA_ITEM)
         gate(state.hasSession && state.station == null, Player.COMMAND_SET_SHUFFLE_MODE, Player.COMMAND_SET_REPEAT_MODE)
 
-        val opening = state.hasSession && state.playWhenReady &&
+        pending?.takeUnless { state.playWhenReady }?.let { item ->
+            return State.Builder().setAvailableCommands(cmds.build())
+                .setPlaylist(ImmutableList.of(item)).setCurrentMediaItemIndex(0)
+                .setPlaybackState(Player.STATE_BUFFERING)
+                .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build()
+        }
+        val opening = state.playWhenReady &&
             (base.playbackState == Player.STATE_IDLE || base.playbackState == Player.STATE_ENDED)
         val playlistTitle = (state.station?.title ?: state.sourceName)?.takeIf(String::isNotBlank)
         val builder = base.buildUpon().setAvailableCommands(cmds.build()).setShuffleModeEnabled(state.shuffle)
@@ -98,11 +118,22 @@ internal class SessionSurfacePlayer(
         if (cachedPlaylist.isNotEmpty()) builder.setPlaylist(cachedPlaylist).setCurrentMediaItemIndex(windowCurrentIndex)
         if (opening) {
             builder.setPlaybackState(Player.STATE_BUFFERING).setPlayerError(null)
+                .setContentPositionMs(state.positionMilliseconds.coerceAtLeast(0L))
                 .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        } else if (!state.hasSession && base.playbackState == Player.STATE_ENDED) {
+            builder.setPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
         } else if (state.hasSession && state.playWhenReady && !base.playWhenReady) {
             builder.setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        } else if (state.hasSession && !state.playWhenReady && state.error == null && base.playbackState == Player.STATE_IDLE) {
+            builder.setPlayerError(null).setContentPositionMs(state.positionMilliseconds.coerceAtLeast(0L))
         }
         return builder.build()
+    }
+
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (!playWhenReady) return super.handleSetPlayWhenReady(false)
+        onPlayRequested(null)
+        return Futures.immediateVoidFuture()
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
@@ -114,7 +145,7 @@ internal class SessionSurfacePlayer(
                 if (lastState.seekable) return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
             else -> when {
                 mediaItemIndex != C.INDEX_UNSET && mediaItemIndex != windowCurrentIndex ->
-                    windowEntries.getOrNull(mediaItemIndex)?.let { controller.jumpTo(it.queueEntryId) }
+                    windowEntries.getOrNull(mediaItemIndex)?.let(onPlayRequested)
                 lastState.seekable -> controller.seek(if (positionMs == C.TIME_UNSET) 0L else positionMs)
             }
         }

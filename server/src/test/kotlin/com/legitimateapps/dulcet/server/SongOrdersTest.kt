@@ -207,8 +207,13 @@ class SongOrdersTest {
         try {
             val user = ctx.users.create("reader", "reader-password", false).id
             application { dulcetModule(ctx) }
-            // What an account may see of an artist is asked of the songs they are credited on.
-            ctx.db.write { songs.forEach { execute("INSERT INTO track_artist(track_id,role,artist_id,name,position) VALUES(?,'artist',?,?,0)", it.id, "ar-${it.artist}", it.artist) } }
+            // What an account may see of an artist is asked of the songs and albums they are credited on.
+            ctx.db.write {
+                songs.forEach { execute("INSERT INTO track_artist(track_id,role,artist_id,name,position) VALUES(?,'artist',?,?,0)", it.id, "ar-${it.artist}", it.artist) }
+                songs.map { it.album to it.artist }.distinct().forEach { (album, artist) ->
+                    execute("INSERT INTO album_artist(album_id,artist_id,name,position) VALUES(?,?,?,0)", "al-$album", "ar-$artist", artist)
+                }
+            }
             suspend fun counts() = client.rest("getDulcetLibrary", "reader", "reader-password", "size" to "1").getValue("dulcetLibrary").jsonObject
                 .getValue("server").jsonObject.let { all -> listOf("artist", "album", "song", "genre", "playlist").map { all.getValue("${it}Count").jsonPrimitive.int } }
             ctx.db.write { listOf("s1" to "Rock", "s4" to "Rock", "s5" to "Pop").forEach { (song, genre) -> execute("INSERT INTO track_genre(track_id,genre) VALUES(?,?)", song, genre) } }

@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.library
 
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
+import com.legitimateapps.dulcet.core.AndroidStationStartOutcome
 import com.legitimateapps.dulcet.core.AndroidRadio
 import com.legitimateapps.dulcet.core.AndroidRadioSection
 import com.legitimateapps.dulcet.core.AndroidRadioStation
@@ -8,6 +9,7 @@ import com.legitimateapps.dulcet.core.AndroidStationKey
 import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.playback.PlaybackBinding
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,7 +19,6 @@ public class RadioSession internal constructor(reader: AndroidLibraryReader) : A
     private val radio = AndroidRadio(reader)
     private var closed = false
     private var reads = 0
-    private var starts = 0
     private val mutablePage = MutableStateFlow(Page())
     private val mutableStarting = MutableStateFlow<AndroidStationKey?>(null)
 
@@ -54,18 +55,16 @@ public class RadioSession internal constructor(reader: AndroidLibraryReader) : A
      */
     public fun start(station: AndroidRadioStation, playback: PlaybackBinding, first: AndroidTrack? = null, ended: (RadioStartFailure) -> Unit) {
         if (closed) return
-        val mine = ++starts
-        val choice = playback.choices
-        mutableStarting.value = station.key
-        radio.start(station, FIRST_PAGE, first) { outcome ->
-            if (closed || mine != starts) return@start
-            mutableStarting.value = null
-            if (playback.choices != choice) return@start
-            val start = outcome.start
+        val provider = radio.providerInstanceId ?: return
+        playback.prepare(provider, first?.title ?: station.queueTitle) {
+            mutableStarting.value = station.key
+            val reply = CompletableDeferred<AndroidStationStartOutcome>()
+            radio.start(station, FIRST_PAGE, first) { reply.complete(it) }
+            val start = try { reply.await().start } finally { mutableStarting.value = null }
             when {
-                start == null -> ended(RadioStartFailure.Unread)
-                start.tracks.isEmpty() -> ended(RadioStartFailure.Empty)
-                else -> playback.play { it.playStation(start) }
+                start == null -> { ended(RadioStartFailure.Unread); null }
+                start.tracks.isEmpty() -> { ended(RadioStartFailure.Empty); null }
+                else -> { controller -> controller.playStation(start) }
             }
         }
     }

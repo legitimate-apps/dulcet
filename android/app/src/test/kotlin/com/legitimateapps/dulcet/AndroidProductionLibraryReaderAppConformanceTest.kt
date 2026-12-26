@@ -24,6 +24,7 @@ import com.legitimateapps.dulcet.search.conformance.HostCredentialCipher
 import com.legitimateapps.dulcet.search.conformance.LibraryReaderScenarios
 import com.legitimateapps.dulcet.search.conformance.ProductionLibraryEnvironment
 import com.legitimateapps.dulcet.search.conformance.ReaderAppUi
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -73,7 +74,7 @@ class AndroidProductionLibraryReaderAppConformanceTest {
             override fun prepare(tag: String) {
                 if (tag in setOf("album.refresh", "album.addToPlaylist") && !exists(tag)) {
                     compose.onNodeWithTag("album.menu").performClick()
-                    compose.waitUntil("$tag in the album actions", 30_000) { exists(tag) }
+                    waitOnMain("$tag in the album actions", compose = compose) { exists(tag) }
                 }
                 if ((tag.startsWith("album.track.") || tag.startsWith("library.favourites.track.")) && tag.endsWith(".favourite") && !exists(tag)) {
                     val row = tag.removeSuffix(".favourite")
@@ -140,7 +141,7 @@ class AndroidProductionLibraryReaderAppConformanceTest {
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
 
     private fun scrollHomeShelf() {
-        compose.waitUntil("newest shelf loaded", 30_000) {
+        waitOnMain("newest shelf loaded", compose = compose) {
             runCatching { compose.onNodeWithTag("library.home").performScrollToNode(hasTestTag("library.home.0.items")) }.isSuccess
         }
     }

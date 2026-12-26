@@ -84,7 +84,13 @@ class RequestTransactionTest {
                 override fun transaction(write: Boolean) { writing[Thread.currentThread()] = write }
                 override fun statement(sql: String) {
                     if (before !in sql || writing[Thread.currentThread()] != false || !done.compareAndSet(false, true)) return
-                    changed = runCatching { DriverManager.getConnection("jdbc:sqlite:${db.file}").use { other -> other.createStatement().use { statement -> change.forEach(statement::execute) } } }
+                    // Db calls this holding the observer. Waiting lets go of it, so that a write of the server's own that has begun can end first.
+                    var ended = false
+                    thread {
+                        val result = runCatching { DriverManager.getConnection("jdbc:sqlite:${db.file}").use { other -> other.createStatement().use { statement -> change.forEach(statement::execute) } } }
+                        synchronized(this) { changed = result; ended = true; (this as Object).notifyAll() }
+                    }
+                    while (!ended) (this as Object).wait()
                 }
             }
             try { return request().also { assertTrue(done.get(), "The request never ran: $before"); changed.getOrThrow() } } finally { db.workObserver = null }
@@ -344,6 +350,14 @@ class RequestTransactionTest {
         whileWriting { paths.forEach { path -> assertEquals(200, promptly { ask("GET", "/dulcet/v1$path", token) }.status, path) } }
     }
 
+    @Test fun unauthenticatedRestWritesAndOAuthDoNotWaitForAWriter() = serving {
+        whileWriting {
+            val rest = promptly { ask("GET", "/rest/star?u=listener&p=wrong&v=1.16.1&c=test&f=json") }
+            assertEquals("failed", rest.json["subsonic-response"]!!.jsonObject["status"]!!.jsonPrimitive.content)
+            assertEquals(400, promptly { ask("GET", "/oauth/authorize") }.status)
+        }
+    }
+
     /** A scan may write for a long time, and the songs it wrote last are the ones people open. */
     @Test fun anAlbumPageAndItsPicturesDoNotWaitForAWriter() = serving {
         Fixtures.jpeg(ctx.config.musicFolder.resolve("cover.jpg"), 64)
@@ -351,7 +365,7 @@ class RequestTransactionTest {
         val old = token(listener)
         val art = ask("GET", "/dulcet/v1/albums/album", old).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
         val token = token(listener)
-        fun addresses() = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(16, 32).map { j("kind" to "artwork", "id" to art, "size" to it) })).also { assertEquals(200, it.status, it.text) }
+        fun addresses() = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(96, 256).map { j("kind" to "artwork", "id" to art, "size" to it) })).also { assertEquals(200, it.status, it.text) }
             .json["urls"]!!.jsonArray.map { it.jsonObject["url"]!!.jsonPrimitive.content to it.jsonObject["expiresAt"] }
         lateinit var first: List<Pair<String, JsonElement?>>
         whileWriting {

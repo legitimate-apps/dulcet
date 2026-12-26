@@ -301,6 +301,42 @@ class WishJobsTest {
         assertNull(f.jobs.claim(me, "w", "W"), "the song is here on Kid A")
     } } }
 
+    @Test fun songWithoutRecordingIdAndUnknownReleaseGroupDoNotBlockLaterJobs() = runBlocking<Unit> { FixtureDiscoverUpstream().use { net -> F(net).use { f ->
+        f.jobs.setDelivery("worker", false, false); val me = f.worker()
+        // An ISRC song wish matched manually by an admin has no MusicBrainz recording id.
+        val isrcWish = f.ctx.wishlist.add(f.ann.id, AddWish(DiscoverKind.Song, targetIds(DiscoverKind.Song, "isrc:USXXX2600001"), WishSnapshot("Rare Track", "Radiohead"), WishSource("api"), UUID.randomUUID().toString())).wish!!
+        val admin = f.ctx.apiAuth.authenticate("Bearer " + f.token(f.admin, "admin"))!!
+        f.ctx.wishlist.setAlbum(admin, isrcWish.id, mapOf("musicbrainzReleaseGroupId" to album), null)
+        // A second job sits behind it whose artist is in the library and whose release group 404s at MusicBrainz.
+        f.ctx.db.write {
+            execute("INSERT OR IGNORE INTO music_folder(id,name,path) VALUES(1,'Music','music')")
+            execute("INSERT INTO artist(id,name,sort_name,album_count,song_count,search) VALUES('ar1','Radiohead','radiohead',1,1,'radiohead')")
+            execute("INSERT INTO album(id,name,sort_name,album_artist,artist_id,compilation,song_count,duration,size,created,search) VALUES('al1','Other','other','Radiohead','ar1',0,1,1,1,1,'x')")
+            execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
+                VALUES('t1','t1.flac',1,'',0,100,'Unrelated','Other','al1','Radiohead','ar1','Radiohead','ar1',200,100000,'flac','audio/flac',1,1,'x')""")
+            execute("INSERT INTO track_artist VALUES('t1','artist','ar1','Radiohead',0)")
+        }
+        net.json("/ws/2/release", "{}", 404)
+        f.wish(f.ben, id = otherAlbum, title = "Behind It")
+
+        val first = f.jobs.claim(me, "w", "W")!!
+        val songObj = first["song"]!!.jsonObject
+        assertEquals("Rare Track", songObj.str("title"))
+        assertFalse("musicbrainzRecordingId" in songObj)
+        assertEquals(2, f.jobs.list(me, null)["items"]!!.jsonArray.size)
+
+        val second = f.jobs.claim(me, "w", "W")!!
+        assertEquals(otherAlbum, second["album"]!!.jsonObject.str("musicbrainzReleaseGroupId"))
+        assertNull(f.jobs.claim(me, "w", "W"))
+
+        // A job whose stored wish cannot be formatted is passed over so later jobs still go out.
+        val broken = f.wish(f.ann, id = artist, title = "Broken")
+        val afterBroken = f.wish(f.ben, id = "99999999-9999-4999-8999-999999999999", title = "Still Claimable")
+        f.ctx.db.write { execute("UPDATE wishlist_wish SET external_ids='{' WHERE id=?", broken.id) }
+        val third = f.jobs.claim(me, "w", "W")!!
+        assertEquals(afterBroken.externalIds["musicbrainzReleaseGroupId"], third["album"]!!.jsonObject.str("musicbrainzReleaseGroupId"))
+    } } }
+
     /** What happened on 2026-12-24: The Fame Monster was here inside a deluxe edition of The Fame, and its download took that one's place. */
     @Test fun nothingGoesOutForMusicThatIsHereUnderAnotherAlbumsName() = runBlocking<Unit> { FakeLidarr().use { lidarr -> FixtureDiscoverUpstream().use { net -> F(net).use { f ->
         fun here(id: String, title: String, album: String, seconds: Int) = f.ctx.db.write { execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)

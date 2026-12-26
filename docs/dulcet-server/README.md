@@ -21,8 +21,16 @@ server/build/install/dulcet-server/bin/dulcet-server serve --music=DIR --data=DI
 ```sh
 ./gradlew :server:installDist
 docker build -f server/Dockerfile -t dulcet-server server/build/install/dulcet-server
-docker run -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
+docker run --name dulcet -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
   -e DULCET_ADMIN_USER=admin -e DULCET_ADMIN_PASSWORD=change-me dulcet-server
+```
+
+Write your own password in place of `change-me`: the server doesn't start with the example's.
+
+Add a person while the server is running. It asks for their password:
+
+```sh
+docker exec -it dulcet dulcet-server user add anna
 ```
 
 What changes daily on Home, New and Radio changes at midnight of the container's clock, which is UTC. Add `-e TZ=Europe/Berlin`, with your own zone, for midnight at home.
@@ -31,6 +39,10 @@ What changes daily on Home, New and Radio changes at midnight of the container's
 
 A private playlist is private from administrators too since database schema 16 (December 2026). If you go back to
 a version from before that, administrators see other people's private playlists again while it runs.
+
+From this version on the server doesn't start while `DULCET_ADMIN_PASSWORD` is `change me` or `change-me`, as in our
+examples. If yours is, write another in that line and start it again. The setting only makes the first account, so if
+that account has the example's password, change it too: `dulcet-server user add NAME NEWPASSWORD` sets a new one.
 
 ### Settings
 
@@ -45,9 +57,11 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | `ffmpeg`, `ffprobe` | on `PATH` | Tools for reading tags, artwork and transcoding. |
 | `lrclib` | `on` | `off` turns off LRCLIB lookups for tracks that have no lyrics of their own. |
 | `lrclib-url` | `https://lrclib.net` | LRCLIB endpoint. |
-| `rescan-interval` | `0` (off) | Seconds between quiet change checks. |
+| `rescan-interval` | `0` (off), `300` in the Docker image | Seconds between quiet checks for new and changed music. |
 | `scan-on-start` | `true` | Scan once at start. |
 | `covers-ahead` | `on` | Read covers before a page asks for them; `off` turns it off. |
+| `flacs-ahead` | `on` | Make songs in formats the apps can't play (WavPack, AIFF, Monkey's Audio and others) into FLAC before somebody plays them, newest first, one at a time while nothing else needs the computer, up to a third of the 16 GB kept for converted songs; `off` turns it off. |
+| `light-ahead` | `on` | While idle, prepare the first minute for weak connections. The server starts with each listener's 100 most recently played songs, then playlists and favorites, then the newest additions to their libraries. It prepares a start at 96 kbit/s first and adds 128, 192 and 256 only below the song's own rate. Unused starts take up to a third of the conversion cache and go first when space runs short. Below 2 GB free, work pauses. Use `--light-ahead=off` to turn it off. |
 | `playlists-per-day` | `30` | How many playlists one account may have a model make in a day; `0` allows none. |
 | `public-url` | request origin | Legacy single-route server origin for metadata behind a proxy; configured routes take precedence. |
 | `routes` | empty | JSON array of exact client-facing HTTPS bases and publication policy; see [connections](connections.md). |
@@ -76,7 +90,7 @@ the server's administrator and serve every user, because their answers are share
 Radio can mix in songs the server doesn't have. A [Music Assistant](https://www.music-assistant.io) beside the
 server plays them from streaming services; Dulcet Server signs on to it as eight UPnP players and passes each song on
 while it plays. A song is held in memory only, belongs to the person it was found for and can't be downloaded. Off
-until its address and the server's own are set.
+until its address is set.
 
 Each person connects their own services in the app, and puts the one to ask first on top. Dulcet Server makes a user
 for them at Music Assistant, so nobody plays from somebody else's account. Apple Music has been tried, and SoundCloud
@@ -87,16 +101,24 @@ nobody here has tried them yet: please say how it went. YouTube Music needs a to
 |---|---|---|
 | `integration-music-assistant-url` | absent | Where Music Assistant runs. A new one is set up by Dulcet Server itself: start both together, and nobody has to open it. |
 | `integration-music-assistant-api-key` | absent | An administrator's token, for a Music Assistant that is already in use. |
-| `integration-music-assistant-player-url` | absent | This server's own address as Music Assistant reaches it, best a fixed IP address: `http://192.0.2.10:4533`. |
+| `integration-music-assistant-player-url` | found out by itself | Only where the two reach each other through something that translates addresses: this server's own address as Music Assistant reaches it, best a fixed IP address: `http://192.0.2.10:4533`. |
 | `integration-music-assistant-users` | nobody | Names of accounts, separated by commas, that may also use what was connected in Music Assistant itself and belongs to nobody there. With one name, what was played lately on such a service also counts for that person's stations, whoever played it. |
+| `integration-music-assistant-youtube-helper-url` | absent | YouTube Music needs a helper beside Music Assistant. Its address as Music Assistant reaches it, for the container below `http://youtube-helper:4416`. People are offered YouTube Music once this is set. |
 
 ```sh
 docker network create dulcet
 docker run -d --name music-assistant --network dulcet -v music-assistant:/data ghcr.io/music-assistant/server:2.11.1
 docker run -d --name dulcet --network dulcet -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
-  -e DULCET_INTEGRATION_MUSIC_ASSISTANT_URL=http://music-assistant:8095 \
-  -e DULCET_INTEGRATION_MUSIC_ASSISTANT_PLAYER_URL=http://192.0.2.10:4533 dulcet-server
+  -e DULCET_INTEGRATION_MUSIC_ASSISTANT_URL=http://music-assistant:8095 dulcet-server
 ```
+
+Two services need more than that:
+
+- **Spotify** is connected by choosing "Music Assistant Pairing" in the Spotify app, which finds it only in its own network. Run
+  Music Assistant with `--network host` instead, give Dulcet Server `--add-host host.docker.internal:host-gateway` and the
+  address `http://host.docker.internal:8095`. Each person makes a key of their own on Spotify's page on the way.
+- **YouTube Music**: `docker run -d --name youtube-helper --network dulcet brainicism/bgutil-ytdlp-pot-provider`, and its address
+  in the setting above.
 
 Dulcet Server turns off Music Assistant's copying of a connected account's library right after it is connected. A
 deleted account's services are removed from Music Assistant. If another Music Assistant answers at the
@@ -138,6 +160,12 @@ artist. Popular Playlists and their songs are Deezer's own. For the pictures of 
 else goes with any of it: no account, no device, nothing else of the library. The server doesn't log the words.
 It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off` the words go to
 MusicBrainz only; with `discover=off` they go nowhere.
+
+**New songs in Radio.** With streaming services set up on the server, a station also looks for songs the library doesn't
+have. The server asks Deezer (`api.deezer.com`) for **the names of artists like the ones somebody plays**, for the artists
+near them and their best-known songs, also before that person has connected a service: the app shows them what one would
+bring. Nothing says whose artists they are. A song somebody wants to play that the library lacks is looked
+for there too, by its artist and title, and at the services that person connected.
 
 **Which songs an artist is known for.** With a ListenBrainz token set up (`listenbrainz-token`) and `discover` on, the
 server sends the names of the artists in the library to Deezer (`api.deezer.com`), each about once a month, to lead with
@@ -183,14 +211,25 @@ artist's stand-in for five minutes and a connection's photo for a day, rather th
 ### Commands
 
 ```
-dulcet-server serve | scan | user add <name> <password> [--admin] | user list
-dulcet-server import navidrome --url=URL --user=NAME --password=PW --into=LOCAL_USER [--dry-run]
+dulcet-server serve | scan
+dulcet-server user add <name> [--admin] | user list | user token <name> [--scopes=...] | user library <name> [everything|added]
+dulcet-server import navidrome --url=URL --user=NAME --into=LOCAL_USER [--dry-run]
 ```
 
-The importer reads the remote server with an ordinary OpenSubsonic login (`DULCET_IMPORT_PASSWORD`
-also works). It copies that user's stars, ratings, play counts and playlists into the chosen local
-user. Use `--dry-run` first: it prints how many songs matched by path, by MusicBrainz id and by
-tags, and changes nothing.
+The `user` commands work while the server runs. `user add` asks for the password, or reads it from
+`DULCET_USER_PASSWORD`. A password after the name works too, but it stays in the shell's history. For
+somebody who already has an account, `user add` sets a new password and signs out all their devices.
+
+`scan` and `import` need the server stopped, and say so if it isn't. A running server looks for new music
+by itself every `rescan-interval` seconds, or at once after `POST /dulcet/v1/admin/scans` or
+`/rest/startScan`. Run both commands as the user the server runs as, because the files they make belong to
+whoever ran them. Stop servers from before December 2026 yourself first: `scan` and `import` can't tell
+that those are running.
+
+The importer reads the remote server with an ordinary OpenSubsonic login (`DULCET_IMPORT_PASSWORD`,
+or `--password=PW`). It copies that user's stars, ratings, play counts and playlists into the chosen
+local user. Use `--dry-run` first: it prints how many songs matched by path, by MusicBrainz id and
+by tags, and changes nothing.
 
 Put the listener behind a TLS reverse proxy before exposing it to a network: OpenSubsonic sends
 credentials in query parameters. Disable access logs containing query strings at the proxy too.
@@ -198,10 +237,6 @@ Failed authentication is limited to ten attempts per client IP per minute. Forwa
 ignored unless the socket peer matches an explicitly configured trusted proxy.
 
 The data folder must support POSIX owner-only file permissions for creating `secret.key`.
-
-`user add <name>` prompts for a password on a terminal, or reads `DULCET_USER_PASSWORD`.
-The import command reads `DULCET_IMPORT_PASSWORD`. Prefer those paths over password arguments,
-which appear in process listings and shell history.
 
 ### Behind a reverse proxy or tunnel
 

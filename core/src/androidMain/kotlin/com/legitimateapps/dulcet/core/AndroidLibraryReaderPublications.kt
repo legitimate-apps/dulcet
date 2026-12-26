@@ -193,6 +193,9 @@ public sealed interface AndroidLibraryItem {
         val playability: AndroidLibraryPlayability,
         /** Known only by id (a playlist entry whose metadata was never read). */
         val metadataMissing: Boolean,
+        val trackGainDb: Double? = null,
+        val trackPeak: Double? = null,
+        val downloadedArtistRawId: String? = null,
     ) : AndroidLibraryItem
 
     public data class Playlist(
@@ -260,6 +263,8 @@ public data class AndroidLibraryPublication(
     /** After a rebase: the item that should stay first in the viewport, and where it now is. */
     val anchorRawId: String?,
     val anchorIndex: Int?,
+    /** The anchor is a letter the person picked, so it goes to the top of the screen. */
+    val anchorIsChosen: Boolean = false,
     /**
      * Why [items] cannot be shown when [itemsState] is `unavailable`: never opened on this device and
      * offline, the read's failure, or the reader's own; for a screen unavailable as a whole, the same
@@ -316,6 +321,8 @@ public data class AndroidLibrarySearchRow(
     val favourite: Boolean?,
     val rating: Int?,
     val playability: AndroidLibraryPlayability?,
+    val lyricLine: String? = null,
+    val lyricOnly: Boolean = false,
 )
 
 public data class AndroidLibrarySearchPublication(
@@ -483,6 +490,7 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     },
     anchorRawId = anchor?.itemRawId,
     anchorIndex = anchor?.index,
+    anchorIsChosen = anchor?.chosen == true,
     songsOrder = songsOrder?.let { AndroidSongsOrder(it.shown, it.choosable, it.whole) },
     playlistFolders = playlistFolders,
     itemsUnavailableReason = if (itemsState == LibraryItemsState.Unavailable) {
@@ -544,6 +552,7 @@ internal fun LibraryItem.toAndroid(): AndroidLibraryItem = when (this) {
         rawId, title, albumRawId, albumTitle, artistName, artistRawId, discNumber, trackNumber, durationMilliseconds,
         sourceContainer, artworkKey, favourite = starred, rating = userRating, playCount = playCount,
         playability = playability.toAndroid(), metadataMissing = metadataMissing,
+        trackGainDb = trackGainDb, trackPeak = trackPeak, downloadedArtistRawId = downloadedArtistRawId,
     )
     is LibraryItem.Playlist -> AndroidLibraryItem.Playlist(
         rawId, name, songCount, durationMilliseconds, owner, artworkKey,
@@ -578,6 +587,8 @@ internal fun LibrarySearchPublication.toAndroid(sequence: Int): AndroidLibrarySe
             favourite = row.favourite,
             rating = row.rating,
             playability = row.playability?.toAndroid(),
+            lyricLine = row.lyricLine,
+            lyricOnly = row.lyricOnly,
         )
     },
 )

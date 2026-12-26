@@ -657,6 +657,7 @@ and the tablet shows and controls what is playing.
 - **Devices.** Each client registers once with `PUT /me/devices/{deviceId}` (a UUID it keeps) and
   sends `Dulcet-Device-Id` on every request. A device is online while it holds an `/events` stream
   or has made any authenticated request carrying its `Dulcet-Device-Id` in the last two minutes.
+  A stream that takes nothing for five seconds is closed.
   Registering is such a request, so a newly registered device is online for two minutes.
 - **State and revision.** `GET /me/queue` returns the queue's `revision`, entry count, current
   entry, shuffle, repeat and `activeDeviceId`. Entries page from `/me/queue/entries`, each with its
@@ -678,7 +679,9 @@ and the tablet shows and controls what is playing.
 - **Remote control.** `POST /me/queue/commands` (play, pause, seek, next, previous, skip to an
   entry, volume) is relayed to the active device as a `command` event and answers `202`; the effect
   shows up as `playback` and `queue` events. With no reachable active device it answers `409`
-  `device-unavailable`. A command not carried out within 10 seconds is dropped.
+  `device-unavailable`. The device must be online and listening for commands. A retry gets
+  `202` only within ten seconds of the command and after the server flushed it to the stream.
+  This does not confirm playback. A command not carried out within 10 seconds is dropped.
 - **Offline.** A device that loses the server keeps playing its local copy of the queue and
   remembers the revision it was based on. On reconnect it sends its changes with `If-Match` set to
   that base revision. If nothing changed meanwhile, its changes apply. If the queue moved on, the
@@ -1227,14 +1230,14 @@ decision, and a server without a worker is a complete server.
 | POST `/playlist-jobs/claim`, `/playlist-jobs/{jobId}/alive`, `/finish` | playlist:make |
 | POST `/playlist-jobs/{jobId}/mcp` | the token of that job |
 
-**Requests.** A `PlaylistRecipe` is an *outline* while nobody has made it: a title and a sentence the
-listener can read, change and make. Outlines come from three places. A maker suggests a few, at most
-once a day and only for someone who has listened since the last ones; that is one short call without
-tools, and the songs each idea names are its `seeds`, so that a client can show their covers. Every
-artist with at least ten songs has one of their own, `artist:{artistId}`, which needs no model. And
-the listener writes their own, if they like after the maker asked back (`/questions`). A made playlist
-is an ordinary playlist, also over `/rest`; its request stays with it, private to its owner, and goes
-when it goes.
+**Requests.** A `PlaylistRecipe` is an *outline* while nobody has made it: a title and a sentence
+the listener can read, change and make. Outlines come from three places. A maker suggests a few, at
+most once a day and only for someone who has listened since the last ones, which stay until then.
+That is one short call without tools, and the songs each idea names are its `seeds`, so that a
+client can show their covers. Every artist with at least ten songs has one of their own,
+`artist:{artistId}`, which needs no model. And the listener writes their own, if they like after the
+maker asked back (`/questions`). A made playlist is an ordinary playlist, also over `/rest`; its
+request stays with it, private to its owner, and goes when it goes.
 
 **What goes in.** `/ingredients` returns, in the words the model gets them, the instructions, what the
 listener says about themselves, what they play, the artists on the server and what the request points
@@ -1280,7 +1283,8 @@ programs stay separate: they know this contract, and nothing in it is about one 
 | GET, PUT, DELETE `/admin/connections/lidarr`, POST `/admin/connections/lidarr/test` | admin |
 
 **A job is an album.** Two people who ask for the same album make one job, and a wish for a song becomes a
-job for its album with the song named in it. A wish for an artist never becomes a job: it would mean
+job for its album with the song named in it (`song.musicbrainzRecordingId` may be absent when MusicBrainz does
+not know the recording). A wish for an artist never becomes a job: it would mean
 everything they ever made. A job says what is wanted, never by whom.
 
 **From a wish to the music.** `waiting` until a program takes the job, `working` while it has it, then

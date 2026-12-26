@@ -2255,8 +2255,12 @@ Listing route and interruption events is not a policy. The normative policy:
   and one last try inside 60 s) and fail immediately on single-address accounts. The five-restart
   limit counts recovery episodes (not individual probes inside one continuous outage), stopping
   repeated same-spot drop loops whose episodes each fail within 30 s of song of the one before.
-  Android still enforces `PlaybackRetryPolicy.maximumTotalWait = 60.seconds` (known divergence;
-  Android parity with Apple's 30-minute ride-out is a follow-up). A Pause, an interruption or a
+  Android matches this 30-minute ride-out (2026-12-25): `AndroidPlaybackDataSource` continues
+  ETag-tagged originals at the exact byte with `If-Range` and opens a beside request after 5 s
+  of silence, while `AndroidPlaybackController` waits up to 30 minutes across single- and
+  multi-address accounts, wakes within a second on network or server return (dropping a hanging
+  open only on a network switch), keeps the queue waiting on Next/Previous without a line, and
+  holds audio focus, becoming-noisy handling and a wake lock only while waiting to play. A Pause, an interruption or a
   lost output (unplugged or out of range, not a speaker the person picks; also when nothing was
   sounding: a song waiting for recovery, a restart still opening) withdraws the Play a recovery
   restarts with: a recovery waiting then is presented as the failure with Try Again, a restart
@@ -2277,9 +2281,10 @@ Listing route and interruption events is not a policy. The normative policy:
   the native result or the stall verdict. New bytes restart the watch. Without progress or completion
   the same two intervals apply, but never nudge a paused player. An ordinary pause
   outside a seek is never a stall.
-- **Android:** `AudioAttributes` usage `MEDIA` / content type `MUSIC`, with
-  `setAudioAttributes(attrs, handleAudioFocus = true)` so Media3 owns focus. Transient loss ducks or
-  pauses per the system's request; **permanent loss pauses and does not auto-resume.**
+- **Android:** One focus request (usage `MEDIA`, content type `MUSIC`) covers lookup, playback,
+  crossfade and recovery. The controller keeps it across player changes and releases it on Pause
+  or Stop. Both players use `setAudioAttributes(attrs, false)` so neither displaces that request.
+  Transient loss ducks or pauses. **Permanent loss pauses and does not auto-resume.**
 - **Becoming noisy** (headphones unplugged, Bluetooth disconnect) pauses on every platform.
 - **tvOS/HDMI route changes** are treated as route changes, not interruptions.
 - **Another controller starting playback** (a system media control, another app's session) is handled
@@ -2879,11 +2884,13 @@ Move Up/Down and Remove actions in place of swipe gestures.
 
 ### 12.14 Sound Check
 
-On iPhone, iPad, Mac and Apple TV, Settings places Sound Check beside Dolby Atmos. The switch
-defaults to off and belongs to the device. A change leaves the playing item alone and rebuilds
-the next preload unless the handoff has already begun. Capture the stereo level once per
-listening session, including bypass. Keep it across seeks, stalls and replacement attempts
-such as route recovery. A promoted preload brings its own session level.
+On iPhone, iPad, Mac and Apple TV, Settings places Sound Check beside Dolby Atmos; on Android
+phone and Android TV, Playback settings show Sound Check with the line "Evens out volume between
+songs.". The switch defaults to off and belongs to the device. A change leaves the playing item
+alone and rebuilds the next preload unless the handoff has already begun (on Android, only when
+the preload's gain changes, so an unchanged prepared song keeps its prefetched bytes). Capture
+the stereo level once per listening session, including bypass. Keep it across seeks, stalls and
+replacement attempts such as route recovery. A promoted preload brings its own session level.
 
 Use the song's gain in dB and linear peak from OpenSubsonic `replayGain.trackGain` and
 `replayGain.trackPeak`, or Dulcet API v1 `loudness.trackGainDb` and `loudness.trackPeak`.
@@ -2897,7 +2904,12 @@ fields independently. Limit the correction to −20…0 dB and cap it at −20 l
 when the peak is known. Install attenuation on the
 AVPlayerItem at time zero before insertion. Each side of a gapless transition or crossfade
 retains its own mix. Listener volume stays independent. Off, unknown gain and actual Atmos
-renditions bypass processing. A stereo fallback uses the song's level.
+renditions bypass processing. A stereo fallback uses the song's level. On Android, a custom
+`MediaCodecAudioRenderer` and 16-bit PCM `AudioProcessor` scale each stream by its `MediaItem`
+gain keyed on `outputStreamOffsetUs` before `AudioTrack` (each crossfade player has its own
+processor; E-AC-3 JOC and AC-4 formats bypass), leaving `player.volume` to listener volume,
+sleep fade and crossfade; when an incoming `AndroidTrack` lacks loudness values while Sound Check
+is on, the controller looks them up off the main thread from `localTrack` and `cache_track`.
 
 Track discovery can delay initial attachment. If discovery is still pending at natural end,
 start the successor immediately at unity on the same asset with ordinary startup recovery.
@@ -9051,6 +9063,23 @@ SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported
 "Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled; an album and a
 playlist play in their order. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
 
+**2026-12-25 — Sound Check on Android (§12.14).** Android phone and Android TV gain the
+device-scoped Sound Check switch in Playback settings ("Evens out volume between songs."), off
+by default. Loudness metadata (`trackGainDb`, `trackPeak`) now flows through `AndroidTrack` and
+all Android library/search/radio/download/Auto adapters, with an off-main fallback to `localTrack`
+and `cache_track` when Sound Check is on. A `MediaCodecAudioRenderer` + 16-bit PCM `AudioProcessor`
+scales decoded samples per stream offset before `AudioTrack` (bypassing Atmos MIME types and
+keeping `player.volume` for volume, sleep fade and crossfade), and toggling Sound Check discards
+a prepared preload only when its gain changes.
+
+**2026-12-25 — Android plays on through dead spots (§12.9, §12.12).** Android now matches iPhone's
+30-minute outage ride-out for both single- and multi-address accounts: `AndroidPlaybackDataSource`
+continues ETag-tagged originals in place at the exact byte with `If-Range` (including across bounded
+256 KB recovery pieces) and hedges after 5 s of silence; `AndroidPlaybackController` sets
+`queue.waitsForServer`, wakes immediately on network or server return (cancelling hanging opens on a
+network switch), holds focus, becoming-noisy handling and a wake lock until `Play` reaches Media3,
+and raises Media3's stuck-buffering timeout past 30 minutes.
+
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
 too, and it stood still six times. The app asks for a song piece by piece over minutes, and each piece waited for the disks anew.
@@ -9373,7 +9402,8 @@ change stays, and the library is read again in full, before any outbox is sent. 
 works the same way. A song the server no longer has goes the way of any deleted song: a chosen download stays on the
 device, an automatic one leaves after the next complete My Library read. Another library asks the person as before,
 and is asked about its songs once until they answer or the identity changes. A server that fails to answer
-decides nothing. A device with nothing to lose accepts without asking. Another server type always asks.
+decides nothing. At an address without encryption the songs are asked for only after the person has typed the
+password (2026-12-25). A device with nothing to lose accepts without asking. Another server type always asks.
 For an account with several addresses, an address set aside for its new instance answers only the identity and
 song lookups, over the HTTPS verified at enrollment, until the identity is accepted; such an account used to look
 unreachable with no question. The limits: songs added after the backup count as missing, so a device whose
@@ -12075,6 +12105,56 @@ is also removed but is not presented as downloads.
 Cancel leaves credentials, active account, player, files and bindings unchanged. Counts that cannot
 be read fail closed. Adding or selecting a saved server preserves data and requires no deletion
 consent.
+
+**2026-12-25 — An address without encryption says who it is before a sign-in goes there.**
+At a saved `http` address another network can hold somebody else's machine. For an account whose
+server has told an `instanceId`, the first signed request after a change of network, and the first
+one of a process, waits for one unsigned `GET /.well-known/dulcet` at that address, 10 seconds at most and up to
+3 more to look up a name. Everything that
+asks meanwhile (pages, covers, the player, downloads, the list of devices) waits for the same answer, and connecting or
+validating lineage counts as that answer. Another `instanceId` is ServerIdentityChanged, and a
+machine that isn't a server which tells its id counts as Unreachable; neither gets a password, a
+token or a device key. A change that waits to be sent (a favourite, a rating, a playlist) stays
+waiting, counts no failure and goes out when the own server answers again. What is on the device is
+shown without waiting. `https` addresses and
+servers without an `instanceId` are never asked, so nothing changes for them. A password the person
+has just typed goes where they say; the saved one that merely stands in the form does not, whatever
+else was changed there. So a restored server, which has another `instanceId`, gets no saved password
+over `http`: after the person has typed it, that server is asked about the songs known here, and
+everything stays as in the entry of 2026-12-24.
+Android goes by the number of the default network, read at the request, because the callback comes
+later than the first request, and under a VPN by the networks below it as well. Each redirect asks
+again, and the network is compared once more when the connection stands, before anything is sent.
+Platforms that can't name the network ask again after every reported change and after a return to the
+screen. The player and background downloads on Apple's systems use requests signed earlier, which
+this doesn't hold back. An id is public: this protects from a stranger's machine that happens to
+stand there, not from one that copies the id. Whoever does that gets a device's own key, good until
+it is removed, or the token of a password, which can be sent again. Only `https` prevents that.
+
+**2026-12-25 — A new server at home is found by its bare address, and somebody is asked before going on without encryption.**
+A server that was just set up at home answers on port 4533 without `https`. An address typed without
+`http://` is still tried over `https` first. When that hasn't answered after 1.5 seconds, or has
+failed, the same address gets one unsigned `GET /rest/ping.view` without a name, on port 80 and then
+4533 unless a port was typed; `https` gets 4.5 seconds more at most once music has answered there.
+Only an answer in the Subsonic form counts, and only then the app asks once: "Connect without
+encryption?", with the address, and that others on this network could get into the account. Cancel
+leaves the form as it was; nothing signed goes out before the answer. This is for private addresses
+and names that only a home network knows, and for an address that a person has just typed: never for
+a saved account, a reconnect, a device's own key, a bad certificate or a public name. A redirect
+from `http` to `https` on the same machine is followed, to another machine it is not. The switch
+"Allow HTTP on this local network" stays for whoever types `http://`.
+
+**2026-12-25 — Links into the apps: a new device's code, and a server's address.**
+The square on a new device's screen is `https://getdulcet.com/join/#q1.…`, so that a phone's ordinary
+camera opens Dulcet with it. It is read like the app's own scan: a connection to private addresses
+only, and "Let … in?" with the device's name before anything is handed over. Signed out, the app says
+to sign in first and drops the code. What stands behind `#` is never sent to the website; the page
+there, for whoever doesn't have the app or has a system that didn't open it, has one button that
+hands the code on (`dulcet://join/#q1.…`). The first form of the square, `dulcet-join:q1.…`, is still
+read. `dulcet://server/#u=…` comes from the first page of somebody's own server and only fills in the
+address; name and password are typed. An address that doesn't lead home, or any while somebody is
+signed in, is shown in full first: "Is this your server?" The development apps use `dulcet-dev://`.
+An address link opened again from Android's list of recent apps counts for nothing.
 
 **2026-10-21 — Preserve media across authenticated saved-username confirmation.**
 A successful reconnect with the exact saved username and password may confirm a different username
