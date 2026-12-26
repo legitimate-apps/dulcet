@@ -597,7 +597,9 @@ public final class DulcetPlaylistEditor {
         showsResult: Bool = false,
         completion: (@MainActor (DulcetPlaylistEditResult) -> Void)? = nil
     ) {
+        guard !closed else { return }
         editing.editPlaylist(edit) { [weak self] result in
+            guard self?.closed == false else { return }
             let isShown = showsResult && result.record == .pending
             if !isShown, let message = DulcetPlaylistPresentation.notice(for: result, edit: edit) {
                 self?.session?.post(message)

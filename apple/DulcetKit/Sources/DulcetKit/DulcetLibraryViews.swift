@@ -2511,7 +2511,10 @@ struct DulcetTrackMenuItems: View {
         }
 #if os(macOS)
         Section {
-            Button(DulcetStrings.getInfo, systemImage: "info.circle") { store.songInfo.shown = track }
+            Button(DulcetStrings.getInfo, systemImage: "info.circle") {
+                guard store.isSessionItem(track.id) else { return }
+                store.songInfo.shown = track
+            }
                 .keyboardShortcut("i", modifiers: .command)
         }
 #endif

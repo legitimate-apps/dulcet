@@ -280,6 +280,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
             }
         }
     }
+    private weak var removalSheet: NSWindow?
     private var hadKeyboard = false
     private weak var table: DulcetMacSongNSTableView?
     private weak var scroll: NSScrollView?
@@ -358,6 +359,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     fileprivate func detach() {
+        if let removalSheet { removalSheet.sheetParent?.endSheet(removalSheet, returnCode: .cancel) }
         forgetSelection(of: Set(table?.selectedRowIndexes.compactMap { item(at: $0)?.id } ?? []))
         rest?.cancel()
         giveUp?.cancel()
@@ -726,8 +728,10 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
             ? DulcetStrings.removeFromLibraryQuestion(first.displayTitle) : DulcetStrings.removeFromLibraryQuestion(songs.count)
         alert.addButton(withTitle: DulcetStrings.remove)
         alert.addButton(withTitle: DulcetStrings.cancel)
-        alert.beginSheetModal(for: window) { [weak store] answer in
-            if answer == .alertFirstButtonReturn { store?.librarySession?.removeFromMyLibrary(songs) }
+        removalSheet = alert.window
+        alert.beginSheetModal(for: window) { [weak store, dialogs = store.playlistDialogs] answer in
+            guard answer == .alertFirstButtonReturn, store?.playlistDialogs === dialogs else { return }
+            store?.librarySession?.removeFromMyLibrary(songs)
         }
     }
 

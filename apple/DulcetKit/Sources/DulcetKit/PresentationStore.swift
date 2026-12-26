@@ -594,7 +594,8 @@ public final class DulcetPresentationStore {
     /// The song whose share sheet is up.
     var songShare: DulcetSongShare?
     /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
-    @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
+    private(set) var playlistDialogs = DulcetMacPlaylistDialogState()
+    var accountPresentationID: ObjectIdentifier { ObjectIdentifier(playlistDialogs) }
 #endif
     @ObservationIgnored private var navigationWriter = "initialization"
 
@@ -802,6 +803,21 @@ public final class DulcetPresentationStore {
         accountPassword = initialSnapshot.accountForm.password
         accountAllowLocalHTTP = initialSnapshot.accountForm.allowLocalHTTP
 
+#if os(macOS) || os(iOS)
+        // The library window can be closed when the account changes.
+        librarySession?.onAccountChange = { [weak self] in
+            guard let self else { return }
+            playlistDialogs = DulcetMacPlaylistDialogState()
+            songShare = nil
+#if os(macOS)
+            songInfo.shown = nil
+            songSelection.clear()
+            serviceHint.isConnecting = false
+            serviceHint.follow(nil, in: self)
+            signOutOffer = nil
+#endif
+        }
+#endif
         (source as? DulcetAccountDataSource)?.onQueueRemoved = { [weak self] id in
             if self?.queueFeeder.provider == id { self?.queueFeeder.stop() }
         }

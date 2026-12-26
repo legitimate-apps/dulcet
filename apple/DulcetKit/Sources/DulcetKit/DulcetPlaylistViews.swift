@@ -196,8 +196,8 @@ private struct DulcetPlaylistsListPage: View {
         // What was typed while this page still had a field would go on hiding playlists.
         .onAppear { store.showAllPlaylists(in: library) }
 #endif
-        .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
-            store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server, folder: folder?.rawID)
+        .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { [editor = store.playlistEditor] name in
+            editor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server, folder: folder?.rawID)
         }
     }
 
@@ -303,10 +303,12 @@ private struct DulcetPlaylistPageContent: View {
                 initial: model.window?.header?.displayTitle ?? "",
                 confirm: DulcetStrings.playlistRename
             ) { name in
+                guard store.isSessionItem(id) else { return }
                 DulcetUIProofMarkers.detail("playlist.rename.submit", context: "id=\(id.rawID)")
                 store.playlistEditor?.perform(.rename(playlistID: id.rawID, name: name))
             }
             .dulcetPlaylistDeleteConfirmation(name: model.window?.header?.displayTitle, isPresented: $confirmingDelete) {
+                guard store.isSessionItem(id) else { return }
                 store.playlistEditor?.perform(.delete(playlistID: id.rawID)) { result in
                     guard result.record == .pending || result.record == .compactedAway else { return }
                     store.popReader(to: Array(store.readerPath.dropLast()))
@@ -1255,7 +1257,7 @@ private struct DulcetPlaylistSheets: ViewModifier {
                 get: { editor?.addition },
                 set: { editor?.addition = $0 }
             )) { addition in
-                DulcetAddToPlaylistSheet(addition: addition)
+                DulcetAddToPlaylistSheet(editor: editor, addition: addition)
                     .environment(store)
             }
             .dulcetPlaylistDeleteConfirmation(name: editor?.deletionNameToConfirm, isPresented: Binding(
@@ -1325,6 +1327,7 @@ private extension View {
 private struct DulcetAddToPlaylistSheet: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var naming = false
+    let editor: DulcetPlaylistEditor?
     let addition: DulcetPlaylistAddition
 
     var body: some View {
@@ -1344,7 +1347,7 @@ private struct DulcetAddToPlaylistSheet: View {
                         .accessibilityIdentifier("dulcet.addToPlaylist.new")
                         ForEach(editable) { item in
                             Button {
-                                store.playlistEditor?.add(addition, to: item.id.rawID)
+                                editor?.add(addition, to: item.id.rawID)
                             } label: {
                                 HStack(spacing: DulcetSpacing.sm) {
                                     DulcetArtworkView(artwork: item.artwork, size: 72)
@@ -1379,7 +1382,7 @@ private struct DulcetAddToPlaylistSheet: View {
                         .accessibilityIdentifier("dulcet.addToPlaylist.new")
                     ForEach((model.window?.items ?? []).filter(\.isEditable)) { item in
                         Button {
-                            store.playlistEditor?.add(addition, to: item.id.rawID)
+                            editor?.add(addition, to: item.id.rawID)
                         } label: {
                             HStack(spacing: DulcetSpacing.sm) {
                                 DulcetReaderItemArtwork(item: item, size: DulcetMetrics.denseRowArtworkSize)
@@ -1407,7 +1410,7 @@ private struct DulcetAddToPlaylistSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(DulcetStrings.playlistCancel) {
-                        store.playlistEditor?.addition = nil
+                        editor?.addition = nil
                     }
                 }
             }
@@ -1416,7 +1419,7 @@ private struct DulcetAddToPlaylistSheet: View {
         .frame(minWidth: 360, minHeight: 420)
 #endif
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
-            store.playlistEditor?.createPlaylist(named: name, with: addition)
+            editor?.createPlaylist(named: name, with: addition)
         }
 #endif
     }
