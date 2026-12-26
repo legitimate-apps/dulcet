@@ -158,10 +158,7 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
     var link by remember(account) { mutableStateOf<String?>(null) }
     LaunchedEffect(account) {
         val instance = serverInstance(context, account.providerInstanceId) ?: return@LaunchedEffect
-        // TV has debug and release builds, without the phone's channel flavors.
-        val development = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val scheme = if (development || context.packageName.endsWith(".dev")) "dulcet-dev" else "dulcet"
-        link = "$scheme://services/#s=$instance".takeIf { JoinLink.read(it) == JoinLink.Services(instance) }
+        link = "${context.getString(R.string.phone_link_scheme)}://services/#s=$instance".takeIf { JoinLink.read(it) == JoinLink.Services(instance) }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(services) {
