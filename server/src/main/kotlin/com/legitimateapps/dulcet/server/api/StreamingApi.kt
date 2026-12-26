@@ -47,7 +47,7 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
         )))
     }
     fun step(call: Call, value: JsonObject): Reply {
-        val local = if ("shortUrl" in value && ctx.connections.publicSignIn(call.user)?.startsWith("https://") != true) j("homeOnly" to true) else emptyMap()
+        val local = if ("shortUrl" in value && ctx.connections.publicSignIn(call.user)?.startsWith("https://") != true) j("homeOnly" to true) else j()
         return extensionReply("dulcetStreamingStep", JsonObject(value + person(call) + local))
     }
     fun origin(call: Call): String {

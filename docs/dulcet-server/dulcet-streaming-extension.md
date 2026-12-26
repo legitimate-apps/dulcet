@@ -54,7 +54,13 @@ opens `dulcet://services/#s=<server ID>&person=<account ID>&personName=<name>` o
 Fragment values are percent-encoded. The name is omitted if the link would exceed 600 bytes.
 Pass `app=dulcet-dev` on connect to use that scheme. The default for every other value is `dulcet`.
 
-Every `open` step and cookie sign-in also has `shortUrl` (an absolute URL string, optional on older servers). Use it for the
+A `form` with a single required paste field also gets a ticket when the field has a web link or
+asks for the address of a page that failed to load. The page opens the service in a new tab where
+there is a link. It posts `answer=<pasted text>` as `application/x-www-form-urlencoded` to
+`POST /streaming/open/{ticket}`. The ticket identifies the question and account. The page shows
+a rejected answer’s error and lets the person try again. Forms asking for a name or password stay in the app.
+
+Every `open` step, cookie sign-in and paste form has `shortUrl` (an absolute URL string, optional on older servers). Use it for the
 television's QR code. It points to `GET /streaming/open/{ticket}` on the first public HTTPS route visible to this account
 (lowest priority number, then route ID), then the configured `public-url`, then the receiving
 address. The ticket, Continue destination and return address use the same base, including its prefix.
@@ -70,7 +76,7 @@ changes, setup ends, or ten minutes pass, whichever comes first. When polled aft
 minutes the server gives out a new ticket without shortening or extending the old one. Redraw the
 code when `shortUrl` changes and keep focus in place. An expired page asks for a fresh scan.
 
-Read the step again every two seconds during `open` and `wait`. `until` is when the step runs out. Answers go in
+Read the step again every two seconds during `open`, `wait` and while showing a ticket. `until` is when the step runs out. Answers go in
 `values`, a JSON object of field keys; send them as a form POST, never in an address. At Apple Music's `open` step
 there is also a `developerToken`: an app that can sign in with it on the device answers with
 `{"music-user-token": "…"}` and needs no page.

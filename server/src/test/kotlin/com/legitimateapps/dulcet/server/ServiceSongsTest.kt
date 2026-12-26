@@ -9,8 +9,12 @@ import com.legitimateapps.dulcet.server.v1.j
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Parameters
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.delay
@@ -99,6 +103,33 @@ class ServiceSongsTest {
         page = j("type" to "progress")
         services.step(user, "sign-in", "https://home.example/music")
         assertEquals(HttpStatusCode.NotFound, client.get(fresh).status)
+    }
+
+    @Test fun `a phone can correct a rejected key but cannot answer the next question with its ticket`() = station {
+        val key = "soloist_api_key"
+        fun form(field: String, error: String? = null) = j("flow_id" to "paste", "type" to "form", "step_id" to field,
+            "entries" to listOf(j("key" to field, "required" to true, "type" to "secure_string", "help_link" to "https://service.test/")),
+            "errors" to j(field to error))
+        var page = form(key)
+        val sent = mutableListOf<String?>()
+        assistant.setup = { command, args -> when (command) {
+            "config/providers/setup", "config/flows/get" -> 200 to page.toString()
+            "config/flows/submit" -> {
+                sent += args.getValue("values").jsonObject.text(key)
+                page = if (sent.size == 1) form(key, "soloist_api_key_invalid") else form("password")
+                200 to page.toString()
+            }
+            else -> null
+        } }
+        val services = ctx.serviceSongs.services!!
+        val path = services.connect(user, "spotify", "").text("shortUrl")!!
+        assertTrue("https://developer.spotify.com/" in client.get(path).bodyAsText())
+        suspend fun send(value: String) = client.post(path) { setBody(FormDataContent(Parameters.build { append("answer", value) })) }
+        assertTrue("Copy the entire key" in send("partial").bodyAsText())
+        assertEquals(HttpStatusCode.OK, send("complete").status)
+        assertEquals(HttpStatusCode.NotFound, send("again").status)
+        assertEquals(listOf<String?>("partial", "complete"), sent)
+        assertNull(services.step(user, "paste", "").text("shortUrl"))
     }
 
     @Test fun `two performers on a compilation get their own recordings of the same title`() = station {

@@ -112,6 +112,12 @@ docker run -d --name dulcet --network dulcet -p 4533:4533 -v /path/to/music:/mus
   -e DULCET_INTEGRATION_MUSIC_ASSISTANT_URL=http://music-assistant:8095 dulcet-server
 ```
 
+When connecting on a television, scan the code with a phone. A visible public HTTPS route lets the
+phone open the page away from home. Otherwise the server uses `public-url` or the address the television
+used. For a home address, put the phone on the same Wi-Fi. Leave the page open when following a link
+to get a key, then return and paste it there. For Deezer, SoundCloud and YouTube Music, open Dulcet
+on the phone and use the same account as on the television.
+
 Two services need more than that:
 
 - **Spotify** is connected by choosing "Music Assistant Pairing" in the Spotify app, which finds it only in its own network. Run
