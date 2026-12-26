@@ -481,13 +481,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     func serverAnswersAgain() {
-        if reconciled, client?.retryStoppedDownloads(explicit: false) == true {
-            notifyDownloadStateChanged()
-            client?.checkServerNow()
-            wakeDownloads()
-        } else {
-            serverAnswered()
-        }
+        guard reconciled, client?.retryStoppedDownloads(explicit: false) == true else { return serverAnswered() }
+        notifyDownloadStateChanged()
+        client?.checkServerNow()
+        wakeDownloads()
     }
 
     func serverAnswered() {
@@ -1080,7 +1077,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func notifyDownloadStateChanged() {
-        if serverCheck != nil, let boundary = retryNotBeforeWallClock { scheduleServerCheck(at: boundary) }
+        if serverCheck != nil, let boundary = retryNotBeforeWallClock { scheduleRetry(at: boundary) }
         refreshWaitingAlbums()
         stateRefreshHandler?()
     }
@@ -2514,18 +2511,21 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func scheduleRetry(at boundary: Int64?) {
-        let wait = client?.serverNotBefore ?? 0
-        let held = wait > Date().downloadWallClockMilliseconds
-        guard let boundary = held ? wait : boundary, boundary < Int64.max else { return }
-        if let current = retryNotBeforeWallClock, current > Date().downloadWallClockMilliseconds,
-           held ? current == boundary : current <= boundary {
-            scheduleServerCheck(at: current)
+        if serverCheck != nil, reconciled, waitingDeliveries.isEmpty, !hasPendingBackgroundWork,
+           client?.nextDownloadWork() == Int64.max {
+            cancelRetry()
             return
         }
+        let now = Date().downloadWallClockMilliseconds
+        let wait = client?.serverNotBefore ?? 0
+        let current = retryNotBeforeWallClock.flatMap { $0 > now ? $0 : nil }
+        let boundary = wait > now ? wait : min(current ?? .max, boundary ?? .max)
+        guard boundary < Int64.max else { return }
+        scheduleServerCheck(at: boundary)
+        guard current != boundary else { return }
         retryTask?.cancel()
         retryNotBeforeWallClock = boundary
-        scheduleServerCheck(at: boundary)
-        let delay = max(0, boundary - Date().downloadWallClockMilliseconds)
+        let delay = max(0, boundary - now)
         retryTask = Task { @MainActor [weak self] in
             if delay > 0 {
                 try? await Task.sleep(for: .milliseconds(delay))
@@ -3663,11 +3663,7 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
                 } else if task.taskIdentifier == serverCheck?.taskIdentifier {
                     serverCheck = nil
                     // The service itself can refuse a task before its start date.
-                    if (retryNotBeforeWallClock ?? 0) <= Date().downloadWallClockMilliseconds {
-                        wakeDownloads()
-                    } else {
-                        scheduleRetry(at: retryNotBeforeWallClock)
-                    }
+                    if (retryNotBeforeWallClock ?? 0) <= Date().downloadWallClockMilliseconds { wakeDownloads() }
                 }
                 return
             }

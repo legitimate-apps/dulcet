@@ -333,12 +333,12 @@ SELECT d.download_id
 FROM download AS d
 JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
 LEFT JOIN offline_media_retention AS r USING (server_id, raw_id, transcode_profile)
-WHERE d.server_id = ? AND d.state IN ('queued', 'interrupted')
-  AND (p.retry_not_before_wall_clock IS NULL OR p.retry_not_before_wall_clock <= ?)
+WHERE d.server_id = :server_id AND d.state IN ('queued', 'interrupted')
+  AND (p.retry_not_before_wall_clock IS NULL OR p.retry_not_before_wall_clock <= :now)
   AND (r.server_id IS NULL OR r.explicit_download = 1 OR r.automatic_download = 1)
   AND (:allowAll = 1 OR EXISTS (
     SELECT 1 FROM library_depth_entry AS e
-    WHERE e.server_id = d.server_id AND e.category = ? AND e.raw_id = d.download_id AND e.value = '1'
+    WHERE e.server_id = d.server_id AND e.category = :category AND e.raw_id = d.download_id AND e.value = '1'
   ))
 LIMIT 1;
 
