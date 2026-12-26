@@ -94,8 +94,12 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
 
 internal const val OPENING_TIMEOUT_MS = 90_000L
 
-internal class PlaybackStart(val context: Context?, val accountId: String, val title: String, val job: Job) {
-    val generation = AndroidPlaybackController.choosePlayback(job, accountId, context)
+internal class PlaybackStart(
+    val context: Context?, val accountId: String, val title: String, val job: Job, val fromApp: Boolean = false,
+) {
+    // The activity protects the tap while binding. A background session needs its
+    // foreground notification first, then openQueue takes focus before lookup.
+    val generation = AndroidPlaybackController.choosePlayback(job, accountId, context, requestFocus = fromApp)
     val controller = CompletableDeferred<AndroidPlaybackController>()
 }
 
@@ -116,7 +120,7 @@ public class PlaybackBinding(context: Context? = null) {
         title: String,
         lookup: suspend () -> ((AndroidPlaybackController) -> Unit)?,
     ): Job = CoroutineScope(Dispatchers.Main.immediate).launch {
-        val start = PlaybackStart(app, accountId, title, coroutineContext.job)
+        val start = PlaybackStart(app, accountId, title, coroutineContext.job, fromApp = true)
         held = start
         try {
             ensureActive()

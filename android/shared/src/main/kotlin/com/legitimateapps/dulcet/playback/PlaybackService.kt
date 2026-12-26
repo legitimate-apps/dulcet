@@ -31,6 +31,8 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionError
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.SessionCommand
 import androidx.media3.common.Player
@@ -135,6 +137,10 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         running = this
+        // On Android 12 Media3 can refuse a controller's Play before it reaches the player.
+        setListener(object : MediaSessionService.Listener {
+            override fun onForegroundServiceStartNotAllowedException() { reportForegroundFailure() }
+        })
         // The start obligation survives cancellation of the tap that requested it.
         requested?.let { generation -> promote(pending?.takeIf { it.generation == generation }, generation) }
     }
@@ -289,8 +295,8 @@ class PlaybackService : MediaLibraryService() {
         }
         lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
         val surface = SessionSurfacePlayer(applicationContext, controller) {
-            if (libraryCallback?.selectingMusic() == true) false
-            else { openConnectionForSystemPlay(); true }
+            if (libraryCallback?.selectingMusic() != true && pending == null && !controller.state.value.playWhenReady)
+                resumeQueue(controller)
         }.also { surfacePlayer = it }
         widgetMetadataListener = object : Player.Listener {
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -479,6 +485,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     @OptIn(UnstableApi::class)
+    private fun reportForegroundFailure() {
+        session?.sendError(SessionError(SessionError.ERROR_IO, getString(R.string.now_playing_failed)))
+    }
+
+    @OptIn(UnstableApi::class)
     private fun promote(start: PlaybackStart?, generation: Long) {
         try {
             val opening = Opening(generation, start?.title)
@@ -489,7 +500,8 @@ class PlaybackService : MediaLibraryService() {
             // Only the instance receiving Android's command can finally refuse this start.
             if (start != null && requested != generation) {
                 failed(start, playback)
-                if (promoted != generation) promote(null, generation)
+                if (!start.fromApp) reportForegroundFailure()
+                else if (promoted != generation) promote(null, generation)
                 removeStart()
             }
         }
@@ -573,10 +585,6 @@ class PlaybackService : MediaLibraryService() {
             val start = PlaybackStart(this@PlaybackService, controller.providerInstanceId,
                 controller.state.value.resumeTitle(this@PlaybackService), coroutineContext.job)
             try {
-                if (!start.job.isActive) {
-                    restorePaused()
-                    return@launch
-                }
                 promote(start, start.generation)
                 if (!start.job.isActive) return@launch
                 controller.openQueue {
@@ -727,8 +735,7 @@ class PlaybackService : MediaLibraryService() {
             val service = running ?: return
             if (service.notice !is Opening && service.playback?.state?.value?.playWhenReady == true) return
             pending = start
-            if (service.notice is Opening) service.promote(start, start.generation)
-            else service.notice = Media3
+            service.promote(start, start.generation)
             if (start.job.isActive) service.surfacePlayer?.show(start)
         }
 

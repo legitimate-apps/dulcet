@@ -3,6 +3,7 @@
 package com.legitimateapps.dulcet
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -96,6 +97,21 @@ class AndroidAutoAndSystemControlsTest {
         await("car pause before the server answers", timeoutMs = 2_000) { !PlaybackService.opening(player.providerInstanceId) }
         assertFalse(player.state.value.playWhenReady)
         assertEquals(1, player.state.value.droppedAdditions?.trackCount)
+    }
+
+    @Test fun aBackgroundCarChoiceMustReachTheForegroundBeforeAskingForFocus() {
+        val (service, client) = startCar()
+        val player = assertNotNull(service.playback)
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java)!!)
+        val before = audio.lastAudioFocusRequest
+        shadowOf(service).setThrowInStartForeground(IllegalStateException())
+        client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        client.prepare()
+        client.play()
+        await("foreground refusal") { player.state.value.error != null }
+        assertSame(before, audio.lastAudioFocusRequest)
+        assertFalse(PlaybackService.opening(player.providerInstanceId))
+        assertFalse(player.state.value.playWhenReady)
     }
 
     @Test fun playSentWithARejectedCarChoiceDoesNotResumeThePausedSong() {

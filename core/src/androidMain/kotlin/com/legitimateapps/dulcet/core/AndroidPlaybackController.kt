@@ -2963,12 +2963,14 @@ public class AndroidPlaybackController internal constructor(
         }
         private var pendingChoice: PendingChoice? = null
 
-        public fun choosePlayback(pending: Job? = null, accountId: String = "", context: Context? = null): Long {
+        public fun choosePlayback(
+            pending: Job? = null, accountId: String = "", context: Context? = null, requestFocus: Boolean = true,
+        ): Long {
             val previous = pendingChoice
             pendingChoice = pending?.let { PendingChoice(it, accountId, context) }
             val choice = ++playbackChoice
             // An outgoing player already has focus. A second request would pause it.
-            pendingChoice?.let { next ->
+            if (requestFocus) pendingChoice?.let { next ->
                 if (instances.none { !it.closed && it.waitingGuard.isActive } && next.output?.requestFocus() == false)
                     next.job.cancel()
             }

@@ -453,6 +453,7 @@ internal class SystemMediaLibrary(
                 val player = playback() ?: throw CarError(signInError())
                 if (requested == null) throw CarError(badValueError())
                 PlaybackService.takeOver(start)
+                ensureActive()
                 val finished = withTimeoutOrNull(OPENING_TIMEOUT_MS) {
                     player.openQueue {
                         val reader = reader() ?: throw CarError(signInError())
