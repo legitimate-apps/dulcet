@@ -126,12 +126,31 @@ class AndroidAutoAndSystemControlsTest {
         assertEquals(1, player.state.value.droppedAdditions?.trackCount)
     }
 
+    @Test fun preparingInTheCarStaysSilentAndPauseOvertakesTheLookup() {
+        val (service, client) = startCar()
+        val player = assertNotNull(service.playback)
+        val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
+        await("open contact") { warm.isDone }
+        client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        client.prepare()
+        await("held lookup") { server.songRequested }
+        assertFalse(service.sessions.single().player.playWhenReady)
+        assertFalse(PlaybackService.opening(player.providerInstanceId))
+        client.play()
+        await("pending Play") { service.sessions.single().player.playWhenReady }
+        client.pause()
+        await("Pause before the answer", timeoutMs = 2_000) { player.loadingChoice == null }
+        assertFalse(service.sessions.single().player.playWhenReady)
+        assertFalse(player.state.value.playWhenReady)
+    }
+
     @Test fun aColdCarChoiceOutlivesTheBrowserUntilPause() {
         val (service, client) = startCar()
         val player = assertNotNull(service.playback)
         val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
         await("open contact") { warm.isDone }
         client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        client.play()
         await("song lookup") { server.songRequested }
         client.release()
         browser = null

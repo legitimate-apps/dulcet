@@ -342,7 +342,7 @@ class PlaybackService : MediaLibraryService() {
         }
         lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
         val surface = SessionSurfacePlayer(applicationContext, controller) { entry ->
-            if (entry != null || (libraryCallback?.selectingMusic() != true && pending == null && !controller.state.value.playWhenReady))
+            if (entry != null || (pending == null && libraryCallback?.playSelection() != true && !controller.state.value.playWhenReady))
                 resumeQueue(controller, entry)
         }.also { surfacePlayer = it }
         widgetMetadataListener = object : Player.Listener {
@@ -774,7 +774,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
             if (!playWhenReady) pauseSelection()
-            else if (libraryCallback?.selectingMusic() != true) playWhenLoaded()
+            else playWhenLoaded()
             return Futures.immediateVoidFuture()
         }
 
@@ -788,7 +788,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun playWhenLoaded() {
-        if (pending == null && playback?.state?.value?.playWhenReady != true) resumeQueue()
+        if (pending == null && libraryCallback?.playSelection() != true && playback?.state?.value?.playWhenReady != true) resumeQueue()
     }
 
     override fun onDestroy() {

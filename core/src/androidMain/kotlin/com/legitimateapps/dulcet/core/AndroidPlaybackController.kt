@@ -982,7 +982,7 @@ public class AndroidPlaybackController internal constructor(
         try {
             lookupChoice()?.let { choice ->
                 choice.player = this
-                if (!waitingGuard.isActive && choice.output?.requestFocus() == false) {
+                if (choice.play && !waitingGuard.isActive && choice.output?.requestFocus() == false) {
                     pause()
                     return
                 }
@@ -1082,7 +1082,7 @@ public class AndroidPlaybackController internal constructor(
             if (superseded()) return null
             cancelAutoplayWait()
             resetRouteRecovery(); boundaryRecoveryAttempt = null
-            wantsPlay = true
+            wantsPlay = pending == null || pendingChoice?.play == true
             queueConfirmation = null
             command(PlaybackCommand.Stop(id()))
             failure = null; consumed = AtomicLong()
@@ -1340,6 +1340,7 @@ public class AndroidPlaybackController internal constructor(
 
     public fun play() {
         if (!live()) return
+        if (opening != null && pendingChoice?.play == false) return
         val resolving = resolution?.takeIf { it.isActive }
         if (opening == null) {
             if (pendingChoice?.job?.isActive == true) return
@@ -3031,7 +3032,7 @@ public class AndroidPlaybackController internal constructor(
         public var playbackChoice: Long = 0
             private set
 
-        private class PendingChoice(val job: Job, var accountId: String, context: Context?) {
+        private class PendingChoice(val job: Job, var accountId: String, context: Context?, var play: Boolean) {
             var player: AndroidPlaybackController? = null
             var output: AndroidPlaybackOutputGuard? = context?.let {
                 val previous = pendingChoice?.takeIf { it.accountId == accountId && it.job.isActive }
@@ -3058,10 +3059,10 @@ public class AndroidPlaybackController internal constructor(
         private var pendingChoice: PendingChoice? = null
 
         public fun choosePlayback(
-            pending: Job? = null, accountId: String = "", context: Context? = null, requestFocus: Boolean = true,
+            pending: Job? = null, accountId: String = "", context: Context? = null, requestFocus: Boolean = true, play: Boolean = true,
         ): Long {
             val previous = pendingChoice
-            pendingChoice = pending?.let { PendingChoice(it, accountId, context) }
+            pendingChoice = pending?.let { PendingChoice(it, accountId, context, play) }
             val choice = ++playbackChoice
             previous?.job?.cancel()
             previous?.drop()
@@ -3071,6 +3072,13 @@ public class AndroidPlaybackController internal constructor(
                     next.job.cancel()
             }
             return choice
+        }
+
+        public fun playChoice(job: Job) {
+            val choice = pendingChoice?.takeIf { it.job === job && job.isActive } ?: return
+            choice.play = true
+            if (choice.player != null && instances.none { !it.closed && it.waitingGuard.isActive } &&
+                choice.output?.requestFocus() == false) job.cancel()
         }
 
         public fun finishChoice(job: Job) {

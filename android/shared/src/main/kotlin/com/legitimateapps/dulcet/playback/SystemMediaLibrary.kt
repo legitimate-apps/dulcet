@@ -435,11 +435,17 @@ internal class SystemMediaLibrary(
         LibraryResult.ofItemList(if (page >= 0 && pageSize > 0) all.drop(page * pageSize).take(pageSize) else all, params)
     }
 
-    // The selection starts playback itself. Its companion Play must never target the
-    // previous queue, even if the selection failed before the controller sent Play.
+    // Even a rejected selection must consume its companion Play, or it resumes the old queue.
+    private var preparing: PlaybackStart? = null
     private var selecting: MediaSession.ControllerInfo? = null
 
-    fun selectingMusic(): Boolean = selecting != null && session?.controllerForCurrentRequest == selecting
+    fun playSelection(): Boolean {
+        val start = preparing?.takeIf { it.job.isActive && it.generation == AndroidPlaybackController.playbackChoice }
+            ?: return selecting != null && session?.controllerForCurrentRequest == selecting
+        PlaybackService.takeOver(start)
+        AndroidPlaybackController.playChoice(start.job)
+        return true
+    }
 
     override fun onPlayerInteractionFinished(
         session: MediaSession, controllerInfo: MediaSession.ControllerInfo, playerCommands: Player.Commands,
@@ -452,19 +458,17 @@ internal class SystemMediaLibrary(
         startIndex: Int, startPositionMs: Long,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         selecting = controller
-        // Media3 queues this controller's Pause behind the returned future. The choice
-        // owns the lookup and starts playback itself, independently of that command queue.
+        // Media3 queues Pause behind the returned future. Resolve independently of it.
         scope.launch {
             val requested = mediaItems.getOrNull(if (startIndex == C.INDEX_UNSET) 0 else startIndex)
             val start = PlaybackStart(context, saved()?.id.orEmpty(),
-                requested?.mediaMetadata?.title?.toString().orEmpty(), coroutineContext.job)
+                requested?.mediaMetadata?.title?.toString().orEmpty(), coroutineContext.job, play = false)
+            preparing = start
             fun current() = start.generation == AndroidPlaybackController.playbackChoice &&
                 (start.accountId.isEmpty() || saved()?.id == start.accountId)
             try {
                 ensureActive()
                 if (requested == null) throw CarError(badValueError())
-                PlaybackService.takeOver(start)
-                ensureActive()
                 val player = awaitPlayback() ?: throw CarError(signInError())
                 if (this@SystemMediaLibrary.session !== session || !start.bind(player)) return@launch
                 val finished = withTimeoutOrNull(OPENING_TIMEOUT_MS) {
@@ -482,6 +486,7 @@ internal class SystemMediaLibrary(
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
                 if (current() && isActive) session.sendError(controller, classifyError(error))
             } finally {
+                if (preparing === start) preparing = null
                 AndroidPlaybackController.finishChoice(start.job)
                 PlaybackService.finish(start)
             }
