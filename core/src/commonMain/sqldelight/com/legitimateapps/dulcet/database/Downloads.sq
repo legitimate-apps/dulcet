@@ -191,12 +191,18 @@ UPDATE download SET state = 'queued' WHERE download_id = ?;
 
 markDownloadComplete:
 UPDATE download
-SET state = 'complete',
-    expected_byte_length = ?,
-    file_size_bytes = ?,
+SET expected_byte_length = :expected_byte_length,
+    file_size_bytes = :file_size_bytes,
+    state = CASE WHEN state NOT IN ('complete', 'stale') AND transcode_profile = 'original' AND EXISTS (
+      SELECT 1 FROM download_policy_state p
+      WHERE p.server_id = download.server_id AND p.raw_id = download.raw_id
+        AND p.transcode_profile = download.transcode_profile AND p.delivered_bitrate_kbps IS NULL
+        AND p.installed_source_size_bytes = :file_size_bytes AND p.source_size_bytes > 0
+        AND p.source_size_bytes != :file_size_bytes
+    ) THEN 'stale' ELSE 'complete' END,
     platform_resume_data = NULL,
     resume_data_created_at_wall_clock = NULL
-WHERE download_id = ?;
+WHERE download_id = :download_id;
 
 markDownloadStale:
 UPDATE download SET state = 'stale' WHERE download_id = ?;

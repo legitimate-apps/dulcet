@@ -657,10 +657,13 @@ internal class DownloadPolicyEngine(
         ) {
             return DownloadScheduleResult.TranscodeBudgetReservedForPlayback
         }
-        if (eligible.state == DownloadState.Stale) {
-            store.rememberTransferSource(eligible)
-            store.setRefresh(eligible, true)
-        } else store.markStarted(eligible.downloadId)
+        database.transaction {
+            if (eligible.state == DownloadState.Stale || eligible.platformResumeData == null) {
+                store.rememberTransferSource(eligible)
+            }
+            if (eligible.state == DownloadState.Stale) store.setRefresh(eligible, true)
+            else store.markStarted(eligible.downloadId)
+        }
         val started = requireNotNull(ownedRecord(eligible.downloadId))
         return DownloadScheduleResult.Start(
             record = started,
@@ -881,7 +884,7 @@ internal class DownloadPolicyEngine(
                 expected_container = container.databaseValue(),
                 delivered_codec = container.codecWireName(),
                 delivered_bitrate_kbps = transferCap?.takeIf { container == AudioContainer.Mp3 }?.toLong(),
-                installed_source_size_bytes = current.serverSnapshot.sizeBytes,
+                installed_source_size_bytes = store.transferSource(current) ?: current.serverSnapshot.sizeBytes,
                 server_id = current.identity.serverId,
                 raw_id = current.identity.rawId,
                 transcode_profile = current.identity.transcodeProfile,
