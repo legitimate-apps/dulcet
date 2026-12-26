@@ -234,7 +234,7 @@ private struct DulcetSearchedRow: View {
             showsIndex: false,
             queueAddition: .searchResult(track),
             onActivate: onOpen,
-            onDownload: store.downloadAction(for: track),
+            onDownload: store.downloadAction(for: item.downloadableTrack ?? track),
             activationIdentifier: "dulcet.search.searched.\(place)"
         ) {
             if let target = item.favouriteTarget {
@@ -254,7 +254,7 @@ private struct DulcetSearchedRow: View {
                 queueAddition: .searchResult(track),
                 offersAlbum: true,
                 publishedRating: item.rating,
-                onDownload: store.downloadAction(for: track),
+                onDownload: store.downloadAction(for: item.downloadableTrack ?? track),
                 onNavigate: {},
                 unavailableOffline: item.isUnavailableOffline
             )
