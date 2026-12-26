@@ -1685,8 +1685,13 @@ public final class DulcetPresentationStore {
         case .clearUpcoming, .jump: playbackChoice += 1
         }
         if intent == .clearUpcoming { queueFeeder.stop() }
+        if case .jump = intent { lastEditWasJump = true } else { lastEditWasJump = false }
         source.send(.editQueue(intent))
     }
+
+    /// What a refused edit is told as: a song of Up Next that isn't here says why, the list itself hasn't changed.
+    @ObservationIgnored private var lastEditWasJump = false
+    var refusedEditWords: String { lastEditWasJump ? DulcetStrings.readerPlaysOnReconnect : DulcetStrings.queueEditRefused }
 
     /// A queue edit that failed before it could be asked for, such as a drop that carries
     /// nothing. It gets the same feedback as an edit the queue refused.

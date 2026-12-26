@@ -1113,7 +1113,7 @@ extension View {
 
 /// The playback feedback's notices on screen now, handed down to the page that draws them.
 struct DulcetPlaybackNotices: Equatable {
-    var showingRefusal = false
+    var refusal: String?
     var skipMessage: String?
     /// Play Next or Add to Queue took (the brief confirmation).
     var confirmation: DulcetQueueEditConfirmation?
@@ -1134,7 +1134,7 @@ private struct DulcetPlaybackFeedback: ViewModifier {
     let store: DulcetPresentationStore
     let isActive: Bool
     let drawsNotices: Bool
-    @State private var showingRefusal = false
+    @State private var refusal: String?
     @State private var refusalHideTask: Task<Void, Never>?
     @State private var skipMessage: String?
     @State private var skipHideTask: Task<Void, Never>?
@@ -1143,7 +1143,7 @@ private struct DulcetPlaybackFeedback: ViewModifier {
 
     func body(content: Content) -> some View {
         let notices = DulcetPlaybackNotices(
-            showingRefusal: showingRefusal,
+            refusal: refusal,
             skipMessage: skipMessage,
             confirmation: confirmation
         )
@@ -1159,13 +1159,14 @@ private struct DulcetPlaybackFeedback: ViewModifier {
             }
             .onChange(of: store.snapshot.refusedQueueEdits) { previous, current in
                 guard isActive, current > previous else { return }
-                AccessibilityNotification.Announcement(DulcetStrings.queueEditRefused).post()
-                withAnimation(.easeInOut(duration: 0.2)) { showingRefusal = true }
+                let words = store.refusedEditWords
+                AccessibilityNotification.Announcement(words).post()
+                withAnimation(.easeInOut(duration: 0.2)) { refusal = words }
                 refusalHideTask?.cancel()
                 refusalHideTask = Task { @MainActor in
                     try? await Task.sleep(for: .seconds(3))
                     guard !Task.isCancelled else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) { showingRefusal = false }
+                    withAnimation(.easeInOut(duration: 0.2)) { refusal = nil }
                 }
             }
             .onChange(of: store.snapshot.queueEditConfirmation) { previous, current in
@@ -1243,8 +1244,8 @@ struct DulcetPlaybackNoticeStack: View {
 
     var body: some View {
         VStack(spacing: DulcetSpacing.xs) {
-            if notices.showingRefusal {
-                DulcetPlaybackNotice(text: DulcetStrings.queueEditRefused, systemImage: "exclamationmark.circle")
+            if let refusal = notices.refusal {
+                DulcetPlaybackNotice(text: refusal, systemImage: "exclamationmark.circle")
                     .accessibilityIdentifier("dulcet.queue.edit-refused")
             }
             if let confirmation = notices.confirmation {
