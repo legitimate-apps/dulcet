@@ -29,20 +29,24 @@ private const val SONG_TIMEOUT_MILLIS = 600_000L
 internal data class TranscodeCacheFile(val key: String, val path: Path)
 
 private fun transcodeKey(stamp: String): String =
-    MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray())
-        .take(16).joinToString("") { "%02x".format(it) }
+    java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray()), 0, 16)
+
+internal fun transcodePath(
+    root: Path, source: Path, identity: String, format: OutputFormat, bitrateKbps: Int, channels: Int?,
+    encoder: String?, length: Long,
+): TranscodeCacheFile {
+    val made = if (format == OutputFormat.FLAC) "flac-2" else format.name
+    val stamp = "$source|$identity|$made|$bitrateKbps|${channels ?: 0}"
+    val key = transcodeKey(if (encoder == null) stamp else "$stamp|$encoder")
+    val name = if (encoder == null) "$key.${format.suffix}" else "cbr2-$key-$length.blocks"
+    return TranscodeCacheFile(key, root.resolve(key.take(2)).resolve(name))
+}
 
 internal fun transcodeFile(
     root: Path, source: Path, identity: SourceIdentity, format: OutputFormat, bitrateKbps: Int, channels: Int?,
     encoder: String? = null, length: Long = 0, legacy: () -> Boolean = { false },
 ): TranscodeCacheFile {
-    val made = if (format == OutputFormat.FLAC) "flac-2" else format.name
-    fun file(mark: String): TranscodeCacheFile {
-        val stamp = "$source|$mark|$made|$bitrateKbps|${channels ?: 0}"
-        val key = transcodeKey(if (encoder == null) stamp else "$stamp|$encoder")
-        val name = if (encoder == null) "$key.${format.suffix}" else "cbr2-$key-$length.blocks"
-        return TranscodeCacheFile(key, root.resolve(key.take(2)).resolve(name))
-    }
+    fun file(mark: String) = transcodePath(root, source, mark, format, bitrateKbps, channels, encoder, length)
     val target = file(identity.stamp)
     if (!Files.exists(target.path)) {
         val old = file("SourceIdentity(size=${identity.size}, modified=${identity.modified})")
@@ -112,31 +116,67 @@ class Transcoder(private val ffmpeg: String) {
     private val slots = Semaphore(4, true)
     private val background = Semaphore(3)
 
-    private var build: String? = null
+    @Volatile private var build: String? = null
 
-    // A silent frame carries LAME's identifier. Include it with ffmpeg and
-    // libavcodec versions. Probe once per server instance.
+    // A silent frame carries LAME's identifier. Include it with ffmpeg and libavcodec versions.
+    private val probeCommand = listOf(ffmpeg, "-nostdin", "-f", "lavfi", "-i", "anullsrc=r=48000",
+        "-c:a", "libmp3lame", "-frames:a", "1", "-f", "mp3", "-")
+
+    private fun version(output: String): String =
+        (output.substringBefore("Input #") + Regex("LAME[0-9.]+").find(output)?.value.orEmpty()).also { build = it }
+
     @Synchronized
     internal fun mp3Version(prefetch: Boolean): String {
         build?.let { return it }
-        val probe = admitted(listOf(ffmpeg, "-nostdin", "-f", "lavfi", "-i", "anullsrc=r=48000",
-            "-c:a", "libmp3lame", "-frames:a", "1", "-f", "mp3", "-"), foreground = !prefetch, probe = true)
+        val probe = admitted(probeCommand, foreground = !prefetch, probe = true)
         val output = probe.inputStream.use { it.readBytes() }.decodeToString()
         check(probe.waitFor() == 0)
-        val version = output.substringBefore("Input #") + Regex("LAME[0-9.]+").find(output)?.value.orEmpty()
-        return version.also { build = it }
+        return version(output)
     }
 
-    internal fun mp3Block(source: Path, rate: Int, startMillis: Long, frames: Int, foreground: Boolean): Process {
-        // The resampler can consume a one-sample clip without emitting anything.
-        // Complete an existing final input frame only. Empty input remains empty.
-        val tiny = if (frames <= 4) listOf("-af", "asetnsamples=n=128:p=1") else emptyList()
-        val seek = if (startMillis > 0) listOf("-ss", "${startMillis}ms") else emptyList()
-        val command = listOf(ffmpeg, "-nostdin", "-loglevel", "error") + seek +
-            AUDIO_INPUT_ARGS + listOf("-i", source.toString(), "-map", "0:a:0", "-vn", "-sn", "-dn") + tiny +
-            listOf("-ar", "48000", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "${rate}k", "-reservoir", "0",
-                "-write_xing", "0", "-id3v2_version", "0", "-frames:a", frames.toString(), "-f", "mp3", "-")
-        return admitted(command, foreground)
+    // A listener must never wait on the background probe's monitor.
+    internal fun versionAhead(root: Path, stop: () -> Boolean): String {
+        build?.let { return it }
+        val output = Files.createTempFile(root, "version", ".part")
+        try {
+            runAhead(probeCommand, stop, output)
+            return version(Files.readAllBytes(output).decodeToString())
+        } finally { Files.deleteIfExists(output) }
+    }
+
+    internal fun mp3Block(source: Path, rate: Int, startMillis: Long, frames: Int, foreground: Boolean): Process =
+        admitted(mp3Command(source, startMillis, frames, mapOf(rate to "-")), foreground)
+
+    private fun mp3Command(source: Path, startMillis: Long, frames: Int, outputs: Map<Int, String>) = buildList {
+        addAll(listOf(ffmpeg, "-nostdin", "-loglevel", "error", "-y"))
+        if (startMillis > 0) addAll(listOf("-ss", "${startMillis}ms"))
+        addAll(AUDIO_INPUT_ARGS)
+        addAll(listOf("-i", source.toString()))
+        for ((rate, output) in outputs) {
+            addAll(listOf("-map", "0:a:0", "-vn", "-sn", "-dn"))
+            // The resampler can consume a one-sample clip without emitting anything.
+            if (frames <= 4) addAll(listOf("-af", "asetnsamples=n=128:p=1"))
+            addAll(listOf("-ar", "48000", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "${rate}k", "-reservoir", "0",
+                "-write_xing", "0", "-id3v2_version", "0", "-frames:a", frames.toString(), "-f", "mp3", output))
+        }
+    }
+
+    internal fun blocksAhead(source: Path, part: Mp3Layout.Part, outputs: Map<Int, Path>, stop: () -> Boolean) {
+        runAhead(mp3Command(source, part.startMillis, part.frames, outputs.mapValues { it.value.toString() }), stop)
+    }
+
+    private fun runAhead(command: List<String>, stop: () -> Boolean, probe: Path? = null) {
+        if (active || stop()) throw TranscodeBusyException()
+        val process = admitted(listOf("nice", "-n", "19") + command, foreground = false, probe = probe != null, output = probe)
+        val started = System.nanoTime()
+        try {
+            while (!process.waitFor(50, TimeUnit.MILLISECONDS)) {
+                // One permit belongs to this process.
+                if (slots.availablePermits() < 3 || stop()) throw TranscodeBusyException()
+                if (System.nanoTime() - started > 60_000_000_000L) throw TimeoutException("MP3 block timed out")
+            }
+            check(process.exitValue() == 0)
+        } finally { process.destroyForcibly() }
     }
 
     val active: Boolean get() = slots.availablePermits() < 4
@@ -231,12 +271,13 @@ class Transcoder(private val ffmpeg: String) {
         return admitted(command, foreground = !prefetch)
     }
 
-    private fun admitted(command: List<String>, foreground: Boolean, probe: Boolean = false): Process {
+    private fun admitted(command: List<String>, foreground: Boolean, probe: Boolean = false, output: Path? = null): Process {
         if (!foreground && !background.tryAcquire()) throw TranscodeBusyException()
         val admitted = if (foreground) slots.tryAcquire(500, TimeUnit.MILLISECONDS) else slots.tryAcquire()
         try {
             if (!admitted) throw TranscodeBusyException()
             val builder = ProcessBuilder(command)
+            if (output != null) builder.redirectOutput(output.toFile())
             if (probe) builder.redirectErrorStream(true) else builder.redirectError(ProcessBuilder.Redirect.DISCARD)
             return builder.start().also { process ->
                 process.onExit().whenComplete { _, _ ->

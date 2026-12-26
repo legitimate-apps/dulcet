@@ -30,6 +30,31 @@ internal class Mp3Layout(val rate: Int, duration: Double) {
         this[2] = ((index shl 4) or 4).toByte()
     }
 
+    // Every block starts a fresh encoder, including its own 600 ms of lead-in after a seek.
+    inner class Part(private val number: Long) {
+        private val skip = if (number == 0L) 0 else 25
+        val startMillis = maxOf(0L, number * 3000 - 600)
+        val size = minOf(length - number * block, block.toLong()).toInt()
+        val frames = skip + size / frame + 2
+
+        fun audio(output: ByteArray): ByteArray {
+            val start = skip * frame
+            if (output.size <= start || output.size % frame != 0)
+                throw IOException("Failed or empty MP3 block")
+            for (i in output.indices step frame) {
+                if ((0..2).any { output[i + it] != silence[it] })
+                    throw IOException("Invalid MP3 frame")
+            }
+            val count = minOf(output.size - start, size)
+            if (count < size && (number + 1) * block < length)
+                throw IOException("Short interior MP3 block")
+            return ByteArray(size).also { bytes ->
+                output.copyInto(bytes, 0, start, start + count)
+                for (i in count until size step frame) silence.copyInto(bytes, i)
+            }
+        }
+    }
+
     companion object {
         val rates = listOf(32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
     }
@@ -46,6 +71,7 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
     internal data class Usage(val total: Long, val flac: Long, val light: Long)
 
     internal companion object {
+        fun light(path: Path): Path = path.resolveSibling("${path.fileName}.light")
         const val DEFAULT_LIMIT = 16L * 1024 * 1024 * 1024
         private const val PART_STALE_MILLIS = 60L * 60 * 1000
         private val entries = mutableMapOf<Path, Entry>()
@@ -173,6 +199,7 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         private val beforeEncode: () -> Unit = {},
     ) : AutoCloseable {
         private val entry = acquire(path)
+        private val prepared = runCatching { acquire(light(path), readOnly = true) }.getOrNull()
 
         private var admitted = false
         private var foreground = false
@@ -180,7 +207,7 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         fun admitIfNeeded(start: Long, end: Long, foreground: Boolean) {
             val first = start / layout.block
             val last = end / layout.block
-            if (first == last) return
+            if (first == last || (prepared?.file?.length() ?: 0L) > end) return
             val ready = synchronized(entry) {
                 entry.file.seek(layout.length + first)
                 (first..last).all { entry.file.read() == 1 }
@@ -197,6 +224,7 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
 
         override fun close() = synchronized(entries) {
             if (admitted) streaming--
+            prepared?.let { release(light(path), it) }
             release(path, entry)
         }
 
@@ -224,7 +252,8 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
             verifySource()
             val number = position / layout.block
             val base = number * layout.block
-            val size = minOf(layout.length - base, layout.block.toLong()).toInt()
+            val part = layout.Part(number)
+            val size = part.size
             val mark = layout.length + number
             val mine = CompletableDeferred<ByteArray>()
             var retryAdmission = foreground
@@ -247,9 +276,18 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
                 }
             }
             try {
-                beforeEncode()
-                val bytes = encode(number, size, foreground)
-                verifySource()
+                // Only the parts actually asked for graduate to the ordinary cache.
+                val bytes = prepared?.let {
+                    synchronized(it) {
+                        if (it.file.length() < base + size) null else {
+                            it.file.seek(base)
+                            ByteArray(size).also { bytes -> it.file.readFully(bytes) }
+                        }
+                    }
+                } ?: run {
+                    beforeEncode()
+                    encode(part, foreground).also { verifySource() }
+                }
                 synchronized(entry) {
                     try {
                         entry.file.seek(base)
@@ -270,30 +308,15 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
             }
         }
 
-        private fun encode(number: Long, size: Int, foreground: Boolean): ByteArray {
-            val skip = if (number == 0L) 0 else 25
-            val frames = skip + size / layout.frame + 2
-            val process = transcoder.mp3Block(source, layout.rate, maxOf(0L, number * 3000 - 600), frames, foreground)
+        private fun encode(part: Mp3Layout.Part, foreground: Boolean): ByteArray {
+            val process = transcoder.mp3Block(source, layout.rate, part.startMillis, part.frames, foreground)
             try {
-                // ffmpeg ends with the source's own piece, which can be seconds long, so it may bring many more
-                // frames than asked for. They follow the wanted ones; read them all, or it can't exit.
+                // A final input packet can bring extra frames. Drain them so ffmpeg can exit.
                 val output = process.inputStream.use { input ->
-                    input.readNBytes(frames * layout.frame).also { input.transferTo(OutputStream.nullOutputStream()) }
+                    input.readNBytes(part.frames * layout.frame).also { input.transferTo(OutputStream.nullOutputStream()) }
                 }
-                val start = skip * layout.frame
-                if (process.waitFor() != 0 || output.size <= start || output.size % layout.frame != 0)
-                    throw IOException("Failed or empty MP3 block")
-                for (i in output.indices step layout.frame) {
-                    if ((0..2).any { output[i + it] != layout.silence[it] })
-                        throw IOException("Invalid MP3 frame")
-                }
-                val count = minOf(output.size - start, size)
-                if (count < size && (number + 1) * layout.block < layout.length)
-                    throw IOException("Short interior MP3 block")
-                return ByteArray(size).also { bytes ->
-                    output.copyInto(bytes, 0, start, start + count)
-                    for (i in count until size step layout.frame) layout.silence.copyInto(bytes, i)
-                }
+                if (process.waitFor() != 0) throw IOException("Failed MP3 block")
+                return part.audio(output)
             } finally {
                 process.destroyForcibly()
             }
