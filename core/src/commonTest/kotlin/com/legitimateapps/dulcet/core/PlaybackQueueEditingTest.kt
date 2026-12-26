@@ -244,6 +244,27 @@ class PlaybackQueueEditingTest {
     }
 
     @Test
+    fun aJumpFollowsTheChosenEntryIfAnotherWriterMovesItBeforeTheStart() {
+        var edit: (() -> Unit)? = null
+        val fixture = fixture {
+            edit?.invoke()
+            edit = null
+            true
+        }
+        val before = fixture.controller.replaceAndStart(request(listOf("a", "b", "c"))).snapshot
+        val chosen = before.entries[1].queueEntryId
+        edit = { PersistentQueueStore(fixture.database).move(SERVER, chosen, 0) }
+
+        val jump = fixture.controller.jumpTo(chosen)
+
+        assertEquals(chosen, jump.startDirective?.queueEntryId)
+        assertEquals(0, jump.snapshot.currentIndex)
+        val stored = PersistentQueueStore(fixture.database).load(SERVER)
+        assertEquals(chosen, stored.entries[assertNotNull(stored.currentIndex)].queueEntryId)
+        fixture.driver.close()
+    }
+
+    @Test
     fun jumpToStartsANewSessionAndFinalizesTheOutgoingOne() {
         val fixture = fixture()
         val started = fixture.controller.replaceAndStart(request(listOf("a", "b", "c")))
@@ -634,7 +655,7 @@ class PlaybackQueueEditingTest {
             ?.rawId
     }
 
-    private fun fixture(shuffleSeed: Int = 1): Fixture {
+    private fun fixture(shuffleSeed: Int = 1, canPlay: (ProviderItemId) -> Boolean = { true }): Fixture {
         val driver = createTestDriver()
         val database = DulcetDatabaseStore.open(driver).database
         val resumePositions = PersistentResumePositionStore(database)
@@ -648,6 +669,7 @@ class PlaybackQueueEditingTest {
                 resumePositions = resumePositions,
                 identities = PlaybackIdentitySource { prefix -> "$prefix:${identity++}" },
                 shuffleRandom = Random(shuffleSeed),
+                canPlayItem = canPlay,
             ),
         )
     }

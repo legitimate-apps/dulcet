@@ -451,24 +451,24 @@ internal class PersistentQueueStore(
      * its identity, so the current index follows it rather than staying on a number.
      */
     fun move(serverId: ServerId, queueEntryId: QueueEntryId, toIndex: Int): QueueState {
-        val state = loadActive()?.takeIf { it.serverId == serverId } ?: load(serverId)
-        val from = requireNotNull(state.order.positions[queueEntryId]) { "Unknown queue entry" }
-        require(toIndex in state.entries.indices) { "Move target outside the queue" }
-        if (from == toIndex) return state
-        val step = if (from < toIndex) 1 else -1
-        val queries = database.queueQueries
-        fun place(index: Int, position: Int) = this.place(state, state.entries[index], position)
         write {
             database.transaction {
+                val state = load(serverId)
+                val from = requireNotNull(state.order.positions[queueEntryId]) { "Unknown queue entry" }
+                require(toIndex in state.entries.indices) { "Move target outside the queue" }
+                if (from == toIndex) return@transaction
+                val step = if (from < toIndex) 1 else -1
+                val queries = database.queueQueries
+                fun placeAt(index: Int, position: Int) = place(state, state.entries[index], position)
                 // Both positions are unique. Park the lifted entry just past the end,
                 // then fill the gap one neighbour at a time before putting it down.
-                place(from, state.entries.size)
+                placeAt(from, state.entries.size)
                 var gap = from
                 while (gap != toIndex) {
-                    place(gap + step, gap)
+                    placeAt(gap + step, gap)
                     gap += step
                 }
-                place(from, toIndex)
+                placeAt(from, toIndex)
                 state.currentIndex?.let { current ->
                     val moved = when {
                         current == from -> toIndex
@@ -558,15 +558,28 @@ internal class PersistentQueueStore(
     }
 
     fun setCurrentIndex(serverId: ServerId, currentIndex: Int?): QueueState {
+        val entryId = currentIndex?.let { load(serverId).entries[it].queueEntryId }
+        return setCurrentEntry(serverId, entryId) ?: load(serverId)
+    }
+
+    fun setCurrentEntry(serverId: ServerId, entryId: QueueEntryId?): QueueState? {
         val writes = QueueTableWrites.current()
         val cached = activeRead?.takeIf { it.writes == writes && it.state?.serverId == serverId }?.state
         var committed = false
         val updated = write {
             database.transactionWithResult {
-                val current = cached?.takeIf { QueueTableWrites.current() == writes }
-                val state = (current ?: load(serverId)).copy(currentIndex = currentIndex)
-                if (current == null) database.queueQueries.insertQueueStateIfMissing(serverId.value)
-                check(database.queueQueries.updateQueuePosition(currentIndex?.toLong(), serverId.value).value == 1L)
+                val queries = database.queueQueries
+                val position = entryId?.let {
+                    queries.selectQueueEntryPosition(serverId.value, it.value).executeAsOneOrNull()
+                        ?: return@transactionWithResult null
+                }
+                val current = cached?.takeIf {
+                    QueueTableWrites.current() == writes &&
+                        (entryId == null || it.order.positions[entryId] == position?.toInt())
+                }
+                val state = (current ?: load(serverId)).copy(currentIndex = position?.toInt())
+                if (current == null && entryId == null) queries.insertQueueStateIfMissing(serverId.value)
+                check(queries.updateQueuePosition(position, serverId.value).value == 1L)
                 afterCommit { committed = true }
                 state
             }

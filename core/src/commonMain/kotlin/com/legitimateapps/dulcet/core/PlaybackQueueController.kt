@@ -1428,7 +1428,7 @@ internal class PlaybackQueueController(
         pausedStartAttempt = null
         val state = queues.loadActive()
         if (preload == null || state == null) return PlaybackQueueTransition(snapshot(), null, effects)
-        state.order.positions[preload.queueEntryId]?.let { queues.setCurrentIndex(state.serverId, it) }
+        queues.setCurrentEntry(state.serverId, preload.queueEntryId)
         // The handover is a start from the top (§15.5): clear the item's saved position after
         // the outgoing session's own write, as beginSession does, so a relaunch cannot restore it.
         return PlaybackQueueTransition(
@@ -1580,7 +1580,7 @@ internal class PlaybackQueueController(
     ): PlaybackQueueTransition {
         val entry = state.entries[index]
         if (!allowUnavailableCurrent && !canPlayItem(entry.providerItemId)) return emptyTransition(priorEffects)
-        queues.setCurrentIndex(state.serverId, index)
+        queues.setCurrentEntry(state.serverId, entry.queueEntryId) ?: return emptyTransition(priorEffects)
         val transition = beginSession(entry, replacingQueue = false, travel = travel, resume = resume,
             allowUnavailableCurrent = allowUnavailableCurrent)
         return transition.copy(effects = priorEffects + transition.effects)
