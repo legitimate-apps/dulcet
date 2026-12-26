@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.tv
 import androidx.compose.runtime.CompositionLocalProvider
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -77,6 +78,7 @@ import com.legitimateapps.dulcet.library.searchFailedBody
 import com.legitimateapps.dulcet.library.searchScopeLabel
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
 import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.SearchActivation
@@ -98,7 +100,30 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.rememberTypedText
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
+internal const val PLAYER_ALBUM = "player.album"
+internal const val PLAYER_ARTIST = "player.artist"
+
 class TvSearchActivity : ComponentActivity() {
+    private var requested by mutableStateOf<Intent?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        requested = intent
+    }
+
+    private fun fromPlayer(account: SearchAccount): ((TvNavigator) -> Unit)? {
+        val request = requested ?: return null
+        return { navigator ->
+            requested = null
+            if (request.getStringExtra(PlaybackIntents.PROVIDER) == account.providerInstanceId) {
+                val album = request.getStringExtra(PLAYER_ALBUM)
+                val artist = request.getStringExtra(PLAYER_ARTIST)
+                if (!album.isNullOrBlank()) navigator.openAlbum(album)
+                else if (!artist.isNullOrBlank()) navigator.openArtist(artist)
+            }
+        }
+    }
+
     private var controller: AndroidPlaybackController? = null
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
@@ -111,6 +136,7 @@ class TvSearchActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) requested = intent?.takeIf { it.hasExtra(PlaybackIntents.PROVIDER) }
         // Before the account is read below: a sign-out the previous process began deletes its
         // credential when this model is created (spec §14.7).
         val accountModel = ViewModelProvider(this)[TvAccountModel::class.java]
@@ -148,7 +174,8 @@ class TvSearchActivity : ComponentActivity() {
                     } else {
                         libraryState.SaveableStateProvider(current.providerInstanceId) {
                             val presenter = rememberSearchPresenter(current, searchDependencies)
-                            TvLibraryEntry(current, player, restoredAccount = true, onSignInAgain = { signingInAgain = true }) { navigator, playback ->
+                            TvLibraryEntry(current, player, restoredAccount = true, fromPlayer = fromPlayer(current),
+                                onSignInAgain = { signingInAgain = true }) { navigator, playback ->
                                 TvSearchScreen(presenter, account = current, onActivate = rememberSearchActivation(navigator, playback),
                                     playback = playback)
                             }

@@ -67,9 +67,11 @@ import androidx.compose.ui.platform.LocalContext
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
 import com.legitimateapps.dulcet.core.AndroidQueueEntry
+import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.core.StreamingFind
 import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.trackDisplayTitle
 import com.legitimateapps.dulcet.library.rememberServiceHint
 import com.legitimateapps.dulcet.library.connectionLine
 import com.legitimateapps.dulcet.library.rememberStatedConnection
@@ -270,7 +272,10 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
     val library = remember(account) {
         account?.let { runCatching { LibrarySession(context, it, foreground, restoredAccount = true) }.getOrNull() }
     }
-    library?.let { com.legitimateapps.dulcet.library.LibraryLifecycle(it) }
+    library?.let {
+        com.legitimateapps.dulcet.library.LibraryLifecycle(it)
+        TvPlaylistQuestion(it)
+    }
     val current = state.queue.getOrNull(state.currentIndex ?: -1)?.track
     val wishlist = library?.discoverWishlist
     WatchSongRequests(wishlist, state.queue.map { it.track })
@@ -315,10 +320,43 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
         return
     }
     TvNowPlayingScreen(account, if (opening != null) state.copy(playWhenReady = true) else state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
-        listening = playback?.let { controller -> { TvListeningSessionButton(state, controller::setAutoplay,
-            controller::setSleepTimer, controller::setCrossfade, rating) } },
+        listening = playback?.let { controller -> {
+            TvListeningSessionButton(state, controller::setAutoplay, controller::setSleepTimer, controller::setCrossfade, rating)
+            if (library != null && account != null) TvPlayerSongMenu(account, library, current)
+        } },
         hint = hint,
         request = current?.takeIf { it.service != null }?.let { track -> { TvSongRequest(wishlist, track) } })
+}
+
+@Composable
+private fun TvPlayerSongMenu(account: SearchAccount, session: LibrarySession, track: AndroidTrack?) {
+    val context = LocalContext.current
+    var menu by remember { mutableStateOf<AndroidTrack?>(null) }
+    var choosing by remember { mutableStateOf<TvPlaylistAddition?>(null) }
+    val song by rememberUpdatedState(track?.takeIf { it.service == null && it.providerInstanceId == account.providerInstanceId })
+    if (song != null) IconButton(onClick = { menu = song }, modifier = Modifier.testTag("tv.player.more")) {
+        Icon(DulcetIcons.MoreVert, stringResource(R.string.tv_more_options))
+    }
+    choosing?.let { TvAddToPlaylist(session, it, account) { choosing = null } }
+    val selected = menu ?: return
+    val title = context.resources.trackDisplayTitle(selected.title)
+    fun open(place: String, id: String) {
+        context.startActivity(Intent(context, TvSearchActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(PlaybackIntents.PROVIDER, selected.providerInstanceId).putExtra(place, id))
+    }
+    TvQueueMenu("tv.player.actions", title, listOfNotNull(
+        selected.albumRawId?.takeIf { it.isNotBlank() }?.let { album ->
+            TvQueueChoice(stringResource(R.string.tv_go_to_album), "tv.player.album", DulcetIcons.Album) { open(PLAYER_ALBUM, album) }
+        },
+        selected.artistRawId?.takeIf { it.isNotBlank() }?.let { artist ->
+            TvQueueChoice(stringResource(R.string.tv_go_to_artist), "tv.player.artist", DulcetIcons.Person) { open(PLAYER_ARTIST, artist) }
+        },
+        TvQueueChoice(stringResource(R.string.tv_playlist_add), "tv.player.playlist", DulcetIcons.PlaylistAdd) {
+            choosing = TvPlaylistAddition.Songs(listOf(selected.rawId), title)
+        },
+    ), stringResource(SharedR.string.queue_cancel), supporting = selected.artist,
+        artwork = { TvArtwork(account, selected.artworkKey, TV_ADD_ART_REQUEST, ArtworkEntity.Song) }) { menu = null }
 }
 
 /** The upcoming entries: what follows the playing track; the queue panel lists exactly these. */
@@ -663,7 +701,7 @@ private fun TvTransport(state: AndroidPlaybackState, playback: TvPlayerActions?,
 
 /**
  * The secondary group under the transport: the heart — its state is the filled or outlined glyph on
- * the same neutral container, never colour — then lyrics and More. The lyrics toggle's on state is
+ * the same neutral container, never colour — then lyrics, queue, listening options and More. The lyrics toggle's on state is
  * a primary container; focus stays scale and border.
  */
 @Composable

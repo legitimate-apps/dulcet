@@ -314,6 +314,7 @@ internal fun TvLibraryEntry(
     /** The account's My Library; the session's own unless a test seats one. */
     myLibrary: MyLibrarySession? = null,
     onSignInAgain: () -> Unit = {},
+    fromPlayer: ((TvNavigator) -> Unit)? = null,
     search: @Composable (TvNavigator, AndroidPlaybackController?) -> Unit,
 ) {
     val context = LocalContext.current
@@ -355,7 +356,7 @@ internal fun TvLibraryEntry(
         }
     }
     val navigator = remember(routes) {
-        TvNavigator(open = { route -> routes += route }, back = ::back, replace = { from, to ->
+        TvNavigator(open = { route -> if (routes.last() != route) routes += route }, back = ::back, replace = { from, to ->
             val index = routes.lastIndexOf(from)
             if (index >= 0) {
                 routes[index] = to
@@ -364,6 +365,7 @@ internal fun TvLibraryEntry(
         }, leave = { route -> if (routes.last() == route) back() },
             showRoot = { route -> show(routes, states, memory, route) })
     }
+    if (fromPlayer != null) LaunchedEffect(fromPlayer) { fromPlayer(navigator) }
     // Back walks down the routes, then from the search root to the library, the screen the app opens
     // on; from the library it leaves the app.
     BackHandler(enabled = routes.size > 1 || routes.single() != ROUTE_LISTEN_NOW) { navigator.back() }
