@@ -840,6 +840,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private static func originalChanged(after prefix: PlaybackPrefix?, response: URLResponse?) -> Bool {
         guard let prefix, prefix.tag == nil, let http = response as? HTTPURLResponse, http.statusCode == 206,
               strongTag(http) == nil else { return false }
+        if let previous = prefix.weakTag, let current = weakTag(http), previous != current { return true }
         // With neither validator on either piece, originals still resume by range and total length alone.
         return prefix.lastModified != http.value(forHTTPHeaderField: "Last-Modified")
     }
@@ -857,7 +858,8 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let tag = Self.strongTag(http)
         if automaticMP3 || streamsWholeResponses, tag == nil { return nil }
         if let previous, previous.totalLength != total || previous.tag != tag { return nil }
-        return ((previous?.data ?? Data()) + body, total, tag, http.value(forHTTPHeaderField: "Last-Modified"))
+        return ((previous?.data ?? Data()) + body, total, tag, Self.weakTag(http) ?? previous?.weakTag,
+                http.value(forHTTPHeaderField: "Last-Modified"))
     }
 
     private var receivedBytes: UInt64 = 0
@@ -1351,7 +1353,16 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     }
 
     private static func strongTag(_ response: HTTPURLResponse) -> String? {
-        guard let tag = response.value(forHTTPHeaderField: "ETag"), tag.utf8.count >= 2,
+        response.value(forHTTPHeaderField: "ETag").flatMap(quotedTag)
+    }
+
+    private static func weakTag(_ response: HTTPURLResponse) -> String? {
+        guard let tag = response.value(forHTTPHeaderField: "ETag"), tag.hasPrefix("W/") else { return nil }
+        return quotedTag(String(tag.dropFirst(2)))
+    }
+
+    private static func quotedTag(_ tag: String) -> String? {
+        guard tag.utf8.count >= 2,
               tag.first == "\"", tag.last == "\"",
               tag.utf8.dropFirst().dropLast().allSatisfy({ $0 == 33 || (35...126).contains($0) || $0 >= 128 })
         else { return nil }
@@ -1766,7 +1777,7 @@ private extension URLRequest {
     }
 }
 
-private typealias PlaybackPrefix = (data: Data, totalLength: Int64, tag: String?, lastModified: String?)
+private typealias PlaybackPrefix = (data: Data, totalLength: Int64, tag: String?, weakTag: String?, lastModified: String?)
 
 private final class CompositePlaybackLoadOperation: DulcetPlaybackResourceLoadOperation,
     @unchecked Sendable {

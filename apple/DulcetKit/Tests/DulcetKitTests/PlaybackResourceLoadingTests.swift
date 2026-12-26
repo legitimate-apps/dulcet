@@ -630,17 +630,19 @@ extension PlaybackResourceLoadingTests {
     }
 
     @Test(arguments: [
-        ("Mon, 01 Jun 2026 00:00:00 GMT", "Tue, 02 Jun 2026 00:00:00 GMT"),
-        ("Mon, 01 Jun 2026 00:00:00 GMT", nil),
-        (nil, "Tue, 02 Jun 2026 00:00:00 GMT")
-    ] as [(String?, String?)])
-    func aChangedLastModifiedRestartsTheRange(first: String?, next: String?) async {
+        ("Mon, 01 Jun 2026 00:00:00 GMT", "Tue, 02 Jun 2026 00:00:00 GMT", "weak"),
+        ("Mon, 01 Jun 2026 00:00:00 GMT", nil, "weak"),
+        (nil, "Tue, 02 Jun 2026 00:00:00 GMT", "weak"),
+        (nil, nil, "replacement")
+    ] as [(String?, String?, String)])
+    func aChangedValidatorRestartsTheRange(first: String?, next: String?, nextTag: String) async {
         let log = ScriptedRequestLog()
         let replacement = Data(repeating: 2, count: 96)
         let resource = ridingResource(log: log) { number in
             let start = number == 3 ? 140 : 100
             var headers = ["Content-Type": "audio/mpeg", "Content-Range": "bytes \(start)-195/960",
                            "Content-Length": String(196 - start), "ETag": "W/\"weak\""]
+            if number != 2 { headers["ETag"] = "W/\"\(nextTag)\"" }
             headers["Last-Modified"] = number == 2 ? first : next
             if number == 2 {
                 return .endedByLostConnection(status: 206, headers: headers, body: Data(repeating: 1, count: 40))
