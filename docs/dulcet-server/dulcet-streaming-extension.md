@@ -12,7 +12,7 @@ follow [Discover](dulcet-discover-extension.md).
 | `findDulcetStreamingSongs` | `songs`; `album` | `dulcetStreamingSongs` |
 | `orderDulcetStreaming` | repeated `id`, the first one asked first | the same |
 | `disconnectDulcetStreaming` | `id` | the same |
-| `connectDulcetStreaming` | `service` | `dulcetStreamingStep` |
+| `connectDulcetStreaming` | `service`, optional `app` | `dulcetStreamingStep` |
 | `getDulcetStreamingStep` | `id` | the same |
 | `answerDulcetStreamingStep` | `id`, `values` | the same |
 | `cancelDulcetStreamingStep` | `id` | none |
@@ -32,6 +32,7 @@ a label in `account`, so never infer who shared a service from that field.
 `more[]` is what can be connected beyond those, which nobody has tried yet. `about[]` says how each service is shown, so that
 one a server learns needs no new app: `service`, `name`, `color` (`#RRGGBB`), `needs`, a few words on what a person must
 have there, `tried`, false until a song of it was heard, and an optional `symbol`, a white picture on nothing for `getCoverArt`.
+Optional `needsApp: true` marks services that need Dulcet on a phone to return sign-in cookies.
 A new music catalogue in `more[]` uses the manifest name and `tried: false`. When `symbol` is absent, show the first letter.
 Step names and field keys are local to a service. New services keep their own sign-in instructions.
 A catalogue must offer tracks and separate accounts. Where it advertises search capabilities, it must support search.
@@ -48,7 +49,12 @@ what to do, and are left out where the page or the form does.
 | `done` | Connected. |
 | `failed` | It ended; `error` says why. |
 
-Every `open` step also has `shortUrl` (an absolute URL string, optional on older servers). Use it for the
+On a cookie sign-in the original `form`, `url` and cookie fields remain for phones. The ticket page
+opens `dulcet://services/#s=<server ID>&person=<account ID>&personName=<name>` or offers installation.
+Fragment values are percent-encoded. The name is omitted if the link would exceed 600 bytes.
+Pass `app=dulcet-dev` on connect to use that scheme. The default for every other value is `dulcet`.
+
+Every `open` step and cookie sign-in also has `shortUrl` (an absolute URL string, optional on older servers). Use it for the
 television's QR code. It points to `GET /streaming/open/{ticket}` on the first public HTTPS route visible to this account
 (lowest priority number, then route ID), then the configured `public-url`, then the receiving
 address. The ticket, Continue destination and return address use the same base, including its prefix.

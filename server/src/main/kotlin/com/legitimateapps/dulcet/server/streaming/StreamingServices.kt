@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.streaming
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.StartPage
 import com.legitimateapps.dulcet.server.api.SubsonicError
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.j
@@ -8,6 +9,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLParameter
 import io.ktor.http.parseUrlEncodedParameters
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.contentType
@@ -378,7 +380,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val expires = minOf(until ?: Long.MAX_VALUE, issued + 10 * 60_000L)
         val image = step.text("image").takeIf { step.text("type") == "progress" }
         val code = step.text("copy_text")
-        private val type = step.text("type")
+        val type = step.text("type")
         private val id = step.text("step_id")
         private val url = step.text("url")
         fun matches(step: JsonObject) = type == step.text("type") && id == step.text("step_id") &&
@@ -386,7 +388,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     }
 
     /** A connection being made. [relay] opens its pages on this server, for a browser that cannot reach Music Assistant. */
-    private inner class Flow(val id: String, val userId: String, val service: String, val before: Set<String>, val repair: String?) {
+    private inner class Flow(val id: String, val userId: String, val service: String, val before: Set<String>, val repair: String?, val app: String) {
         val relay = secret(24)
         private val visits = mutableListOf<Visit>()
 
@@ -432,11 +434,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     private fun flow(userId: String, id: String) = flows[id]?.takeIf { it.userId == userId }?.also { if (it.expired) stop(it, "timed_out") } ?: throw SubsonicError.notFound("Connection")
 
     /** Begins to connect [service] and answers with its first step. [origin] is this server as the browser reaches it. */
-    suspend fun connect(userId: String, service: String, origin: String): JsonObject {
+    suspend fun connect(userId: String, service: String, origin: String, app: String? = null): JsonObject {
         if (service !in OFFERED && service !in further) throw SubsonicError.notFound("Service")
         val (flow, step) = starting.getOrPut(userId) { Mutex() }.withLock {
             for (earlier in flows.values) if (earlier.userId == userId && earlier.over == null) stop(earlier, "replaced")
-            start(userId, service)
+            start(userId, service, if (app == "dulcet-dev") app else "dulcet")
         }
         val watcher = watch(flow)
         currentCoroutineContext().job.invokeOnCompletion { if (it != null) stop(flow, "aborted") }
@@ -455,7 +457,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         }
     }
 
-    private suspend fun start(userId: String, service: String): Pair<Flow, JsonObject> {
+    private suspend fun start(userId: String, service: String, app: String): Pair<Flow, JsonObject> {
         look()
         // One whose sign-in stopped working gets a new sign-in and keeps its place; whoever gives up halfway has lost nothing.
         val sources = of(userId)
@@ -470,7 +472,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             ask(userId, command, Duration.ofSeconds(60)) { if (stale == null) put("provider_domain", service) else put("instance_id", stale) }
         } as? JsonObject ?: throw MusicAssistantFailure(0, "$command: no step")
         val id = step.text("flow_id")?.takeIf { it.isNotBlank() } ?: throw MusicAssistantFailure(0, "$command: no flow")
-        val flow = Flow(id, userId, service, before, stale)
+        val flow = Flow(id, userId, service, before, stale, app)
         flows[id] = flow
         scope.launch {
             delay(FLOW_MILLIS)
@@ -733,7 +735,10 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 val fields = step["entries"].objects().filter { it.text("key") !in OURS[flow.service].orEmpty() }
                 val errors = step["errors"] as? JsonObject ?: JsonObject(emptyMap())
                 val baseError = problem(flow, errors.text("base"))
-                fun form(fields: List<JsonObject>, url: String? = null) = answer("form", "error" to baseError?.message, "reason" to baseError?.reason, "url" to url, "fields" to fields)
+                fun form(fields: List<JsonObject>, url: String? = null): JsonObject {
+                    val short = url?.let { flow.address(origin, step, null, null, expires) }
+                    return answer("form", "error" to baseError?.message, "reason" to baseError?.reason, "url" to url, "fields" to fields, "shortUrl" to short)
+                }
                 if (spotifyForm in PLAYER_FORMS) {
                     val field = fields.firstOrNull { it.text("key") == PLAYER }
                     if (spotifyForm == PLAYER && (field?.text("value") ?: field?.text("default_value")) == "librespot") {
@@ -838,7 +843,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             val nonce = secret(18)
             call.response.header("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
             call.response.header("X-Content-Type-Options", "nosniff")
-            call.respondText(connectPage(flow.service, person, visit, nonce), ContentType.Text.Html)
+            call.respondText(connectPage(flow, person, visit, nonce), ContentType.Text.Html)
         } }
         route.route("$PATH/sign-in/{relay}") { handle { page(call) { flow -> flow.developerToken?.let { SIGN_IN.replace("%TOKEN%", JsonPrimitive(it).toString()).replace("%CALLBACK%", "../callback/${flow.relay}").replace("%NAME%", name(flow)) } } } }
         route.route("$PATH/callback/{relay}") { handle { page(call) { flow ->
@@ -854,7 +859,16 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         } } }
     }
 
-    private fun connectPage(service: String, person: String, visit: Visit, nonce: String): String {
+    private fun openApp(flow: Flow, person: String): String {
+        val base = "${flow.app}://services/#s=${ctx.journal.serverId.encodeURLParameter()}&person=${flow.userId.encodeURLParameter()}"
+        val link = "$base&personName=${person.encodeURLParameter()}".takeIf { it.length <= 600 } ?: base
+        return """<p class="lede">Use Dulcet on this phone to sign in.</p>
+            <a class="go" href="${Players.escape(link)}">Open in Dulcet</a>
+            <a class="get" href="https://getdulcet.com/">I don’t have it yet</a>"""
+    }
+
+    private fun connectPage(flow: Flow, person: String, visit: Visit, nonce: String): String {
+        val service = flow.service
         val kind = kind(service) ?: ServiceKind(service, ServiceKind.name(service), "#303036")
         val symbol = kind.symbol?.let { ServiceKind.symbol(it) }?.let {
             """<img alt="" src="data:image/png;base64,${Base64.getEncoder().encodeToString(it)}">"""
@@ -862,24 +876,19 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val code = visit.code?.takeIf { it.isNotBlank() }?.let { """<strong dir="ltr">${Players.escape(it)}</strong>""" }.orEmpty()
         val image = visit.image?.let { """<img class="picture" alt="Sign-in code" src="${Players.escape(it)}">""" }.orEmpty()
         val words = visit.words?.takeIf { it.isNotBlank() }?.let { "<p>${Players.escape(it)}</p>" }.orEmpty()
-        val button = visit.target?.let { """<a href="${Players.escape(it)}" rel="noreferrer">Continue</a>""" }.orEmpty()
-        return """<!doctype html><html lang="en"><meta charset="utf-8">
-            <meta name="viewport" content="width=device-width,initial-scale=1">
-            <meta name="color-scheme" content="light dark"><title>Connect ${Players.escape(kind.name)}</title>
-            <style nonce="$nonce">
-            body{margin:0;min-height:100vh;display:grid;place-items:center;font:1.125rem/1.5 system-ui,sans-serif;text-align:center;overflow-wrap:anywhere}
-            main{width:min(88vw,23rem);padding:2rem 0}
-            header{display:grid;place-items:center;margin:auto;width:4rem;height:4rem;border-radius:24%;background:${kind.color};color:white;font-size:2rem;font-weight:700}
-            header img{width:75%}
-            h1{font-size:1.55rem;line-height:1.25;margin:1.25rem 0}
-            strong{font-size:2rem;letter-spacing:.06em;user-select:all}
-            .picture{display:block;margin:1rem auto;width:90%;max-height:50vh;object-fit:contain;background:white;padding:4%}
-            p{margin:1rem 0 0}
-            a{display:block;margin-top:1.75rem;background:#c90038;color:white;font-weight:650;text-decoration:none;border-radius:1rem;padding:.85rem}
-            @media(prefers-color-scheme:dark){header{outline:1px solid #666}a{background:#ff5275;color:#160209}}
-            </style><main><header aria-hidden="true">$symbol</header>
+        val button = if (visit.type == "form") openApp(flow, person) else visit.target?.let {
+            """<a class="go" href="${Players.escape(it)}" rel="noreferrer">Continue</a>"""
+        }.orEmpty()
+        val body = """<section class="connect"><div class="symbol" aria-hidden="true">$symbol</div>
             <h1>Connect <bdi>${Players.escape(kind.name)}</bdi> for <bdi>${Players.escape(person)}</bdi></h1>
-            $code$image$words$button</main></html>"""
+            $code$image$words$button</section>"""
+        return StartPage.layout(body, "Connect ${Players.escape(kind.name)}", nonce, """
+            .connect{width:100%;max-width:460px;overflow-wrap:anywhere}
+            .symbol{display:grid;place-items:center;width:4rem;height:4rem;margin-bottom:20px;border-radius:24%;background:${kind.color};color:white;font-size:2rem;font-weight:700}
+            .symbol img{width:75%}
+            strong{display:block;font-size:2rem;letter-spacing:.06em;user-select:all}
+            .picture{display:block;margin:1rem auto;width:90%;max-height:50vh;object-fit:contain;background:white;padding:4%}
+        """)
     }
 
     private fun name(flow: Flow) = Players.escape(personName(flow.userId).orEmpty())
@@ -943,6 +952,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             YOUTUBE to Browser("https://www.youtube.com/signin?next=https%3A%2F%2Fmusic.youtube.com%2F", mapOf("cookie" to "LOGIN_INFO")),
             "deezer" to Browser("https://account.deezer.com/en/login/", mapOf("arl_token" to "arl")),
         )
+        internal fun needsApp(service: String) = service in BROWSER
+
         private const val EXPIRED = "Scan the code on your television again to continue."
         private const val FLOW_MILLIS = 30 * 60_000L
         private const val LOAD_MILLIS = 20_000L

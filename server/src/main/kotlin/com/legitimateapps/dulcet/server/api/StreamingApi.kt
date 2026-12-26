@@ -42,7 +42,7 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
             "available" to StreamingServices.OFFERED,
             "more" to more.keys,
             "about" to (ServiceKind.ALL + more).values.map { kind ->
-                JsonObject(j("service" to kind.id, "name" to kind.name, "color" to kind.color, "needs" to kind.needs, "tried" to kind.tried, "symbol" to kind.symbol).filterValues { it != JsonNull })
+                JsonObject(j("service" to kind.id, "name" to kind.name, "color" to kind.color, "needs" to kind.needs, "needsApp" to true.takeIf { StreamingServices.needsApp(kind.id) }, "tried" to kind.tried, "symbol" to kind.symbol).filterValues { it != JsonNull })
             },
         )))
     }
@@ -82,7 +82,7 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
         "connectDulcetStreaming" to handler { c ->
             val service = c.required("service")
             // Said as a step that failed, so the person reads why where they tapped.
-            step(c, try { services.connect(c.user.id, service, origin(c)) } catch (error: MusicAssistantFailure) {
+            step(c, try { services.connect(c.user.id, service, origin(c), c.param("app")) } catch (error: MusicAssistantFailure) {
                 val problem = ServiceWords.failure(error)
                 j("id" to "", "service" to service, "type" to "failed", "error" to problem.message, "reason" to problem.reason)
             } catch (error: SubsonicError) {
