@@ -1788,8 +1788,9 @@ struct DulcetReaderTrackRow: View {
     var showsAdder = false
     /// The row's collection origin, captured in both menu and drag queue actions.
     var queueAddition: DulcetQueueAddition? = nil
-    /// Set where the list knows better than by the song alone, which it may hold twice.
-    var isPlayingOne: Bool? = nil
+    /// Set where the list knows better than by the song alone, which it may hold twice. Asked by the row, so
+    /// that a change of songs draws the rows and not their page.
+    var isPlayingOne: (() -> Bool?)? = nil
 #if os(macOS)
     /// Set in a list that chooses its rows itself, and has their clicks, keys and menu.
     var macList: DulcetMacListRow? = nil
@@ -1941,7 +1942,7 @@ struct DulcetReaderTrackRow: View {
             offline: item.isUnavailableOffline,
             // The number column marks the current song in a numbered listing, the artwork in
             // any other, as Music's do.
-            isCurrent: isPlayingOne ?? store.isNowPlaying(track),
+            isCurrent: isPlayingOne?() ?? store.isNowPlaying(track),
             showsArtwork: showsArtwork,
             showsIndex: showsIndex,
             albumArtists: albumArtists,
@@ -3810,6 +3811,7 @@ struct DulcetReaderTrackListPage: View {
             showCompleteAlbum != nil ? (row.item.trackNumber ?? row.index + 1) : window.leadingOffset + row.index + 1
         }
         let play = { (track: DulcetTrack) in
+            if kind == .genre { return store.playSong(track, in: window, of: query, sourceName: title(window)) }
             store.playReaderTracks(playable, startingAt: track, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
         }
 #if os(macOS)
