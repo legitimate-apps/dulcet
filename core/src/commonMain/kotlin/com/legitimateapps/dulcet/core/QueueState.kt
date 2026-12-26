@@ -304,26 +304,28 @@ internal class PersistentQueueStore(
         return load(serverId)
     }
 
-    fun enableShuffle(serverId: ServerId, random: Random = Random.Default): QueueState {
+    /** A change of order and the AutoPlay picks it displaces are one edit. */
+    fun removeUpcomingAutoplay(serverId: ServerId, repeat: QueueRepeatMode? = null, shuffle: Random? = null) {
         val state = load(serverId)
-        if (state.shuffleState == QueueShuffleState.Enabled) return state
-        val currentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId
-        val fixedPrefixSize = state.currentIndex?.plus(1) ?: 0
-        val playbackOrder =
-            state.entries.take(fixedPrefixSize) + state.entries.drop(fixedPrefixSize).shuffled(random)
-        val playbackPositions = playbackOrder.mapIndexed { index, entry ->
-            entry.queueEntryId to index.toLong()
-        }.toMap()
-        val stored = selectByOriginalPosition(serverId).map { row ->
-            row.copy(playbackPosition = checkNotNull(playbackPositions[row.entry.queueEntryId]))
+        val mode = repeat ?: state.repeatMode
+        val prefix = state.currentIndex?.plus(1) ?: 0
+        val turningOn = shuffle != null && state.shuffleState == QueueShuffleState.Disabled
+        val drop = state.entries.subList(prefix, state.entries.size).filter { it.addedBy == QueueAddedBy.Autoplay }
+            .mapTo(mutableSetOf()) { it.queueEntryId }
+        if (!turningOn && drop.isEmpty()) {
+            if (mode != state.repeatMode) setRepeatMode(serverId, mode)
+            return
         }
-        rewriteQueue(
-            serverId,
-            stored,
-            currentEntryId,
-            state.repeatMode,
-            QueueShuffleState.Enabled,
-        )
+        val kept = if (drop.isEmpty()) state.entries else state.entries.filterNot { it.queueEntryId in drop }
+        val original = if (state.shuffleState == QueueShuffleState.Disabled) kept
+            else selectByOriginalPosition(serverId).map(StoredQueueEntry::entry).filterNot { it.queueEntryId in drop }
+        val playback = if (!turningOn) kept else kept.take(prefix) + kept.drop(prefix).shuffled(checkNotNull(shuffle))
+        rewriteQueue(serverId, rows(original, playback), state.currentIndex?.let(state.entries::get)?.queueEntryId,
+            mode, if (turningOn) QueueShuffleState.Enabled else state.shuffleState)
+    }
+
+    fun enableShuffle(serverId: ServerId, random: Random = Random.Default): QueueState {
+        removeUpcomingAutoplay(serverId, shuffle = random)
         return load(serverId)
     }
 

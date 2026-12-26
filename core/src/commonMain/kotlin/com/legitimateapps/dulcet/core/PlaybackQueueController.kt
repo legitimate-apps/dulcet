@@ -422,7 +422,7 @@ internal class PlaybackQueueController(
         autoplayEnabled = enabled
         autoplayGeneration++
         val serverId = queues.activeServerId() ?: return emptyTransition()
-        if (!enabled) removeUpcomingAutoplay(serverId)
+        if (!enabled) queues.removeUpcomingAutoplay(serverId)
         return editedTransition()
     }
 
@@ -661,16 +661,6 @@ internal class PlaybackQueueController(
         val station = station ?: return null
         if (stopPoint == PlaybackStopPoint.EndOfQueue || currentIndex == null) return null
         return "$autoplayGeneration:station:${station.session}:${station.nextOffset}"
-    }
-
-    private fun removeUpcomingAutoplay(serverId: ServerId) {
-        val state = queues.load(serverId)
-        val current = state.currentIndex ?: -1
-        state.entries.drop(current + 1)
-            .filter { it.addedBy == QueueAddedBy.Autoplay }
-            .forEach {
-                queues.remove(serverId, it.queueEntryId)
-            }
     }
 
     /** Moves an entry to [toIndex] in the listener-visible order. The current session continues. */
@@ -1091,7 +1081,6 @@ internal class PlaybackQueueController(
         autoplayGeneration++
         if (enabled) {
             // A shuffled queue says what plays after it; AutoPlay's own picks do not belong in it.
-            removeUpcomingAutoplay(serverId)
             queues.enableShuffle(serverId, shuffleRandom)
         } else {
             queues.disableShuffle(serverId)
@@ -1109,10 +1098,9 @@ internal class PlaybackQueueController(
             QueueRepeatMode.All -> QueueRepeatMode.One
             QueueRepeatMode.One -> QueueRepeatMode.Off
         }
-        queues.setRepeatMode(serverId, next)
+        if (next == QueueRepeatMode.Off) queues.setRepeatMode(serverId, next)
+        else queues.removeUpcomingAutoplay(serverId, repeat = next)
         autoplayGeneration++
-        // Repeat already says what plays after the queue, so AutoPlay's picks leave it.
-        if (next != QueueRepeatMode.Off) removeUpcomingAutoplay(serverId)
         return editedTransition()
     }
 
