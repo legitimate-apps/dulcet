@@ -159,13 +159,19 @@ private fun ConnectButton(service: String, label: String, connecting: Boolean, e
 private fun ConnectedService(connection: StreamingConnection, icon: @Composable () -> Unit, busy: Boolean, connecting: Boolean, connect: () -> Unit,
                              moveUp: (() -> Unit)?, moveDown: (() -> Unit)?, disconnect: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
-    val lost = connection.own && !connection.working
+    val detail = when {
+        connection.working -> listOfNotNull(connection.account, stringResource(R.string.streaming_connected)).metadataLine()
+        connection.own -> connection.account
+        else -> connection.account?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.streaming_shared_by, it) }
+            ?: stringResource(R.string.streaming_ask_sharer)
+    }
     SettingRow(title = streamingServiceName(connection.service),
-        supporting = listOfNotNull(connection.account, if (lost) null else stringResource(R.string.streaming_connected)).metadataLine(),
+        supporting = detail,
         leading = icon, tag = "streaming.connected.${connection.service}",
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (lost) ConnectButton(connection.service, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
+                if (!connection.working && !connection.own) Text(stringResource(R.string.streaming_not_working), color = MaterialTheme.colorScheme.error)
+                if (!connection.working && connection.own) ConnectButton(connection.service, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
                 if (moveUp != null || moveDown != null || disconnect != null) Box(Modifier.trailingOptical()) {
                     IconButton({ menu = true }, Modifier.testTag("streaming.menu.${connection.service}")) {
                         Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu))
