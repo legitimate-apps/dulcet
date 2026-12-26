@@ -814,9 +814,9 @@ internal class LibrarySearchSession(
             val wait = ((error as? DomainError.Server.Busy)?.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
             if (error is DomainError.Server.Busy) busyUntil = reader.config.monotonic.markNow() + wait
             publish()
-            if (!reader.foreground || !authorized()) throw CancellationException()
+            if (!reader.foreground || !authorized()) throw CancellationException("This search is over")
             delay(wait)
-            if (closed || submitted != generation || !reader.foreground || !authorized()) throw CancellationException()
+            if (closed || submitted != generation || !reader.foreground || !authorized()) throw CancellationException("This search is over")
             floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
             outcome = readServer(query, retry = true)
         }
@@ -877,7 +877,7 @@ internal class LibrarySearchSession(
             val sent = reader.send(
                 "search3", parameters, issued = {
                     // A slot may have opened after the account or the foreground changed.
-                    if (!authorized() || closed || (retry && !reader.foreground)) throw CancellationException()
+                    if (!authorized() || closed || (retry && !reader.foreground)) throw CancellationException("This search is over")
                     issuedOnPath = reader.networkPathRevision
                 },
             ).requireOk("search3", parameters)
