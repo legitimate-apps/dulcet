@@ -1404,6 +1404,19 @@ internal class DownloadPolicyEngine(
         return StoredFilesVerificationResult(missingDownloadIds, missingFileRawIds, removedCacheIds)
     }
 
+    internal fun retryStoppedDownloads(serverId: String, now: Long): List<DownloadId> =
+        database.transactionWithResult {
+            records(serverId).filter { it.isRetryExhausted && !isCacheOnly(it.identity) }.map { row ->
+                restartInterrupted(row, now)
+                row.downloadId
+            }
+        }
+
+    private fun restartInterrupted(row: DownloadRecord, now: Long) {
+        store.resetRetry(row, now)
+        store.markQueued(row.downloadId)
+    }
+
     /**
      * Clears retry backoff and re-queues an interrupted row when the person explicitly asks to
      * download or retry it, or repairs a complete/stale row whose backing file disappeared.
@@ -1429,8 +1442,7 @@ internal class DownloadPolicyEngine(
                 }
             }
             DownloadState.Interrupted -> {
-                store.resetRetry(row, wallClockMilliseconds)
-                store.markQueued(row.downloadId)
+                restartInterrupted(row, wallClockMilliseconds)
                 ownedRecord(row.downloadId)
             }
             else -> row

@@ -136,6 +136,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var missingFileRawIDs: Set<String> = []
     private var pendingMissingNoticeRawIDs: Set<String> = []
     private var stoppedNoticeRawIDs: Set<String> = []
+    private var retriedAtLaunch: Set<String> = []
     private var assetsSyncTask: Task<Void, Never>?
     private var assetsSyncPending = false
     private var needsInitialAssetSync = true
@@ -383,6 +384,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    retryStoppedAtLaunch()
                     clearFramingCutOffWaits()
                     if let boundary = retryNotBeforeWallClock, boundary <= Date().downloadWallClockMilliseconds {
                         wakeDownloads()
@@ -474,6 +476,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     func serverAnswersAgain() {
+        if reconciled, client?.retryStoppedDownloads() == true {
+            notifyDownloadStateChanged()
+            client?.checkServerNow()
+            wakeDownloads()
+        } else {
+            serverAnswered()
+        }
+    }
+
+    func serverAnswered() {
         guard !remoteEligible || (client?.serverNotBefore ?? 0) > 0 else { return }
         client?.checkServerNow()
         wakeDownloads()
@@ -2133,6 +2145,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         reconciled = true
         awaitingInitialMembership = true
         reconciledWithEnrolledConnections = client.connectionsEnrolled
+        retryStoppedAtLaunch()
         excludeDownloadRootFromBackup()
         updatePlaybackProtection()
         if !pendingRemovals.isEmpty {
@@ -2184,6 +2197,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
+    private func retryStoppedAtLaunch() {
+        // A launch just to deliver a background transfer must not give a broken song endless rounds.
+        guard reconciled, isAppActive, let account, retriedAtLaunch.insert(account.providerInstanceID).inserted,
+              client?.retryStoppedDownloads() == true else { return }
+        notifyDownloadStateChanged()
+        if !awaitingInitialMembership { wakeDownloads() }
+    }
+
     private func resumeAfterInitialMembership() {
         if isAppActive { clearFramingCutOffWaits(schedule: false) }
         beginRemoteValidation()
@@ -2228,6 +2249,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 return
             }
             remoteEligible = true
+            if !stoppedNoticeRawIDs.isEmpty { notifyDownloadStateChanged() }
             // Register every already-secured receipt before opening any asynchronous window
             // in which membership changes or explicit requests could prepare a replacement.
             processSecuredDownloads()

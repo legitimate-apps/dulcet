@@ -1079,10 +1079,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         downloadController?.setServerIdentityChangedHandler { [weak self] in self?.handleServerIdentityChanged() }
         librarySession?.onServerConnectionChanged = { [weak self] available in
             self?.playbackController?.setServerAvailable(available)
-            if available { self?.downloadController?.serverAnswersAgain() }
+            if available { self?.downloadController?.serverAnswered() }
         }
         librarySession?.onFreshServerAnswer = { [weak self] in
-            self?.downloadController?.serverAnswersAgain()
+            self?.downloadController?.serverAnswered()
         }
         librarySession?.onServerAnswersAgain = { [weak self] in
             self?.playbackController?.serverAnswersAgain()

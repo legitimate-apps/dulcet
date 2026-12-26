@@ -582,6 +582,7 @@ public class AppleDownloadClient(
     }
 
     private fun serverAnswered() {
+        if (unavailableAttempts > 0) retryStoppedDownloads()
         identityUnavailable = false
         unavailableAttempts = 0
         serverNotBefore = 0
@@ -765,6 +766,12 @@ public class AppleDownloadClient(
             if (downloadNow) authorizeMeteredDownload(row, wallClockMilliseconds)
         }
         true
+    } catch (_: Throwable) { false }
+
+    public fun retryStoppedDownloads(): Boolean = try {
+        requireReconciled()
+        if (identityRejected) return false
+        requireNotNull(engine).retryStoppedDownloads(account.providerInstanceId, wallClockNow()).isNotEmpty()
     } catch (_: Throwable) { false }
 
     /** Download was tapped for a song that was asked for before, alone or with its playlist. */

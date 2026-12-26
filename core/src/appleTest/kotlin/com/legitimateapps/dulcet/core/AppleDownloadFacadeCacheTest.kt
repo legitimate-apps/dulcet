@@ -49,6 +49,26 @@ class AppleDownloadFacadeCacheTest {
     }
 
     @Test
+    fun aServerReturnGivesOneRoundEvenWhenTheNextChecksAlsoSucceed() = fixture { client ->
+        assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Mp3, 1000, 1, 1, downloadNow = true))
+        val id = client.meteredDownloadIdentifiers().single()
+        fun exhaust() {
+            repeat(5) { client.finishDownload(id, 404, "application/json", -1, -1, 2) }
+            assertTrue(client.status("broken").retryExhausted)
+        }
+        exhaust()
+        client.identityValidator = { DomainError.Transport.Timeout }
+        runBlocking { assertEquals(DomainError.Transport.Timeout, client.validateServerIdentity()) }
+        client.checkServerNow()
+        client.identityValidator = { null }
+        runBlocking { assertNull(client.validateServerIdentity()) }
+        assertEquals(0L, client.retryAttemptCount("broken"))
+        exhaust()
+        runBlocking { assertNull(client.validateServerIdentity()) }
+        assertTrue(client.status("broken").retryExhausted)
+    }
+
+    @Test
     fun anEnrolledDownloadResumesFromItsLatestCut() = fixture { client ->
         val anchor = OwnershipAnchor("provider:cache-bridge", "https://music.invalid", "fixture", "fixture")
         val route = anchor.normalizedBaseUrl
