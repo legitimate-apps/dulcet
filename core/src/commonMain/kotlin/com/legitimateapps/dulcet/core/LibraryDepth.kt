@@ -140,8 +140,10 @@ internal fun discographyGroup(types: List<String>, songCount: Int? = null): Stri
     }
 }
 
-internal fun newestDiscography(items: List<LibraryItem>, artistRawId: String? = null): List<LibraryItem> = items.map { item ->
-    if (item is LibraryItem.Album && artistRawId != null && item.artistRawId != null && item.artistRawId != artistRawId) item.copy(discographyGroup = "appearsOn") else item
+internal fun newestDiscography(items: List<LibraryItem>, artistRawId: String? = null, albumsByArtist: Set<String> = emptySet()): List<LibraryItem> = items.map { item ->
+    if (item is LibraryItem.Album && artistRawId != null && item.artistRawId != null &&
+        item.artistRawId != artistRawId && item.rawId !in albumsByArtist
+    ) item.copy(discographyGroup = "appearsOn") else item
 }.sortedWith(
     compareByDescending<LibraryItem> { (it as? LibraryItem.Album)?.originalReleaseDate ?: (it as? LibraryItem.Album)?.year?.toString().orEmpty() }
         .thenBy { (it as? LibraryItem.Album)?.title?.lowercase().orEmpty() }.thenBy { it.rawId },

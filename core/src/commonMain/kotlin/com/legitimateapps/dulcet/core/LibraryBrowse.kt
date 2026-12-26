@@ -805,16 +805,16 @@ private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): A
     audioContainerOf(string(containerKey), string("contentType"))
 
 private fun JsonObject.credit(providerInstanceId: String, role: CreditRole): List<Credit> {
-    val name = string("artist")?.takeIf(String::isNotBlank) ?: return emptyList()
-    return listOf(
-        Credit(
-            role = role,
-            name = name,
-            id = optionalOpaqueId("artistId")?.let {
-                ProviderItemId(providerInstanceId, it)
-            },
-        ),
-    )
+    val name = string("artist")?.takeIf(String::isNotBlank)
+    val artists = (get("artists") as? JsonArray).orEmpty().mapNotNull { entry ->
+        val artist = entry as? JsonObject ?: return@mapNotNull null
+        val id = (artist["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val display = artist.string("name")?.takeIf(String::isNotBlank) ?: name ?: return@mapNotNull null
+        Credit(role, display, ProviderItemId(providerInstanceId, id))
+    }
+    val primary = name?.let { Credit(role, it, optionalOpaqueId("artistId")?.let { id -> ProviderItemId(providerInstanceId, id) }) }
+    return if (artists.isEmpty()) listOfNotNull(primary)
+    else (listOfNotNull(primary?.takeIf { it.id != null }) + artists).distinctBy { it.id }
 }
 
 private fun JsonObject.duration(): Duration = optionalDuration() ?: Duration.ZERO

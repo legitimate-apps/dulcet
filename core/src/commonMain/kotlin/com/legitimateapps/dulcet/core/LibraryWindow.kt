@@ -2991,6 +2991,10 @@ internal class CollectionDetailWindow(
             else -> cache.albumsBy(rawId).mapIndexed { index, album -> CachedListRow(index, CacheItemKind.Album, album = album) }
         }
         val items = itemsOf(rows, dedupe = false).first
+        // List rows carry only the first credit. Check the other album artists before calling it a guest appearance.
+        val own = if (items.any { it is LibraryItem.Album && it.artistRawId != null && it.artistRawId != rawId }) {
+            cache.albumsBy(rawId).mapTo(mutableSetOf()) { it.record.rawId }
+        } else emptySet()
         val itemsState = when {
             state != null -> LibraryItemsState.Present
             reason == null -> LibraryItemsState.Loading
@@ -3002,7 +3006,7 @@ internal class CollectionDetailWindow(
             query, 0, cachedFreshness(state?.fetchedAtWall, live),
             // The server may have more of them.
             LibraryCoverage.Open.takeIf { state == null && itemsState == LibraryItemsState.Present },
-            null, header, newestDiscography(items, rawId), itemsState,
+            null, header, newestDiscography(items, rawId, own), itemsState,
             LibraryItemsOrder.Server, itemsUnavailableReason = reason.takeIf { itemsState == LibraryItemsState.Unavailable },
         )
     }
