@@ -802,6 +802,10 @@ public class ApplePlaybackQueueClient private constructor(
         controllerOrThrow().remove(QueueEntryId(queueEntryId))
     }
 
+    public fun removeEntries(queueEntryIds: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().removeAll(queueEntryIds.mapTo(mutableSetOf(), ::QueueEntryId))
+    }
+
     public fun clearUpcoming(): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().clearUpcoming()
     }

@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.core
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -134,6 +135,41 @@ class PlaybackQueueEditingTest {
             fixture.controller.move(started.snapshot.entries[1].queueEntryId, 2)
         }
         assertEquals(listOf("a", "b"), fixture.reopenedRawIds())
+        fixture.driver.close()
+    }
+
+    @Test
+    fun removingSeveralKeepsTheOtherCopyAndTheCurrentEntryInBothOrders() {
+        for (shuffle in listOf(false, true)) {
+            val fixture = fixture(shuffleSeed = 71)
+            val controller = fixture.controller
+            val original = controller.replaceAndStart(request(listOf("a", "b", "a", "c", "d", "e"), startIndex = 1)).snapshot
+            val before = if (shuffle) controller.setShuffle(true).snapshot else original
+            val ids = original.entries.map { it.queueEntryId }
+            val removed = setOf(ids[0], ids[4])
+            val edited = controller.removeAll(removed + ids[1] + QueueEntryId("gone")).snapshot
+
+            assertEquals(before.entries.filterNot { it.queueEntryId in removed }, edited.entries)
+            assertEquals(0, edited.currentIndex)
+            assertEquals(before.currentSession, edited.currentSession)
+            assertEquals(edited.rawIds(), fixture.reopenedRawIds())
+            val restored = if (shuffle) controller.setShuffle(false).snapshot else edited
+            assertEquals(listOf(ids[1], ids[2], ids[3], ids[5]), restored.entries.map { it.queueEntryId })
+            fixture.driver.close()
+        }
+    }
+
+    @Test
+    fun aRefusedPositionWriteRollsBackTheWholeRemoval() {
+        val fixture = fixture()
+        val before = fixture.controller.replaceAndStart(request(listOf("a", "b", "c", "d"), startIndex = 1)).snapshot
+        fixture.driver.execute(null, "CREATE TRIGGER refuse_position BEFORE UPDATE OF current_position ON queue_state " +
+            "BEGIN SELECT RAISE(ABORT, 'refused'); END", 0)
+
+        assertFails { fixture.controller.removeAll(setOf(before.entries.first().queueEntryId, before.entries.last().queueEntryId)) }
+
+        assertEquals(before, fixture.controller.snapshot())
+        assertEquals(before.rawIds(), fixture.reopenedRawIds())
         fixture.driver.close()
     }
 

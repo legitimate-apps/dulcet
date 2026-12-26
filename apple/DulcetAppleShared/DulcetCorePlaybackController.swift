@@ -2117,8 +2117,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 queueEntryId: entryID.rawValue,
                 toIndex: Int32(coreIndex)
             ))
-        case let .remove(entryID):
-            return applyEdit(queueClient.removeEntry(queueEntryId: entryID.rawValue))
+        case let .removeEntries(ids):
+            return applyEdit(queueClient.removeEntries(queueEntryIds: ids.map(\.rawValue)))
         case .clearUpcoming:
             stopWaitingForAutoplay()
             return applyEdit(queueClient.clearUpcoming())

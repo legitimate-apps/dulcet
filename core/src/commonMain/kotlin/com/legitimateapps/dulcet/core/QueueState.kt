@@ -388,40 +388,36 @@ internal class PersistentQueueStore(
         return load(serverId)
     }
 
-    fun remove(serverId: ServerId, queueEntryId: QueueEntryId): QueueState {
-        val state = load(serverId)
-        val active = if (state.shuffleState == QueueShuffleState.Enabled) {
-            selectByPlaybackPosition(serverId)
-        } else {
-            selectByOriginalPosition(serverId)
+    fun remove(serverId: ServerId, queueEntryId: QueueEntryId): QueueState =
+        removeAll(serverId, setOf(queueEntryId)) ?: load(serverId)
+
+    fun removeAll(serverId: ServerId, queueEntryIds: Set<QueueEntryId>): QueueState? = write {
+        database.transactionWithResult {
+            val state = load(serverId)
+            val current = state.currentIndex?.let { state.entries[it].queueEntryId }
+            val removed = queueEntryIds.filterTo(mutableSetOf()) { it != current && it in state.order.positions }
+            if (removed.isEmpty()) return@transactionWithResult null
+
+            val order = QueueOrder(serverId, state.entries.filterNot { it.queueEntryId in removed })
+            val updated = state.copy(order = order, currentIndex = current?.let(order.positions::getValue))
+            val original = if (state.shuffleState == QueueShuffleState.Enabled) {
+                selectByOriginalPosition(serverId).map { it.entry }.filterNot { it.queueEntryId in removed }
+            } else {
+                order.entries
+            }
+            replaceQueueEntries(updated, original.mapIndexed { index, entry ->
+                StoredQueueEntry(entry, index.toLong(), order.positions.getValue(entry.queueEntryId).toLong())
+            })
+            updated
         }
-        val removeIndex = active.indexOfFirst { it.entry.queueEntryId == queueEntryId }
-        if (removeIndex < 0) return state
-        val oldCurrentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId
-        val remainingActive = active.filterNot { it.entry.queueEntryId == queueEntryId }
-        val currentEntryId = if (oldCurrentEntryId == queueEntryId) {
-            remainingActive.getOrNull(removeIndex)?.entry?.queueEntryId
-                ?: remainingActive.lastOrNull()?.entry?.queueEntryId
-        } else {
-            oldCurrentEntryId
+    }
+
+    private fun replaceQueueEntries(state: QueueState, stored: List<StoredQueueEntry>) {
+        database.queueQueries.deleteQueueEntries(state.serverId.value)
+        stored.forEach { row ->
+            insertEntry(state.serverId, row.entry, row.originalPosition, row.playbackPosition)
         }
-        val original = selectByOriginalPosition(serverId)
-            .filterNot { it.entry.queueEntryId == queueEntryId }
-            .mapIndexed { index, row -> row.copy(originalPosition = index.toLong()) }
-        val playbackPositions = remainingActive.mapIndexed { index, row ->
-            row.entry.queueEntryId to index.toLong()
-        }.toMap()
-        val rewritten = original.map { row ->
-            row.copy(playbackPosition = checkNotNull(playbackPositions[row.entry.queueEntryId]))
-        }
-        rewriteQueue(
-            serverId,
-            rewritten,
-            currentEntryId,
-            state.repeatMode,
-            state.shuffleState,
-        )
-        return load(serverId)
+        updateState(state)
     }
 
     /**
@@ -624,16 +620,7 @@ internal class PersistentQueueStore(
                         station?.nextOffset?.toLong(), repeatBefore, serverId.value,
                     )
                 }
-                database.queueQueries.deleteQueueEntries(serverId.value)
-                stored.forEach { row ->
-                    insertEntry(
-                        serverId,
-                        row.entry,
-                        row.originalPosition,
-                        row.playbackPosition,
-                    )
-                }
-                updateState(state)
+                replaceQueueEntries(state, stored)
                 if (activate) database.queueQueries.activateQueue(serverId.value)
             }
         }

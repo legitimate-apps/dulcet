@@ -60,8 +60,10 @@ public enum DulcetQueueEditIntent: Sendable, Hashable {
     /// show, which may omit ones the library has not read yet. The controller maps it to the
     /// core queue's position.
     case move(DulcetQueueEntryID, toIndex: Int)
-    /// Removes an entry that is not the current one.
-    case remove(DulcetQueueEntryID)
+    /// Removes the named entries except the current one.
+    case removeEntries([DulcetQueueEntryID])
+
+    public static func remove(_ id: DulcetQueueEntryID) -> Self { .removeEntries([id]) }
     /// Removes everything after the current entry.
     case clearUpcoming
     /// Plays the named entry now, as a new playback session.
@@ -182,13 +184,10 @@ public struct DulcetUpNextModel: Sendable, Hashable {
         }
     }
 
-    public func removeIntents(atOffsets offsets: IndexSet) -> [DulcetQueueEditIntent] {
-        offsets.compactMap { upcoming.indices.contains($0) ? .remove(upcoming[$0].id) : nil }
-    }
-
-    /// Removes rows of the AutoPlay section.
-    public func removeAutoplayIntents(atOffsets offsets: IndexSet) -> [DulcetQueueEditIntent] {
-        offsets.compactMap { autoplay.indices.contains($0) ? .remove(autoplay[$0].id) : nil }
+    public func removeIntent(atOffsets offsets: IndexSet, autoplay: Bool = false) -> DulcetQueueEditIntent? {
+        let rows = autoplay ? self.autoplay : upcoming
+        let ids = offsets.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }
+        return ids.isEmpty ? nil : .removeEntries(ids)
     }
 
     public func jumpIntent(to entry: DulcetQueueEntry) -> DulcetQueueEditIntent {

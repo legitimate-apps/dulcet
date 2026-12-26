@@ -693,11 +693,10 @@ internal class PlaybackQueueController(
     private fun removeUpcomingAutoplay(serverId: ServerId) {
         val state = queues.load(serverId)
         val current = state.currentIndex ?: -1
-        state.entries.drop(current + 1)
+        val removed = state.entries.drop(current + 1)
             .filter { it.addedBy == QueueAddedBy.Autoplay }
-            .forEach {
-                queues.remove(serverId, it.queueEntryId)
-            }
+            .mapTo(mutableSetOf(), QueueEntry::queueEntryId)
+        if (removed.isNotEmpty()) queues.removeAll(serverId, removed)
     }
 
     /** Moves an entry to [toIndex] in the listener-visible order. The current session continues. */
@@ -713,14 +712,12 @@ internal class PlaybackQueueController(
      * interpreted: it would either stop the music or silently start something, and a listener who
      * wants either has Next and Pause.
      */
-    fun remove(queueEntryId: QueueEntryId): PlaybackQueueTransition {
+    fun remove(queueEntryId: QueueEntryId): PlaybackQueueTransition = removeAll(setOf(queueEntryId))
+
+    fun removeAll(queueEntryIds: Set<QueueEntryId>): PlaybackQueueTransition {
         val serverId = queues.activeServerId() ?: return emptyTransition()
-        val state = queues.load(serverId)
-        val current = state.currentIndex?.let(state.entries::get)
-        require(current?.queueEntryId != queueEntryId) { "The current entry cannot be removed" }
-        require(state.entries.any { it.queueEntryId == queueEntryId }) { "Unknown queue entry" }
+        requireNotNull(queues.removeAll(serverId, queueEntryIds)) { "No removable queue entries" }
         skippedPastFailures.clear()
-        queues.remove(serverId, queueEntryId)
         return editedTransition()
     }
 

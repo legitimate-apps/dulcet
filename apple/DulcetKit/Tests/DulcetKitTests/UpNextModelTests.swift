@@ -237,8 +237,8 @@ struct UpNextModelTests {
     func removalAndJumpNameEntriesAndNeverTheCurrentOne() {
         let model = DulcetUpNextModel(nowPlaying: nowPlaying(["cur", "u0", "u1"], current: 0))
 
-        #expect(model.removeIntents(atOffsets: [0, 1]) == [.remove(.init("entry-1")), .remove(.init("entry-2"))])
-        #expect(model.removeIntents(atOffsets: [7]).isEmpty)
+        #expect(model.removeIntent(atOffsets: [0, 1]) == .removeEntries([.init("entry-1"), .init("entry-2")]))
+        #expect(model.removeIntent(atOffsets: [7]) == nil)
         #expect(model.jumpIntent(to: model.upcoming[1]) == .jump(.init("entry-2")))
     }
 

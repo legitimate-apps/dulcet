@@ -463,9 +463,9 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
             guard let from = entries.firstIndex(where: { $0.id == id }), entries.indices.contains(toIndex) else { return }
             let moved = entries.remove(at: from)
             entries.insert(moved, at: toIndex)
-        case let .remove(id):
-            guard let from = entries.firstIndex(where: { $0.id == id }), from != currentEntry else { return }
-            entries.remove(at: from)
+        case let .removeEntries(ids):
+            let removed = Set(ids).subtracting([entries[currentEntry].id])
+            entries.removeAll { removed.contains($0.id) }
         case let .jump(id):
             guard let destination = entries.firstIndex(where: { $0.id == id }) else { return }
             playing = DulcetNowPlaying(
