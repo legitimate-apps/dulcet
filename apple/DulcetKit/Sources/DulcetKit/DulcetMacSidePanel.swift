@@ -164,7 +164,7 @@ struct DulcetMacPanelContent: View {
                 nowPlaying: player,
                 onEdit: store.editQueue,
                 autoplay: store.listening.map { listening in
-                    DulcetAutoplayToggle(isOn: listening.autoplayEnabled, isActive: player.autoplayActive) { store.setAutoplay($0) }
+                    DulcetAutoplayToggle(isOn: listening.autoplayEnabled, isActive: player.autoplayActive, shared: store.isListeningTogether) { store.setAutoplay($0) }
                 },
                 showsCurrentTrack: false,
                 currentNowPlaying: { [store] in store.snapshot.nowPlaying }

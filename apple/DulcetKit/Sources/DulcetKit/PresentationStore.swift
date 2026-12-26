@@ -1577,6 +1577,14 @@ public final class DulcetPresentationStore {
         source.send(.playTracks(intent))
     }
 
+    public var isListeningTogether: Bool {
+#if os(iOS) || os(macOS)
+        listenTogether?.isOn == true
+#else
+        false
+#endif
+    }
+
     var queueGeneration: Int { (source as? any DulcetQueueIdentifying)?.queueGeneration ?? 0 }
 
     func currentQueueCheck() -> @MainActor () -> Bool {

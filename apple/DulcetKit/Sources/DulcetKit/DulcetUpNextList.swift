@@ -439,7 +439,7 @@ private struct DulcetQueueHeader: View {
     }
 
     /// Only AutoPlay's songs come next, so this header stands for them.
-    private var goesOnByItself: Bool { autoplay?.isOn == true && model.onlyAutoplayFollows }
+    private var goesOnByItself: Bool { autoplay?.showsSongs == true && model.onlyAutoplayFollows }
 
     private var headerTitle: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -557,9 +557,12 @@ public struct DulcetAutoplayToggle {
     public let isActive: Bool
     public let set: (Bool) -> Void
 
-    public init(isOn: Bool, isActive: Bool, set: @escaping (Bool) -> Void) {
+    let showsSongs: Bool
+
+    public init(isOn: Bool, isActive: Bool, shared: Bool = false, set: @escaping (Bool) -> Void) {
         self.isOn = isOn
         self.isActive = isActive
+        showsSongs = isOn || shared
         self.set = set
     }
 }
@@ -597,7 +600,7 @@ struct DulcetAutoplaySection: View {
     }
 
     var body: some View {
-        if toggle.isOn && !model.autoplay.isEmpty && !model.isStation {
+        if !model.autoplay.isEmpty && !model.isStation {
             section
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dulcet.upNext.autoplay")
@@ -823,7 +826,7 @@ public struct DulcetUpNextList: View {
 
     public var body: some View {
         let model = DulcetUpNextModel(nowPlaying: nowPlaying)
-        let hasAutoplay = autoplay?.isOn == true && !model.autoplay.isEmpty
+        let hasAutoplay = autoplay?.showsSongs == true && !model.autoplay.isEmpty
         if model.upcoming.isEmpty && !hasAutoplay && model.recentHistory.isEmpty
             && (!showsCurrentTrack || nowPlaying == nil) {
             VStack(spacing: 0) {
@@ -935,7 +938,7 @@ public struct DulcetUpNextList: View {
         upcomingSection
             .listRowBackground(Color.clear)
             .dulcetQueueRowInsets()
-        if let autoplay, autoplay.isOn {
+        if let autoplay, autoplay.showsSongs {
             autoplaySection(autoplay)
                 .listRowBackground(Color.clear)
                 .dulcetQueueRowInsets()
@@ -1017,7 +1020,7 @@ public struct DulcetUpNextList: View {
 #endif
         // AutoPlay's rows answer an empty queue; with none, a list holding only Previously Played
         // or the current track still says so (OBSERVED on iPhone and iPad: a bare header).
-        section.showsEmptyState = autoplay?.isOn != true || DulcetUpNextModel(nowPlaying: nowPlaying).autoplay.isEmpty
+        section.showsEmptyState = autoplay?.showsSongs != true || DulcetUpNextModel(nowPlaying: nowPlaying).autoplay.isEmpty
         return section
     }
 }

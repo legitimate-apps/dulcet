@@ -937,6 +937,7 @@ struct DulcetNowPlayingView: View {
                         DulcetAutoplayToggle(
                             isOn: listening.autoplayEnabled,
                             isActive: player.autoplayActive,
+                            shared: store.isListeningTogether,
                             set: { store.setAutoplay($0) }
                         )
                     },

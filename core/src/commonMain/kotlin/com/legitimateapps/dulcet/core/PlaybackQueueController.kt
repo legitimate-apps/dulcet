@@ -277,6 +277,7 @@ internal class PlaybackQueueController(
 
     private fun changeQueueStore(keepPlaying: Boolean): PlaybackQueueTransition {
         val discarded = discardRegisteredPreload()
+        if (!sharing && !autoplayEnabled) queues.activeServerId()?.let(::removeUpcomingAutoplay)
         endHeldForPreload = false
         autoplayGeneration++
         takenAutoplayKey = null
