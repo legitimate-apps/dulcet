@@ -3298,6 +3298,10 @@ implements cross-origin object-storage handoff.
 - The final resolved URL is **never** handed to `AVPlayer` directly; the resource loader owns the whole
   chain (§12.4) — a second reason inline validation is the right mechanism.
 
+On Apple devices the system follows background download redirects automatically without asking
+Dulcet's redirect delegate. If a server redirects to another origin and copies the query, Dulcet
+cannot strip the credentials from that download URL.
+
 ### 13.4 Redaction as a mechanism, not a discipline
 
 - A single `Redactor` structurally parses a request URL and renders only its scheme, host, port and
