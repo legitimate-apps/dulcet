@@ -2265,11 +2265,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var listenWaitsForPlay = false
     /// Finds the others' songs in this device's library.
     var listenSearch: (any DulcetServerSearching)?
-    private var restoredStart: (attemptID: String, position: Int64)?
 
     /// Where a start begins. In a session the others' position counts, and the coordinator brings it.
     private func startPosition(_ directive: ApplePlaybackStartDirectiveDto) -> Int64 {
-        if let restoredStart, restoredStart.attemptID == directive.attemptId { return restoredStart.position }
+        if listenLink != nil, let startsAt, startsAt.attemptID == directive.attemptId { return startsAt.milliseconds }
         return listenLink == nil ? directive.resumePositionMilliseconds : 0
     }
 
@@ -2332,7 +2331,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // An account switch would immediately stop the restored attempt before it could seek.
         if endingListenAccount { return emitPresentation(.unavailable) }
         applyListeningPreference()
-        if own.snapshot?.currentSession != nil { return }
+        if own.snapshot?.currentSession != nil { return fillQueueMetadata(afresh: true) }
         let restored = queueClient.restoreCurrentPaused()
         if let directive = restored.startDirective {
             start(directive)
