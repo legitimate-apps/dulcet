@@ -156,42 +156,49 @@ internal class NameRank(private val words: List<String>) {
  * to look: a row renamed or gone since is read as it is now, and no longer matches.
  */
 internal class KnownWords {
-    private class Held {
-        val ids = ArrayList<String>()
-        val places = HashMap<String, Int>()
-        val words = ArrayList<String>()
-        val letters = ArrayList<Long>()
-        val rows = ArrayList<IntArray>()
-        var counts = IntArray(1024)
+    private class Posting(val word: String, val letters: Long) {
+        val ids = ArrayList<String>(1)
     }
 
-    private val tables = HashMap<String, Held>()
+    private var tables = HashMap<String, LinkedHashMap<String, Posting>>()
 
-    @Synchronized fun add(table: String, id: String, names: String) = with(tables.getOrPut(table) { Held() }) {
-        val row = ids.size
-        ids += id
+    @Synchronized fun replace(other: KnownWords) { tables = other.tables }
+
+    private inline fun eachWord(names: String, visit: (String) -> Unit) {
         var start = 0
         while (start < names.length) {
             var end = start
             while (end < names.length && names[end] != ' ' && names[end] != NameSearch.FIELD && names[end] != NameSearch.JOINED) end++
-            // Shorter words are never corrected.
-            if (end - start > 3) {
-                val word = names.substring(start, end)
-                val place = places.getOrPut(word) {
-                    if (words.size == counts.size) counts = counts.copyOf(words.size * 2)
-                    letters += lettersOf(word)
-                    words += word
-                    rows += IntArray(1)
-                    words.lastIndex
-                }
-                val count = counts[place]
-                if (count == 0 || rows[place][count - 1] != row) {
-                    if (count == rows[place].size) rows[place] = rows[place].copyOf(count * 2)
-                    rows[place][count] = row
-                    counts[place] = count + 1
-                }
-            }
+            if (end - start > 3) visit(names.substring(start, end))
             start = end + 1
+        }
+    }
+
+    fun add(table: String, id: String, names: String) {
+        val words = tables.getOrPut(table) { LinkedHashMap() }
+        eachWord(names) { word ->
+            val ids = words.getOrPut(word) { Posting(word, lettersOf(word)) }.ids
+            if (ids.lastOrNull() != id) ids.add(id)
+        }
+    }
+
+    class Change(val table: String, val id: String, val before: String?, val after: String?)
+
+    @Synchronized fun update(changes: List<Change>) {
+        for (change in changes) {
+            val words = tables.getOrPut(change.table) { LinkedHashMap() }
+            val before = HashSet<String>()
+            val after = LinkedHashSet<String>()
+            change.before?.let { eachWord(it) { word -> before.add(word) } }
+            change.after?.let { eachWord(it) { word -> after.add(word) } }
+            // A credit or another field can change without changing a word's place among ties.
+            for (word in before) {
+                if (after.remove(word)) continue
+                val ids = words[word]?.ids ?: continue
+                ids.remove(change.id)
+                if (ids.isEmpty()) words.remove(word)
+            }
+            for (word in after) words.getOrPut(word) { Posting(word, lettersOf(word)) }.ids.add(change.id)
         }
     }
 
@@ -199,29 +206,30 @@ internal class KnownWords {
      * Ids of rows of [table] that may hold all of [typed], some mistyped: those with the rarest of
      * its words, or a word a mistake away from it, the nearest words first. At most [limit].
      */
-    @Synchronized fun near(table: String, typed: List<String>, limit: Int): List<String> = with(tables[table] ?: return emptyList()) {
+    @Synchronized fun near(table: String, typed: List<String>, limit: Int): List<String> {
+        val words = tables[table]?.values ?: return emptyList()
         val places = typed.withIndex().filter { SearchTypos.allowed(it.value) > 0 }
-            .map { (at, word) -> near(word, at == typed.lastIndex) }.minByOrNull { near -> near.sumOf { counts[it] } }.orEmpty()
+            .map { (at, word) -> near(words, word, at == typed.lastIndex) }.minByOrNull { near -> near.sumOf { it.ids.size } }.orEmpty()
         val found = LinkedHashSet<String>()
-        for (place in places) for (at in 0 until counts[place]) {
+        for (place in places) for (id in place.ids) {
             if (found.size == limit) return found.toList()
-            found += ids[rows[place][at]]
+            found += id
         }
-        found.toList()
+        return found.toList()
     }
 
-    private fun Held.near(typed: String, last: Boolean): List<Int> {
+    private fun near(words: Collection<Posting>, typed: String, last: Boolean): List<Posting> {
         val allowed = SearchTypos.allowed(typed)
         val typedLetters = lettersOf(typed)
-        val found = ArrayList<IntArray>()
-        for (place in words.indices) {
+        val found = ArrayList<Pair<Int, Posting>>()
+        for (posting in words) {
             // Every typed letter the word lacks is a mistake of its own; this rules out almost all words.
-            if (java.lang.Long.bitCount(typedLetters and letters[place].inv()) > allowed) continue
-            val word = words[place]
+            if (java.lang.Long.bitCount(typedLetters and posting.letters.inv()) > allowed) continue
+            val word = posting.word
             if (word.length < typed.length - allowed || !last && word.length > typed.length + allowed) continue
-            SearchTypos.wordMistakes(typed, word, last)?.let { found += intArrayOf(it, place) }
+            SearchTypos.wordMistakes(typed, word, last)?.let { found.add(it to posting) }
         }
-        return found.sortedWith(compareBy({ it[0] }, { -counts[it[1]] })).map { it[1] }
+        return found.sortedWith(compareBy({ it.first }, { -it.second.ids.size })).map { it.second }
     }
 
     private fun lettersOf(word: String): Long = word.fold(0L) { bits, c -> bits or (1L shl (c.code and 63)) }

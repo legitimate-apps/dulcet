@@ -75,6 +75,14 @@ class DeviceKeysTest {
         val refused = client.send("POST", "/device-requests", body = j("name" to "Laptop", "kind" to "computer")).json()
         client.send("POST", "/me/device-requests/${refused.text("code")}", phone, j("approve" to false))
         assertEquals(403, client.send("POST", "/device-requests/claim", body = j("secret" to refused.text("secret"))).status.value)
+
+        // Once the claimed key has been used or removed, the same pairing secret cannot mint another.
+        assertEquals(403, client.send("POST", "/device-requests/claim", body = claim).status.value)
+        val removedAsk = client.send("POST", "/device-requests", body = j("name" to "Spare", "kind" to "tv")).json()
+        assertEquals(204, client.send("POST", "/me/device-requests/${removedAsk.text("code")}", phone, j("approve" to true)).status.value)
+        val removed = client.send("POST", "/device-requests/claim", body = j("secret" to removedAsk.text("secret"))).json()
+        assertEquals(204, client.send("DELETE", "/me/tokens/${removed.text("id")}", phone).status.value)
+        assertEquals(403, client.send("POST", "/device-requests/claim", body = j("secret" to removedAsk.text("secret"))).status.value)
     }
 
     @Test fun aRemovedDeviceIsOutOfEveryCallAtOnceAndNobodyElseIs() = world { ctx ->

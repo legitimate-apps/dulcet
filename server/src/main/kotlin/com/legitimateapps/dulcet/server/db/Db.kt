@@ -32,7 +32,8 @@ class Db private constructor(
     /** Connections for [read], opened when needed and reused warmest first. */
     private val readers = java.util.concurrent.ConcurrentLinkedDeque<Connection>()
     private val readerSlots = Semaphore(READERS)
-    @Volatile private var closed = false
+    @Volatile internal var closed = false
+        private set
     @Volatile private var replacing: Thread? = null
 
     /** What this thread's outermost [read] is reading, so that nested ones share its snapshot. */
@@ -298,6 +299,8 @@ class Db private constructor(
         /** When set, collects every write that changed a row. */
         private val steps: MutableList<Step>? = null,
     ) {
+        internal val isReader get() = readOnly != null
+
         // Only for top-level writes that change measurements and retry state exclusively.
         internal var measurementHead: Long? = null
             private set

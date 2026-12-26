@@ -15,8 +15,7 @@ import com.legitimateapps.dulcet.library.SavedAccountConnection
 @OptIn(UnstableApi::class)
 class DulcetMediaButtonReceiver : MediaButtonReceiver() {
     override fun shouldStartForegroundService(context: Context, intent: Intent): Boolean {
-        val account = try { AndroidAccountCredentialStore(context).load() }
-        catch (_: CredentialStoreException) { null } ?: return false
-        return account.id !in SavedAccountConnection.waitingForReconnect.value
+        val id = AndroidAccountCredentialStore(context).activeAccountId() ?: return false
+        return id !in SavedAccountConnection.waitingForReconnect.value
     }
 }

@@ -73,6 +73,7 @@ import com.legitimateapps.dulcet.library.searchFailedBody
 import com.legitimateapps.dulcet.library.searchScopeLabel
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
 import com.legitimateapps.dulcet.search.SearchActivation
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
@@ -136,7 +137,7 @@ class TvSearchActivity : ComponentActivity() {
                         libraryState.SaveableStateProvider(current.providerInstanceId) {
                             val presenter = rememberSearchPresenter(current, searchDependencies)
                             TvLibraryEntry(current, restoredAccount = true, onSignInAgain = { signingInAgain = true }) { navigator, playback ->
-                                TvSearchScreen(presenter, account = current, onActivate = rememberSearchActivation(navigator),
+                                TvSearchScreen(presenter, account = current, onActivate = rememberSearchActivation(navigator, playback),
                                     playback = playback)
                             }
                         }
@@ -169,10 +170,11 @@ private fun rememberSearchPresenter(account: SearchAccount, dependencies: Search
 
 /** An album or artist result opens the library's detail screen above search; a track plays. */
 @Composable
-private fun rememberSearchActivation(navigator: TvNavigator): (SearchResultItem) -> Unit {
+private fun rememberSearchActivation(navigator: TvNavigator, playback: AndroidPlaybackController?): (SearchResultItem) -> Unit {
     val context = LocalContext.current
-    val activation = remember(context, navigator) {
-        SearchActivation(context, openAlbum = navigator::openAlbum, openArtist = navigator::openArtist)
+    val plays = rememberPlaybackBinding(playback)
+    val activation = remember(context, navigator, plays) {
+        SearchActivation(context, openAlbum = navigator::openAlbum, openArtist = navigator::openArtist, playback = plays)
     }
     return activation::activate
 }

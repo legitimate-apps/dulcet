@@ -236,6 +236,25 @@ public class AndroidDownloadController internal constructor(
         }
     }
 
+    /** Only a successful sign-in releases these holds, never an ordinary controller lookup. */
+    public fun resumeAfterSignIn() {
+        scope.launch {
+            if (!awaitReconciled()) return@launch
+            whileBound {
+                val now = wall()
+                store.database.transaction {
+                    // A missing file has zero attempts. Exhausted retries also wait indefinitely.
+                    engine.records(account.providerInstanceId).filter {
+                        it.state == DownloadState.Interrupted && it.retryNotBeforeWallClock == Long.MAX_VALUE &&
+                            it.retryAttempt in 1L until MAX_AUTOMATIC_RETRY_ATTEMPTS
+                    }.forEach { engine.prepareManualRetryIfNeeded(it.identity, now) }
+                }
+            }
+            publish()
+            scheduleNext()
+        }
+    }
+
     /** True once [close] has run; a closed controller runs and schedules nothing. */
     public val isClosed: Boolean get() = closed
 
@@ -718,12 +737,13 @@ public class AndroidDownloadController internal constructor(
                     unknownLengthReservationBytes = UNKNOWN_LENGTH_RESERVATION_BYTES,
                     activeTranscodes = ActiveTranscodeCounts(), allowAutomaticDownloads = true,
                     freeSpace = if (available != null) DownloadFreeSpace(
-                        (available - AUTOMATIC_FREE_FLOOR_BYTES).coerceAtLeast(0L),
-                        (available - DISK_FREE_FLOOR_BYTES).coerceAtLeast(0L),
+                        freeAfterFloor(available, manual = false),
+                        freeAfterFloor(available, manual = true),
                     ) else DownloadFreeSpace(Long.MAX_VALUE, Long.MAX_VALUE),
                 ),
                 eligibleOnCurrentNetwork = eligibleOnCurrentNetwork,
                 prioritize = { !allowAll && it.downloadId.value in overrides },
+                reservation = { reservation(it, now) },
             )
             val available = readAvailableBytes()
             var scheduled = runSchedule(available)
@@ -776,6 +796,23 @@ public class AndroidDownloadController internal constructor(
             !engine.isRetryExhausted(row) &&
             (row.retryNotBeforeWallClock == null || row.retryNotBeforeWallClock <= now)
 
+    private fun bytesNeeded(total: Long?, partial: Long): Long =
+        total?.let { if (partial in 1 until it) it - partial else it } ?: UNKNOWN_LENGTH_RESERVATION_BYTES
+
+    private fun reservation(row: DownloadRecord, now: Long): Long {
+        if (row.transferQuality != null && row.transferQuality != downloadQuality.wireName &&
+            row.transferQuality != DownloadQuality.Original.wireName) return UNKNOWN_LENGTH_RESERVATION_BYTES
+        val range = row.platformResumeData?.let(::decodeRangeResume)
+        val total = row.exactByteLength ?: range ?: row.serverSnapshot.sizeBytes
+        val reusable = range != null && range == total && engine.freshResumeData(row, now) != null &&
+            !ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)
+        val partial = if (reusable) engine.files.lengthOrNull(engine.files.temporaryPath(row)) else null
+        return bytesNeeded(total, partial ?: 0L)
+    }
+
+    private fun freeAfterFloor(available: Long, manual: Boolean): Long =
+        available - if (manual) DISK_FREE_FLOOR_BYTES else AUTOMATIC_FREE_FLOOR_BYTES
+
     /** Evicts unprotected streaming cache when doing so frees enough room for a waiting download. */
     private fun reclaimCacheForSpaceLocked(
         rows: List<DownloadRecord>,
@@ -783,14 +820,12 @@ public class AndroidDownloadController internal constructor(
         now: Long,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean,
     ): Set<String> {
-        val explicitPlaylists = offline.playlistDownloadIntents(account.providerInstanceId)
-            .filterValues { it }.keys.flatMapTo(mutableSetOf()) { offline.knownPlaylistTrackIds(account.providerInstanceId, it) }
+        val explicitPlaylists = engine.explicitPlaylistTrackIds(account.providerInstanceId)
         fun isManual(row: DownloadRecord) = engine.retention(row.identity).let { it == null || it.explicit_download == 1L } || row.identity.rawId in explicitPlaylists
         val eligible = rows.filter { !engine.isCacheOnly(it.identity) && eligibleForSchedule(it, now) && eligibleOnCurrentNetwork(it) }
         val target = eligible.filter(::isManual).ifEmpty { eligible }
         val shortfall = target.minOfOrNull { row ->
-            val reservation = row.exactByteLength ?: row.serverSnapshot.sizeBytes ?: UNKNOWN_LENGTH_RESERVATION_BYTES
-            ((if (isManual(row)) DISK_FREE_FLOOR_BYTES else AUTOMATIC_FREE_FLOOR_BYTES) + reservation - availableBytes).coerceAtLeast(0L)
+            (reservation(row, now) - freeAfterFloor(availableBytes, isManual(row))).coerceAtLeast(0L)
         }?.takeIf { it > 0L } ?: return emptySet()
         val protected = offline.protectedIdentities()
         val evictable = rows.filter { engine.isCacheOnly(it.identity) && it.identity !in protected && it.state in setOf(DownloadState.Complete, DownloadState.Stale) }
@@ -868,6 +903,7 @@ public class AndroidDownloadController internal constructor(
         if (!allowDownloadsOnCurrentNetwork && !allowMetered) {
             return pauseForWiFi(id, publishNow = true)
         }
+        val startedWith = account
         if (validateIdentityBeforeTransfer) {
             val identityError = AndroidServerIdentity.validate(account.providerInstanceId) {
                 ServerIdentityGate(store.database, account.providerInstanceId, AccountConnectionRequest(
@@ -884,7 +920,7 @@ public class AndroidDownloadController internal constructor(
                 // the queue without spending attempts (429 Retry-After as the minimum).
                 val retryRecorded = whileBound {
                     if (AndroidServerIdentity.isRejected(account.providerInstanceId)) false
-                    else if (identityError is DomainError.Auth) recordFailureLocked(id, identityError, wall(), serverAnswered = true)
+                    else if (identityError is DomainError.Auth) recordFailureLocked(id, identityError, wall(), true, startedWith)
                     else recordServerAwayLocked(id, identityError, wall())
                 }
                 if (retryRecorded != true) return AndroidDownloadRunOutcome.NotRunnable
@@ -944,16 +980,23 @@ public class AndroidDownloadController internal constructor(
                 throw CancellationException("download controller closed")
             } else if (failure is PauseForWiFiException || pausedForWiFi.remove(downloadId)) {
                 pauseForWiFi(id)
-            } else if (failure.isNoSpaceError()) {
+            } else if (failure is NotEnoughSpace || failure.isNoSpaceError()) {
                 withContext(database + NonCancellable) {
                     if (closed || authorization == null || authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) || !engine.isMediaBindingCurrent())
                         return@withContext AndroidDownloadRunOutcome.NotRunnable
-                    temporary.delete()
                     val now = wall()
-                    engine.clearResumeData(id)
+                    if (failure !is NotEnoughSpace) {
+                        temporary.delete()
+                        engine.clearResumeData(id)
+                        val available = readAvailableBytes()
+                        val total = engine.record(id)?.exactByteLength
+                        // Back off if there is no measurement or the filesystem still says it fits.
+                        if (available == null || total == null || total <= freeAfterFloor(available, engine.isManualDownload(id))) {
+                            enospcHoldUntil = now + SPACE_RECHECK_INTERVAL_MS
+                        }
+                    }
                     engine.pauseForUnmeteredNetwork(id, null, now)
                     spaceHold = SpaceHold.DeviceFull
-                    enospcHoldUntil = now + SPACE_RECHECK_INTERVAL_MS
                     AndroidDownloadRunOutcome.WaitingForSpace
                 }
             } else {
@@ -967,7 +1010,7 @@ public class AndroidDownloadController internal constructor(
                         return@withContext AndroidDownloadRunOutcome.NotRunnable
                     if (!failure.keepsPartialFile()) temporary.delete()
                     val gotFurther = temporary.length() > bytesBefore
-                    if (recordFailureLocked(id, error, wall(), serverAnswered, gotFurther)) AndroidDownloadRunOutcome.WillRetry
+                    if (recordFailureLocked(id, error, wall(), serverAnswered, startedWith, gotFurther)) AndroidDownloadRunOutcome.WillRetry
                     else AndroidDownloadRunOutcome.NotRunnable
                 }
             }
@@ -998,9 +1041,15 @@ public class AndroidDownloadController internal constructor(
         return AndroidDownloadRunOutcome.PausedForWiFi
     }
 
-    private fun recordFailureLocked(id: DownloadId, error: DomainError, now: Long, serverAnswered: Boolean, gotFurther: Boolean = false): Boolean {
+    private fun recordFailureLocked(
+        id: DownloadId, error: DomainError, now: Long, serverAnswered: Boolean, startedWith: PlaybackEndpointAccount,
+        gotFurther: Boolean = false,
+    ): Boolean {
         val row = engine.record(id) ?: return false
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return false
+        if (error is DomainError.Auth && account != startedWith) {
+            return engine.pauseForUnmeteredNetwork(id, null, now) != null
+        }
         if (!serverAnswered && error is DomainError.Transport) {
             return recordServerAwayLocked(id, error, now)
         }
@@ -1325,8 +1374,32 @@ public class AndroidDownloadController internal constructor(
             val resumeAt = resumable?.takeIf { partial in 1 until it }?.let { partial }
             ensureServerNotRejected(authorization)
             if (row.downloadId.value in pausedForWiFi) throw PauseForWiFiException()
+            suspend fun checkSpace(response: AndroidPlaybackResponse, total: Long?, offset: Long) = withContext(database) {
+                ensureServerNotRejected(authorization)
+                response.authorizeRead()
+                if (closed || !engine.isMediaBindingCurrent()) throw CancellationException("download controller closed")
+                store.database.transaction {
+                    if (offset == 0L && row.platformResumeData != null) engine.clearResumeData(row.downloadId)
+                    store.database.downloadsQueries.updateDownloadLength(total, row.downloadId.value)
+                }
+                val available = readAvailableBytes()
+                val needed = bytesNeeded(total ?: row.serverSnapshot.sizeBytes, offset)
+                if (available != null && needed > freeAfterFloor(available, engine.isManualDownload(row.identity))) {
+                    throw NotEnoughSpace()
+                }
+            }
             // A range makes the server convert the song to its end first, so that the FLAC names its length.
-            if (resumeAt == null && plan.isKeptWhole()) resource.open(0L, 1L).close()
+            val convertedLength = if (resumeAt == null && plan.isKeptWhole()) {
+                val probe = resource.open(0L, 1L)
+                try {
+                    val total = when (probe.status) {
+                        206 -> probe.headers.contentRange?.trim()?.substringAfter("bytes 0-0/", "")?.toLongOrNull()
+                        200 -> (probe.headers.contentLength as? PlaybackContentLength.Exact)?.byteCount
+                        else -> null
+                    }
+                    total?.takeIf { it > 0 }?.also { checkSpace(probe, it, 0L) }
+                } finally { probe.close() }
+            } else null
             var response = resource.open(resumeAt ?: 0L, -1)
             var continuing = false
             if (resumeAt != null) {
@@ -1362,21 +1435,8 @@ public class AndroidDownloadController internal constructor(
                     })
                 }
                 val exact = if (continuing) resumable else (response.headers.contentLength as? PlaybackContentLength.Exact)?.byteCount
-                if (!continuing) {
-                    // The declared length is what a later run's range must match; without one there
-                    // is nothing to check a continuation against, so such a transfer never resumes.
-                    withContext(database) {
-                        ensureServerNotRejected(authorization)
-                        response.authorizeRead()
-                        if (closed || !engine.isMediaBindingCurrent()) throw CancellationException("download controller closed")
-                        if (supportsByteRanges && exact != null && exact > 0) {
-                            engine.recordResumeData(row.downloadId, encodeRangeResume(exact), wall())
-                        } else {
-                            engine.clearResumeData(row.downloadId)
-                        }
-                    }
-                }
                 var written = if (continuing) partial else 0L
+                checkSpace(response, exact ?: convertedLength, written)
                 var reported = written
                 progress[row.identity.rawId] = written to exact
                 publish()
@@ -1390,6 +1450,12 @@ public class AndroidDownloadController internal constructor(
                     FileOutputStream(temporary, continuing)
                 } }
                 output.use {
+                    // Only after truncation can a new length describe this file's prefix.
+                    if (!continuing && supportsByteRanges && exact != null && exact > 0) withContext(database) {
+                        ensureServerNotRejected(authorization)
+                        if (closed || !engine.isMediaBindingCurrent()) throw CancellationException("download controller closed")
+                        engine.recordResumeData(row.downloadId, encodeRangeResume(exact), wall())
+                    }
                     try {
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
@@ -1845,6 +1911,8 @@ private fun decodeRangeResume(data: ByteArray): Long? = data.decodeToString()
     ?.takeIf { it > 0 }
 
 private const val RANGE_RESUME_PREFIX = "android-range:1:"
+
+private class NotEnoughSpace : Exception()
 
 private class PauseForWiFiException : IOException("paused for unmetered network")
 

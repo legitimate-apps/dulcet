@@ -73,6 +73,31 @@ class ApiUserDataTest {
             assertEquals(JsonPrimitive(true),data.change(p,"gone","libraryRemove",null,null)["applied"])
         }
     }
+    @Test fun fastClocksCannotBlockLaterChanges() {
+        val (ctx,p)=fixture(); ctx.db.use {
+            val before=System.currentTimeMillis()
+            val future="2099-01-01T00:00:00Z"
+            val data=ctx.apiUserData
+            data.change(p,"track","favorite",null,future)
+            data.change(p,"track","rate",7,future)
+            data.change(p,"track","libraryAdd",null,future)
+            val receipt=before..System.currentTimeMillis()
+            val clocks=ctx.db.read { query("SELECT at FROM api_state_clock WHERE item_id='track'") { it.long("at") } }
+            assertEquals(3,clocks.size)
+            assertTrue(clocks.all { it in receipt })
+            // The server clock is now behind every previous write.
+            ctx.db.write { execute("UPDATE api_state_clock SET at=at+3600000") }
+            assertEquals(JsonPrimitive(false),data.change(p,"track","unfavorite",null,"2000-01-01T00:00:00Z")["applied"])
+            assertEquals(JsonPrimitive(true),data.change(p,"track","unfavorite",null,future)["applied"])
+            for(op in listOf("unrate","libraryRemove")) {
+                assertEquals(JsonPrimitive(true),data.change(p,"track",op,null,null)["applied"])
+            }
+            val state=data.itemState("track",p)
+            assertEquals(JsonNull,state["favoritedAt"])
+            assertEquals(JsonNull,state["rating"])
+            assertEquals(JsonNull,state["libraryAddedAt"])
+        }
+    }
     @Test fun ratingsPreserveHalfStarsAndLegacyWritesInvalidateExactValues() {
         val (ctx,p)=fixture(); ctx.db.use {
             ctx.apiUserData.change(p,"track","rate",7,null)
@@ -86,6 +111,23 @@ class ApiUserDataTest {
             assertEquals(0L,ctx.db.read { long("SELECT COUNT(*) FROM api_state_mutation") })
         }
     }
+    @Test fun deletingPlaysOnlyUndoesTheParentsTheyCountedFor() {
+        val (ctx,p)=fixture()
+        ctx.db.write {
+            execute("INSERT INTO api_play VALUES(?,'old','track',123,'{}',123)",p.user.id)
+            for(type in listOf("song","album","artist"))
+                execute("INSERT INTO annotation VALUES(?,?,?,NULL,0,1,123)",p.user.id,type,if(type=="song") "track" else type)
+        }
+        ctx.apiUserData.deletePlay(p,"old")
+        val id=UUID.randomUUID().toString()
+        ctx.apiUserData.recordPlay(p,j("id" to id,"trackId" to "track","startedAt" to "2026-10-12T10:00:00Z","listenedMs" to 1000))
+        assertEquals(2L,ctx.db.read { long("SELECT COUNT(*) FROM annotation WHERE item_type IN ('album','artist') AND play_count=2") })
+        ctx.db.write { execute("UPDATE track SET artist_id='other',album_id='another'") }
+        ctx.apiUserData.deletePlay(p,id)
+        assertEquals(2L,ctx.db.read { long("SELECT COUNT(*) FROM annotation WHERE item_type IN ('album','artist') AND play_count=1 AND played=123") })
+        ctx.close()
+    }
+
     @Test fun playsRecordExactlyOnceAndRemainDeletedAfterRetry() {
         val (ctx,p)=fixture(); ctx.db.use {
             val id=UUID.randomUUID().toString(); val play=j("id" to id,"trackId" to "track","startedAt" to "2026-10-12T10:00:00Z","listenedMs" to 180000)

@@ -16,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import com.legitimateapps.dulcet.playback.PlaybackService
 import com.legitimateapps.dulcet.search.conformance.DisposableServer
 import com.legitimateapps.dulcet.search.conformance.albumId
+import com.legitimateapps.dulcet.search.conformance.deliverStarts
 import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import kotlin.test.assertFalse
@@ -449,6 +450,7 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
             await("album $ALBUM open, focus on Play") { titleIs("album.title", ALBUM) && focused("album.play") }
             key(Key.DirectionCenter)
             await("the album to be queued") {
+                service.get().deliverStarts()
                 shadowOf(Looper.getMainLooper()).idle()
                 playback.state.value.queue.size == expected.size
             }
@@ -487,6 +489,7 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
             await("artist $ARTIST, Play ready") { titleIs("artist.title", ARTIST) && focused("artist.play") }
             key(Key.DirectionCenter)
             await("the artist to be queued") {
+                service.get().deliverStarts()
                 shadowOf(Looper.getMainLooper()).idle()
                 playback.state.value.queue.size == artistTracks
             }

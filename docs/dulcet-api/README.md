@@ -659,6 +659,7 @@ and the tablet shows and controls what is playing.
 - **Devices.** Each client registers once with `PUT /me/devices/{deviceId}` (a UUID it keeps) and
   sends `Dulcet-Device-Id` on every request. A device is online while it holds an `/events` stream
   or has made any authenticated request carrying its `Dulcet-Device-Id` in the last two minutes.
+  A stream that takes nothing for five seconds is closed.
   Registering is such a request, so a newly registered device is online for two minutes.
 - **State and revision.** `GET /me/queue` returns the queue's `revision`, entry count, current
   entry, shuffle, repeat and `activeDeviceId`. Entries page from `/me/queue/entries`, each with its
@@ -680,7 +681,9 @@ and the tablet shows and controls what is playing.
 - **Remote control.** `POST /me/queue/commands` (play, pause, seek, next, previous, skip to an
   entry, volume) is relayed to the active device as a `command` event and answers `202`; the effect
   shows up as `playback` and `queue` events. With no reachable active device it answers `409`
-  `device-unavailable`. A command not carried out within 10 seconds is dropped.
+  `device-unavailable`. The device must be online and listening for commands. A retry gets
+  `202` only within ten seconds of the command and after the server flushed it to the stream.
+  This does not confirm playback. A command not carried out within 10 seconds is dropped.
 - **Offline.** A device that loses the server keeps playing its local copy of the queue and
   remembers the revision it was based on. On reconnect it sends its changes with `If-Match` set to
   that base revision. If nothing changed meanwhile, its changes apply. If the queue moved on, the

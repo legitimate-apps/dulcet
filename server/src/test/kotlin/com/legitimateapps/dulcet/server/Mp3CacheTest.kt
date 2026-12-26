@@ -83,7 +83,7 @@ class Mp3CacheTest {
         val source = Files.createTempFile("source", ".flac")
         cache.File(source, playing, Mp3Layout(256, 10.0)).use {
             assertTrue(cache.serveCached(streaming) {
-                cache.sweep(root, 300)
+                cache.sweep(root, cache.usage(root).total - 1)
                 assertFalse(Files.exists(older))
                 for (path in listOf(recent, playing, streaming)) assertTrue(Files.exists(path))
             })
@@ -323,6 +323,32 @@ exec '${Fixtures.ffmpeg}' "$@"
 
     /** What a FLAC's header says of its length, which a player needs to jump. */
     private fun samples(file: Path) = java.nio.ByteBuffer.wrap(Files.newInputStream(file).use { it.readNBytes(42) }).getLong(18) and 0xfffffffff
+
+    @Test fun aStalledSongStopsAtItsDeadlineOrAfterItsLastListenerLeaves() = runBlocking {
+        val root = createTempDirectory("stalled")
+        val script = Files.writeString(root.resolve("encoder"), "#!/bin/sh\nexec sleep 30\n")
+        script.toFile().setExecutable(true)
+        val encoder = Transcoder(script.toString()).apply { graceMillis = 100 }
+        val song = root.resolve("song.flac")
+        suspend fun stopped() {
+            while (encoder.active || Files.list(root).use { files -> files.anyMatch { it.toString().endsWith(".part") } }) delay(5)
+            assertFalse(Files.exists(song))
+        }
+        withTimeout(5_000) {
+            val first = launch { encoder.convert(script, song, OutputFormat.FLAC, 0, null) }
+            while (!encoder.active) delay(5)
+            val plain = async(start = CoroutineStart.UNDISPATCHED) { encoder.awaitMaking(song) }
+            first.cancelAndJoin()
+            delay(200)
+            assertTrue(plain.isActive && encoder.active)
+            plain.cancelAndJoin()
+            stopped()
+            assertFailsWith<java.util.concurrent.TimeoutException> {
+                encoder.convert(script, song, OutputFormat.FLAC, 0, null, timeoutMillis = 100)
+            }
+            stopped()
+        }
+    }
 
     @Test fun manyAskForOneWholeSongAndTheFirstLeaves() = runBlocking {
         val root = createTempDirectory("whole song's file")

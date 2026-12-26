@@ -298,7 +298,7 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
                     if (tracks.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.m)) {
                         FilledTonalButton(onClick = {
                             if (offline) actions.playTracksFrom(tracks, null, title, true)
-                            else shuffle.start { actions.playTracksFrom(it, null, title, true) }
+                            else actions.shuffleAll(shuffle, title)
                         },
                             enabled = !shuffle.busy && (!offline || tracks.any { it.canBeQueued() }),
                             modifier = Modifier.testTag("library.$key.shuffleAll")) {

@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.tv
 
+import com.legitimateapps.dulcet.playback.playFromApp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -74,7 +75,7 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
                                     .fillMaxHeight().background(MaterialTheme.colorScheme.primary))
                             }
                         }
-                        TvAction("Resume", "listenNow.resume", icon = DulcetIcons.Play, entry = true) { playback.play() }
+                        TvAction("Resume", "listenNow.resume", icon = DulcetIcons.Play, entry = true) { playback.playFromApp() }
                     }
                 }
             }

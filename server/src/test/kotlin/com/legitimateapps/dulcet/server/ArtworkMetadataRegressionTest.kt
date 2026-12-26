@@ -1,5 +1,13 @@
 package com.legitimateapps.dulcet.server
 
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -28,9 +36,9 @@ class ArtworkMetadataRegressionTest {
             when(id.first) {"track"->"mf-";"album"->"al-";else->"ar-"}+id.second,size)!!.bytes
         override fun close() {ctx.close();ctx.db.close();root.toFile().deleteRecursively()}
     }
-    private fun picture(rgb:Int):ByteArray {
-        val image=BufferedImage(64,64,BufferedImage.TYPE_INT_RGB)
-        for(x in 0..63)for(y in 0..63)image.setRGB(x,y,rgb)
+    private fun picture(rgb:Int,edge:Int=64):ByteArray {
+        val image=BufferedImage(edge,edge,BufferedImage.TYPE_INT_RGB)
+        for(x in 0 until edge)for(y in 0 until edge)image.setRGB(x,y,rgb)
         val out=ByteArrayOutputStream();assertTrue(ImageIO.write(image,"png",out))
         // Trailing padding leaves a valid image and gives both colors exactly the same length.
         return out.toByteArray().also {assertTrue(it.size<4096)}.copyOf(4096)
@@ -50,6 +58,27 @@ class ArtworkMetadataRegressionTest {
         println("GENERATED_ART_METADATA expectedTypes=${expected.map {it.first}} counts="+events.groupingBy {it.first+":"+it.third}.eachCount())
         for((type,id) in expected)assertTrue(Triple(type,id,"upsert") in events,"Changed $type artwork must notify cursor clients")
     }
+    @Test fun finishedSizeNeedsOnlyTheScanAndChangesWithTheCover() {
+        Catalog().use { c ->
+            c.populate()
+            val cover = c.files.first().resolveSibling("cover.png")
+            fun paint(rgb: Int) {
+                val image = BufferedImage(300, 300, BufferedImage.TYPE_INT_RGB)
+                for (x in 0 until 300) for (y in 0 until 300) image.setRGB(x, y, rgb)
+                assertTrue(ImageIO.write(image, "png", cover.toFile()))
+                c.ctx.scanner.scan()
+            }
+            paint(0xff0000)
+            val album = c.ids(1).single { it.first == "album" }
+            val first = c.image(album, 160)
+            assertEquals(256, ImageIO.read(first.inputStream()).width)
+            Files.delete(cover)
+            assertContentEquals(first, c.image(album, 256))
+            paint(0x0000ff)
+            blue(c.image(album, 160))
+        }
+    }
+
     @Test fun sameSizeAndMtimeFolderCoverReplacementPublishesInheritedArtwork() {
         Catalog().use { c->
             c.populate();val cover=c.files[0].resolveSibling("cover.png")
@@ -84,14 +113,14 @@ class ArtworkMetadataRegressionTest {
     @Test fun sameSizeAndMtimeStandaloneArtistReplacementNotifiesOnlySelectedArtist()=selectedArtistReplacement(true)
     @Test fun changedStandaloneArtistMtimeDoesNotFanOutToUnrelatedArtists()=selectedArtistReplacement(false)
 
-    @Test fun sameSizeAndMtimeEmbeddedReplacementRefreshesOriginalAndResizedCacheBeforeScan()=embeddedReplacement(true)
+    @Test fun secondRequestAfterCheckingReplacedEmbeddedPictureShowsNewCoverBeforeScan()=embeddedReplacement(true)
     @Test fun sameSizeAndMtimeEmbeddedReplacementNotifiesAndRechecksTrackTags()=embeddedReplacement(false)
     private fun embeddedReplacement(checkCacheBeforeScan:Boolean) {
         Catalog().use { c->
             c.populate()
             val red=c.root.resolve("red.png");val replacement=c.root.resolve("blue.flac")
             val bluePicture=c.root.resolve("blue.png")
-            Files.write(red,picture(0xff0000));Files.write(bluePicture,picture(0x0000ff))
+            Files.write(red,picture(0xff0000,300));Files.write(bluePicture,picture(0x0000ff,300))
             Fixtures.track(c.files[0],0.2,c.tags(1),red)
             Fixtures.track(replacement,0.2,c.tags(1),bluePicture)
             val redSource=Files.readAllBytes(c.files[0]);val blueSource=Files.readAllBytes(replacement)
@@ -99,13 +128,23 @@ class ArtworkMetadataRegressionTest {
             Files.write(c.files[0],redSource.copyOf(paddedSize))
             assertEquals(2,c.ctx.scanner.scan()!!.added)
             val ids=c.ids(1);val before=ids.associateWith {c.image(it)}
-            ids.forEach {c.image(it,32)}
+            val track=ids.single {it.first=="track"}
+            val resized=c.image(track,32)
+            assertEquals(96,ImageIO.read(resized.inputStream()).width)
+            assertTrue(Files.walk(c.ctx.config.dataFolder.resolve("cache/art")).use { files ->
+                files.anyMatch { it.fileName.toString().endsWith("_96.jpg") && Files.readAllBytes(it).contentEquals(resized) }
+            })
             val trackBefore=c.ctx.db.read {single("SELECT title,mtime,size FROM track WHERE path='artist-1/album/song.flac'") {
                 listOf(it.string("title"),it.long("mtime").toString(),it.long("size").toString())
             }}
             val head=c.ctx.journal.head();replacePreservingMetadata(c.files[0],blueSource.copyOf(paddedSize))
-            // Access before scanning must also invalidate the populated original and resized cache.
-            if(checkCacheBeforeScan)ids.forEach {assertFalse(before.getValue(it).contentEquals(c.image(it)));blue(c.image(it));blue(c.image(it,32))}
+            if(checkCacheBeforeScan) {
+                val checks=mutableListOf<Runnable>()
+                c.ctx.artwork.checkExecutor=java.util.concurrent.Executor { checks.add(it) }
+                assertContentEquals(resized,c.image(track,32))
+                checks.single().run()
+                ids.forEach {blue(c.image(it,32));assertFalse(before.getValue(it).contentEquals(c.image(it)));blue(c.image(it))}
+            }
             val scan=c.ctx.scanner.scan(force=true)!!
             assertEquals(1,scan.updated,"A changed embedded source may contain a hidden tag edit and must now be re-read")
             assertEquals(1,scan.unchanged)
@@ -116,6 +155,85 @@ class ArtworkMetadataRegressionTest {
             ids.forEach {assertFalse(before.getValue(it).contentEquals(c.image(it)));blue(c.image(it));blue(c.image(it,32))}
             val stableHead=c.ctx.journal.head();c.ctx.scanner.scan(force=true)
             assertTrue(c.events(stableHead).isEmpty(),"Persisted embedded source stamps must suppress repeated notifications")
+        }
+    }
+
+    @Test fun albumWithFolderAndEmbeddedArtKeepsSameKeyEtagAndCacheFileAsFolderOnly() = testApplication {
+        Catalog().use { c ->
+            c.populate()
+            val cover = c.files[0].resolveSibling("cover.png")
+            val red = BufferedImage(300, 300, BufferedImage.TYPE_INT_RGB).let { img ->
+                ByteArrayOutputStream().also { assertTrue(ImageIO.write(img, "png", it)) }.toByteArray()
+            }
+            Files.write(cover, red)
+            c.ctx.scanner.scan()
+            val user = c.ctx.users.create("listener", "password-long", false)
+            val token = c.ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read"))
+            val albumId = c.ids(1).single { it.first == "album" }.second
+            application { dulcetModule(c.ctx) }
+
+            fun resizedFiles() = Files.walk(c.ctx.config.dataFolder.resolve("cache/art")).use { s ->
+                s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".jpg") }
+                    .map { c.ctx.config.dataFolder.relativize(it).toString() }.toList().sorted()
+            }
+            suspend fun v1Etag(): String {
+                val album = Json.parseToJsonElement(client.get("/dulcet/v1/albums/$albumId") { bearerAuth(token) }.bodyAsText()).jsonObject
+                val artId = album["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
+                return client.get("/dulcet/v1/artwork/$artId?size=256") { bearerAuth(token) }.headers[HttpHeaders.ETag]!!
+            }
+
+            val folderKey = c.ctx.artwork.original("al-$albumId", user)!!.key
+            c.ctx.artwork.image("al-$albumId", 256, user)
+            val folderCached = resizedFiles()
+            assertTrue(folderCached.isNotEmpty())
+            val folderEtag = v1Etag()
+
+            // Add embedded art to the track while leaving cover.png untouched.
+            val embeddedPic = c.root.resolve("embedded.png").also { Files.write(it, picture(0x0000ff)) }
+            Fixtures.track(c.files[0], 0.2, c.tags(1), embeddedPic)
+            c.ctx.scanner.scan(force = true)
+            assertNotNull(c.ctx.db.read { string("SELECT art_track_id FROM album WHERE id=?", albumId) })
+
+            folderCached.forEach { Files.deleteIfExists(c.ctx.config.dataFolder.resolve(it)) }
+            assertEquals(folderKey, c.ctx.artwork.original("al-$albumId", user)!!.key)
+            c.ctx.artwork.image("al-$albumId", 256, user)
+            assertEquals(folderCached, resizedFiles())
+            assertEquals(folderEtag, v1Etag())
+        }
+    }
+
+    @Test fun substituteCoverIsNotRememberedUnderPrimaryKeyWhenPrimaryCannotBeRead() {
+        Catalog().use { c ->
+            c.populate()
+            val cover = c.files[0].resolveSibling("cover.png")
+            Files.write(cover, picture(0xff0000))
+            val embeddedPic = c.root.resolve("embedded.png").also { Files.write(it, picture(0x0000ff)) }
+            Fixtures.track(c.files[0], 0.2, c.tags(1), embeddedPic)
+            c.ctx.scanner.scan()
+            val user = c.ctx.users.create("listener", "password-long", false)
+            val token = c.ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read"))
+            val principal = c.ctx.apiAuth.authenticate("Bearer $token")!!
+            val albumId = c.ids(1).single { it.first == "album" }.second
+
+            // Primary file exists (keeping its key) but cannot be read just now.
+            Files.write(cover, ByteArray(0))
+            val substitute = c.ctx.artwork.image("al-$albumId", 256, user)!!
+            blue(substitute.bytes)
+            assertEquals(com.legitimateapps.dulcet.server.media.Artwork.FALLBACK_CACHE_SECONDS, substitute.cacheSeconds)
+
+            val loaded = c.ctx.artwork.original("al-$albumId", user)!!.load()
+            blue(loaded.first.bytes)
+            assertFalse(loaded.second)
+            assertNotNull(c.ctx.apiMedia.artworkRef(albumId, principal))
+            c.ctx.db.write { }
+            assertEquals(0L, c.ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_source") })
+
+            // Once the primary cover is readable again, it is served with its normal cache lifetime.
+            Files.write(cover, picture(0xff0000))
+            val restored = c.ctx.artwork.image("al-$albumId", 256, user)!!
+            val rgb = ImageIO.read(ByteArrayInputStream(restored.bytes)).getRGB(0, 0)
+            assertTrue(((rgb shr 16) and 0xff) > 200 && (rgb and 0xff) < 30)
+            assertNull(restored.cacheSeconds)
         }
     }
 }

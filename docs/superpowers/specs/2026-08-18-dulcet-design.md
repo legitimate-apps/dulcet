@@ -2296,9 +2296,10 @@ Listing route and interruption events is not a policy. The normative policy:
   the native result or the stall verdict. New bytes restart the watch. Without progress or completion
   the same two intervals apply, but never nudge a paused player. An ordinary pause
   outside a seek is never a stall.
-- **Android:** `AudioAttributes` usage `MEDIA` / content type `MUSIC`, with
-  `setAudioAttributes(attrs, handleAudioFocus = true)` so Media3 owns focus. Transient loss ducks or
-  pauses per the system's request; **permanent loss pauses and does not auto-resume.**
+- **Android:** One focus request (usage `MEDIA`, content type `MUSIC`) covers lookup, playback,
+  crossfade and recovery. The controller keeps it across player changes and releases it on Pause
+  or Stop. Both players use `setAudioAttributes(attrs, false)` so neither displaces that request.
+  Transient loss ducks or pauses. **Permanent loss pauses and does not auto-resume.**
 - **Becoming noisy** (headphones unplugged, Bluetooth disconnect) pauses on every platform.
   On Apple this withdraws Play even before the first item opens and while a station waits for more
   songs. An answer or a reconnect alone cannot start the queue again.

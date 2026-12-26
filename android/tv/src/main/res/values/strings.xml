@@ -58,7 +58,6 @@
     <string name="tv_player_needs_account">Connect an account before playing.</string>
     <string name="tv_player_loading">Loading…</string>
     <string name="tv_player_nothing">Nothing is playing</string>
-    <string name="tv_player_failed">Playback failed. Check your connection, then press Play to try again.</string>
     <string name="tv_player_play">Play</string>
     <string name="tv_player_pause">Pause</string>
     <string name="tv_player_next">Next</string>

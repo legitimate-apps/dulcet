@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.tv
 
+import com.legitimateapps.dulcet.playback.playFromApp
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.Image
@@ -129,7 +130,7 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
         }
         val playing = playbackState.playWhenReady.takeIf { playbackState.hasSession && playbackState.station?.key == station.key }
         return TvStationActions(playing, starting == station.key) {
-            if (playing != null && playback != null) { if (playing) playback.pause() else playback.play() }
+            if (playing != null && playback != null) { if (playing) playback.pause() else playback.playFromApp() }
             else startTvStation(context, radio, station, plays)
         }
     }

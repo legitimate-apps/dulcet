@@ -199,6 +199,10 @@ WHERE download_id = ?;
 markDownloadStale:
 UPDATE download SET state = 'stale' WHERE download_id = ?;
 
+updateDownloadLength:
+UPDATE download SET expected_byte_length = ?
+WHERE download_id = ? AND state = 'downloading';
+
 updateDownloadResumeData:
 UPDATE download
 SET platform_resume_data = ?, resume_data_created_at_wall_clock = ?

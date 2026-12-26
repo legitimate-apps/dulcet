@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.server.v1.*
 import io.ktor.client.request.*
 import io.ktor.http.*
 import io.ktor.server.testing.*
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import java.nio.file.Files
 import kotlin.test.*
@@ -202,7 +203,7 @@ class ApiEventsTest {
     @Test fun `now playing hints recheck current sharing and administrator role`() {
         val ctx=context();val owner=ctx.users.create("owner","password",false);val viewer=ctx.users.create("viewer","password",false);val admin=ctx.users.create("admin","password",true)
         val ordinary=Principal(viewer,"",null,setOf("user:read"));val privileged=Principal(admin,"",null,setOf("user:read"))
-        val hint=j("userId" to owner.id,"deviceId" to "speaker","state" to "playing","trackId" to "private-track")
+        val hint=j("userId" to owner.id,"deviceId" to "speaker","state" to "playing")
         ctx.db.write { execute("INSERT INTO api_profile(user_id,settings) VALUES(?,?)",owner.id,j("shareNowPlaying" to true).toString()) }
         assertTrue(ctx.apiEvents.canReadNowPlaying(ordinary,hint))
         ctx.db.write { execute("UPDATE api_profile SET settings=? WHERE user_id=?",j("shareNowPlaying" to false).toString(),owner.id) }
@@ -213,13 +214,16 @@ class ApiEventsTest {
         assertTrue(ctx.apiEvents.canReadNowPlaying(ordinary.copy(user=owner),hint))
         ctx.db.close()
     }
-    @Test fun `bounded hint history does not retain an unlimited queue log`() {
+    @Test fun `bounded hint history does not retain an unlimited queue log`() = runTest {
         val ctx=context();var now=System.currentTimeMillis()
         val service=ApiEvents(ctx) { now }
         service.publish("reader","queue",j("revision" to "r_1","activeDeviceId" to null,"changed" to listOf("entries")),setOf("user:read"))
         now+=86400001
         service.publish("reader","queue",j("revision" to "r_2","activeDeviceId" to null,"changed" to listOf("entries")),setOf("user:read"))
-        assertEquals(1L,ctx.db.read { long("SELECT COUNT(*) FROM api_event") })
+        fun times()=ctx.db.read { query("SELECT at FROM api_event ORDER BY seq") { it.long("at") } }
+        assertEquals(listOf(now-86400001,now),times())
+        service.maintenance()
+        assertEquals(listOf(now),times())
         ctx.db.close()
     }
 }

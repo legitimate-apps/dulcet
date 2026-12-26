@@ -203,6 +203,7 @@ internal fun DiscoverItemActions(session: DiscoverWishlistSession, item: Discove
     failed: (DiscoverFailure?) -> Unit) {
     var open by remember(session, item.id) { mutableStateOf(false) }
     val canRemove = wish != null && access?.canRemoveWish == true
+    val play = titledLibraryAction(openLibrary, item.title)
     val canWish = item.canChangeWish(wish, access)
     val wishLabel = stringResource(if (canRemove) R.string.discover_remove_wish_named else R.string.discover_add_wish_named, item.title)
     val canReject = access?.canRejectMatch == true && item.availability.libraryItems.isNotEmpty()
@@ -223,7 +224,7 @@ internal fun DiscoverItemActions(session: DiscoverWishlistSession, item: Discove
             item.availability.libraryItems.firstOrNull()?.let { ref ->
                 PhoneMenuItem(text = { Text(stringResource(R.string.discover_open_library)) },
                     leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },
-                    onClick = { open = false; openLibrary(ref) }, modifier = Modifier.testTag("discover.openLibrary.${item.kind}.$index"))
+                    onClick = { open = false; play(ref) }, modifier = Modifier.testTag("discover.openLibrary.${item.kind}.$index"))
             }
             if (canReject) item.availability.libraryItems.forEachIndexed { refIndex, ref ->
                 PhoneMenuItem(text = { Text(stringResource(R.string.discover_reject)) }, leadingIcon = { Icon(DulcetIcons.Edit, null) },

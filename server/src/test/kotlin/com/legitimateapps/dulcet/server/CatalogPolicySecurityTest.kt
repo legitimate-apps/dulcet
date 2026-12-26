@@ -87,7 +87,7 @@ class CatalogPolicySecurityTest {
             execute("INSERT INTO playlist_track(playlist_id,position,track_id) VALUES('mix-of-two',0,?)",hiddenTrack)
         }
         val readerToken=ctx.apiAuth.bootstrapPersonal(reader,setOf("catalog:read","user:read","user:write","user:delete","plays:write"))
-        val adminToken=ctx.apiAuth.bootstrapPersonal(admin,setOf("catalog:read","user:read"))
+        val adminToken=ctx.apiAuth.bootstrapPersonal(admin,setOf("catalog:read","user:read","plays:write"))
         application { dulcetModule(ctx) }
 
         // Filters by source and genre must ignore tracks in hidden folders.
@@ -112,6 +112,63 @@ class CatalogPolicySecurityTest {
         val artId=adminPlaylist["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
         assertEquals(200,client.get("/dulcet/v1/artwork/$artId") { bearerAuth(adminToken) }.status.value)
         assertEquals(404,client.get("/dulcet/v1/artwork/$artId") { bearerAuth(readerToken) }.status.value)
+
+        // Restricted accounts do not see hidden tracks in v1 now-playing, SSE, or MCP tools, and mixed playlists show the rest.
+        val visibleTrack=ctx.db.read { string("SELECT id FROM track WHERE title='Visible'")!! }
+        ctx.db.write {
+            execute("INSERT OR REPLACE INTO api_profile(user_id,settings) VALUES(?,?)",admin.id,j("shareNowPlaying" to true).toString())
+            execute("INSERT INTO playlist_track(playlist_id,position,track_id) VALUES('mix-of-two',1,?)",visibleTrack)
+            execute("INSERT INTO api_play(user_id,id,track_id,started_at,payload,recorded_at) VALUES(?,'p1',?,1000,?,1000)",reader.id,hiddenTrack,j("id" to "p1","trackId" to hiddenTrack,"startedAt" to "2026-01-01T00:00:00Z","listenedMs" to 30000).toString())
+        }
+        assertEquals(200,client.put("/dulcet/v1/me/now-playing") { bearerAuth(adminToken); contentType(ContentType.Application.Json); setBody("""{"deviceId":"d1","trackId":"$hiddenTrack","state":"playing","positionMs":0}""") }.status.value)
+        assertTrue(Json.parseToJsonElement(client.get("/dulcet/v1/now-playing") { bearerAuth(readerToken) }.bodyAsText()).jsonObject["items"]!!.jsonArray.isEmpty())
+        val readerPrincipal=ctx.apiAuth.authenticate("Bearer $readerToken")!!
+        assertFalse(ctx.apiEvents.canReadNowPlaying(readerPrincipal,j("userId" to admin.id,"trackId" to hiddenTrack)))
+        assertTrue(ctx.apiUserData.mcp(readerPrincipal,"get_now_playing",j())["items"]!!.jsonArray.isEmpty())
+        assertEquals(listOf(visibleTrack),ctx.apiUserData.mcp(readerPrincipal,"get_playlist",j("id" to "mix-of-two"))["entries"]!!.jsonArray.map { it.jsonObject["track"]!!.jsonObject["id"]!!.jsonPrimitive.content })
+        assertTrue(ctx.apiUserData.mcp(readerPrincipal,"get_listening_stats",j("period" to "all"))["topArtists"]!!.jsonArray.isEmpty())
+        ctx.db.close()
+    }
+
+    @Test fun hiddenFoldersStayOutOfAlbumGenreSearchLibraryCountsAndListeningTotals() = testApplication {
+        val ctx=Fixtures.context(createTempDirectory("dulcet-policy-gaps"))
+        // Hidden disc 1 sets album.genre to SecretGenre; visible disc 2 has Public.
+        Fixtures.track(ctx.config.musicFolder.resolve("hidden/disc1.flac"),tags=mapOf("title" to "Hidden One","album" to "Split Discs","artist" to "Artist","genre" to "SecretGenre","disc" to "1"))
+        Fixtures.track(ctx.config.musicFolder.resolve("visible/disc2.flac"),tags=mapOf("title" to "Visible Two","album" to "Split Discs","artist" to "Artist","genre" to "Public","disc" to "2"))
+        // Guest has an album only in the hidden folder and a track-only credit in the visible folder.
+        Fixtures.track(ctx.config.musicFolder.resolve("hidden/guest.flac"),tags=mapOf("title" to "Guest Own","album" to "Guest Hidden Album","artist" to "Guest Star","album_artist" to "Guest Star"))
+        Fixtures.track(ctx.config.musicFolder.resolve("visible/collab.flac"),tags=mapOf("title" to "Collab","album" to "Split Discs","artist" to "Artist;Guest Star","album_artist" to "Artist","genre" to "Public","disc" to "2"))
+        ctx.scanner.scan()
+        val hiddenTrack=ctx.db.read { string("SELECT id FROM track WHERE title='Hidden One'")!! }
+        val visibleTrack=ctx.db.read { string("SELECT id FROM track WHERE title='Visible Two'")!! }
+        val splitAlbum=ctx.db.read { string("SELECT id FROM album WHERE name='Split Discs'")!! }
+        val reader=ctx.users.create("reader","reader-password",false)
+        ctx.db.write {
+            execute("INSERT INTO music_folder VALUES(2,'Hidden','hidden')")
+            execute("UPDATE track SET folder_id=2 WHERE path LIKE 'hidden/%'")
+            execute("INSERT INTO track_popularity VALUES(?,5000),(?,100)",hiddenTrack,visibleTrack)
+            execute("INSERT INTO library_item(user_id,item_type,item_id,added) VALUES(?,'song',?,1000)",reader.id,hiddenTrack)
+            execute("INSERT INTO api_play(user_id,id,track_id,started_at,payload,recorded_at) VALUES(?,'p-hidden',?,1000,?,1000)",reader.id,hiddenTrack,j("id" to "p-hidden","trackId" to hiddenTrack,"startedAt" to "2026-01-01T00:00:00Z","listenedMs" to 30000).toString())
+        }
+        ctx.apiUsers.update(reader.id,j("sourceIds" to listOf("1")))
+        val token=ctx.apiAuth.bootstrapPersonal(reader,setOf("catalog:read","user:read"))
+        application { dulcetModule(ctx) }
+
+        val album=client.rest("getAlbum",reader.name,"reader-password","id" to splitAlbum)["album"]!!.jsonObject
+        assertEquals("Public",album["genre"]?.jsonPrimitive?.content)
+        assertFalse(album.toString().contains("SecretGenre"))
+        val guestSearch=client.rest("search3",reader.name,"reader-password","query" to "Guest Star")["searchResult3"]!!.jsonObject
+        assertTrue((guestSearch["artist"] as? JsonArray).orEmpty().isEmpty(),"Artist whose only album is hidden must not appear in search")
+        val splitSearch=client.rest("search3",reader.name,"reader-password","query" to "Split Discs")["searchResult3"]!!.jsonObject["album"]!!.jsonArray.single().jsonObject
+        assertEquals(10_000L,splitSearch["dulcetListens"]?.jsonPrimitive?.long,"Hidden tracks must not add to album listener totals")
+
+        val library=Json.parseToJsonElement(client.get("/dulcet/v1/me/library") { bearerAuth(token) }.bodyAsText()).jsonObject
+        assertEquals(0,library["counts"]!!.jsonObject["track"]!!.jsonPrimitive.int)
+        assertTrue(Json.parseToJsonElement(client.get("/dulcet/v1/albums?scope=library") { bearerAuth(token) }.bodyAsText()).jsonObject["items"]!!.jsonArray.isEmpty())
+        assertTrue(Json.parseToJsonElement(client.get("/dulcet/v1/artists?scope=library") { bearerAuth(token) }.bodyAsText()).jsonObject["items"]!!.jsonArray.isEmpty())
+        val stats=ctx.apiUserData.mcp(ctx.apiAuth.authenticate("Bearer $token")!!,"get_listening_stats",j("period" to "all"))
+        assertEquals(0,stats["plays"]!!.jsonPrimitive.int)
+        assertEquals(0L,stats["listenedMs"]!!.jsonPrimitive.long)
         ctx.db.close()
     }
 }

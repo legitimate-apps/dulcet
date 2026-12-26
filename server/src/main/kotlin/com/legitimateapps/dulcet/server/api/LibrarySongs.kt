@@ -12,11 +12,31 @@ internal class LibrarySong(val id: String, val albumId: String, val own: Long?, 
     val added: Long get() = own ?: album!!
 }
 
-/**
- * The songs [userId] added and the songs of the albums they added, each once, newest addition first,
- * and only what their folders let them see. Membership through an album is worked out here on every
- * read and never stored, so a song a scan brings to an added album is in at once.
- */
+internal class LibrarySnapshots(private val db: Db, private val access: AccountAccess) {
+    class Snapshot(val songs: List<LibrarySong>, val artists: Int, val albums: Int) {
+        val set = songSet(songs.map { it.id })
+    }
+
+    private data class Key(val user: String, val visible: String, val scan: String, val changed: String?)
+    private val kept = LinkedHashMap<Key, Snapshot>(8, 0.75f, true)
+
+    fun of(userId: String): Snapshot = db.read {
+        val scan = string("SELECT value FROM meta WHERE key='discover_scan_stamp'")
+        // A writer can still roll back. Only share snapshots of committed scans.
+        val key = if (scan == null || !isReader) null else Key(userId, access.catalogPredicate(userId, "track", "t"), scan,
+            string("SELECT value FROM meta WHERE key=?", "library_changed:$userId"))
+        if (key != null) synchronized(kept) { kept[key] }?.let { return@read it }
+        val snapshot = Snapshot(librarySongs(access, userId), countLibraryRows(access, userId, "artist"), countLibraryRows(access, userId, "album"))
+        if (key != null) synchronized(kept) {
+            kept.keys.removeIf { it.user == userId }
+            kept[key] = snapshot
+            if (kept.size > 8) kept.remove(kept.keys.first())
+        }
+        snapshot
+    }
+}
+
+/** Direct and inherited songs, each once, newest addition first, limited to the person's folders. */
 internal fun Db.Session.librarySongs(access: AccountAccess, userId: String): List<LibrarySong> = query(
     """SELECT t.id AS id, t.album_id AS album_id, MAX(m.own) AS own, MAX(m.via) AS via FROM (
          SELECT item_id AS track_id, added AS own, NULL AS via FROM library_item WHERE user_id = ? AND item_type = 'song'

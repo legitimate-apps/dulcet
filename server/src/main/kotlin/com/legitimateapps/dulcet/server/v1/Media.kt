@@ -27,7 +27,6 @@ import com.legitimateapps.dulcet.server.db.Db
 import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import javax.imageio.ImageIO
 
 class ApiMedia(private val ctx:ServerContext) {
     private companion object { const val RETRY_NANOS=60_000_000_000L; const val KEPT_SOURCES=100_000 }
@@ -102,7 +101,7 @@ class ApiMedia(private val ctx:ServerContext) {
     /** The picture kept for this file as it is, whoever it was read for. */
     internal fun picture(key:String):ByteArray? {
         val art=known[key] ?: ctx.db.read { single("SELECT artwork_id,mime FROM api_artwork_source WHERE key=?",key) { Art(it.string("artwork_id"),it.string("mime")) } } ?: return null
-        return runCatching { Files.readAllBytes(artRoot.resolve(art.id)) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        return Artwork.readBounded(artRoot.resolve(art.id))
     }
     /** Reads a picture nobody has asked for, for [saveAhead]; null when the file has none. Throws when it can't be read or kept. */
     internal fun readAhead(original:Artwork.Original):Art? = original.loadOrThrow()?.takeIf { it.contentType.startsWith("image/") }?.let(::store)
@@ -173,12 +172,15 @@ class ApiMedia(private val ctx:ServerContext) {
         val encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toString().toByteArray())
         return "$encoded.${Base64.getUrlEncoder().withoutPadding().encodeToString(sign(encoded.toByteArray()))}" to expires
     }
+    private fun requiredScope(kind:String)=when(kind) {"artwork"->"catalog:read";"original"->"media:read";else->throw ApiProblem(403,"media-grant-expired")}
+    private fun activeGrant(parent:String,kind:String):Boolean=requiredScope(kind) in (ctx.apiAuth.currentScopes(parent) ?: emptySet())
     private fun decode(grant:String):JsonObject {
         try {
             val parts=grant.split('.')
             if(parts.size!=2 || !MessageDigest.isEqual(sign(parts[0].toByteArray()),Base64.getUrlDecoder().decode(parts[1]))) throw ApiProblem(403,"media-grant-expired")
             val value=Json.parseToJsonElement(Base64.getUrlDecoder().decode(parts[0]).decodeToString()).jsonObject
-            if(value["instance"]!!.jsonPrimitive.content!=ctx.journal.instanceId || value["expires"]!!.jsonPrimitive.long<=System.currentTimeMillis() || !ctx.apiAuth.isActive(value["parent"]!!.jsonPrimitive.content)) throw ApiProblem(403,"media-grant-expired")
+            val kind=value["kind"]!!.jsonPrimitive.content;val parent=value["parent"]!!.jsonPrimitive.content
+            if(value["instance"]!!.jsonPrimitive.content!=ctx.journal.instanceId || value["expires"]!!.jsonPrimitive.long<=System.currentTimeMillis() || !activeGrant(parent,kind)) throw ApiProblem(403,"media-grant-expired")
             return value
         } catch(e:ApiProblem) {throw e} catch(_:Exception) {throw ApiProblem(403,"media-grant-expired")}
     }
@@ -217,8 +219,9 @@ class ApiMedia(private val ctx:ServerContext) {
                 if(scope !in p.scopes) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to listOf(scope)))
                 val size=obj["size"]?.jsonPrimitive?.intOrNull ?: 0
                 if(size!=0 && size !in 16..3000) throw ApiProblem(400,"invalid-request")
+                val bucket=if(kind=="artwork") Artwork.bucketSize(size) else 0
                     if(kind=="original") { if(!ctx.access.download(p.user.id)) throw ApiProblem(403,"permission-denied");try { source(id,p.user.id) } catch (_:RequestFiles.Missing) { return@map JsonNull } } else if(!visibleArtwork(p.user.id,id)) throw ApiProblem(404,"not-found")
-                val (token,expires)=grant(p,kind,id,size)
+                val (token,expires)=grant(p,kind,id,bucket)
                 j("kind" to kind,"id" to id,"url" to "dulcet/v1/media/$token","expiresAt" to iso(expires))
             }
             call.header(HttpHeaders.CacheControl,"no-store");call.send(j("urls" to urls))
@@ -247,7 +250,9 @@ class ApiMedia(private val ctx:ServerContext) {
             val value=decode(call.parameters["grant"]!!);val id=value["id"]!!.jsonPrimitive.content;val user=value["user"]!!.jsonPrimitive.content
             value to if(value["kind"]!!.jsonPrimitive.content=="artwork") artwork(user,id) to null else null to source(id,user)
         } }
-        file.second?.let { ctx.wholeSongs.read(it.path);serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.openSongs) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
+        val parent=value["parent"]!!.jsonPrimitive.content;val kind=value["kind"]!!.jsonPrimitive.content
+        val stillIn={ activeGrant(parent,kind) }
+        file.second?.let { serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.wholeSongs,stillIn=stillIn) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
     }
     /** The folders that the covers are from which [userId] is shown on this playlist. */
     private fun Db.Session.playlistFolders(playlistId:String,userId:String):String {
@@ -288,11 +293,28 @@ class ApiMedia(private val ctx:ServerContext) {
     private suspend fun serveArt(call:ApplicationCall,id:String,size:Int,mime:String) {
         val source=artRoot.resolve(id)
         if(!nonEmpty(source)) throw ApiProblem(404,"not-found")
-        var bytes=Files.readAllBytes(source)
+        val bucket=Artwork.bucketSize(size)
+        val cachedVariant=if(bucket>0) artRoot.resolve("${id}_${bucket}.jpg") else null
+        var variant=source
         var type=mime
-        if(size>0) {
-            val original=ImageIO.read(ByteArrayInputStream(bytes)) ?: throw ApiProblem(500,"server-error")
-            if(original.width>size||original.height>size) { bytes=Artwork.encodeJpeg(Artwork.scale(original,size));type="image/jpeg" }
+        var bytes=cachedVariant?.let { Artwork.readBounded(it) }?.also { variant=cachedVariant;type="image/jpeg" }
+            ?: Artwork.readBounded(source) ?: run {
+                val fallback=ctx.artwork.placeholder(bucket.takeIf { it>0 })
+                serveFile(call,source,ContentType.parse(fallback.contentType),"private, max-age=${Artwork.STAND_IN_CACHE_SECONDS}",bytes=fallback.bytes)
+                return
+            }
+        if(variant==source) {
+            if(Artwork.tooLargePixels(bytes)) {
+                val fallback=ctx.artwork.placeholder(bucket.takeIf { it>0 })
+                serveFile(call,source,ContentType.parse(fallback.contentType),"private, max-age=${Artwork.STAND_IN_CACHE_SECONDS}",bytes=fallback.bytes)
+                return
+            } else if(bucket>0) {
+                val original=Artwork.decodeImage(bytes) ?: throw ApiProblem(500,"server-error")
+                if(original.width>bucket||original.height>bucket) {
+                    bytes=Artwork.encodeJpeg(Artwork.scale(original,bucket));type="image/jpeg";variant=cachedVariant!!
+                    runCatching { writeAtomic(variant,bytes) }
+                }
+            }
         }
         val tag="\"${ctx.journal.instanceId}.${hash(bytes)}\""
         call.response.headers.append(HttpHeaders.ETag,tag);call.response.headers.append(HttpHeaders.Vary,"Authorization")
@@ -300,13 +322,11 @@ class ApiMedia(private val ctx:ServerContext) {
             call.response.headers.append(HttpHeaders.CacheControl,"private, max-age=31536000, immutable")
             call.respond(HttpStatusCode.NotModified)
         } else {
-            val variant=if(size==0) source else artRoot.resolve("${id}_${size}_${hash(bytes)}")
-            val cached=size==0 || nonEmpty(variant) || runCatching { writeAtomic(variant,bytes) }.isSuccess
-            serveFile(call,variant,ContentType.parse(type),"private, max-age=31536000, immutable",bytes=if(cached) null else bytes)
+            serveFile(call,variant,ContentType.parse(type),"private, max-age=31536000, immutable",bytes=if(nonEmpty(variant)) null else bytes)
         }
     }
 }
-private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.OpenSongs?=null,bytes:ByteArray?=null) {
+private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.WholeSongs?=null,bytes:ByteArray?=null,stillIn:()->Boolean={ true }) {
     // By a song's mark a download that was cut off goes on where it stopped, and starts anew when the file has changed since.
     val identity=songs?.let { com.legitimateapps.dulcet.server.media.SourceIdentity.read(path) }
     val length=bytes?.size?.toLong() ?: identity?.size ?: Files.size(path)
@@ -337,8 +357,12 @@ private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,ca
         override suspend fun writeTo(channel:ByteWriteChannel) = withContext(Dispatchers.IO) {
             if(bytes!=null) { channel.writeFully(bytes,start.toInt(),(start+count).toInt()); return@withContext }
             suspend fun copy(readAt:(ByteBuffer,Long)->Int) {
-                var left=count;val buffer=ByteArray(65536)
-                while(left>0) {val n=readAt(ByteBuffer.wrap(buffer,0,minOf(left,buffer.size.toLong()).toInt()),start+count-left);if(n<0)break;channel.writeFully(buffer,0,n);left-=n}
+                var left=count;val buffer=ByteArray(65536);var checked=System.nanoTime()
+                while(left>0) {
+                    val now=System.nanoTime()
+                    if(now-checked>=2_000_000_000L) { checked=now; if(!stillIn()) throw java.io.IOException("Signed out while this was being sent") }
+                    val n=readAt(ByteBuffer.wrap(buffer,0,minOf(left,buffer.size.toLong()).toInt()),start+count-left);if(n<0)break;channel.writeFully(buffer,0,n);left-=n
+                }
             }
             if(songs!=null) songs.open(path).use { copy(it::read) } else FileChannel.open(path).use { copy(it::read) }
         }

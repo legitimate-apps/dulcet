@@ -437,6 +437,11 @@ internal class PlaybackQueueController(
         albumRawId = albumRawId,
     )
 
+    val awaitingAutoplay: Boolean
+        get() = finishedAwaitingAutoplayKey?.let { it == queues.loadActive()?.autoplayKey() } == true
+
+    fun cancelAutoplayWait() { finishedAwaitingAutoplayKey = null }
+
     /**
      * The person's AutoPlay setting (§14.8). Turning it off removes the AutoPlay entries that
      * have not played yet; the current one, if AutoPlay chose it, plays on.
@@ -1041,7 +1046,7 @@ internal class PlaybackQueueController(
         if (queues.activeServerId() != serverId) return emptyTransition()
         val state = queues.load(serverId)
         val entry = state.currentIndex?.let(state.entries::get) ?: return emptyTransition()
-        return beginSession(entry, replacingQueue = false, resume = true)
+        return beginSession(entry, replacingQueue = false, resume = true, allowUnavailableCurrent = waitsForServer)
     }
 
     /**

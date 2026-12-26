@@ -265,6 +265,9 @@ internal class AndroidPlaybackDataSourceFactory(
                 return OpenedSegment(loaded, validatedPrefix.bytes, exact, total)
             } catch (error: Exception) {
                 runCatching { loaded.close() }
+                if (!isBeside && !aborted && !closed && error is IOException &&
+                    (error !is AndroidPlaybackIOException || (!error.cutByUs && !error.restartAtMediaTime && error.error.isRouteTransportFailure()))
+                ) loaded.routeTransportFailure?.invoke()
                 if (isBeside) stateLock.withLock { if (besideResponse === loaded) besideResponse = null }
                 throw error
             }

@@ -560,6 +560,9 @@ internal class DownloadPolicyEngine(
         context: DownloadSchedulingContext,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean,
         prioritize: (DownloadRecord) -> Boolean,
+        reservation: (DownloadRecord) -> Long = { row ->
+            row.exactByteLength ?: row.serverSnapshot.sizeBytes ?: context.unknownLengthReservationBytes
+        },
     ): DownloadScheduleResult {
         requireReconciled()
         requireMediaBinding(context.serverId)
@@ -597,10 +600,8 @@ internal class DownloadPolicyEngine(
             DownloadScheduleResult.NothingQueued
         }
 
-        fun reservation(row: DownloadRecord): Long =
-            row.exactByteLength ?: row.serverSnapshot.sizeBytes ?: context.unknownLengthReservationBytes
         // An executor may have handed many songs to its system at once; their bytes are spoken for.
-        val onTheirWay = rows.filter { it.state == DownloadState.Downloading }.sumOf(::reservation)
+        val onTheirWay = rows.filter { it.state == DownloadState.Downloading }.sumOf(reservation)
         fun fitsDevice(row: DownloadRecord): Boolean {
             val free = context.freeSpace ?: return true
             return reservation(row) <= (if (isManual(row)) free.requestedBytes else free.automaticBytes) - onTheirWay
@@ -1152,6 +1153,9 @@ internal class DownloadPolicyEngine(
         }
         return DownloadResumeDecision.Resume(data.copyOf())
     }
+
+    internal fun freshResumeData(row: DownloadRecord, now: Long): ByteArray? =
+        row.platformResumeData?.takeUnless { row.resumeDataIsTooOld(now) }
 
     /** Forgets [downloadId]'s resume data without changing its state. */
     fun clearResumeData(downloadId: DownloadId) {

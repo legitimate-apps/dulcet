@@ -89,6 +89,38 @@ class ScannerTest {
         assertEquals(ScanResultCounts(0, 0, 0, 7), counts(scanner.scan()!!))
     }
 
+    @Test fun aMoveStoppedBetweenPartsKeepsEveryPlaylistEntryAndFinishesOnTheNextScan() {
+        for (n in 1..6) put("Before/$n.flac", 0.2 + n * 0.03, song + ("title" to "Song $n"))
+        ctx.scanner.scan()
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track SELECT 'pl',rowid,id FROM track")
+        }
+        fun songs() = ctx.db.read {
+            query("SELECT position,id,title,created FROM playlist_track JOIN track ON track_id=id ORDER BY position") {
+                listOf(it.string("position"), it.string("id"), it.string("title"), it.string("created"))
+            }
+        }
+        fun moved() = ctx.db.read {
+            assertEquals(6L, long("SELECT COUNT(*) FROM track"))
+            long("SELECT COUNT(*) FROM track WHERE path LIKE 'After/%'")
+        }
+        val before = songs()
+        assertEquals(6, before.size)
+        Files.move(music.resolve("Before"), music.resolve("After"))
+        fun scanner(after: () -> Unit) = com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music,
+            com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe), rehearsedChanges = 4, afterLyricsScan = after)
+        assertFails { scanner { error("Stopped after the first write") }.scan() }
+        assertEquals(2L, moved())
+        assertEquals(before, songs())
+        val seen = mutableListOf<Long>()
+        val result = scanner { seen += moved(); assertEquals(before, songs()) }.scan(force = false)!!
+        assertEquals(listOf(4L, 6L), seen)
+        assertEquals(ScanResultCounts(4, 0, 4, 2), counts(result))
+        assertEquals(ScanResultCounts(0, 0, 0, 6), counts(ctx.scanner.scan()!!))
+    }
+
     @Test
     fun aSongThatMovesDuringAFirstImportKeepsItsIdAndTheParts() {
         seed()
@@ -182,6 +214,69 @@ class ScannerTest {
         }
     }
 
+    private fun credit(artist: String, album: String) {
+        put("Record/01.flac", 0.4, song + mapOf("artist" to artist, "album" to album))
+        ctx.scanner.scan(force = false)
+    }
+
+    @Test fun aLaterAlbumCanUseTheFormerArtistAndTitle() {
+        credit("First", "Original")
+        val ids = ctx.db.read { string("SELECT artist_id FROM track") to string("SELECT album_id FROM track") }
+        credit("Corrected", "Renamed")
+        put("Another/01.flac", 0.6, song + mapOf("artist" to "First", "album" to "Original"))
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(ids.first, string("SELECT id FROM artist WHERE name='Corrected'"))
+            assertEquals(ids.second, string("SELECT id FROM album WHERE name='Renamed'"))
+            assertEquals(2L, long("SELECT COUNT(DISTINCT artist_id) FROM track"))
+            assertEquals(2L, long("SELECT COUNT(DISTINCT album_id) FROM track"))
+        }
+    }
+
+    @Test fun theFirstScanRetiresOldNamesBeforeANewRecordUsesThem() {
+        credit("First", "Original")
+        val keys = ctx.db.read { query("SELECT type,key,id FROM api_group_identity") { listOf(it.string("type"), it.string("key"), it.string("id")) } }
+        credit("Corrected", "Renamed")
+        ctx.db.write { batch("INSERT OR IGNORE INTO api_group_identity VALUES(?,?,?)", keys) }
+        put("Another/01.flac", 0.6, song + mapOf("artist" to "First", "album" to "Original"))
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(2L, long("SELECT COUNT(DISTINCT artist_id) FROM track"))
+            assertEquals(2L, long("SELECT COUNT(DISTINCT album_id) FROM track"))
+        }
+    }
+
+    @Test fun aCorrectedArtistKeepsItsIdWhileItsFolderIsAway() {
+        putAnother()
+        credit("First", "Original")
+        fun ids() = ctx.db.read { single("SELECT artist_id,album_id FROM track WHERE path='Record/01.flac'") { it.string("artist_id") to it.string("album_id") } }
+        val before = assertNotNull(ids())
+        credit("Corrected", "Renamed")
+        Files.move(music.resolve("Record"), root.resolve("away"))
+        ctx.scanner.scan()
+        assertNull(ids())
+        Files.move(root.resolve("away"), music.resolve("Record"))
+        put("Another/01.flac", 0.6, song + mapOf("artist" to "First", "album" to "Original"))
+        ctx.scanner.scan()
+        assertEquals(before, ids())
+        assertEquals(3L, ctx.db.read { long("SELECT COUNT(*) FROM artist") })
+    }
+
+    @Test fun favouritesStayWithTheCorrectedArtist() {
+        credit("First", "Original")
+        val user = ctx.users.create("reader", "pw", false)
+        val id = ctx.db.read { string("SELECT id FROM artist")!! }
+        ctx.db.write { execute("INSERT INTO annotation VALUES (?,'artist',?,123,4,7,456)", user.id, id) }
+        credit("Corrected", "Renamed")
+        put("Another/01.flac", 0.6, song + mapOf("artist" to "First", "album" to "Original"))
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals("Corrected", string("""SELECT name FROM artist JOIN annotation ON item_id=id
+                WHERE item_type='artist' AND user_id=? AND starred=123 AND rating=4 AND play_count=7""", user.id))
+            assertEquals(1L, long("SELECT COUNT(*) FROM track WHERE artist_id=?", id))
+        }
+    }
+
     @Test fun missingAndSuddenlyEmptyRootsKeepCatalogAndScanClock() {
         Fixtures.track(music.resolve("song.flac"))
         ctx.scanner.scan()
@@ -263,6 +358,19 @@ class ScannerTest {
             assertEquals(0L, long("SELECT COUNT(*) FROM lyrics_cache WHERE track_id = ?", id), "lyrics timed for the old audio are looked up again")
             assertEquals(0L, long("SELECT COUNT(*) FROM track_identity WHERE path = ?", "$folder/02 - Call Me.mp3"), "the old file's identity went with its id")
         }
+    }
+
+    @Test fun aFormatUpgradeKeepsTheSongWhenAccentsAreEncodedDifferently() {
+        val tags = mapOf("title" to "Été", "artist" to "Chœur boréal", "album" to "Rêve", "track" to "1")
+        val mp3 = music.resolve("Set/01.mp3")
+        Fixtures.track(mp3, seconds = 1.0, tags = tags)
+        ctx.scanner.scan()
+        val id = ctx.db.read { string("SELECT id FROM track")!! }
+        Files.delete(mp3)
+        Fixtures.track(music.resolve("Set/01.flac"), seconds = 1.2, tags = tags + mapOf(
+            "title" to "E\u0301te\u0301", "artist" to "Chœur bore\u0301al", "album" to "Re\u0302ve"))
+        ctx.scanner.scan()
+        assertEquals(id, ctx.db.read { string("SELECT id FROM track WHERE path='Set/01.flac'") })
     }
 
     @Test fun aRenameWithTheSameAudioKeepsItsIdAndLyrics() {
@@ -478,6 +586,52 @@ class ScannerTest {
         assertEquals(HttpStatusCode.OK, get("tracks/$id").status)
         assertTrue(get("playlists/pl/items").headers[HttpHeaders.ETag] != away.headers[HttpHeaders.ETag])
         assertEquals(0L, ctx.db.read { long("SELECT COUNT(*) FROM api_identity WHERE id = ? AND (reason IS NOT NULL OR deleted_at IS NOT NULL)", id) })
+    }
+
+    @Test fun playlistsCountAsChangedWhenASongDisappearsOrReturns() = testApplication {
+        putAnother()
+        put("A/02.mp3", 2.0)
+        ctx.scanner.scan()
+        val id = idAt("A/02.mp3")!!
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track VALUES ('pl',0,?)", id)
+            execute("INSERT INTO api_queue_entry(user_id,id,item_id,position) VALUES(?,'entry',?,0)", user.id, id)
+        }
+        val token = ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read", "user:read"))
+        application { dulcetModule(ctx) }
+        suspend fun playlistSet() = client.rest("getDulcetLibrary", user.name, "pw")["dulcetLibrary"]!!.jsonObject.getValue("playlistSet").jsonPrimitive.content
+        suspend fun playlistEtag(path: String, match: String? = null) = client.get("/dulcet/v1/$path") {
+            bearerAuth(token)
+            if (match != null) header(HttpHeaders.IfNoneMatch, match)
+        }
+
+        val initialSet = playlistSet()
+        val initialPlTag = playlistEtag("playlists/pl").headers[HttpHeaders.ETag]!!
+        val initialItemsTag = playlistEtag("playlists/pl/items").headers[HttpHeaders.ETag]!!
+        val cursorBefore = Json.parseToJsonElement(client.get("/dulcet/v1/sync/changes?types=playlist,queue&start=now") { bearerAuth(token) }.bodyAsText()).jsonObject.getValue("nextCursor").jsonPrimitive.content
+
+        drop("A/02.mp3")
+        ctx.scanner.scan()
+        val goneSet = playlistSet()
+        assertTrue(goneSet != initialSet, "playlistSet must change when a song disappears")
+        assertEquals(0, client.rest("getPlaylists", user.name, "pw")["playlists"]!!.jsonObject["playlist"]!!.jsonArray.single().jsonObject["songCount"]!!.jsonPrimitive.int)
+        val gonePl = playlistEtag("playlists/pl", initialPlTag)
+        val goneItems = playlistEtag("playlists/pl/items", initialItemsTag)
+        assertEquals(HttpStatusCode.OK, gonePl.status, "v1 playlist ETag must not stay 304 after disappearance")
+        assertEquals(HttpStatusCode.OK, goneItems.status, "v1 playlist items ETag must not stay 304 after disappearance")
+        val goneFeed = Json.parseToJsonElement(client.get("/dulcet/v1/sync/changes?types=playlist,queue&cursor=$cursorBefore") { bearerAuth(token) }.bodyAsText()).jsonObject
+        val goneIds = goneFeed.getValue("changes").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.content }.toSet()
+        assertTrue("pl" in goneIds && "queue" in goneIds, "disappearance must journal playlist and queue: $goneIds")
+
+        put("A/02.flac", 2.0)
+        ctx.scanner.scan()
+        val backSet = playlistSet()
+        assertTrue(backSet != goneSet, "playlistSet must change when a song returns")
+        assertEquals(1, client.rest("getPlaylists", user.name, "pw")["playlists"]!!.jsonObject["playlist"]!!.jsonArray.single().jsonObject["songCount"]!!.jsonPrimitive.int)
+        assertEquals(HttpStatusCode.OK, playlistEtag("playlists/pl", gonePl.headers[HttpHeaders.ETag]).status)
+        assertEquals(HttpStatusCode.OK, playlistEtag("playlists/pl/items", goneItems.headers[HttpHeaders.ETag]).status)
     }
 
     @Test fun aRememberedSongWithTwoArrivalsGoesToNeitherNorToALaterOne() {
@@ -864,6 +1018,82 @@ class ScannerTest {
         val after = ctx.db.read { query("SELECT path, id FROM track") { it.string("path") to it.string("id") }.toMap() }
         assertTrue(after["Demos/01.flac"] != ids["Demos/01.flac"], "01 now holds another song's audio: $ids -> $after")
         assertTrue(after["Demos/02.flac"] != ids["Demos/02.flac"], "02 now holds another song's audio: $ids -> $after")
+    }
+
+    @Test fun swappedFilenamesKeepEachSongsIdentityOnlyWhenUniqueOnBothSides() {
+        val first = music.resolve("Swap/01.flac")
+        val second = music.resolve("Swap/02.flac")
+        val tmp = root.resolve("swap.tmp")
+        Fixtures.track(first, seconds = 1.0, tags = mapOf("title" to "Alpha", "artist" to "Artist", "album" to "Swap", "track" to "1"))
+        Fixtures.track(second, seconds = 2.0, tags = mapOf("title" to "Beta", "artist" to "Artist", "album" to "Swap", "track" to "2"))
+        ctx.scanner.scan()
+        val idA = idAt("Swap/01.flac")!!
+        val idB = idAt("Swap/02.flac")!!
+        val user = ctx.users.create("swapper", "pw", false)
+        ctx.db.write {
+            execute("UPDATE track SET created = 1111 WHERE id = ?", idA)
+            execute("UPDATE track SET created = 2222 WHERE id = ?", idB)
+            execute("INSERT INTO annotation VALUES (?,'song',?,1000,5,3,1000)", user.id, idA)
+            execute("INSERT INTO library_item VALUES (?,'song',?,1000)", user.id, idA)
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track VALUES ('pl',0,?)", idA)
+        }
+        Files.move(first, tmp); Files.move(second, first); Files.move(tmp, second)
+        for (file in listOf(first, second)) Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
+        ctx.scanner.scan()
+        assertEquals(idB, idAt("Swap/01.flac"))
+        assertEquals(idA, idAt("Swap/02.flac"))
+        ctx.db.read {
+            assertEquals(2222L, long("SELECT created FROM track WHERE id = ?", idB))
+            assertEquals(1111L, long("SELECT created FROM track WHERE id = ?", idA))
+            assertEquals(1000L, long("SELECT starred FROM annotation WHERE item_id = ?", idA))
+            assertEquals(0L, long("SELECT COUNT(*) FROM annotation WHERE item_id = ?", idB))
+            assertEquals(idA, string("SELECT track_id FROM playlist_track WHERE playlist_id = 'pl'"))
+        }
+        // When a duplicate copy makes the swapped audio ambiguous on the old side, do not steal an id.
+        val dup = music.resolve("Swap/copy.flac")
+        Files.copy(first, dup)
+        ctx.scanner.scan()
+        val idDup = idAt("Swap/copy.flac")!!
+        Files.move(first, tmp); Files.move(second, first); Files.move(tmp, second)
+        for (file in listOf(first, second)) Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 10000))
+        ctx.scanner.scan()
+        assertEquals(idA, idAt("Swap/01.flac"), "unique audio still follows its song")
+        assertTrue(idAt("Swap/02.flac") !in setOf(idA, idB, idDup), "ambiguous audio gets a fresh id instead of stealing one")
+    }
+
+    @Test fun swappedFilenamesAndInPlaceUpgradeInOneScanKeepAllThreeIdsAndFavorites() {
+        val first = music.resolve("MixSwap/01.flac")
+        val second = music.resolve("MixSwap/02.flac")
+        val third = music.resolve("MixSwap/03.flac")
+        val tmp = root.resolve("mixswap.tmp")
+        val thirdTags = mapOf("title" to "Gamma", "artist" to "Artist", "album" to "MixSwap", "track" to "3")
+        Fixtures.track(first, seconds = 1.0, tags = mapOf("title" to "Alpha", "artist" to "Artist", "album" to "MixSwap", "track" to "1"))
+        Fixtures.track(second, seconds = 2.0, tags = mapOf("title" to "Beta", "artist" to "Artist", "album" to "MixSwap", "track" to "2"))
+        Fixtures.track(third, seconds = 3.0, tags = thirdTags)
+        ctx.scanner.scan()
+        val idA = idAt("MixSwap/01.flac")!!
+        val idB = idAt("MixSwap/02.flac")!!
+        val idC = idAt("MixSwap/03.flac")!!
+        val user = ctx.users.create("listener", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO annotation VALUES (?,'song',?,1000,5,1,1000)", user.id, idA)
+            execute("INSERT INTO annotation VALUES (?,'song',?,2000,4,2,2000)", user.id, idB)
+            execute("INSERT INTO annotation VALUES (?,'song',?,3000,3,3,3000)", user.id, idC)
+        }
+        Files.move(first, tmp); Files.move(second, first); Files.move(tmp, second)
+        Fixtures.track(third, seconds = 3.2, tags = thirdTags)
+        for (file in listOf(first, second, third)) Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
+        com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music,
+            com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe), rehearsedChanges = 2).scan()
+        assertEquals(idB, idAt("MixSwap/01.flac"))
+        assertEquals(idA, idAt("MixSwap/02.flac"))
+        assertEquals(idC, idAt("MixSwap/03.flac"))
+        ctx.db.read {
+            assertEquals(1000L, long("SELECT starred FROM annotation WHERE user_id = ? AND item_id = ?", user.id, idA))
+            assertEquals(2000L, long("SELECT starred FROM annotation WHERE user_id = ? AND item_id = ?", user.id, idB))
+            assertEquals(3000L, long("SELECT starred FROM annotation WHERE user_id = ? AND item_id = ?", user.id, idC))
+        }
     }
 
     @Test fun aDifferentSongWrittenOverAPathGetsANewId() {

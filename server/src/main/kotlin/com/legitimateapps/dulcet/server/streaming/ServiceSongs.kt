@@ -3,11 +3,15 @@ package com.legitimateapps.dulcet.server.streaming
 import com.legitimateapps.dulcet.server.discover.SongTitles
 import com.legitimateapps.dulcet.server.DailyTurn
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.USER_AGENT
 import com.legitimateapps.dulcet.server.api.Call
 import com.legitimateapps.dulcet.server.api.Node
 import com.legitimateapps.dulcet.server.api.SubsonicError
 import com.legitimateapps.dulcet.server.api.parseRange
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.discover.CoverArtClient
+import com.legitimateapps.dulcet.server.discover.PinnedImageHttp
+import com.legitimateapps.dulcet.server.media.Artwork
 import com.legitimateapps.dulcet.server.media.Image
 import com.legitimateapps.dulcet.server.media.TranscodeBusyException
 import io.ktor.http.ContentType
@@ -37,11 +41,14 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
+import java.net.InetAddress
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.UUID
 
 /** What a log may say of [error]: of our own failures the text, of all others only what kind they are. */
@@ -564,19 +571,61 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         }
     }
 
+    /** Cover addresses that just failed, kept briefly so repeat requests do not hammer them. */
+    private val failedCovers = object {
+        private val until = LinkedHashMap<String, Long>(32, 0.75f, true)
+        @Synchronized fun active(url: String, now: Long = System.nanoTime()): Boolean {
+            val expires = until[url] ?: return false
+            if (expires > now) return true
+            until.remove(url)
+            return false
+        }
+        @Synchronized fun mark(url: String, now: Long = System.nanoTime()) {
+            until[url] = now + COVER_RETRY_NANOS
+            if (until.size > MAX_FAILED_COVERS) {
+                until.values.removeIf { it <= now }
+                val eldest = until.entries.iterator()
+                while (until.size > MAX_FAILED_COVERS && eldest.hasNext()) { eldest.next(); eldest.remove() }
+            }
+        }
+    }
+
     /** Whether [id] is a song that was only shown to [userId], never to be played. */
     fun isShown(userId: String, id: String) = id.startsWith(NewSongs.FIND) && finder?.cover(userId, id) != null
 
     suspend fun cover(userId: String, id: String, size: Int?): Image? {
-        val url = (if (id.startsWith(NewSongs.FIND)) finder?.cover(userId, id) else find(userId, id)?.cover) ?: return null
-        val original = covers[url] ?: run {
-            val response = http.sendAsync(HttpRequest.newBuilder(URI(url)).timeout(Duration.ofSeconds(15)).build(), HttpResponse.BodyHandlers.ofInputStream()).await()
-            val bytes = withContext(Dispatchers.IO) { response.body().use { it.readNBytes(MAX_COVER + 1) } }
-            if (response.statusCode() != 200 || bytes.size > MAX_COVER) return null
-            covers.put(url, Image(bytes, com.legitimateapps.dulcet.server.media.Artwork.sniff(bytes)))
+        val (exists, url) = if (id.startsWith(NewSongs.FIND)) {
+            val found = finder?.cover(userId, id)
+            (found != null) to found
+        } else {
+            val found = find(userId, id)
+            (found != null) to found?.cover
         }
+        if (!exists) return null
+        val original = url?.let { fetchCover(it) } ?: return ctx.artwork.placeholder(size).cachedFor(Artwork.STAND_IN_CACHE_SECONDS)
         if (size == null || size <= 0) return original
         return covers["$size $url"] ?: covers.put("$size $url", withContext(Dispatchers.Default) { ctx.artwork.shrunk(original, size) })
+    }
+
+    internal suspend fun fetchCover(url: String): Image? {
+        covers[url]?.let { return it }
+        if (failedCovers.active(url)) return null
+        fun fail(): Image? { failedCovers.mark(url); return null }
+        val uri = runCatching { URI(url) }.getOrNull() ?: return fail()
+        if (!uri.scheme.equals("https", true) || uri.host == null || uri.rawUserInfo != null || uri.rawFragment != null ||
+            (uri.port != -1 && uri.port != 443) || url.length > 8192) return fail()
+        val addresses = withContext(Dispatchers.IO) {
+            try { CompletableFuture.supplyAsync { InetAddress.getAllByName(uri.host) }.get(5, TimeUnit.SECONDS) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        } ?: return fail()
+        if (addresses.isEmpty() || addresses.any { !CoverArtClient.publicAddress(it) }) return fail()
+        val response = try {
+            PinnedImageHttp.get(uri, addresses.first(), MAX_COVER, USER_AGENT, 15_000L)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { return fail() }
+        if (response.status != 200) return fail()
+        val contentType = runCatching { CoverArtClient.imageType(response.body) }.getOrNull() ?: return fail()
+        return covers.put(url, Image(response.body, contentType))
     }
 
     override fun close() { scope.cancel() }
@@ -589,6 +638,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         private const val BYTES_PER_SECOND = 40_000
         private const val MAX_COVER = 10_000_000
         private const val COVERS = 40_000_000
+        private const val COVER_RETRY_NANOS = 60_000_000_000L
+        private const val MAX_FAILED_COVERS = 1024
         /** How many songs of a station's order are stored; one that plays longer than a day is ordered anew after a restart. */
         private const val ORDER = 400
         private const val MAX_BYTES = 200_000_000L

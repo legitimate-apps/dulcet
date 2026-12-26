@@ -102,7 +102,7 @@ class DownloadedTitleScenario(
         // The downloaded song is played, as a person plays it from a list; its queue is saved.
         val first = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val playback = assertNotNull(first.get().playback)
+            val playback = assertNotNull(first.get().ensurePlayback())
             playback.playSong(account.id, RAW_ID, SHOWN_TITLE)
             awaitMain("the downloaded song never became the current entry: ${playback.state.value}") {
                 playback.state.value.queue.singleOrNull()?.track?.rawId == RAW_ID
@@ -112,7 +112,7 @@ class DownloadedTitleScenario(
         // A relaunch: a new service and controller, which restore the saved queue with no titles.
         val relaunched = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val playback = assertNotNull(relaunched.get().playback)
+            val playback = assertNotNull(relaunched.get().ensurePlayback())
             compose.setContent {
                 val state by playback.state.collectAsState()
                 screen(searchAccount, state, playback)

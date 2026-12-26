@@ -16,6 +16,7 @@ source set.
 | Android Gradle / Android-KMP plugin | 9.1.0 | Apache-2.0 | build only |
 | Licensee Gradle plugin | 1.14.1 | Apache-2.0 | build audit only |
 | Ktor core / CIO / Darwin | 3.5.2 | Apache-2.0 | account connection transport |
+| Ktor server core / CIO | 3.5.4 | Apache-2.0 | Dulcet Server's HTTP |
 | SLF4J API (transitive from Ktor CIO) | 2.0.18 | MIT | JVM/Android logging facade; no backend configured by core |
 | SQLDelight | 2.3.2 | Apache-2.0 | reserved, not declared |
 | kotlinx-coroutines | 1.11.0 | Apache-2.0 | core runtime and conformance tests |

@@ -16,7 +16,7 @@ COPY --from=jre /jre /opt/jre
 COPY lib /opt/dulcet-server/lib
 COPY bin /opt/dulcet-server/bin
 ENV JAVA_HOME=/opt/jre \
-    PATH=/opt/jre/bin:$PATH \
+    PATH=/opt/dulcet-server/bin:/opt/jre/bin:$PATH \
     JAVA_OPTS="-XX:+UseG1GC -XX:MaxRAMPercentage=50 -Xss512k -Djava.awt.headless=true" \
     DULCET_MUSIC=/music \
     DULCET_DATA=/data \

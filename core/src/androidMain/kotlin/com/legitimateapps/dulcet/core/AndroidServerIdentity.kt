@@ -138,9 +138,9 @@ public object AndroidServerIdentity {
             }
         }
     }
-    public fun accept(context: Context, providerInstanceId: String, identity: String) {
+    public fun accept(context: Context, providerInstanceId: String, identity: String, continuesSavedAccount: Boolean = false) {
         val generation = synchronized(validationLock) {
-            retireAuthorization(providerInstanceId)
+            if (!continuesSavedAccount || providerInstanceId in rejected) retireAuthorization(providerInstanceId)
             nextGeneration(providerInstanceId)
         }
         val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()

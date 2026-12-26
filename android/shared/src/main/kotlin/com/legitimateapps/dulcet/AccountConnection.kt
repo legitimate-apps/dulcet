@@ -167,6 +167,7 @@ private suspend fun connectAndSave(
                 } else store.saveAdditional(confirmed, enroll)
                 // The person chose Connect: the library this opens reads the server (spec §13.1).
                 SavedAccountConnection.connectedOnTheForm(saved.id)
+                if (continued != null && store is AndroidAccountCredentialStore) store.resumeDownloads(saved.id)
                 if (enroll) AccountEnrollment.start(store, saved.id, request)
                 AccountConnectOutcome.Connected(serverName, result.account.normalizedBaseUrl)
             } catch (_: CredentialStoreException) {

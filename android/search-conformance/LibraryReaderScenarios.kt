@@ -728,6 +728,7 @@ class LibraryReaderScenarios<A : ComponentActivity>(
                 // nothing did, and the queue was published in 2 of 8 runs before this. A device's
                 // main looper always runs; idling it here is that.
                 await("the album to be queued") {
+                    service.get().deliverStarts()
                     shadowOf(Looper.getMainLooper()).idle()
                     playback.state.value.queue.isNotEmpty()
                 }
@@ -1364,6 +1365,8 @@ class LibraryReaderScenarios<A : ComponentActivity>(
             "endpoint=getLyricsBySongId extensions-reads=1")
     }
 
+    private var playbackService: PlaybackService? = null
+
     private fun <T> withPlaybackService(block: (com.legitimateapps.dulcet.core.AndroidPlaybackController) -> T): T {
         val app = RuntimeEnvironment.getApplication()
         val service = Robolectric.buildService(PlaybackService::class.java).create()
@@ -1377,8 +1380,10 @@ class LibraryReaderScenarios<A : ComponentActivity>(
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
             val playback = checkNotNull(service.get().playback) { "setup: the service has no controller" }
+            playbackService = service.get()
             return block(playback)
         } finally {
+            playbackService = null
             service.destroy()
         }
     }
@@ -2075,7 +2080,7 @@ class LibraryReaderScenarios<A : ComponentActivity>(
             timeoutMillis = WAIT_MILLIS,
             compose = compose,
             detail = { "requests=${proxy.log().map { it.endpoint }}" },
-            condition = condition,
+            condition = { playbackService?.deliverStarts(); condition() },
         )
     }
 

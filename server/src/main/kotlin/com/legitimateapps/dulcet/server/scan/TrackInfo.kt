@@ -84,6 +84,9 @@ data class TrackInfo(
         const val FIRST_OUT = "CASE WHEN t.year<CAST(substr(t.release_date,1,4) AS INTEGER) THEN CAST(t.year AS TEXT) ELSE COALESCE(t.release_date,CAST(t.year AS TEXT)) END"
         fun releaseAlbumId(release: String): String = Ids.of("album", "mbz", release)
 
+        fun namedAlbumId(artists: List<String>, title: String): String =
+            Ids.of("album", artists.joinToString(";") { fold(it) }, fold(title))
+
         fun from(path: String, parentDir: String, fileName: String, mtime: Long, size: Long, tags: ProbedTags, lyricsSidecar: String?): TrackInfo {
             val suffix = fileName.substringAfterLast('.', "").lowercase()
             val title = tags.tag("title") ?: fileName.substringBeforeLast('.')
@@ -94,9 +97,7 @@ data class TrackInfo(
                 .ifEmpty { if (compilation) listOf(VARIOUS_ARTISTS) else artistNames }
             val albumName = tags.tag("album") ?: UNKNOWN_ALBUM
             val mbzAlbumId = tags.tag("musicbrainzalbumid")
-            val albumArtistKey = albumArtistNames.joinToString(";") { fold(it) }
-            val albumId = if (mbzAlbumId != null) releaseAlbumId(mbzAlbumId)
-            else Ids.of("album", albumArtistKey, fold(albumName))
+            val albumId = mbzAlbumId?.let(::releaseAlbumId) ?: namedAlbumId(albumArtistNames, albumName)
             // An empty date is written as "0001-01-01"; the next tag may know better.
             val date = listOf("date", "originaldate", "year", "tyer", "tdrc").firstNotNullOfOrNull { key -> tags.tag(key)?.takeIf { yearOf(it) != null } }
             val rg = { key: String -> tags.tag(key)?.replace(Regex("(?i)\\s*db$"), "")?.trim()?.toDoubleOrNull() }

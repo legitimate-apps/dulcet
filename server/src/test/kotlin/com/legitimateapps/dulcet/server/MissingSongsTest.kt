@@ -75,6 +75,16 @@ class MissingSongsTest {
         } finally { Files.setPosixFilePermissions(folder("B"), PosixFilePermissions.fromString("rwxr-xr-x")) }
     }
 
+    @Test fun aNestedMountIsRememberedAcrossScanners() = library { scan ->
+        val drive = folder("B/drive")
+        Fixtures.track(drive.resolve("2.mp3"), 0.4, mapOf("title" to "D"))
+        assertEquals(1, scan { it == drive }.added)
+        Files.delete(drive.resolve("2.mp3"))
+        assertEquals(0, scan { false }.removed)
+        assertEquals("ABCD", songs())
+        assertEquals(1, scan { it == drive }.removed)
+    }
+
     @Test fun deletedMovedAndHiddenSongsStillLeave() = library { scan ->
         val result = scan { directory ->
             if (directory == folder("A") && Files.exists(folder("B"))) folder("B").toFile().deleteRecursively()
