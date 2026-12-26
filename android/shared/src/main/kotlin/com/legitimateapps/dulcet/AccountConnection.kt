@@ -66,10 +66,10 @@ public suspend fun connectAndSaveAccount(
     try {
         return connectAndSave(request, connect, store, stillWanted, replacement, checkLibrary, previousActive, savedAccounts).also { outcome = it }
     } finally {
-        // The server may just be out of reach; then the same key is tried again from the form.
-        val again = (outcome as? AccountConnectOutcome.Failed)?.error is DomainError.Transport
+        // The key just saved is held. The server may also just be out of reach; then it is tried again from the form.
+        val goesOn = outcome is AccountConnectOutcome.Connected || (outcome as? AccountConnectOutcome.Failed)?.error is DomainError.Transport
         val keys = ((savedAccounts + listOfNotNull(previousActive)).map(StoredAccount::request) + request)
-            .filter { isDeviceKey(it.password) && !(again && it == request) }.distinct()
+            .filter { isDeviceKey(it.password) && !(goesOn && it == request) }.distinct()
         suspend fun endUnusedKeys() {
             val held = readingSaved { heldKeys(store) } ?: return
             keys.filterNot { it.password in held }.forEach {
