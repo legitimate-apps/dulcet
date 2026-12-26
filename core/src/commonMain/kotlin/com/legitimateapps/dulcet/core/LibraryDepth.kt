@@ -240,6 +240,7 @@ internal class LibraryDepthWindow(
         val current = query
         if (current !is LibraryQuery.ArtistTopSongs || !reader.online) { emitSnapshot(); return }
         attempted = true
+        readOwed = false
         try {
             live {
                 // getTopSongs names the artist, so the name must be known. An artist page opened from an
@@ -265,6 +266,7 @@ internal class LibraryDepthWindow(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (thrown: Throwable) { readFailed(thrown) }
         answered = true
+        revalidationPending = false
         emitSnapshot()
     }
     override fun snapshot(): LibraryPublication {

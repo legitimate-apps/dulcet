@@ -74,11 +74,9 @@ internal abstract class ReaderHandle(
     }
 
     /**
-     * Set when a read of this screen was not sent because the reader went offline while it waited
-     * ([ReaderSendRefused], or the offline check before a request): the read was not made, so no
-     * failure is recorded, and it is OWED. The next reconnect's revalidation makes it whatever the
-     * screen's age — as a refresh would — and clears the flag. A read of the screen's own pages;
-     * an owed "load more" beyond them is [owesMore], and the reconnect makes that too.
+     * A read refused offline waits for reconnect. A route change can also leave a read owed
+     * while still online, with no reconnect coming, so the foreground retry picks it up.
+     * This covers the screen's own pages. An owed "load more" beyond them is [owesMore].
      */
     protected var readOwed = false
 
