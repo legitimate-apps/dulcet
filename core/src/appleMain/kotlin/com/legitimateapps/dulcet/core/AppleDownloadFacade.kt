@@ -243,14 +243,20 @@ public object AppleMediaBindingClient {
         } finally { opened.close() }
     } catch (_: Throwable) { -1L }
 
-    public fun sweepRetiredFiles(databaseName: String, downloadRootPath: String) {
-        withPolicy(databaseName, downloadRootPath) { it.sweepRetiredFiles(); true }
-    }
+    public fun retiringDownloads(databaseName: String, providerInstanceId: String): List<String>? = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try { opened.database.downloadsQueries.retiringDownloads(providerInstanceId).executeAsList() }
+        finally { opened.close() }
+    } catch (_: Throwable) { null }
+
+    public fun deleteRetiredFiles(downloadRootPath: String, names: List<String>): Boolean = try {
+        DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM).deleteRetiredFiles(names)
+    } catch (_: Throwable) { false }
 
     /** The caller retires playback and every writer before invoking this account-scoped removal. */
     public fun removeAccountData(databaseName: String, downloadRootPath: String, providerInstanceId: String,
-        timeoutMillis: Long): Boolean = withPolicy(databaseName, downloadRootPath) { policy ->
-        policy.removeAccountData(providerInstanceId, timeoutMillis.milliseconds)
+        timeoutMillis: Long, deferFiles: Boolean): Boolean = withPolicy(databaseName, downloadRootPath) { policy ->
+        policy.removeAccountData(providerInstanceId, timeoutMillis.milliseconds, deferFiles)
         true
     }
 
@@ -272,21 +278,16 @@ public object AppleMediaBindingClient {
         finally { opened.close() }
     } catch (_: Throwable) { false }
 
-    public fun markReplacement(databaseName: String, providerInstanceId: String, replacement: String): Boolean = try {
+    public fun accountRowCount(databaseName: String, providerInstanceId: String): Long = try {
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
         try {
-            opened.database.libraryDepthQueries.putEntry(providerInstanceId, SERVER_IDENTITY_CATEGORY, "replacement", replacement, 0)
-            true
-        } finally { opened.close() }
-    } catch (_: Throwable) { false }
-
-    public fun pendingReplacement(databaseName: String, providerInstanceId: String): String? = try {
-        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
-        try {
-            opened.database.libraryDepthQueries.selectEntry(providerInstanceId, SERVER_IDENTITY_CATEGORY, "replacement")
-                .executeAsOneOrNull().orEmpty()
-        } finally { opened.close() }
-    } catch (_: Throwable) { null }
+            val count = opened.database.serverDataQueries.countRowsForServer(providerInstanceId).executeAsOne().sum ?: -1L
+            // Older staged replacements left this entry on cancellation.
+            if (count > 0) opened.database.libraryDepthQueries.deleteEntry(providerInstanceId, SERVER_IDENTITY_CATEGORY, "replacement")
+            count
+        }
+        finally { opened.close() }
+    } catch (_: Throwable) { -1L }
 
     public fun acceptedServerIdentity(databaseName: String, providerInstanceId: String): String? = try {
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
@@ -1746,12 +1747,12 @@ public class AppleDownloadClient(
         try { offline?.abortCacheWrite(writeId) } catch (_: Throwable) { }
     }
 
-    public fun removeAccountData(): AppleDownloadAccountRemovalOutcomeDto = removeAccountDataWithin(Long.MAX_VALUE)
+    public fun removeAccountData(): AppleDownloadAccountRemovalOutcomeDto = removeAccountDataWithin(Long.MAX_VALUE, false)
 
-    public fun removeAccountDataWithin(timeoutMillis: Long): AppleDownloadAccountRemovalOutcomeDto = try {
+    public fun removeAccountDataWithin(timeoutMillis: Long, deferFiles: Boolean): AppleDownloadAccountRemovalOutcomeDto = try {
         openPolicy()
         offline?.close()
-        requireNotNull(engine).removeAccountData(account.providerInstanceId, timeoutMillis.milliseconds)
+        requireNotNull(engine).removeAccountData(account.providerInstanceId, timeoutMillis.milliseconds, deferFiles)
         AppleDownloadAccountRemovalOutcomeDto(null)
     } catch (_: Throwable) {
         AppleDownloadAccountRemovalOutcomeDto("persistence")

@@ -63,7 +63,7 @@ struct Outcome { var errorKind: String? = nil }
     var abortedWrites: [String] = []
     func abortStreamingCache(writeId: String) { abortedWrites.append(writeId) }
     func removeAccountData() -> Outcome { removals += 1; return Outcome() }
-    func removeAccountDataWithin(timeoutMillis: Int64) -> Outcome { removeAccountData() }
+    func removeAccountDataWithin(timeoutMillis: Int64, deferFiles: Bool = false) -> Outcome { removeAccountData() }
     func close() { closes += 1 }
 }
 @MainActor protocol DulcetDownloadControlling {
@@ -168,6 +168,7 @@ __FRAMING__
 @MainActor final class Credentials {
     var deletes = 0
     func delete() throws { deletes += 1 }
+    func stageSignOut(_ id: String) throws -> (@MainActor (Bool) -> Void)? { nil }
     func deleteRetiredAccount(_ id: String?) async throws { try delete() }
 }
 enum Connection: Equatable {

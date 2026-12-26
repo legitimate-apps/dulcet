@@ -321,6 +321,12 @@ extension DulcetQueueFeeder {
         var ended: Bool
     }
 
+    static func forget(_ provider: String, in defaults: UserDefaults) {
+        guard let data = defaults.data(forKey: key),
+              let stored = try? JSONDecoder().decode(Stored.self, from: data), stored.provider == provider else { return }
+        defaults.removeObject(forKey: key)
+    }
+
     /// Goes on with the queue the app had when it was last open, and keeps later ones in `defaults`.
     func remember(in defaults: UserDefaults) {
         self.defaults = defaults

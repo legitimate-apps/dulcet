@@ -10,6 +10,7 @@ public protocol DulcetCredentialStoring: AnyObject {
     /// Save under a fresh ID. The caller finishes with true only after retiring the old rows.
     func stageReplacement(_ request: DulcetAccountConnectRequest, id: String, serverIdentity: String,
                           replacing old: String) throws -> @MainActor (Bool) -> Void
+    func stageSignOut(_ id: String) throws -> (@MainActor (Bool) -> Void)?
     func deleteRetiredAccount(_ id: String?) async throws
 }
 
@@ -20,6 +21,8 @@ public extension DulcetCredentialStoring {
                           replacing old: String) throws -> @MainActor (Bool) -> Void {
         throw DulcetCredentialStoreError.malformedRecord
     }
+
+    func stageSignOut(_ id: String) throws -> (@MainActor (Bool) -> Void)? { nil }
 
     func deleteRetiredAccount(_ id: String?) async throws {
         if let id, let saved = self as? any DulcetSavedServerCredentialStoring {
@@ -96,6 +99,7 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
 
     private var savedAccountsKey: String { activeAccountKey + ".saved" }
     public var savedProviderInstanceIDs: [String] {
+        guard !awaitingRemovalDecision else { return [] }
         var ids = defaults.stringArray(forKey: savedAccountsKey) ?? []
         if let activeAccountID, !ids.contains(activeAccountID) { ids.append(activeAccountID) }
         return ids
@@ -105,19 +109,23 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
         return (try? serverIdentity(providerInstanceID: activeAccountID)) ?? ""
     }
     public func load(providerInstanceID: String) throws -> DulcetAccountConnectRequest {
-        try loadRecord(accountID: providerInstanceID).request
+        try recoverRemoval()
+        guard !cleaning || savedProviderInstanceIDs.contains(providerInstanceID) else { throw DulcetCredentialStoreError.credentialMissing }
+        return try loadRecord(accountID: providerInstanceID).request
     }
     public func serverIdentity(providerInstanceID: String) throws -> String {
         try loadRecord(accountID: providerInstanceID).serverIdentity
     }
     public func activate(providerInstanceID: String) throws {
+        try recoverRemoval()
+        guard savedProviderInstanceIDs.contains(providerInstanceID) else { throw DulcetCredentialStoreError.credentialMissing }
         let record = try loadRecord(accountID: providerInstanceID)
         defaults.set(providerInstanceID, forKey: activeAccountKey)
         credentialGeneration = record.credentialGeneration
     }
 
     public func load() throws -> DulcetAccountConnectRequest? {
-        try recoverReplacement()
+        try recoverRemoval()
         guard let accountID = defaults.string(forKey: activeAccountKey) else {
             credentialGeneration = 0
             return nil
@@ -166,6 +174,7 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
     }
 
     public func save(_ request: DulcetAccountConnectRequest, providerInstanceID: String, serverIdentity: String) throws {
+        guard !awaitingRemovalDecision else { throw DulcetCredentialStoreError.interactionNotAllowed }
         let generation = try write(request, accountID: providerInstanceID, serverIdentity: serverIdentity)
         makeActive(providerInstanceID, generation: generation)
     }
@@ -214,62 +223,127 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
         credentialGeneration = generation
     }
 
-    private var replacementKey: String { activeAccountKey + ".replacement" }
-    private var markReplacement: (@MainActor (String, String) -> Bool)?
-    private var readReplacement: (@MainActor (String) -> String?)?
-    private var staging = false
-
-    /// The mark belongs to the old account and disappears in the transaction that removes it.
-    public func trackReplacements(mark: @escaping @MainActor (String, String) -> Bool,
-                                  read: @escaping @MainActor (String) -> String?) {
-        markReplacement = mark
-        readReplacement = read
-        try? recoverReplacement()
+    private struct Removal: Codable {
+        let old: String
+        let next: String?
+        var downloads: [String]?
+        var committed: Bool?
     }
 
-    private func recoverReplacement() throws {
-        guard !staging, let pair = defaults.stringArray(forKey: replacementKey), pair.count == 2 else { return }
-        let old = pair[0], id = pair[1]
-        guard let mark = readReplacement?(old) else { throw DulcetCredentialStoreError.interactionNotAllowed }
-        let committed = mark.isEmpty
-        finishReplacement(old: old, id: id, generation: 0, committed: committed)
-        if committed {
-            Task.detached { [service] in
-                for key in [old, old + ".server-session"] {
-                    _ = SecItemDelete(Self.baseQuery(service: service, accountID: key) as CFDictionary)
-                }
-            }
+    private var removalKey: String { activeAccountKey + ".replacement" }
+    private var hasRows: (@MainActor (String) -> Bool?)?
+    private var cleanFiles: (@MainActor (String, [String]) async -> Bool)?
+    private var staging: Removal?
+    private var cleaning = false
+    private var awaitingRemovalDecision = false
+
+    public func trackRemovals(hasRows: @escaping @MainActor (String) -> Bool?,
+                              cleanFiles: @escaping @MainActor (String, [String]) async -> Bool) {
+        self.hasRows = hasRows
+        self.cleanFiles = cleanFiles
+        try? recoverRemoval()
+    }
+
+    private func persist(_ removal: Removal) throws {
+        defaults.set(try PropertyListEncoder().encode(removal), forKey: removalKey)
+        guard defaults.synchronize() else { throw DulcetCredentialStoreError.malformedRecord }
+    }
+
+    private func recoverRemoval() throws {
+        guard staging == nil, !cleaning, defaults.object(forKey: removalKey) != nil else { return }
+        awaitingRemovalDecision = true
+        let removal: Removal
+        if let pair = defaults.stringArray(forKey: removalKey), pair.count == 2 {
+            removal = Removal(old: pair[0], next: pair[1], downloads: [])
+        } else if let data = defaults.data(forKey: removalKey) {
+            removal = try PropertyListDecoder().decode(Removal.self, from: data)
+        } else { throw DulcetCredentialStoreError.malformedRecord }
+        if let committed = removal.committed {
+            awaitingRemovalDecision = false
+            clean(removal, committed: committed)
+        } else if removal.downloads == nil {
+            // The new credential may not even have been written. Deletion never began.
+            finish(removal, committed: false)
+        } else {
+            guard let remains = hasRows?(removal.old) else { throw DulcetCredentialStoreError.interactionNotAllowed }
+            finish(removal, committed: !remains)
         }
+    }
+
+    public func stageSignOut(_ id: String) throws -> (@MainActor (Bool) -> Void)? {
+        try stage(Removal(old: id, next: nil))
+        return { [self] committed in finishStaging(committed) }
     }
 
     public func stageReplacement(_ request: DulcetAccountConnectRequest, id: String, serverIdentity: String,
                                  replacing old: String) throws -> @MainActor (Bool) -> Void {
         guard !savedProviderInstanceIDs.contains(id) else { throw DulcetCredentialStoreError.malformedRecord }
-        let generation = try write(request, accountID: id, serverIdentity: serverIdentity)
-        guard markReplacement?(old, id) == true else {
-            try? delete(providerInstanceID: id)
-            throw DulcetCredentialStoreError.malformedRecord
-        }
-        staging = true
-        defaults.set([old, id], forKey: replacementKey)
-        guard defaults.synchronize() else {
-            finishReplacement(old: old, id: id, generation: generation, committed: false)
-            throw DulcetCredentialStoreError.malformedRecord
-        }
-        return { [self] committed in
-            finishReplacement(old: old, id: id, generation: generation, committed: committed)
+        try stage(Removal(old: old, next: id))
+        do {
+            let generation = try write(request, accountID: id, serverIdentity: serverIdentity)
+            return { [self] committed in finishStaging(committed, generation: generation) }
+        } catch {
+            finishStaging(false)
+            throw error
         }
     }
 
-    private func finishReplacement(old: String, id: String, generation: Int64, committed: Bool) {
+    private func stage(_ removal: Removal) throws {
+        try recoverRemoval()
+        guard defaults.object(forKey: removalKey) == nil else { throw DulcetCredentialStoreError.interactionNotAllowed }
+        try persist(removal)
+        staging = removal
+    }
+
+    /// Writers are stopped. Only these names can be unlinked, even if the next database is empty.
+    public func beginDeletion(_ id: String, downloads: [String]) throws {
+        guard var removal = staging, removal.old == id else { throw DulcetCredentialStoreError.malformedRecord }
+        removal.downloads = downloads
+        try persist(removal)
+        staging = removal
+    }
+
+    private func finishStaging(_ committed: Bool, generation: Int64 = 0) {
+        guard let removal = staging else { return }
+        staging = nil
+        finish(removal, committed: committed, generation: generation)
+    }
+
+    private func finish(_ removal: Removal, committed: Bool, generation: Int64 = 0) {
+        awaitingRemovalDecision = false
+        var removal = removal
         if committed {
-            if savedProviderInstanceIDs.contains(old) { forget(old) }
-            makeActive(id, generation: generation)
-        } else {
-            try? delete(providerInstanceID: id)
+            DulcetQueueFeeder.forget(removal.old, in: defaults)
+            if activeAccountID == removal.old, service == Self.productionService {
+                DulcetPageFiles.production()?.removeAll()
+            }
+            forget(removal.old)
+            if let next = removal.next { makeActive(next, generation: generation) }
         }
-        defaults.removeObject(forKey: replacementKey)
-        staging = false
+        // A retry of cleanup must never activate a replacement over a later sign-in.
+        removal.committed = committed
+        do { try persist(removal) }
+        catch { return }
+        clean(removal, committed: committed)
+    }
+
+    private func clean(_ removal: Removal, committed: Bool) {
+        cleaning = true
+        Task {
+            defer { cleaning = false }
+            let retired = committed ? removal.old : removal.next
+            if let retired {
+                let deleted = await Task.detached(priority: .utility) { [service] in
+                    [retired, retired + ".server-session"].allSatisfy { key in
+                        let status = SecItemDelete(Self.baseQuery(service: service, accountID: key) as CFDictionary)
+                        return status == errSecSuccess || status == errSecItemNotFound
+                    }
+                }.value
+                if committed, await cleanFiles?(retired, removal.downloads ?? []) != true { return }
+                guard deleted else { return }
+            }
+            defaults.removeObject(forKey: removalKey)
+        }
     }
 
     public func delete() throws {
@@ -289,17 +363,9 @@ public final class DulcetKeychainCredentialStore: DulcetSavedServerCredentialSto
         forget(accountID)
     }
 
-    // Withdraw the UUID before waiting on Keychain. A locked store must never restore an
-    // account whose rows are gone. A later sign-in gets its own UUID.
     public func deleteRetiredAccount(_ id: String?) async throws {
-        guard let id = id ?? activeAccountID else { return }
-        forget(id)
-        let status = await Task.detached { [service] in
-            let result = SecItemDelete(Self.baseQuery(service: service, accountID: id) as CFDictionary)
-            _ = SecItemDelete(Self.baseQuery(service: service, accountID: id + ".server-session") as CFDictionary)
-            return result
-        }.value
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw storeError(for: status) }
+        // A staged removal withdraws the old ID and starts cleanup together.
+        if staging == nil, let id = id ?? activeAccountID { try delete(providerInstanceID: id) }
     }
 
     private func forget(_ accountID: String) {

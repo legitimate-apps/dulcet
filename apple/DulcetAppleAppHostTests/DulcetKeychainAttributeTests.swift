@@ -28,8 +28,8 @@ final class DulcetKeychainAttributeTests: XCTestCase {
     }
 #endif
 
-    func testInterruptedReplacementFollowsTheRemovalTransaction() throws {
-        for committed in [false, true] {
+    func testInterruptedRemovalFollowsTheTransaction() throws {
+        for (replace, committed) in [(false, false), (false, true), (true, false), (true, true)] {
             let service = "com.legitimateapps.dulcet.keychain-tests." + UUID().uuidString
             let defaults = try XCTUnwrap(UserDefaults(suiteName: service))
             defer {
@@ -40,14 +40,18 @@ final class DulcetKeychainAttributeTests: XCTestCase {
             let new = DulcetAccountConnectRequest(serverURL: old.serverURL, username: "new", password: "two", allowLocalHTTP: false)
             let store = DulcetKeychainCredentialStore(service: service, defaults: defaults)
             try store.save(old, providerInstanceID: "old")
-            store.trackReplacements(mark: { _, _ in true }, read: { _ in "new" })
-            _ = try store.stageReplacement(new, id: "new", serverIdentity: "new", replacing: "old")
+            if replace {
+                _ = try store.stageReplacement(new, id: "new", serverIdentity: "new", replacing: "old")
+                XCTAssertEqual(try store.load(providerInstanceID: "new"), new)
+            } else {
+                _ = try store.stageSignOut("old")
+            }
+            try store.beginDeletion("old", downloads: [])
             XCTAssertEqual(try store.load(), old)
-            XCTAssertEqual(try store.load(providerInstanceID: "new"), new)
             let reopened = DulcetKeychainCredentialStore(service: service, defaults: defaults)
-            reopened.trackReplacements(mark: { _, _ in true }, read: { _ in committed ? "" : "new" })
-            XCTAssertEqual(try reopened.load(), committed ? new : old)
-            XCTAssertEqual(reopened.savedProviderInstanceIDs, [committed ? "new" : "old"])
+            reopened.trackRemovals(hasRows: { _ in !committed }, cleanFiles: { _, _ in true })
+            XCTAssertEqual(try reopened.load(), committed ? (replace ? new : nil) : old)
+            XCTAssertEqual(reopened.savedProviderInstanceIDs, committed ? (replace ? ["new"] : []) : ["old"])
         }
     }
 

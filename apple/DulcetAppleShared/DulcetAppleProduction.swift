@@ -173,10 +173,17 @@ enum DulcetAppleProduction {
         // One Dolby Atmos setting: Settings writes it, playback decides each song from it (§29.4).
         let dolbyAtmos = DulcetCoreDolbyAtmos()
         playbackController.dolbyAtmos = dolbyAtmos
-        (credentialStore as? DulcetKeychainCredentialStore)?.trackReplacements(mark: { old, id in
-            AppleMediaBindingClient.shared.markReplacement(databaseName: databaseName, providerInstanceId: old, replacement: id)
-        }, read: { old in
-            AppleMediaBindingClient.shared.pendingReplacement(databaseName: databaseName, providerInstanceId: old)
+        let keychain = credentialStore as? DulcetKeychainCredentialStore
+        let downloadRoot = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Dulcet/Downloads", isDirectory: true).path
+        keychain?.trackRemovals(hasRows: { old in
+            let count = AppleMediaBindingClient.shared.accountRowCount(databaseName: databaseName, providerInstanceId: old)
+            return count < 0 ? nil : count > 0
+        }, cleanFiles: { old, names in
+            await artworkFetcher.removeRetiredArtwork(serverID: old)
+            return await Task.detached(priority: .utility) {
+                AppleMediaBindingClient.shared.deleteRetiredFiles(downloadRootPath: downloadRoot, names: names)
+            }.value
         })
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
         _ = connections.restore()
@@ -376,15 +383,21 @@ enum DulcetAppleProduction {
                 return count >= 0 ? count : nil
             },
             removeSavedAccountData: { id, beginDeletion in
+                @MainActor func begin() -> Int64 {
+                    let timeout = beginDeletion()
+                    guard timeout > 0, let keychain else { return timeout }
+                    guard let names = AppleMediaBindingClient.shared.retiringDownloads(databaseName: databaseName, providerInstanceId: id)
+                    else { return 0 }
+                    do { try keychain.beginDeletion(id, downloads: names) } catch { return 0 }
+                    return timeout
+                }
                 #if os(macOS) || os(iOS)
                 if let downloads = downloads as? DulcetCoreDownloadController {
-                    return await downloads.removeSavedAccountData(providerInstanceID: id, beginDeletion: beginDeletion)
+                    return await downloads.removeSavedAccountData(providerInstanceID: id, deferFiles: keychain != nil, beginDeletion: { begin() })
                 }
                 #endif
-                let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("Dulcet/Downloads", isDirectory: true)
                 return AppleMediaBindingClient.shared.removeAccountData(databaseName: databaseName,
-                    downloadRootPath: root.path, providerInstanceId: id, timeoutMillis: beginDeletion())
+                    downloadRootPath: downloadRoot, providerInstanceId: id, timeoutMillis: begin(), deferFiles: keychain != nil)
             },
             prepareSavedServerRoutes: { id in
                 connections.restoreSavedServerIfNeeded(id)
@@ -1815,7 +1828,7 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
         client = AppleConnectionsClient(databaseName: databaseName)
     }
     private func saved() -> (String, DulcetAccountConnectRequest, String)? {
-        guard let id = credentialStore.providerInstanceID, let request = try? credentialStore.load() else { return nil }
+        guard let request = try? credentialStore.load(), let id = credentialStore.providerInstanceID else { return nil }
         let identity = AppleMediaBindingClient.shared.acceptedServerIdentity(databaseName: databaseName, providerInstanceId: id)
             ?? (credentialStore as? any DulcetSavedServerCredentialStoring)?.serverIdentity ?? ""
         return (id, request, identity)

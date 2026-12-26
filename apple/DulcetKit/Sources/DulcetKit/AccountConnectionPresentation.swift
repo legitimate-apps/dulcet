@@ -1155,6 +1155,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let restored: DulcetAccountConnectRequest?
         do {
             restored = try credentialStore?.load()
+            if let scoped = credentialStore as? any DulcetProviderInstanceCredentialStoring {
+                providerInstanceID = scoped.providerInstanceID
+            }
         } catch let error as DulcetCredentialStoreError where error.isInteractionNotAllowed {
             // Started before the phone's first unlock: the Keychain is not readable yet, not gone.
             savedServerName = nil
@@ -1188,9 +1191,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         #endif
         endProtectedDataWait()
         guard let restored else { savedServerName = nil; return }
-        if let storedID = (credentialStore as? any DulcetProviderInstanceCredentialStoring)?.providerInstanceID {
-            providerInstanceID = storedID
-        }
         if let providerInstanceID,
            let savedIdentity = (credentialStore as? any DulcetSavedServerCredentialStoring)?.serverIdentity,
            !savedIdentity.isEmpty {
@@ -1933,8 +1933,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             self.publishInPlace(status: self.currentSnapshot.accountConnection, form: self.currentSnapshot.accountForm)
         }, afterRemoval: { [weak self] in
             guard let self else { return }
-            self.finishStaging?(true)
-            self.finishStaging = nil
             self.clearReplacementQuestion()
             commit()
         })
@@ -3527,7 +3525,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         endProtectedDataWait()
         cancelLocalNetworkWatch()
         guard accountRemovalStatus != .removing, replacementID != nil || hasRemovableAccount else { return }
-        if replacementID == nil { generation += 1 }
+        if replacementID == nil {
+            generation += 1
+            if let providerInstanceID {
+                do { finishStaging = try credentialStore?.stageSignOut(providerInstanceID) }
+                catch {
+                    accountRemovalStatus = .failed
+                    publishAccountRemovalState(state: .accountRemovalError, status: currentSnapshot.accountConnection)
+                    return
+                }
+            }
+        }
         let removalGeneration = generation
         let connectedStatus = currentSnapshot.accountConnection
         accountRemovalStatus = .removing
@@ -3657,6 +3665,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     private func completeCommittedRemoval() {
+        finishStaging?(true)
+        finishStaging = nil
         let completion = committedRemoval
         committedRemoval = nil
         completion?()

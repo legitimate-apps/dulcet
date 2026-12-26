@@ -549,9 +549,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         let databaseName = productionDatabaseName
-        Task.detached(priority: .utility) {
-            AppleMediaBindingClient.shared.sweepRetiredFiles(databaseName: databaseName, downloadRootPath: root.path)
-        }
         return Self(
             databaseName: databaseName,
             downloadRootURL: root,
@@ -566,13 +563,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     var downloadCountToRemove: Int? { account.flatMap { downloadCount(providerInstanceID: $0.providerInstanceID) } }
 
-    func removeSavedAccountData(providerInstanceID: String, beginDeletion: @MainActor () -> Int64) async -> Bool {
+    func removeSavedAccountData(providerInstanceID: String, deferFiles: Bool, beginDeletion: @MainActor () -> Int64) async -> Bool {
         if account?.providerInstanceID == providerInstanceID, client != nil {
-            return await removeAccountData(beginDeletion: beginDeletion)
+            return await removeAccountData(beginDeletion: beginDeletion, deferFiles: deferFiles)
         }
         guard !Task.isCancelled else { return false }
         return AppleMediaBindingClient.shared.removeAccountData(databaseName: databaseName,
-            downloadRootPath: downloadRootURL.path, providerInstanceId: providerInstanceID, timeoutMillis: beginDeletion())
+            downloadRootPath: downloadRootURL.path, providerInstanceId: providerInstanceID, timeoutMillis: beginDeletion(), deferFiles: deferFiles)
     }
 
     func setStatusHandler(
@@ -1960,10 +1957,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     func removeAccountData() async -> Bool {
-        await removeAccountData { 30_000 }
+        await removeAccountData(beginDeletion: { 30_000 })
     }
 
-    private func removeAccountData(beginDeletion: @MainActor () -> Int64) async -> Bool {
+    private func removeAccountData(beginDeletion: @MainActor () -> Int64, deferFiles: Bool = false) async -> Bool {
         guard !Task.isCancelled else { return false }
         pendingAutomaticDownloadsEnabled = nil
         cancelFramingVerifications()
@@ -1997,7 +1994,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard timeout > 0, let client else { return false }
         removedTaskIdentifiers.formUnion(tasks.map(\.taskIdentifier))
         tasks.forEach { $0.cancel() }
-        let outcome = client.removeAccountDataWithin(timeoutMillis: timeout)
+        let outcome = client.removeAccountDataWithin(timeoutMillis: timeout, deferFiles: deferFiles)
         guard outcome.errorKind == nil else { return false }
         removeSecuredDownloadInbox()
         client.close()
