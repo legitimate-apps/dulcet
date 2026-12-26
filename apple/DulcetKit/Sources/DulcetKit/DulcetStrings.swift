@@ -150,6 +150,9 @@ enum DulcetStrings {
     static func radioCouldNotStart(_ title: String) -> String { formatted("radio.failed", "Couldn't start %@.", title) }
     static let homeEmptyTitle = text("home.empty.title", "Nothing Played Yet")
     static let homeScanningTitle = text("home.scanning.title", "Your Server Is Adding Music")
+    static let filterNoFavorites = text("filter.noFavorites", "No Favorites")
+    static let filterNothingDownloaded = text("filter.nothingDownloaded", "Nothing Downloaded")
+    static let filterShowAll = text("filter.showAll", "Show All")
     static let homeHearTheRest = text("home.hearTheRest", "Hear the Rest")
     static let homeBecauseYouPlayAnyone = text("home.because", "Because You Play")
     static func homeBecauseYouPlay(_ artist: String) -> String { formatted("home.becauseArtist", "Because You Play %@", artist) }

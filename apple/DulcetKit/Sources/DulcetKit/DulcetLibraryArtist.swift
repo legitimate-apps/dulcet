@@ -256,6 +256,9 @@ struct DulcetLibraryArtistAlbum: Identifiable {
 
 /// An album with its songs under its name.
 struct DulcetLibraryArtistAlbumView: View {
+#if os(macOS)
+    @State private var songList = DulcetMacSongList()
+#endif
     @Environment(DulcetPresentationStore.self) private var store
     let album: DulcetLibraryArtistAlbum
     let width: CGFloat
@@ -328,18 +331,26 @@ struct DulcetLibraryArtistAlbumView: View {
 
     private func rows(_ songs: [DulcetReaderItem]) -> some View {
         let playable = songs.compactMap(\.playableTrack)
+        let play = { (track: DulcetTrack) in
+            store.playReaderTracks(playable, startingAt: track, sourceKind: .album, sourceID: album.id, sourceName: album.item.displayTitle)
+        }
+#if os(macOS)
+        songList.show(songs.enumerated().map { ($1.trackNumber ?? $0 + 1, $1) }, in: store, sourceName: album.item.displayTitle,
+                      sourceKind: .album, sourceID: album.id, play: play)
+#endif
         return VStack(spacing: 0) {
             ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
                 DulcetReaderTrackRow(
                     item: song, index: song.trackNumber ?? index + 1, showsAlbum: false, offersAlbum: true, showsArtwork: false,
-                    albumArtists: album.item.artistName.map { [$0] } ?? []
-                ) { track in
-                    store.playReaderTracks(playable, startingAt: track, sourceKind: .album, sourceID: album.id,
-                                           sourceName: album.item.displayTitle)
-                }
+                    albumArtists: album.item.artistName.map { [$0] } ?? [],
+                    onPlay: play
+                )
                 .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: false)
             }
         }
+#if os(macOS)
+        .environment(\.dulcetMacSongList, songList)
+#endif
     }
 }
 #endif

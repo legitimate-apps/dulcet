@@ -530,6 +530,9 @@
 "sidebar.new" = "New";
 "home.empty.title" = "Nothing Played Yet";
 "home.scanning.title" = "Your Server Is Adding Music";
+"filter.noFavorites" = "No Favorites";
+"filter.nothingDownloaded" = "Nothing Downloaded";
+"filter.showAll" = "Show All";
 "home.hearTheRest" = "Hear the Rest";
 "home.because" = "Because You Play";
 "home.becauseArtist" = "Because You Play %@";

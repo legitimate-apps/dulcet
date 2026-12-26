@@ -4137,7 +4137,7 @@ Play position and "played" are distinct (§9.5 invariant 5), so the behavior is 
 implied.
 
 **v1 scope: local only.** `resume_position` is written on pause, on `FailedAfterPartial`, on session
-finalization, and on a 30-second cadence while progressing. It resumes **the listen it was saved
+finalization, and on a 10-second cadence while progressing. It resumes **the listen it was saved
 from**, and nothing else: restored for the relaunch's paused current entry (§18.10), for Play after a
 stop of the selected entry, for Play on the selected entry after an engine teardown ended its session
 (`EngineTornDown`; the entry stays selected with no session), and when Try Again retries a partial
@@ -9067,6 +9067,12 @@ server's clock from the `size=1` probe without a full walk when the totals and `
 `DetailLookAhead` stop when the app goes to the background, and a replaced cover-art session is closed once its in-flight
 requests finish.
 
+**2026-12-25 — The resume position is written every 10 seconds while a song plays**
+
+It was every 30 (§15.5). An app that is ended without a word while it plays (a crash, the system, a swipe in the
+app switcher) lost up to half a minute, and a song in its first half minute began again (OBSERVED: iPhone 11 Pro
+Max, ended at 0:23, opened at 0:00).
+
 **2026-12-25 — An open page follows a server that is still adding music (§16.11).** OBSERVED on Android with a new server of
 2,660 songs: somebody who signed in while it had none kept an empty Library after the first 101 were there, because the scan
 state was read every five minutes. While the server says that it scans, or that it has no songs, and the app is in front with
@@ -9078,7 +9084,8 @@ import writes its songs in parts for hours before it sets one. A `count` that st
 the iPhone app with the server gone: an artist opened from the player for the first time said "Can't reach your server" under no
 name, while the Albums list on the same device held that artist's albums, and a genre did the same. Both now show what other pages
 brought, with coverage `open`, until the server's answer is here. While it is asked for the first time they are held back, so that
-its answer moves nothing under a finger.
+its answer moves nothing under a finger. On the iPhone and iPad, too, the albums now wait up to half a second for the artist's Top
+Songs, as on the Mac; songs that take longer join softly, only while the page rests and their place above the albums is on the screen.
 
 **2026-12-25 — Opened from the car with the phone locked, the app signs in; a song waits for the network as long as
 recovery tries (§12.9, §12.10, §16.14).** Only the phone's own window said that the app is in front. Started from the car

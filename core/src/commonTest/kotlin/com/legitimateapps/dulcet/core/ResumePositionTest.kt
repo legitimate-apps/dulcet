@@ -51,21 +51,21 @@ class ResumePositionTest {
     }
 
     @Test
-    fun progressingPlaybackPersistsOnThirtySecondsOfBoundedMonotonicCadence() = runTest {
+    fun progressingPlaybackPersistsOnTenSecondsOfBoundedMonotonicCadence() = runTest {
         val fixture = fixture(180)
         fixture.machine.recordPlaybackEvent(
             PlaybackEngineEvent.PlaybackProgressBegan(ATTEMPT, WALL_CLOCK, 0.seconds),
         ).also { fixture.handler.handle(it.effects) }
 
-        (0..14).forEach { tick ->
+        (0..4).forEach { tick ->
             fixture.machine.recordPlaybackEvent(position(tick * 2, tick * 2))
                 .also { fixture.handler.handle(it.effects) }
         }
         assertNull(fixture.store.restore(ITEM))
-        fixture.machine.recordPlaybackEvent(position(30, 30))
+        fixture.machine.recordPlaybackEvent(position(10, 10))
             .also { fixture.handler.handle(it.effects) }
 
-        assertEquals(30.seconds, fixture.store.restore(ITEM))
+        assertEquals(10.seconds, fixture.store.restore(ITEM))
         fixture.close()
     }
 
@@ -85,15 +85,15 @@ class ResumePositionTest {
             .also { fixture.handler.handle(it.effects) }
         fixture.machine.recordPlaybackEvent(position(20, 100))
             .also { fixture.handler.handle(it.effects) }
-        (1..14).forEach { tick ->
+        (1..4).forEach { tick ->
             fixture.machine.recordPlaybackEvent(position(20 + tick * 2, 100 + tick * 2))
                 .also { fixture.handler.handle(it.effects) }
         }
         assertEquals(20.seconds, fixture.store.restore(ITEM))
 
-        fixture.machine.recordPlaybackEvent(position(50, 130))
+        fixture.machine.recordPlaybackEvent(position(30, 110))
             .also { fixture.handler.handle(it.effects) }
-        assertEquals(50.seconds, fixture.store.restore(ITEM))
+        assertEquals(30.seconds, fixture.store.restore(ITEM))
         fixture.close()
     }
 

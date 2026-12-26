@@ -5158,6 +5158,25 @@ func anAnswerForAQueueThatIsGoneAddsNothing() async throws {
 }
 
 @Test @MainActor
+func myLibraryPlaysOnInTheOrderItWasStartedIn() async throws {
+    let name = "queue-feeder-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let first = try FeederRig()
+    first.feeder.remember(in: defaults)
+    first.feeder.begin(.myLibrary, named: "Songs", queued: ["a", "b"].compactMap { item("track", $0).playableTrack },
+                       endingAt: .init(passed: ["a", "b"]), inOrder: ["a", "b", "c", "d", "e"], in: first.session)
+    let again = try FeederRig()
+    again.feeder.remember(in: defaults)
+    // Another page sorts it by date and shows only favorites, and d has been taken out.
+    var library = DulcetMyLibrarySnapshot(availability: .available, songs: songs(["e"]))
+    library.allSongs = songs(["e", "new", "c", "b", "a"])
+    again.reader.libraryHandler?(library)
+    await again.queue(["a", "b"], playing: 0)
+    #expect(again.added == [["c", "e"]])
+}
+
+@Test @MainActor
 func aRestoredQueueGoesOnWhereItWas() async throws {
     let name = "queue-feeder-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: name))

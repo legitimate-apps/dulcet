@@ -155,8 +155,12 @@ struct DulcetMacServerFind<Content: View>: View {
 }
 
 struct DulcetMacNothingFound: View {
+    /// In the rows' place under an album's or a playlist's header, where it needs a height of its own.
+    var underHeader = false
+
     var body: some View {
-        DulcetStateMessage(symbol: "magnifyingglass", title: DulcetStrings.searchEmptyTitle)
+        let message = DulcetStateMessage(symbol: "magnifyingglass", title: DulcetStrings.searchEmptyTitle)
+        (underHeader ? message.embeddedInScrollingPage(followsHeader: true) : message)
             .accessibilityIdentifier("dulcet.find.empty")
     }
 }
