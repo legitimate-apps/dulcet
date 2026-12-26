@@ -453,10 +453,16 @@ internal class SystemMediaLibrary(
                 val player = playback() ?: throw CarError(signInError())
                 if (requested == null) throw CarError(badValueError())
                 PlaybackService.takeOver(start)
-                player.openQueue {
-                    val reader = reader() ?: throw CarError(signInError())
-                    val action = selection(reader, player, requested)
-                    action.takeIf { current() && accountId == start.accountId && player.providerInstanceId == start.accountId }
+                val finished = withTimeoutOrNull(OPENING_TIMEOUT_MS) {
+                    player.openQueue {
+                        val reader = reader() ?: throw CarError(signInError())
+                        val action = selection(reader, player, requested)
+                        action.takeIf { current() && accountId == start.accountId && player.providerInstanceId == start.accountId }
+                    }
+                }
+                if (current() && (finished == null || player.state.value.error is DomainError.Server.Busy)) {
+                    session.sendError(controller, err(SessionError.ERROR_IO, R.string.now_playing_failed))
+                    if (finished == null) PlaybackService.failed(start, player)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error

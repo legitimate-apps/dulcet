@@ -92,6 +92,8 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
     return controller
 }
 
+internal const val OPENING_TIMEOUT_MS = 90_000L
+
 internal class PlaybackStart(val context: Context?, val accountId: String, val title: String, val job: Job) {
     val generation = AndroidPlaybackController.choosePlayback(job, accountId, context)
     val controller = CompletableDeferred<AndroidPlaybackController>()
@@ -121,7 +123,7 @@ public class PlaybackBinding(context: Context? = null) {
             PlaybackService.request(start, controller)
             ensureActive()
             if (!start.controller.isCompleted) controller?.let(::bind)
-            val finished = withTimeoutOrNull(90_000L) {
+            val finished = withTimeoutOrNull(OPENING_TIMEOUT_MS) {
                 val player = start.controller.await()
                 suspend fun selection(): ((AndroidPlaybackController) -> Unit)? {
                     val action = lookup() ?: return null
@@ -129,7 +131,6 @@ public class PlaybackBinding(context: Context? = null) {
                     return action.takeIf { !player.isClosed && PlaybackService.current(start, player) }
                 }
                 player.openQueue(::selection)
-                Unit
             }
             if (finished == null) PlaybackService.failed(start, controller)
         } catch (cancelled: CancellationException) {
