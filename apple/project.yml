@@ -5,6 +5,7 @@ options:
     macOS: "14.0"
     iOS: "17.0"
     tvOS: "17.0"
+    watchOS: "26.0"
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -272,6 +273,56 @@ targets:
           # Serialised: nine targets run this phase and Xcode builds targets in parallel. Two bare
           # Gradle invocations race for the configuration-cache and journal locks and one fails.
           tools/run-gradle-exclusive :core:embedAndSignAppleFrameworkForXcode
+  DulcetWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - DulcetWatch
+      - DulcetKit/Sources/DulcetKit/Watch
+      - DulcetKit/Sources/DulcetKit/DulcetStrings.swift
+    settings:
+      base:
+        ARCHS: "$(ARCHS_STANDARD)"
+        OTHER_LDFLAGS: ""
+        FRAMEWORK_SEARCH_PATHS: ""
+        SKIP_INSTALL: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.legitimateapps.dulcet.dev.watchkitapp
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIconDev
+    info:
+      path: DulcetWatch/Info.plist
+      properties:
+        CFBundleDisplayName: Dulcet DEV
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.legitimateapps.dulcet.dev
+        UIBackgroundModes: [audio]
+        ITSAppUsesNonExemptEncryption: false
+  DulcetWatchRelease:
+    type: application
+    platform: watchOS
+    sources:
+      - DulcetWatch
+      - DulcetKit/Sources/DulcetKit/Watch
+      - DulcetKit/Sources/DulcetKit/DulcetStrings.swift
+    settings:
+      base:
+        ARCHS: "$(ARCHS_STANDARD)"
+        OTHER_LDFLAGS: ""
+        FRAMEWORK_SEARCH_PATHS: ""
+        SKIP_INSTALL: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.legitimateapps.dulcet.watchkitapp
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: DulcetWatchRelease/Info.plist
+      properties:
+        CFBundleDisplayName: Dulcet
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.legitimateapps.dulcet
+        UIBackgroundModes: [audio]
+        ITSAppUsesNonExemptEncryption: false
   DulcetiOS:
     type: application
     platform: iOS
@@ -280,6 +331,8 @@ targets:
       - DulcetAppleShared
       - DulcetSystemSurfaces
     dependencies:
+      - target: DulcetWatch
+        embed: true
       - target: DulcetIOSWidgets
         embed: true
       - package: DulcetKit
@@ -397,6 +450,8 @@ targets:
       - DulcetAppleShared
       - DulcetSystemSurfaces
     dependencies:
+      - target: DulcetWatchRelease
+        embed: true
       - target: DulcetIOSWidgetsRelease
         embed: true
       - package: DulcetKit

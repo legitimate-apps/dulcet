@@ -1,4 +1,26 @@
 import Foundation
+
+enum WatchWords {
+    static let ready = String(localized: "Ready")
+    static let empty = String(localized: "No Downloads")
+    static func progress(_ count: Int, of total: Int) -> String {
+        String(localized: "\(count) of \(total)")
+    }
+#if os(watchOS)
+    static let downloads = String(localized: "Downloads")
+    static let shuffle = String(localized: "Shuffle")
+    static let play = String(localized: "Play")
+    static let resume = String(localized: "Resume")
+    static let retry = String(localized: "Try Again")
+    static let favorite = String(localized: "Favorite")
+    static let unfavorite = String(localized: "Remove Favorite")
+    static func songs(_ count: Int) -> String {
+        count == 1 ? String(localized: "1 song") : String(localized: "\(count) songs")
+    }
+#endif
+}
+
+#if !os(watchOS)
 #if os(iOS)
 import UIKit
 #endif
@@ -1385,3 +1407,4 @@ extension DulcetStrings {
         place < digits.count ? String(digits[digits.index(digits.startIndex, offsetBy: place)]) : " "
     }
 }
+#endif
