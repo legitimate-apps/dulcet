@@ -1071,12 +1071,12 @@ public class AppleDownloadClient(
             }
             val failure = when {
                 statusCode == 401 -> DomainError.Auth.InvalidCredentials
-                statusCode == 403 -> DomainError.Server.HttpStatus(statusCode)
+                statusCode in 300..399 || statusCode == 403 -> DomainError.Server.HttpStatus(statusCode)
                 statusCode == 429 || statusCode == 503 || statusCode in 500..599 && retryAfterMilliseconds >= 0 ->
                     DomainError.Server.Busy(retryAfterMilliseconds.takeIf { it >= 0 }?.milliseconds)
                 else -> DomainError.Server.Unknown(statusCode)
             }
-            if (statusCode in 300..399 || holdsQueue(failure, downloadId)) return unavailable(failure)
+            if (holdsQueue(failure, downloadId)) return unavailable(failure)
             return notKept(failure)
         }
         when (
@@ -1093,10 +1093,10 @@ public class AppleDownloadClient(
             is DownloadPromotionResult.AlreadyPromoted -> delivered(promoted.record)
             is DownloadPromotionResult.Rejected -> {
                 val error = promoted.error
-                if (error == DomainError.Protocol.MalformedEnvelope ||
+                val unusable = error == DomainError.Protocol.MalformedEnvelope ||
                     error is DomainError.Protocol.UnexpectedContentType && error.actual == ObservedPlaybackContentType.Other &&
                     !contentType.orEmpty().startsWith("audio/", ignoreCase = true)
-                ) unavailable(error) else notKept(error)
+                if (unusable && !anotherSongArrived(downloadId)) unavailable(error) else notKept(error)
             }
             DownloadPromotionResult.MissingTemporaryFile ->
                 notKept(DomainError.Transport.Unreachable, "missingTemporaryFile")
@@ -2162,7 +2162,7 @@ private fun DomainError.isServerAway(): Boolean = when (this) {
     is DomainError.Transport, is DomainError.Security, is DomainError.Server.Busy -> true
     is DomainError.Protocol -> this != DomainError.Protocol.ServerIdentityChanged
     is DomainError.Auth -> !isDownloadRefusal()
-    is DomainError.Server.HttpStatus -> status in 500..599 || status == 408
+    is DomainError.Server.HttpStatus -> status in 300..399 || status in 500..599 || status == 408
     is DomainError.Server.Unknown -> code in 500..599 || code == 408
     else -> false
 }

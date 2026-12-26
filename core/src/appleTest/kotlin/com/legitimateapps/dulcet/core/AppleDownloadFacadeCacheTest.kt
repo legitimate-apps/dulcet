@@ -80,6 +80,23 @@ class AppleDownloadFacadeCacheTest {
     }
 
     @Test
+    fun unusableAnswersSpendATryOnceTheServerWaitsAreOver() = fixture { client ->
+        client.clock = { 1_000L }
+        client.identityValidator = { null }
+        assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Wav, 1, 1, 1, true))
+        val id = client.meteredDownloadIdentifiers().single()
+        val file = assertNotNull(client.fileTarget(id).temporaryFilePath).toPath()
+        FileSystem.SYSTEM.createDirectories(assertNotNull(file.parent))
+        for ((status, body) in listOf(302 to "", 200 to "<html>error</html>", 200 to """{"subsonic-response":{""")) {
+            client.restoreServerWait(9, 1_000, 0, songsFail = true)
+            runBlocking { assertNull(client.validateServerIdentity()) }
+            FileSystem.SYSTEM.write(file) { writeUtf8(body) }
+            assertEquals("interrupted", client.finishDownload(id, status, "text/html", -1, -1, 1_000).state)
+        }
+        assertEquals(3L, client.retryAttemptCount("broken"))
+    }
+
+    @Test
     fun repeatedServerErrorsBelongToTheSongWhenAnotherSongArrives() = fixture { client ->
         var now = 1_000L
         client.clock = { now }
