@@ -198,6 +198,18 @@ class AndroidAutoAndSystemControlsTest {
         assertEquals("good-2", player.state.value.queue.first().track.rawId)
     }
 
+    @Test fun theCarGetsOnlyTheRequestedPageOfRootFolders() {
+        val (_, client) = startCar()
+        fun folders(page: Int): List<String> {
+            val result = client.getChildren(SystemMediaLibrary.ROOT, page, 2, null)
+            await("root folders") { result.isDone }
+            return assertNotNull(result.get().value).map { it.mediaId }
+        }
+        assertEquals(listOf(SystemMediaLibrary.LIBRARY, SystemMediaLibrary.PLAYLISTS), folders(0))
+        assertEquals(listOf(SystemMediaLibrary.RADIO, SystemMediaLibrary.RECENT), folders(1))
+        assertTrue(folders(2).isEmpty())
+    }
+
     @Test fun silentServerStillReturnsAnErrorToTheCar() {
         server.silent = true
         val (_, client) = startCar()

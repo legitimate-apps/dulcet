@@ -202,7 +202,17 @@ class PlaybackService : MediaLibraryService() {
     private data class ButtonState(val hasSession: Boolean, val canFavourite: Boolean, val favourite: Boolean, val canShuffleRepeat: Boolean, val shuffle: Boolean, val repeatMode: AndroidRepeatMode)
 
     private var loading: Deferred<AndroidPlaybackController?>? = null
-    private var savedAccount: StoredAccount? = null
+    private var accountReady: CompletableDeferred<Unit>? = null
+    private var libraryAccount: Pair<StoredAccount, String?>? = null
+
+    private fun savedAccount(): StoredAccount? =
+        libraryAccount?.let { (account, record) -> account.takeIf { matches(it.id, record) } }
+
+    private suspend fun awaitAccount() {
+        if (savedAccount() != null || releaseBindings.get() != 0) return
+        preparePlayback()
+        accountReady?.await()
+    }
 
     private fun matches(id: String, record: String?): Boolean =
         releaseBindings.get() == 0 && !AndroidAccountData.removalInProgress(id) &&
@@ -218,17 +228,22 @@ class PlaybackService : MediaLibraryService() {
         if (releaseBindings.get() != 0) return CompletableDeferred<AndroidPlaybackController?>(value = null)
         loading?.takeIf { it.isActive }?.let { return it }
         if (playbackRecord != null) installed()?.let { return CompletableDeferred(it) }
+        val ready = CompletableDeferred<Unit>()
+        accountReady = ready
         return serviceScope.async {
-            try { restorePlayback() }
+            try { restorePlayback(ready) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) {
                 retirePlayback()
                 null
             }
-        }.also { loading = it }
+        }.also {
+            loading = it
+            it.invokeOnCompletion { ready.complete(Unit) }
+        }
     }
 
-    private suspend fun restorePlayback(): AndroidPlaybackController? {
+    private suspend fun restorePlayback(ready: CompletableDeferred<Unit>): AndroidPlaybackController? {
         val snapshot = try {
             withContext(AndroidPlaybackStorage.dispatcher) {
                 val store = AndroidAccountCredentialStore(this@PlaybackService)
@@ -267,6 +282,8 @@ class PlaybackService : MediaLibraryService() {
             if (!matches(account.id, record)) return null
             retirePlayback(replacementId = account.id)
         }
+        libraryAccount = snapshot
+        ready.complete(Unit)
         // Keep ownership here until the dispatcher has handed the open store back to main.
         var prepared: AndroidPlaybackStorage? = null
         try {
@@ -286,7 +303,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun rememberAccount(account: StoredAccount, record: String?, endpoint: PlaybackEndpointAccount) {
         SystemArtworkProvider.registerAccount(endpoint)
-        savedAccount = account
+        libraryAccount = account to record
         playbackAccountId = account.id
         playbackRecord = record
         playbackEndpointAccount = endpoint
@@ -375,7 +392,7 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     private fun createSession(player: Player): MediaLibrarySession {
         val callback = SystemMediaLibrary(this, serviceScope, ::installed, { networkAvailable }, ::toggleCurrentFavourite,
-            { installed() ?: preparePlayback().await() }, { installed()?.let { savedAccount } })
+            { installed() ?: preparePlayback().await() }, ::savedAccount, ::awaitAccount)
             .also { libraryCallback = it }
         val builder = MediaLibrarySession.Builder(this, player, callback)
             .setLibraryErrorReplicationMode(MediaLibrarySession.LIBRARY_ERROR_REPLICATION_MODE_NON_FATAL)
@@ -486,7 +503,7 @@ class PlaybackService : MediaLibraryService() {
             it.release()
         }
         playback?.close()
-        savedAccount = null
+        libraryAccount = null
         session = null; surfacePlayer = null; playback = null; playbackAccountId = null; playbackRecord = null; playbackEndpointAccount = null
     }
 

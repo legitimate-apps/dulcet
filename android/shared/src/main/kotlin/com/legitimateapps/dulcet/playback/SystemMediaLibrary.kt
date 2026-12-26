@@ -39,6 +39,7 @@ internal class SystemMediaLibrary(
     private val toggleCurrentFavourite: () -> Boolean,
     private val awaitPlayback: suspend () -> AndroidPlaybackController?,
     private val saved: () -> StoredAccount?,
+    private val awaitAccount: suspend () -> Unit = {},
 ) : MediaLibrarySession.Callback {
     constructor(context: Context, scope: CoroutineScope, playback: () -> AndroidPlaybackController?) :
         this(context, scope, playback, { true }, { false }, { playback() }, { null })
@@ -230,23 +231,28 @@ internal class SystemMediaLibrary(
         )
     }
 
+    private fun List<MediaItem>.page(page: Int, size: Int): List<MediaItem> {
+        if (page < 0 || size <= 0) return emptyList()
+        val start = page.toLong() * size
+        if (start >= this.size) return emptyList()
+        return subList(start.toInt(), minOf(start + size, this.size.toLong()).toInt())
+    }
+
     override fun onGetChildren(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String,
         page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture(params) {
-        awaitPlayback()
+        fun result(items: List<MediaItem>) = LibraryResult.ofItemList(items.page(page, pageSize), params)
         trackParent(parentId)
-        if (parentId == ROOT) {
-            if (saved() == null) return@libraryFuture errorResult(signInError(), params)
-            return@libraryFuture LibraryResult.ofItemList(listOf(LIBRARY, PLAYLISTS, RADIO, RECENT).map(::builtInItem), params)
-        }
+        if (parentId == ROOT) return@libraryFuture result(listOf(LIBRARY, PLAYLISTS, RADIO, RECENT).map(::builtInItem))
+        if (parentId == DOWNLOADED) return@libraryFuture result(
+            listOf(SHUFFLE_DOWNLOADED, DOWNLOADED_ALBUMS, DOWNLOADED_ARTISTS, DOWNLOADED_PLAYLISTS, DOWNLOADED_SONGS).map(::builtInItem))
+        awaitAccount()
         val reader = reader() ?: return@libraryFuture errorResult(signInError(), params)
-        if (parentId == LIBRARY) return@libraryFuture LibraryResult.ofItemList(library(reader), params)
-        if (parentId == RADIO) return@libraryFuture LibraryResult.ofItemList(radio(reader), params)
-        if (parentId == DOWNLOADED) return@libraryFuture LibraryResult.ofItemList(
-            listOf(SHUFFLE_DOWNLOADED, DOWNLOADED_ALBUMS, DOWNLOADED_ARTISTS, DOWNLOADED_PLAYLISTS, DOWNLOADED_SONGS).map(::builtInItem), params)
-        if (parentId == PLAYLISTS) return@libraryFuture LibraryResult.ofItemList(playlistsInFolder(reader, null), params)
-        (issued[parentId] as? Issued.PlaylistFolder)?.let { return@libraryFuture LibraryResult.ofItemList(playlistsInFolder(reader, it.folderId), params) }
+        if (parentId == LIBRARY) return@libraryFuture result(library(reader))
+        if (parentId == RADIO) return@libraryFuture result(radio(reader))
+        if (parentId == PLAYLISTS) return@libraryFuture result(playlistsInFolder(reader, null))
+        (issued[parentId] as? Issued.PlaylistFolder)?.let { return@libraryFuture result(playlistsInFolder(reader, it.folderId)) }
 
         val cont = pages[parentId]
         val offset = cont?.offset ?: 0
@@ -291,7 +297,7 @@ internal class SystemMediaLibrary(
             pages[next] = BrowsePage(source, offset + PAGE_SIZE, effectiveParent)
             children += itemRow(next, "More…", browsable = true, singleStyle = STYLE_LIST)
         }
-        LibraryResult.ofItemList(children, params)
+        result(children)
     }
 
     private fun queryFor(id: String): AndroidLibraryQuery? = when (id) {
@@ -401,8 +407,8 @@ internal class SystemMediaLibrary(
     override fun onGetItem(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String,
     ): ListenableFuture<LibraryResult<MediaItem>> = libraryFuture(null) {
-        awaitPlayback()
         if (mediaId in BUILT_IN || mediaId in SHUFFLE_IDS) return@libraryFuture LibraryResult.ofItem(builtInItem(mediaId), null)
+        awaitAccount()
         stations[mediaId]?.let { s ->
             return@libraryFuture LibraryResult.ofItem(itemRow(mediaId, s.title, browsable = false,
                 artworkUri = SystemArtworkProvider.stationUri(context, accountId, s), mediaType = MediaMetadata.MEDIA_TYPE_RADIO_STATION), null)
@@ -423,7 +429,7 @@ internal class SystemMediaLibrary(
     }
 
     private suspend fun search(query: String): SearchResult = try {
-        awaitPlayback()
+        awaitAccount()
         val reader = reader() ?: throw CarError(signInError())
         SearchResult(searchItems(reader, query))
     } catch (error: Exception) {
@@ -449,8 +455,7 @@ internal class SystemMediaLibrary(
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture(params) {
         val result = searches[browser to query] ?: search(query)
         result.error?.let { return@libraryFuture errorResult(it, params) }
-        val all = result.items
-        LibraryResult.ofItemList(if (page >= 0 && pageSize > 0) all.drop(page * pageSize).take(pageSize) else all, params)
+        LibraryResult.ofItemList(result.items.page(page, pageSize), params)
     }
 
     // Even a rejected selection must consume its companion Play, or it resumes the old queue.
