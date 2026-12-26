@@ -1245,6 +1245,10 @@ public class AppleDownloadClient(
     public val connectionsEnrolled: Boolean
         get() = ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)
 
+    public fun canDispatchDownload(prepared: ApplePreparedDownloadDto): Boolean =
+        ConnectionRequestAuthorization.canStartDownload(account.normalizedBaseUrl, account.username,
+            prepared.routeBaseUrl, prepared.routeGeneration.takeIf { it >= 0 }, prepared.routeAttemptGeneration)
+
     public fun isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Long): Boolean =
         ConnectionRequestAuthorization.isCurrent(account.normalizedBaseUrl, account.username,
             routeBaseUrl, routeGeneration.takeIf { it >= 0 })

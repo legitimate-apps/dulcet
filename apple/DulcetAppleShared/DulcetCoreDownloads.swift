@@ -2388,7 +2388,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     ) {
         guard let client else { return }
         guard !waitingForRouteReport(prepared.routeBaseUrl), remoteEligible, !identityRejected,
-              client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
+              client.canDispatchDownload(prepared: prepared) else {
             client.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
             scheduleNextDownload()
             return
@@ -2470,7 +2470,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         authorizedTaskGenerations[task.taskIdentifier] = reconciliationGeneration
         guard client.canStartDownload(downloadIdentifier: prepared.downloadIdentifier),
               !waitingForRouteReport(prepared.routeBaseUrl),
-              client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
+              client.canDispatchDownload(prepared: prepared) else {
             removedTaskIdentifiers.insert(task.taskIdentifier)
             client.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
             task.cancel()
