@@ -45,7 +45,7 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
  * between them. What isn't named here keeps the service's own words.
  */
 internal object ServiceWords {
-    const val SPOTIFY_NETWORK = "To pair Spotify, your Spotify app and server must be on the same network."
+    const val SPOTIFY_NETWORK = "You'll need your Spotify app on the same network as your server."
 
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         service == "qobuz" && step == "user" -> "Sign In to Qobuz"
@@ -103,14 +103,21 @@ internal object ServiceWords {
         said == "account_already_configured" || "already set up in" in said || "already used by another" in said -> "This account is already connected."
         said == "provider_account_changed" || "different account than the one" in said -> "Sign in with the account you connected before."
         said == "timed_out" || "timed out" in said -> "The sign-in timed out. Try again."
-        said == "soloist_unsupported_platform" || "Soloist is not available for this system" in said -> "This server can't run Spotify Soloist. Choose librespot if you've used it in the past year."
-        said == "soloist_consent_required" || "Soloist can only be used" in said -> "Spotify Soloist needs permission to download. Choose a player to continue."
+        said == "soloist_consent_required" || "Soloist can only be used" in said || "soloist binary requires user consent" in said -> "Spotify can't play without that download."
+        said == "librespot_account_refused" || "no longer lets this account play through librespot" in said -> "Spotify no longer lets this account use this player."
+        said == "soloist_api_key_invalid" -> "Copy the entire key from Spotify's page and paste it again."
+        said == "soloist_pairing_failed" -> "Spotify pairing failed. Check that you copied the entire key and try again."
+        said == "soloist_pairing_required" || "Soloist is not paired" in said -> "Sign in to Spotify again to restore pairing."
+        said == "soloist_download_failed" || "Soloist app could not be downloaded" in said -> "Spotify's player didn't download. Check your server's internet connection and try again."
+        said == "soloist_invalid_archive" || "Soloist app downloaded from Spotify" in said -> "The server couldn't use the downloaded player. Try again later."
+        said == "soloist_build_expired" || "Soloist app version has expired" in said -> "Spotify's player has expired. Try again later."
         said == "soloist_account_mismatch" || said == "playback_account_mismatch" ||
             "different Spotify account" in said || "Spotify app signed in to a different account" in said -> "Pair with the same Spotify account you used to sign in."
         said == "soloist_pairing_not_completed" || said == "pairing_not_completed" || PAIRING in said && "in time" in said -> "Spotify pairing timed out. Choose “$PAIRING” in the Spotify app."
         TOKEN.containsMatchIn(said) || said in setOf("login_failed", "arl_rejected", "auth_failed") ||
             said.startsWith("Authorization failed") || said.startsWith("Login failed") || said.startsWith("Could not link") ||
             said.startsWith("Could not sign in") || "authentication failed" in said -> "${ServiceKind.name(service)} didn't accept the sign-in. Try again."
+        service == "spotify" && ("no Spotify playback support" in said || said.contains("soloist", ignoreCase = true) || said.contains("librespot", ignoreCase = true)) -> "This server can't play Spotify."
         else -> plain(said)
     }
 
