@@ -199,7 +199,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     }
 
     /** Switched on, loaded, and its sign-in taken. */
-    private fun working(source: JsonObject) = source.text("enabled") == "true" && source.text("status").let { it == null || it == "loaded" } && source["last_error"].let { it == null || it is JsonNull }
+    private fun working(source: JsonObject) = source.text("enabled") == "true" && source.text("status") == "loaded" && source["last_error"].let { it == null || it is JsonNull }
 
     /** When the person's services or their order last changed. */
     internal fun changedAt(userId: String) = ctx.db.read { long("SELECT COALESCE(MAX(changed),0) FROM service_person WHERE user_id=?", userId) }
@@ -364,10 +364,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         @Volatile var over: JsonObject? = null
         val expired get() = System.currentTimeMillis() - began >= FLOW_MILLIS
         @Synchronized fun end(result: JsonObject) = over ?: result.also { over = it }
-        /** Since when Music Assistant answers questions about it with nothing but errors, 0 while it knows it. */
         @Volatile var lost = 0L
-        /** `failed` once that has gone on too long for a passing error. */
-        val end get() = "failed".takeIf { lost != 0L && System.currentTimeMillis() - lost > LOST_MILLIS }
+        @Volatile var finish: JsonObject? = null
+        var checkingSince = 0L
+        var failure = "connection-missing"
+        fun waitStep() = j("id" to id, "service" to service, "type" to "wait")
     }
     private val flows = ConcurrentHashMap<String, Flow>()
 
@@ -437,7 +438,10 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     if (event?.text("message_id") == "auth") signedIn.complete((event["result"] as? JsonObject)?.text("authenticated") == "true")
                     if (event?.text("event") == "setup_flow_updated" && event.text("object_id") == flow.id) {
                         val step = event["data"] as? JsonObject
-                        if (step?.text("type") == "abort") stop(flow, step.text("reason"), closed = true)
+                        when (step?.text("type")) {
+                            "abort" -> stop(flow, step.text("reason"), closed = true)
+                            "finish" -> scope.launch { confirm(flow, step) }
+                        }
                     }
                 }
                 socket.request(1)
@@ -467,48 +471,79 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             if (flow.over != null) break
             attempt("a connection being made was not followed") {
                 val step = current(flow)
-                if (step == null) over(flow, flow.end) else if (step.text("type") == "finish") over(flow, "done")
+                when (step?.text("type")) {
+                    "finish" -> confirm(flow, step)
+                    "abort" -> stop(flow, step.text("reason"), closed = true)
+                }
             }
         }
     }
 
-    /** The step [flow] is at. A poll after the last event finds no flow. */
-    private suspend fun current(flow: Flow): JsonObject? = try { (ask(flow.userId, "config/flows/get") { put("flow_id", flow.id) } as JsonObject).also { flow.lost = 0 } } catch (error: MusicAssistantFailure) {
-        // It has no other word for that than an error of its own, and the same word for any other trouble.
-        if (error.status != 500) throw error
-        if (flow.lost == 0L) flow.lost = System.currentTimeMillis()
-        null
+    /** A poll after the last event finds no flow. Refresh to turn off copying even if we missed the event. */
+    private suspend fun current(flow: Flow): JsonObject? {
+        flow.finish?.let { return it }
+        return try {
+            (ask(flow.userId, "config/flows/get") { put("flow_id", flow.id) } as JsonObject).also { flow.lost = 0 }
+        } catch (error: MusicAssistantFailure) {
+            if (error.status != 500) throw error
+            if (flow.lost == 0L) flow.lost = System.currentTimeMillis()
+            attempt("a lost sign-in could not be checked") { look() }
+            if (flow.finish == null && System.currentTimeMillis() - flow.lost >= LOST_MILLIS) stop(flow, null)
+            flow.finish
+        }
     }
 
-    /**
-     * The end of [flow]: it worked if there is a connection now that was not there before, or did not work then.
-     * Without one it is [end], and where that isn't known yet there is no end and the answer is null.
-     */
-    private suspend fun over(flow: Flow, end: String?): JsonObject? = flow.ending.withLock {
-        flow.over ?: run {
-            var new: String? = null
-            // There are ten seconds to switch the copying off, so a try that fails is not left to the next minute.
-            for (attempt in 1..4) {
+    /** A finish names the instance it saved. It may still be loading, or loaded but unavailable. */
+    private suspend fun confirm(flow: Flow, step: JsonObject): JsonObject = flow.ending.withLock {
+        flow.over?.let { return it }
+        if (flow.finish == null) {
+            flow.finish = step
+            flow.checkingSince = System.currentTimeMillis()
+        }
+        val instance = (flow.finish?.get("result") as? JsonObject)?.text("instance_id")
+        val left = LOAD_MILLIS - (System.currentTimeMillis() - flow.checkingSince)
+        if (left <= 0) return stop(flow, flow.failure, closed = true)
+        val ready = withTimeoutOrNull(left) {
+            try {
                 look()
-                val made = of(flow.userId).firstOrNull { it.own && it.service == flow.service && (it.instance !in flow.before || it.working && flow.before[it.instance] == false) }?.instance
-                new = made
-                if (made == null || ctx.db.read { long("SELECT COUNT(*) FROM service_quiet WHERE instance=?", made) } > 0) break
-                delay(1_500)
+                val source = of(flow.userId).firstOrNull { it.own && it.service == flow.service && it.instance == instance }
+                flow.failure = "connection-missing"
+                if (source == null || flow.before[source.instance] == true) return@withTimeoutOrNull false
+                flow.failure = "connection-unavailable"
+                source.working && ask(flow.userId, "providers").objects().any { it.text("instance_id") == instance && it.text("available") == "true" }
+            } catch (_: MusicAssistantFailure) {
+                flow.failure = "upstream-unavailable"
+                false
             }
-            val type = if (new != null) "done" else end ?: return@run null
-            if (type == "failed") stop(flow, null) else flow.end(j("id" to flow.id, "service" to flow.service, "type" to type))
+        }
+        when {
+            ready == true -> {
+                // Retry promptly if switching off the library copy failed on the first look.
+                fun quiet() = ctx.db.read { long("SELECT COUNT(*) FROM service_quiet WHERE instance=?", instance) } > 0
+                if (!quiet()) scope.launch {
+                    repeat(3) {
+                        delay(1_500)
+                        attempt("the new connection could not be checked") { look() }
+                        if (quiet()) return@launch
+                    }
+                }
+                flow.end(j("id" to flow.id, "service" to flow.service, "type" to "done"))
+            }
+            ready == null -> stop(flow, "upstream-unavailable", closed = true)
+            else -> flow.over ?: flow.waitStep()
         }
     }
 
     suspend fun step(userId: String, id: String, origin: String): JsonObject {
         val flow = flow(userId, id)
-        return flow.over ?: current(flow)?.let { present(flow, it, origin) } ?: over(flow, flow.end) ?: j("id" to flow.id, "service" to flow.service, "type" to "wait")
+        return flow.over ?: current(flow)?.let { present(flow, it, origin) } ?: flow.over ?: flow.waitStep()
     }
 
     /** Answers a form with [values]; at Apple Music's sign-in, with the `music-user-token` the device was given. */
     suspend fun answer(userId: String, id: String, values: JsonObject, origin: String): JsonObject {
         val flow = flow(userId, id)
         flow.over?.let { return it }
+        flow.finish?.let { return confirm(flow, it) }
         values.text(APPLE_TOKEN)?.let { token ->
             hand(flow, mapOf(APPLE_TOKEN to token, "$APPLE_TOKEN-timestamp" to Instant.now().epochSecond.toString()))
             return step(userId, id, origin)
@@ -543,7 +578,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val failed = j("id" to flow.id, "service" to flow.service, "type" to "failed",
             "error" to (ServiceWords.error(flow.service, reason) ?: "The sign-in was not finished."))
         val result = flow.end(failed)
-        if (result === failed && !closed && flow.id.isNotEmpty()) scope.launch {
+        if (result === failed && !closed && flow.finish == null) scope.launch {
             // A missing flow and a server fault both give 500.
             withTimeoutOrNull(60_000) {
                 var pause = 1_000L
@@ -563,6 +598,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     private suspend fun submit(flow: Flow, values: JsonObject): JsonObject {
         flow.over?.let { return it }
+        flow.finish?.let { return it }
         return ask(flow.userId, "config/flows/submit", Duration.ofSeconds(90)) { put("flow_id", flow.id); put("values", values) } as? JsonObject
             ?: throw MusicAssistantFailure(0, "config/flows/submit: no step")
     }
@@ -570,6 +606,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     /** A step as the apps show it: a form to fill in, a page to open, something to wait for, or the end. */
     private suspend fun present(flow: Flow, step: JsonObject, origin: String): JsonObject {
         flow.over?.let { return it }
+        flow.finish?.let { return confirm(flow, it) }
         flow.spotifyForm = step.takeIf { flow.service == SPOTIFY && step.text("type") == "form" }
         val spotifyForm = flow.spotifyForm?.text("step_id")
         // Signed in to on the service's own page, whose cookies fill in the form.
@@ -617,7 +654,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 } else answer("open", "url" to returning(url, "$origin$PATH/callback/${flow.relay}"), "code" to step.text("copy_text"), "until" to until)
             }
             "progress" -> answer("wait", "progress" to ServiceWords.progress(step.text("step_id"), step.text("progress_text")), "image" to step.text("image"), "until" to until)
-            "finish" -> over(flow, "done")!!
+            "finish" -> confirm(flow, step)
             else -> stop(flow, step.text("reason"), closed = step.text("type") == "abort")
         }
     }
@@ -637,7 +674,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     /** Gives Music Assistant what came back from a service's own page. */
     private suspend fun hand(flow: Flow, values: Map<String, String>) {
-        if (flow.over != null || flow.expired) throw SubsonicError.notFound("Connection")
+        if (flow.over != null || flow.finish != null || flow.expired) throw SubsonicError.notFound("Connection")
         val body = JsonObject(values.mapValues { JsonPrimitive(it.value) }).toString()
         val request = HttpRequest.newBuilder(URI("${settings.url}/setup_flow/callback/${flow.id}")).timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build()
         val status = try { http.sendAsync(request, HttpResponse.BodyHandlers.discarding()).await().statusCode() } catch (error: java.io.IOException) { throw MusicAssistantFailure(0, "sign-in callback: ${error.javaClass.simpleName}") }
@@ -673,7 +710,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     private suspend fun page(call: ApplicationCall, content: suspend (Flow) -> String?) {
         call.response.header("Cache-Control", "no-store"); call.response.header("Referrer-Policy", "no-referrer"); call.response.header("X-Frame-Options", "DENY")
-        val flow = flows.values.firstOrNull { java.security.MessageDigest.isEqual(it.relay.toByteArray(), call.parameters["relay"].orEmpty().toByteArray()) && !it.expired && it.over == null }
+        val flow = flows.values.firstOrNull { java.security.MessageDigest.isEqual(it.relay.toByteArray(), call.parameters["relay"].orEmpty().toByteArray()) && !it.expired && it.over == null && it.finish == null }
         val text = try { flow?.let { content(it) } } catch (_: MusicAssistantFailure) { null } catch (_: SubsonicError) { null }
         if (text == null) call.respondText("", status = HttpStatusCode.NotFound) else call.respondText(text, ContentType.Text.Html)
     }
@@ -717,6 +754,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             "deezer" to Browser("https://account.deezer.com/en/login/", mapOf("arl_token" to "arl")),
         )
         private const val FLOW_MILLIS = 30 * 60_000L
+        private const val LOAD_MILLIS = 20_000L
         private const val LOST_MILLIS = 10_000L
         private const val LOGIN_MILLIS = 60 * 60_000L
         private const val MAX_BODY = 64 * 1024

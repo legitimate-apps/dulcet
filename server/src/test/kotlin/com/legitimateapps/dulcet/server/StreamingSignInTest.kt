@@ -72,4 +72,24 @@ class StreamingSignInTest {
         }
         assertEquals("late", withTimeout(5_000) { aborted.await() })
     }
+
+    @Test fun `finish waits for the new connection itself to work`() = signIn { assistant, user ->
+        var status = "error"
+        var available = false
+        fun source(id: String, state: String) = j("instance_id" to id, "domain" to "tidal", "type" to "music",
+            "enabled" to true, "status" to state, "access" to j("owner" to "member"))
+        assistant.setup = { command, _ ->
+            when (command) {
+                "config/providers/setup" -> 200 to j("flow_id" to "new", "type" to "finish", "result" to j("instance_id" to "mine")).toString()
+                "config/providers" -> 200 to listOf(source("other", "loaded"), source("mine", status)).toString()
+                "providers" -> 200 to listOf(j("instance_id" to "other", "available" to true), j("instance_id" to "mine", "available" to available)).toString()
+                else -> null
+            }
+        }
+        assertEquals("wait", connect(user, "tidal", "").text("type"))
+        status = "loaded"
+        assertEquals("wait", step(user, "new", "").text("type"))
+        available = true
+        assertEquals("done", step(user, "new", "").text("type"))
+    }
 }

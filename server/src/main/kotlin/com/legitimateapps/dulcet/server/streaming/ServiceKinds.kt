@@ -92,6 +92,9 @@ internal object ServiceWords {
 
     fun error(service: String, said: String?) = when {
         said.isNullOrBlank() -> null
+        said == "connection-missing" -> "No new connection appeared, so start sign-in again."
+        said == "connection-unavailable" -> "${ServiceKind.name(service)} isn't ready to play, so reconnect it."
+        said == "upstream-unavailable" -> "Music Assistant didn't respond, so try again in a minute."
         said == "replaced" -> "Another sign-in took the place of this one."
         said == "aborted" -> "The sign-in was cancelled."
         said == "internal_error" -> "Something went wrong during sign-in. Try again."
