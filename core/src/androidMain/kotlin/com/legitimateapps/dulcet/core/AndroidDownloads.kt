@@ -500,13 +500,19 @@ public class AndroidDownloadController internal constructor(
         if (!allowDownloadsOnCurrentNetwork) {
             pauseActiveUnmeteredTransfers(overrides)
         }
-        val pausedIds = whileBound {
-            if (clearUnreachableBackoff) clearUnreachableBackoffLocked()
-            if (requeueIdleSlots) pauseIdleUnmeteredSlotsLocked() else emptyList()
-        }.orEmpty()
-        pausedIds.forEach { tasks.cancel(it) }
-        publish()
-        scheduleNext()
+        scheduling.withLock {
+            val pausedIds = whileBound {
+                if (clearUnreachableBackoff) clearUnreachableBackoffLocked()
+                when {
+                    requeueIdleSlots -> pauseIdleUnmeteredSlotsLocked()
+                    networkMetered -> pauseIdleUnmeteredSlotsLocked(refreshOnly = true)
+                    else -> emptyList()
+                }
+            }.orEmpty()
+            pausedIds.forEach { tasks.cancel(it) }
+            publish()
+            scheduleNextLocked()
+        }
     }
 
     /**
@@ -517,6 +523,7 @@ public class AndroidDownloadController internal constructor(
     private fun pauseIdleUnmeteredSlotsLocked(
         includeAuthorized: Boolean = false,
         onlyIds: Set<String>? = null,
+        refreshOnly: Boolean = false,
     ): List<String> {
         val overrides = meteredDownloadIdentifiersLocked()
         return engine.records(account.providerInstanceId)
@@ -524,7 +531,8 @@ public class AndroidDownloadController internal constructor(
                 row.isTransferring &&
                     !engine.isCacheOnly(row.identity) &&
                     !activeTransfers.containsKey(row.downloadId.value) &&
-                    (row.downloadId.value !in overrides || (includeAuthorized && (onlyIds == null || row.identity.rawId in onlyIds)))
+                    (row.isRefreshing || (!refreshOnly && (row.downloadId.value !in overrides ||
+                        (includeAuthorized && (onlyIds == null || row.identity.rawId in onlyIds)))))
             }
             .map { row ->
                 engine.pauseForUnmeteredNetwork(row.downloadId, null, wall())
