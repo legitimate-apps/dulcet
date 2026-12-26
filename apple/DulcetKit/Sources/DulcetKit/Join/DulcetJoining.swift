@@ -212,12 +212,14 @@ final class DulcetJoining {
     func signIn(_ session: JoinSession, visit: Int) async throws {
         guard generation == visit, !Task.isCancelled, !taken else { session.close(); return }
         taken = true; code.discard(); qr.discard()
-        defer { if generation == visit { taken = false } }
+        var signedIn = false
+        defer { if generation == visit, !signedIn { taken = false } }
         switch try await session.signIn(as: me, with: serving) {
         case .signedIn(let new):
             guard generation == visit, !Task.isCancelled else { serving.end(new.joined); return }
             let account = await beside(new.joined)
             guard generation == visit, !Task.isCancelled else { serving.end(new.joined); return }
+            signedIn = true
             arrived(.signedIn(account))
         case .password(let new):
             guard generation == visit, !Task.isCancelled else { return }
