@@ -1911,10 +1911,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func openAgain(_ context: PlayerItemContext) {
+        let dropped = context.item
         context.invalidate()
         context.cloneItem()
         observe(context)
         player.insert(context.item, after: nil)
+        // Still in the queue, it would stand in front of its own second try.
+        if player.items().contains(where: { $0 === dropped }) { player.remove(dropped) }
         if context.playRequested {
             requestStartupPlayback(context)
             playWhenRestored()
