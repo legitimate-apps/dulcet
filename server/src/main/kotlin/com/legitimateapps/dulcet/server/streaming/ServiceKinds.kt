@@ -67,11 +67,18 @@ internal object ServiceWords {
     fun help(said: String?) = plain(said)?.takeUnless { "remote server" in it }
 
     fun error(service: String, said: String?) = when {
-        said == null -> null
-        TOKEN.containsMatchIn(said) -> "${ServiceKind.name(service)} didn't take the sign-in. Try again."
-        PAIRING in said && "in time" in said -> "“$PAIRING” wasn't chosen in Spotify. If it isn't in Spotify's list, your device and your server are in different networks."
-        "no subscription" in said || "Premium account is required" in said -> "This ${ServiceKind.name(service)} account has no subscription"
-        "already set up in" in said || "already used by another" in said -> "This account is already connected"
+        said.isNullOrBlank() -> null
+        said == "internal_error" -> "Something went wrong during sign-in. Try again."
+        said == "gw_no_session" || "could not establish a playback session" in said -> "Deezer signed you in but couldn't start playback. Try again."
+        said == "premium_required" || "Premium account is required" in said -> "This ${ServiceKind.name(service)} account needs Premium to play music in Dulcet."
+        said == "no_subscription" || "no subscription" in said -> "This ${ServiceKind.name(service)} account needs a subscription to play music in Dulcet."
+        said == "account_already_configured" || "already set up in" in said || "already used by another" in said -> "This account is already connected."
+        said == "provider_account_changed" || "different account than the one" in said -> "Sign in with the account you connected before."
+        said == "timed_out" || "timed out" in said -> "The sign-in timed out. Try again."
+        PAIRING in said && "in time" in said -> "Spotify pairing timed out. Choose “$PAIRING” in the Spotify app."
+        TOKEN.containsMatchIn(said) || said in setOf("login_failed", "arl_rejected", "auth_failed") ||
+            said.startsWith("Authorization failed") || said.startsWith("Login failed") || said.startsWith("Could not link") ||
+            said.startsWith("Could not sign in") || "authentication failed" in said -> "${ServiceKind.name(service)} didn't accept the sign-in. Try again."
         else -> plain(said)
     }
 
