@@ -622,6 +622,15 @@ UPDATE cache_track SET last_access_wall = ? WHERE server_id = ? AND album_raw_id
 
 -- Batched publication reads: one statement per item kind for a whole window ------------------
 
+selectNewFavouriteArtists:
+SELECT * FROM cache_artist WHERE server_id = ? AND starred = 1 AND gone = 0 AND issue_seq > ?;
+
+selectNewFavouriteAlbums:
+SELECT * FROM cache_album WHERE server_id = ? AND starred = 1 AND gone = 0 AND issue_seq > ?;
+
+selectNewFavouriteTracks:
+SELECT * FROM cache_track WHERE server_id = ? AND starred = 1 AND gone = 0 AND issue_seq > ?;
+
 selectListAlbumRows:
 SELECT m.position, a.* FROM cache_list_member AS m
 JOIN cache_album AS a ON a.server_id = m.server_id AND a.raw_id = m.raw_id

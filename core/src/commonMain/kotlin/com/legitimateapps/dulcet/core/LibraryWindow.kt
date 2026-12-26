@@ -914,6 +914,21 @@ internal class ListWindow(
 
     private val favourites: ListRequestSpec by lazy { ListRequestSpec.of(LibraryQuery.Starred) }
 
+    val showsFavourites: Boolean
+        get() = query == LibraryQuery.Starred || songsChoice?.second?.lowercase() in FAVOURITE_FILTERS
+
+    private fun favouriteItems(): List<LibraryItem> {
+        val rows = cache.favouriteRows(favourites.listKey, reader.overlay.addedFavourites())
+        return itemsOf(rows, dedupe = true).first.filter {
+            when (it) {
+                is LibraryItem.Track -> it.starred == true
+                is LibraryItem.Album -> it.starred == true
+                is LibraryItem.Artist -> it.starred == true
+                else -> false
+            }
+        }
+    }
+
     private fun needsFavouriteSongs(epoch: CatalogEpoch): Boolean {
         if (songsChoice?.second?.lowercase() !in FAVOURITE_FILTERS) return false
         if (wantsAllSongs(epoch) || holdsAllSongs(cache.listState(spec.listKey))) return false
@@ -929,10 +944,7 @@ internal class ListWindow(
         val rows = when (filter) {
             "downloaded" -> reader.downloads.downloadedTrackRawIds(cache.serverId).sorted().mapNotNull(cache::track)
                 .mapIndexed { index, track -> CachedListRow(index, CacheItemKind.Track, track = track) }
-            in FAVOURITE_FILTERS -> {
-                cache.listState(favourites.listKey) ?: return null
-                cache.listRows(favourites.listKey).filter { it.kind == CacheItemKind.Track }
-            }
+            in FAVOURITE_FILTERS -> return favouriteItems().filterIsInstance<LibraryItem.Track>()
             else -> return null
         }
         return itemsOf(rows, dedupe = true).first
@@ -1288,7 +1300,7 @@ internal class ListWindow(
     private suspend fun readWhole(epoch: CatalogEpoch, spec: ListRequestSpec = this.spec) {
         val parameters = spec.parameters + listOfNotNull(spec.singlePageSize?.let { "size" to it.toString() })
         val sent = try {
-            reader.sendWholeList(query, spec.endpoint, parameters)
+            reader.sendWholeList(if (spec === this.spec) query else LibraryQuery.Starred, spec.endpoint, parameters)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (thrown: Throwable) {
@@ -1310,6 +1322,7 @@ internal class ListWindow(
             parsed.entities,
         )
         markLive(spec)
+        if (query == LibraryQuery.Starred) reader.favouritesRead()
         cache.evictIfNeeded()
     }
 
@@ -2066,7 +2079,9 @@ internal class ListWindow(
             return catalogPreview() ?: localViewOrEmpty()
         }
         touchShown(spec.listKey)
-        val (read, readPositions) = itemsOf(cache.listRows(spec.listKey), dedupe = true)
+        val (read, readPositions) = if (query == LibraryQuery.Starred) {
+            favouriteItems().let { it to it.indices.toList() }
+        } else itemsOf(cache.listRows(spec.listKey), dedupe = true)
         val songsOrder = songsOrder(state)
         if (query is LibraryQuery.Songs && read.isEmpty() && cache.localTracks().isNotEmpty()) return localViewOrEmpty(forceSeen = true)
         // Pending playlist creates, deletes and renames are overlaid like a pending star (§18.6).
@@ -2103,7 +2118,7 @@ internal class ListWindow(
             sequence = 0,
             freshness = cachedFreshness(state.fetchedAtWall, liveUnderCurrent),
             coverage = state.coverage.toPublic(),
-            total = state.total,
+            total = if (query == LibraryQuery.Starred) items.size else state.total,
             header = null,
             items = items,
             itemsState = LibraryItemsState.Present,
@@ -2170,7 +2185,7 @@ internal class ListWindow(
      */
     private fun localViewOrEmpty(forceSeen: Boolean = false): LibraryPublication {
         val rawLocal: List<LibraryItem> = if (
-            forceSeen ||
+            forceSeen || query == LibraryQuery.Starred ||
             !reader.online ||
             reader.serverUnreachable ||
             failure is DomainError.Transport ||
@@ -2210,6 +2225,7 @@ internal class ListWindow(
                 is LibraryQuery.SongsByGenre -> itemsOf(
                     cache.tracksByGenre(current.genre).mapIndexed { index, t -> CachedListRow(index, CacheItemKind.Track, track = t) }, true,
                 ).first
+                LibraryQuery.Starred -> favouriteItems()
                 // Never read, offline: only playlists created on this device can be shown.
                 is LibraryQuery.PlaylistList -> playlistsShown(emptyList())
                 else -> emptyList()
