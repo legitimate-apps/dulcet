@@ -37,9 +37,9 @@ enum DulcetStrings {
     static let streamingUntested = text("streaming.untested", "Untested")
     static let streamingHelp = text("streaming.help", "Help")
     static let streamingContinue = text("streaming.continue", "Continue")
-    static func streamingOtherPerson(_ name: String) -> String { formatted("streaming.otherPerson", "This TV is signed in as %@", name) }
-    static func streamingOtherPersonHelp(_ name: String) -> String {
-        formatted("streaming.otherPerson.help", "Sign in as %@ on this phone, or connect on the TV.", name)
+    static func streamingOtherPerson(_ name: String?) -> String { formatted("streaming.otherPerson", "This TV is signed in as %@", name ?? "") }
+    static func streamingOtherPersonHelp(_ name: String?) -> String {
+        formatted("streaming.otherPerson.help", "Sign in as %@ on this phone, or connect on the TV.", name ?? "")
     }
     static func streamingConnect(_ service: String) -> String { formatted("streaming.connect", "Connect %@", service) }
     static let serverSettings = text("settings.server", "Server")

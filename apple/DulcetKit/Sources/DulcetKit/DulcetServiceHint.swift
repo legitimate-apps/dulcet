@@ -322,12 +322,12 @@ private struct DulcetServiceHintSheet: ViewModifier {
 #endif
             }
         }
-        .alert(DulcetStrings.streamingOtherPerson(hint.otherPerson ?? ""), isPresented: Binding(
+        .alert(DulcetStrings.streamingOtherPerson(hint.otherPerson), isPresented: Binding(
             get: { isActive && hint.otherPerson != nil }, set: { if !$0 { hint.otherPerson = nil } }
         )) {
             Button(DulcetStrings.close, role: .cancel) {}
         } message: {
-            Text(DulcetStrings.streamingOtherPersonHelp(hint.otherPerson ?? ""))
+            Text(DulcetStrings.streamingOtherPersonHelp(hint.otherPerson))
         }
 #endif
     }
