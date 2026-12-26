@@ -122,9 +122,9 @@ public struct DulcetUpNextSection: View {
             row(entry, offset: offset)
         }
         .onMove { source, destination in
-            let moves = model.moveIntents(fromOffsets: source, toOffset: destination)
-            if !moves.isEmpty { DulcetHaptic.reorder.play() }
-            moves.forEach(onEdit)
+            guard let move = model.moveIntent(fromOffsets: source, toOffset: destination) else { return }
+            DulcetHaptic.reorder.play()
+            onEdit(move)
         }
 #if os(macOS)
         .onDelete { offsets in

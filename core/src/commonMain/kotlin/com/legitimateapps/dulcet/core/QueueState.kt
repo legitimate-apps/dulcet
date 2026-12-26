@@ -433,15 +433,7 @@ internal class PersistentQueueStore(
         if (from == toIndex) return state
         val step = if (from < toIndex) 1 else -1
         val queries = database.queueQueries
-        fun place(index: Int, position: Int) {
-            val id = state.entries[index].queueEntryId.value
-            val changed = if (state.shuffleState == QueueShuffleState.Enabled) {
-                queries.moveShuffledQueueEntry(position.toLong(), serverId.value, id)
-            } else {
-                queries.moveQueueEntry(position.toLong(), serverId.value, id)
-            }
-            check(changed.value == 1L)
-        }
+        fun place(index: Int, position: Int) = this.place(state, state.entries[index], position)
         write {
             database.transaction {
                 // Both positions are unique. Park the lifted entry just past the end,
@@ -464,6 +456,47 @@ internal class PersistentQueueStore(
             }
         }
         return loadActive()?.takeIf { it.serverId == serverId } ?: load(serverId)
+    }
+
+    fun moveAll(serverId: ServerId, queueEntryIds: Set<QueueEntryId>, beforeEntryId: QueueEntryId?) = write {
+        database.transaction {
+            val state = load(serverId)
+            val first = state.currentIndex?.plus(1) ?: 0
+            val (moved, rest) = state.entries.drop(first).partition { it.queueEntryId in queueEntryIds }
+            require(moved.isNotEmpty()) { "No upcoming queue entries to move" }
+            val gap = if (beforeEntryId == null) {
+                rest.indexOfFirst { it.addedBy == QueueAddedBy.Autoplay }.takeIf { it >= 0 } ?: rest.size
+            } else {
+                rest.indexOfFirst { it.queueEntryId == beforeEntryId }.also { require(it >= 0) }
+            }
+            moveBlock(state, first, moved, rest, gap)
+        }
+    }
+
+    private fun moveBlock(state: QueueState, first: Int, moved: List<QueueEntry>, rest: List<QueueEntry>, gap: Int) {
+        if (moved.indices.all { state.entries[first + gap + it] == moved[it] }) return
+        // Park the lifted rows beyond both unique position ranges. Close gaps to the left
+        // from the front, and open gaps to the right from the back.
+        moved.forEachIndexed { index, entry -> place(state, entry, state.entries.size + index) }
+        for (index in 0 until gap) {
+            val target = first + index
+            if (state.entries[target] != rest[index]) place(state, rest[index], target)
+        }
+        for (index in rest.lastIndex downTo gap) {
+            val target = first + moved.size + index
+            if (state.entries[target] != rest[index]) place(state, rest[index], target)
+        }
+        moved.forEachIndexed { index, entry -> place(state, entry, first + gap + index) }
+    }
+
+    private fun place(state: QueueState, entry: QueueEntry, position: Int) {
+        val queries = database.queueQueries
+        val changed = if (state.shuffleState == QueueShuffleState.Enabled) {
+            queries.moveShuffledQueueEntry(position.toLong(), state.serverId.value, entry.queueEntryId.value)
+        } else {
+            queries.moveQueueEntry(position.toLong(), state.serverId.value, entry.queueEntryId.value)
+        }
+        check(changed.value == 1L)
     }
 
     /**

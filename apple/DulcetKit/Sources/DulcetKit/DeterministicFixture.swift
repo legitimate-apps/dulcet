@@ -463,6 +463,13 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
             guard let from = entries.firstIndex(where: { $0.id == id }), entries.indices.contains(toIndex) else { return }
             let moved = entries.remove(at: from)
             entries.insert(moved, at: toIndex)
+        case let .moveEntries(ids, before):
+            let selected = Set(ids)
+            let moved = entries.dropFirst(currentEntry + 1).filter { selected.contains($0.id) }
+            let lifted = Set(moved.map(\.id))
+            entries.removeAll { lifted.contains($0.id) }
+            let target = entries.firstIndex { $0.id == before } ?? entries.endIndex
+            entries.insert(contentsOf: moved, at: target)
         case let .removeEntries(ids):
             let removed = Set(ids).subtracting([entries[currentEntry].id])
             entries.removeAll { removed.contains($0.id) }

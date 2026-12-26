@@ -125,6 +125,27 @@ class PlaybackQueueEditingTest {
     }
 
     @Test
+    fun aBlockMovesInPlaybackOrderAndLeavesTheUnshuffledOrderAlone() {
+        for (shuffle in listOf(false, true)) {
+            val fixture = fixture(shuffleSeed = 71)
+            val controller = fixture.controller
+            val original = controller.replaceAndStart(request(listOf("a", "b", "c", "d", "e", "f", "g"))).snapshot
+            val before = if (shuffle) controller.setShuffle(true).snapshot else original
+            val rows = before.entries
+            val moved = controller.moveAll(
+                setOf(rows[5].queueEntryId, rows[1].queueEntryId, rows[0].queueEntryId, QueueEntryId("gone")),
+                beforeEntryId = rows[3].queueEntryId,
+            ).snapshot
+
+            assertEquals(listOf(0, 2, 1, 5, 3, 4, 6).map(rows::get), moved.entries)
+            assertEquals(before.currentSession, moved.currentSession)
+            assertEquals(moved.rawIds(), fixture.reopenedRawIds())
+            if (shuffle) assertEquals(original.entries, controller.setShuffle(false).snapshot.entries)
+            fixture.driver.close()
+        }
+    }
+
+    @Test
     fun moveRejectsAnUnknownEntryAndAnOutOfRangeTarget() {
         val fixture = fixture()
         val started = fixture.controller.replaceAndStart(request(listOf("a", "b")))
