@@ -107,9 +107,6 @@ internal class AndroidMedia3Engine(
         lastPosition = 0; confirmedPosition = 0; duration = null; startWall = null
         fadeStarted = monotonicMillis()
         fadeLength = overlapMilliseconds
-        // One focus owner: the detached tail ignores focus, the incoming current player owns it.
-        (tail as? androidx.media3.exoplayer.ExoPlayer)?.let { it.setAudioAttributes(it.audioAttributes, false) }
-        (player as? androidx.media3.exoplayer.ExoPlayer)?.let { it.setAudioAttributes(it.audioAttributes, true) }
         onPlayerChanged(player, incoming.first)
         emit(PlaybackEngineEvent.AdvancedToPreloaded(outgoing.attemptId, incoming.first.attemptId))
         isAdvancingOverlap = false

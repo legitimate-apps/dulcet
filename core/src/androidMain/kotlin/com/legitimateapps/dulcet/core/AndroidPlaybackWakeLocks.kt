@@ -59,9 +59,8 @@ internal class AndroidPlaybackStartWakeLock(context: Context) {
 }
 
 /**
- * Holds wake lock, audio focus and becoming-noisy handling while route recovery waits with no
- * active ExoPlayer item, so calls, other apps and unplugged headphones behave as during playback,
- * and nothing is held once paused or stopped.
+ * The same focus request covers opening, playback (including both sides of a crossfade)
+ * and route recovery. Only recovery needs the extra wake lock.
  */
 internal class AndroidPlaybackWaitingGuard(
     context: Context,
@@ -100,9 +99,13 @@ internal class AndroidPlaybackWaitingGuard(
         wakeHold = wakeLock.hold(remainingMs.coerceIn(1_000L, AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS))
     }
 
-    fun release() {
+    fun releaseWakeLock() {
         wakeHold?.let(wakeLock::release)
         wakeHold = null
+    }
+
+    fun release() {
+        releaseWakeLock()
         output.release()
     }
 }
