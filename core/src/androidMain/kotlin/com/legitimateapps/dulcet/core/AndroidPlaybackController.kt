@@ -1370,18 +1370,19 @@ public class AndroidPlaybackController internal constructor(
      * Moves to the previous entry. At the start of the queue without repeat-all there is none, so
      * the current song restarts instead; the queue is never cleared by Previous.
      */
-    public fun previous() {
+    public fun previous() = previous(restartIfPlayed = false)
+
+    /** Restarts the current song once it has played a few seconds, as a music player's back button does. */
+    public fun skipToPrevious() = previous(restartIfPlayed = true)
+
+    private fun previous(restartIfPlayed: Boolean) {
         if (!live() || refuseForeignQueue()) return
         choosePlayback()
         routeRecoveryRestarts = null
-        if (queueHasPrevious()) transition(queue.previous(shouldAutoPlay = wantsPlay), boundaryRecovery = wantsPlay) else restartCurrentSong()
-    }
-
-    /** Restarts the current song once it has played a few seconds, as a music player's back button does. */
-    public fun skipToPrevious() {
-        if (!live()) return
-        if (activePlan != null && exo.currentPosition > RESTART_THRESHOLD_MILLISECONDS &&
-            engine.seekability == PlaybackSeekability.Seekable) seek(0) else previous()
+        if (restartIfPlayed && activePlan != null && exo.currentPosition > RESTART_THRESHOLD_MILLISECONDS &&
+            engine.seekability == PlaybackSeekability.Seekable) seek(0)
+        else if (queueHasPrevious()) transition(queue.previous(shouldAutoPlay = wantsPlay), boundaryRecovery = wantsPlay)
+        else restartCurrentSong()
     }
 
     private fun restartCurrentSong() {
