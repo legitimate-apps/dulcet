@@ -99,8 +99,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     }
 
     /** The services beyond [OFFERED] this Music Assistant has. */
-    @Volatile var further: List<String> = emptyList()
+    @Volatile var more: Map<String, ServiceKind> = emptyMap()
         private set
+
+    val further get() = more.keys.toList()
+    private fun kind(service: String) = ServiceKind.ALL[service] ?: more[service]
 
     /** Asks Music Assistant who has what. What it says of a person stands until it is asked again. */
     internal suspend fun look() = looking.withLock {
@@ -111,9 +114,12 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         for (user in ctx.users.all()) if (user.id !in known && named(user.id)) attempt("somebody has no user at Music Assistant", user.id) { person(user.id) }
         val everything = admin.call("config/providers").objects()
         clear(everything)
-        if (further.isEmpty()) attempt("the services it has are not known") {
-            val there = admin.call("providers/manifests").objects().mapNotNullTo(HashSet()) { it.text("domain") }
-            further = FURTHER.filter { it in there && (it != YOUTUBE || settings.youTubeHelper != null) }
+        attempt("the services it has are not known") {
+            val manifests = (admin.call("providers/manifests") as JsonArray).objects()
+            val there = manifests.mapNotNullTo(HashSet()) { it.text("domain") }
+            val knownMore = FURTHER.filter { it in there && (it != YOUTUBE || settings.youTubeHelper != null) }
+            more = knownMore.associateWith { ServiceKind.ALL.getValue(it) } +
+                manifests.mapNotNull { ServiceKind.fromManifest(it) }.sortedBy { it.name }.associateBy { it.id }
         }
         val ours = ctx.db.read { query("SELECT assistant_user FROM service_person WHERE server=?", id) { it.string("assistant_user") } }.toSet()
         val still = ctx.db.read { query("SELECT instance FROM service_quiet") { it.string("instance") } }.toSet()
@@ -121,7 +127,9 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             val instance = source.text("instance_id") ?: continue
             if ((source["access"] as? JsonObject)?.text("owner") in ours && instance !in still) attempt("the copying of a library was not switched off", instance) { quiet(instance, source) }
         }
-        val sources = everything.filter { it.text("type") == "music" && it.text("domain") in SERVICES }
+        // A manifest going missing must not remove a connection that is still configured.
+        val connected = ctx.db.read { query("SELECT DISTINCT service FROM service_source WHERE server=?", id) { it.string("service") } }.toSet()
+        val sources = everything.filter { it.text("type") == "music" && it.text("domain")?.let { service -> kind(service) != null || service in connected } == true }
         val theirs = ctx.db.read { query("SELECT user_id,assistant_user FROM service_person WHERE server=?", id) { it.string("user_id") to it.string("assistant_user") } }
         for ((userId, assistantUser) in theirs) {
             val all = sources.mapNotNull { source ->
@@ -259,7 +267,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", SERVER, id)
         }
         this.id = id
-        if (before != null && before != id) { people.clear(); held.clear(); loginAgain = 0; admin.token = settings.apiKey }
+        if (before != null && before != id) { people.clear(); held.clear(); more = emptyMap(); loginAgain = 0; admin.token = settings.apiKey }
         if (settings.apiKey == null) {
             admin.token = kept(TOKEN) ?: token()
             admin.renew = { old -> signingOn.withLock {
@@ -686,7 +694,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         flow.spotifyForm = spotifyForm
         // Signed in to on the service's own page, whose cookies fill in the form.
         val isSignIn = BROWSER[flow.service]?.let { browser -> step["entries"].objects().any { it.text("key") in browser.cookies } } == true
-        fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j("id" to flow.id, "service" to flow.service, "type" to type, "title" to ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn), "text" to ServiceWords.text(flow.service, step.text("step_id"), step.text("description"), isSignIn), *more).filterValues { it != JsonNull })
+        fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j("id" to flow.id, "service" to flow.service, "type" to type, "title" to ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn, kind(flow.service)?.name ?: ServiceKind.name(flow.service)), "text" to ServiceWords.text(flow.service, step.text("step_id"), step.text("description"), isSignIn), *more).filterValues { it != JsonNull })
         val expires = (step["expires_at"] as? JsonPrimitive)?.doubleOrNull?.let { (it * 1000).toLong() }
         val until = expires?.let { Instant.ofEpochMilli(it).toString() }
         return when (step.text("type")) {
@@ -796,7 +804,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             // Whoever signed in may have been sent here by somebody else, so the page says whose Dulcet this is and asks.
             if (call.request.httpMethod != HttpMethod.Post) {
                 val back = call.request.queryParameters.entries().mapNotNull { (name, all) -> all.firstOrNull()?.let { name to it } }.toMap()
-                if ("code" in back || "error" !in back) return@page CONFIRM.replace("%SERVICE%", ServiceKind.name(flow.service)).replace("%FIELDS%", back.entries.joinToString("") { (name, value) -> "<input type=hidden name=\"${Players.escape(name)}\" value=\"${Players.escape(value)}\">" }).replace("%NAME%", name(flow))
+                if ("code" in back || "error" !in back) return@page CONFIRM.replace("%SERVICE%", Players.escape(kind(flow.service)?.name ?: ServiceKind.name(flow.service))).replace("%FIELDS%", back.entries.joinToString("") { (name, value) -> "<input type=hidden name=\"${Players.escape(name)}\" value=\"${Players.escape(value)}\">" }).replace("%NAME%", name(flow))
                 hand(flow, back)
                 return@page DONE
             }

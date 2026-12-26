@@ -25,7 +25,10 @@ and not theirs to end.
 
 `more[]` is what can be connected beyond those, which nobody has tried yet. `about[]` says how each service is shown, so that
 one a server learns needs no new app: `service`, `name`, `color` (`#RRGGBB`), `needs`, a few words on what a person must
-have there, `tried`, false until a song of it was heard, and `symbol`, a white picture on nothing for `getCoverArt`.
+have there, `tried`, false until a song of it was heard, and an optional `symbol`, a white picture on nothing for `getCoverArt`.
+A new music catalogue in `more[]` uses the manifest name and `tried: false`. When `symbol` is absent, show the first letter.
+A catalogue must offer tracks and separate accounts. Where it advertises search capabilities, it must support search.
+Personal libraries, folders, other servers, built-in and test providers stay out of this list.
 
 **Connecting** goes in steps. Each has the connection's `id`, `service` and a `type`; `title` and `text` say
 what to do, and are left out where the page or the form does.

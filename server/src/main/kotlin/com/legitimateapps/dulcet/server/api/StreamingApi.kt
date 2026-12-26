@@ -33,14 +33,14 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
             throw SubsonicError(0, problem.message, problem.reason)
         }
     } }
-    fun answer(call: Call) = extensionReply("dulcetStreaming", j(
+    fun answer(call: Call) = services.more.let { more -> extensionReply("dulcetStreaming", j(
         "service" to services.of(call.user.id).map { source -> JsonObject(j("id" to source.instance, "service" to source.service, "account" to source.account, "own" to source.own, "working" to source.working).filterValues { it != JsonNull }) },
         "available" to StreamingServices.OFFERED,
-        "more" to services.further,
-        "about" to ServiceKind.ALL.values.map { kind ->
+        "more" to more.keys,
+        "about" to (ServiceKind.ALL + more).values.map { kind ->
             JsonObject(j("service" to kind.id, "name" to kind.name, "color" to kind.color, "needs" to kind.needs, "tried" to kind.tried, "symbol" to kind.symbol).filterValues { it != JsonNull })
         },
-    ))
+    )) }
     fun step(value: JsonObject) = extensionReply("dulcetStreamingStep", value)
     /** This server as the person's device reaches it. A sign-in never crosses the internet unprotected. */
     fun origin(call: Call) = call.ktor.origin().also {
