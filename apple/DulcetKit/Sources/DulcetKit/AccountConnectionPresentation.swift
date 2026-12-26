@@ -983,6 +983,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private static let searchPageSize = 20
 
     public private(set) var currentSnapshot: DulcetSnapshot
+    public var canDownload: Bool { downloadController?.canDownload == true }
+
     public var downloadsEnabled: Bool {
         downloadController?.downloadsEnabled == true
     }
@@ -3923,6 +3925,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             allowLocalHTTP: request.allowLocalHTTP,
             credentialGeneration: credentialStore?.credentialGeneration ?? 0
         ))
+        downloadController?.rememberDownloadAccess(account.canDownload)
         downloadController?.setAutomaticDownloadContactPermitted(true)
     }
 

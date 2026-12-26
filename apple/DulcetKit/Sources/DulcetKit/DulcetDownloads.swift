@@ -86,6 +86,8 @@ public struct DulcetOfflinePlaybackAsset: Sendable {
 @MainActor
 public protocol DulcetDownloadControlling: AnyObject {
     var downloadsEnabled: Bool { get }
+    var canDownload: Bool { get }
+    func rememberDownloadAccess(_ allowed: Bool)
     /// Exact durable download count; nil refuses destructive replacement until readable.
     var downloadCountToRemove: Int? { get }
     func setStatusHandler(
@@ -155,6 +157,8 @@ public protocol DulcetDownloadControlling: AnyObject {
 }
 
 public extension DulcetDownloadControlling {
+    var canDownload: Bool { downloadsEnabled }
+    func rememberDownloadAccess(_ allowed: Bool) {}
     func readStatuses(for ids: [DulcetProviderItemID]) async -> [DulcetProviderItemID: DulcetDownloadState] { statuses(for: ids) }
     func statuses(for ids: [DulcetProviderItemID]) -> [DulcetProviderItemID: DulcetDownloadState] {
         Dictionary(ids.map { ($0, status(for: $0)) }, uniquingKeysWith: { first, _ in first })

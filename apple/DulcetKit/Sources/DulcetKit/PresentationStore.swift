@@ -60,12 +60,14 @@ public protocol DulcetExternalPlaybackPreparing: AnyObject {
 public protocol DulcetDataSource: AnyObject {
     var currentSnapshot: DulcetSnapshot { get }
     var downloadsEnabled: Bool { get }
+    var canDownload: Bool { get }
     func setSnapshotHandler(_ handler: @escaping @MainActor (DulcetSnapshot) -> Void)
     func send(_ action: DulcetPresentationAction)
 }
 
 public extension DulcetDataSource {
     var downloadsEnabled: Bool { false }
+    var canDownload: Bool { downloadsEnabled }
 }
 
 /// Optional capability of a data source: where each track's download stands, read synchronously.
@@ -685,6 +687,10 @@ public final class DulcetPresentationStore {
         return dismissedPlaybackFailure == (snapshot.playbackFailure ?? .undescribed).identity
     }
     public var downloadsEnabled: Bool { source.downloadsEnabled }
+    public var canDownload: Bool {
+        _ = downloadStateRevision
+        return downloadsEnabled && source.canDownload
+    }
     var offersOfflineStorage: Bool { downloadsEnabled && source is any DulcetOfflineLibraryControlling }
     var hasStoppedDownloads: Bool {
         _ = downloadStateRevision

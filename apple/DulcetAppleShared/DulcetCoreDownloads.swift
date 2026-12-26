@@ -324,6 +324,18 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }()
 
     let downloadsEnabled: Bool
+    private(set) var canDownload = true
+
+    func rememberDownloadAccess(_ allowed: Bool) {
+        client?.rememberDownloadAccess(allowed: allowed)
+        downloadAccessChanged(allowed)
+    }
+
+    func downloadAccessChanged(_ allowed: Bool) {
+        guard allowed != canDownload else { return }
+        canDownload = allowed
+        notifyDownloadStateChanged()
+    }
 
     static var productionBackgroundSessionIdentifier: String {
         let bundleIdentifier = Bundle.main.bundleIdentifier ?? "com.legitimateapps.dulcet"
@@ -832,6 +844,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             databaseName: databaseName,
             downloadRootPath: downloadRootURL.path
         )
+        canDownload = client?.canDownload ?? true
         if let quality = downloadQuality?.quality {
             client?.setDownloadQuality(qualityWireName: quality.rawValue)
         }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -220,6 +221,20 @@ public fun rememberDownloadStatuses(requests: DownloadRequests? = null): Map<Str
     if (source is AccountDownloadRequests) LaunchedEffect(source) { source.attach() }
     val statuses by source.statuses.collectAsState()
     return statuses
+}
+
+public val LocalCanDownload = compositionLocalOf { true }
+
+@Composable
+public fun rememberCanDownload(accountId: String): Boolean {
+    val context = LocalContext.current
+    var controller by remember(accountId) { mutableStateOf(AndroidDownloads.existingController(accountId)) }
+    LaunchedEffect(accountId) {
+        controller = withContext(Dispatchers.IO) {
+            AndroidDownloads.controller(context)?.takeIf { it.providerInstanceId == accountId }
+        }
+    }
+    return controller?.canDownload?.collectAsState()?.value ?: true
 }
 
 /** One playlist's live download summary, updated whenever downloads or the playlist change. */

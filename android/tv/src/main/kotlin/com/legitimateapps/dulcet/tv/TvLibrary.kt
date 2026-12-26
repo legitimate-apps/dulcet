@@ -62,6 +62,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.legitimateapps.dulcet.downloads.LocalCanDownload
+import com.legitimateapps.dulcet.downloads.rememberCanDownload
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -382,7 +384,8 @@ internal fun TvLibraryEntry(
     // colour here, or every uncoloured heading falls back to black on the dark background.
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
         .onPreviewKeyEvent { navigation.keyPressed(); false }) {
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        CompositionLocalProvider(LocalCanDownload provides rememberCanDownload(account.providerInstanceId),
+            LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             TvTopBar(top, routes.first(), playing[0], navigation,
                 onListenNow = { show(routes, states, memory, ROUTE_LISTEN_NOW) },
                 onSearch = { show(routes, states, memory, ROUTE_SEARCH) },

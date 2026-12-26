@@ -883,7 +883,7 @@ public class AccountConnector internal constructor(
                 capabilities = CapabilitySet(
                     extensions = effectiveExtensions,
                     permissions = UserPermissions(
-                        download = user.compatibleRoleBoolean("downloadRole") ?: false,
+                        download = user.allowsDownloads(),
                         playlist = user.compatibleRoleBoolean("playlistRole") ?: false,
                         share = user.compatibleRoleBoolean("shareRole") ?: false,
                         jukebox = user.compatibleRoleBoolean("jukeboxRole") ?: false,
@@ -1867,6 +1867,8 @@ private fun JsonObject.string(name: String): String? =
 
 private fun JsonObject.boolean(name: String): Boolean? =
     (get(name) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+
+internal fun JsonObject?.allowsDownloads(): Boolean = this?.compatibleRoleBoolean("downloadRole") != false
 
 private fun JsonObject.compatibleRoleBoolean(name: String): Boolean? {
     val value = get(name) as? JsonPrimitive ?: return null

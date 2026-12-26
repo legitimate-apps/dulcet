@@ -204,6 +204,46 @@ internal class LibraryReader(
         runCatching { cache.putDepthValue(CAPABILITY_CATEGORY, FORM_POST_CAPABILITY, if (1 in result["formPost"].orEmpty()) "1" else "0") }
         result
     }
+
+    internal var downloadUsername: String? = null
+    private val downloadAccess by lazy { DownloadAccess(cache.depthQueries, cache.serverId) }
+    internal var canDownload: Boolean = true
+        private set
+    internal var downloadAccessChanged: ((Boolean) -> Unit)? = null
+        set(value) {
+            field = value
+            if (downloadUsername != null) {
+                canDownload = downloadAccess.allowed()
+                value?.invoke(canDownload)
+            }
+        }
+    private var downloadCheck: Job? = null
+    private var lastDownloadCheck: ComparableTimeMark? = null
+
+    private fun refreshDownloadAccess(reconnecting: Boolean) {
+        val username = downloadUsername ?: return
+        if (!reconnecting && (lastDownloadCheck?.elapsedNow() ?: Duration.INFINITE) < 1.minutes) return
+        downloadCheck?.cancel()
+        downloadCheck = scope.launch {
+            val user = try {
+                val sent = sendChecked("getUser", mapOf("username" to username))
+                parseLibraryEnvelope(sent.response.body)?.payload?.get("user") as? JsonObject
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: ReaderSendRefused) {
+                return@launch
+            } catch (_: LibraryRequestFailure) {
+                null
+            }
+            currentCoroutineContext().ensureActive()
+            if (!online || identityIsRejected) return@launch
+            lastDownloadCheck = config.monotonic.markNow()
+            canDownload = user.allowsDownloads()
+            downloadAccess.remember(canDownload)
+            downloadAccessChanged?.invoke(canDownload)
+        }
+    }
+
     private fun invalidateExtensions(){extensionRevision++;extensionAnswer=null}
 
     /** Last known `formPost` capability for this server: live answer first, then remembered from the last session. */
@@ -909,6 +949,7 @@ internal class LibraryReader(
                         // until the sequence has run every step.
                         revalidated.forEach(ReaderHandle::prepareForReconnect)
                     }
+                    refreshDownloadAccess(reconnecting = true)
                     if (onlyCar) localCollectionsChanged?.invoke()
                     if (!onlyCar || revalidated.isNotEmpty()) listenNow.invalidate()
                     // The server is there from this reading on. Whoever only needs to know that —
@@ -1196,7 +1237,10 @@ internal class LibraryReader(
             if (asksAtOnce) suspectServerUnreachable()
         } else {
             scheduleFailedReads()
-            if (returning && online) retryFailedSearches?.invoke()
+            if (returning && online) {
+                refreshDownloadAccess(reconnecting = false)
+                retryFailedSearches?.invoke()
+            }
         }
         if (requestsOut > 0) watchSilence()
         watchScan()
@@ -1353,6 +1397,7 @@ internal class LibraryReader(
 
     /** Offline at once: look-ahead stops, every window republishes and every search re-runs on the device. */
     private fun goOffline() {
+        downloadCheck?.cancel()
         completingReconnect = false
         if (!online) return
         changeOnline(false)
@@ -2949,6 +2994,23 @@ private const val BUSY_MAX_DOUBLINGS = 16
 
 /** The longest a silent line is given, once the server has answered for it more than once. */
 private const val SILENCE_MAX_MILLIS = 24_000L
+
+/** The reader and background transfers open separate connections, sometimes in either order. */
+internal class DownloadAccess(
+    private val queries: com.legitimateapps.dulcet.database.LibraryDepthQueries,
+    private val serverId: String,
+) {
+    fun allowed(): Boolean = runCatching {
+        queries.selectEntry(serverId, "account.download", "allowed").executeAsOneOrNull() != "0"
+    }.getOrDefault(true)
+
+    fun remember(allowed: Boolean) {
+        runCatching {
+            if (allowed) queries.deleteEntry(serverId, "account.download", "allowed")
+            else queries.putEntry(serverId, "account.download", "allowed", "0", 0)
+        }
+    }
+}
 
 private const val CAPABILITY_CATEGORY = "server.capability"
 private const val FORM_POST_CAPABILITY = "formPost"

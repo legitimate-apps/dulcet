@@ -344,6 +344,9 @@ public class AndroidDownloadController internal constructor(
     /** Every download of the account, by raw id, with the transfer under way's progress. */
     public val statuses: StateFlow<Map<String, AndroidDownloadStatus>> = mutableStatuses
 
+    private val mutableCanDownload = MutableStateFlow(true)
+    public val canDownload: StateFlow<Boolean> = mutableCanDownload
+
     @Volatile private var playableRawIds: Set<String> = emptySet()
 
     /** Availability only: queue scans never open files or refresh streaming-cache LRU. */
@@ -354,8 +357,13 @@ public class AndroidDownloadController internal constructor(
         // would let startup automation consume the previous endpoint/user's seen membership.
         // A removal queued behind the bind above leaves this controller stillborn, not a thrown constructor:
         // its reconciliation fails quietly and it runs and schedules nothing.
-        runBlocking(database) { if (engine.isMediaBindingCurrent()) cache() }
         instances += this
+        runBlocking(database) {
+            if (engine.isMediaBindingCurrent()) {
+                cache()
+                mutableCanDownload.value = DownloadAccess(store.database.libraryDepthQueries, providerInstanceId).allowed()
+            }
+        }
         mediaBinding.purgedDownloadIds.forEach { tasks.cancel(it.value) }
         scope.launch {
             var missingOnReconcile = emptySet<String>()
@@ -1852,6 +1860,11 @@ public class AndroidDownloadController internal constructor(
             }
             controller.scope.launch { controller.publish() }
             return true
+        }
+        internal fun downloadAccessChanged(serverId: String, allowed: Boolean) {
+            instances.filter { it.providerInstanceId == serverId && !it.closed }.forEach { controller ->
+                controller.mutableCanDownload.value = allowed
+            }
         }
         internal fun resumeAfterRejection(serverId: String) {
             instances.filter { it.providerInstanceId == serverId && !it.closed }.forEach { controller ->

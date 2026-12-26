@@ -207,6 +207,13 @@ enum DulcetAppleProduction {
                     #endif
                 }(),
                 artworkFetchGate: artworkFetcher.artworkFetchGate,
+                downloadAccessChanged: { id, allowed in
+                    #if os(macOS) || os(iOS)
+                    guard let controller = downloads as? DulcetCoreDownloadController,
+                          controller.activeProviderInstanceID == id else { return }
+                    controller.downloadAccessChanged(allowed)
+                    #endif
+                },
                 offlineLibraryHydration: {
                     #if os(macOS) || os(iOS)
                     (downloads as? DulcetCoreDownloadController)?.missingAutomaticDownloadDetails()
@@ -1079,7 +1086,8 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
                     ),
                     normalizedServerURL: account.normalizedBaseUrl,
                     canonicalUsername: account.canonicalUsername,
-                    serverIdentity: account.serverIdentity
+                    serverIdentity: account.serverIdentity,
+                    canDownload: account.capabilities.permissions.download
                 )))
                 return
             }
@@ -1155,6 +1163,7 @@ final class DulcetCoreAccountOperation: DulcetAccountConnectOperation {
 final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
     private let databaseName: String
     private let readsDownloads: Bool
+    private let downloadAccessChanged: @MainActor (String, Bool) -> Void
     private let downloadRootPath: String?
     private let offlineLibraryChanged: @MainActor () -> Void
     private let offlineLibraryHydration: @MainActor () -> AppleOfflineLibraryHydrationDto?
@@ -1164,18 +1173,20 @@ final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
     /// file is on the device as downloaded and lets it play offline (§14.5). tvOS keeps none.
     init(databaseName: String = "dulcet.db", readsDownloads: Bool = false,
          downloadRootPath: String? = nil, artworkFetchGate: DulcetArtworkFetchGate? = nil,
+         downloadAccessChanged: @escaping @MainActor (String, Bool) -> Void = { _, _ in },
          offlineLibraryHydration: @escaping @MainActor () -> AppleOfflineLibraryHydrationDto? = { nil },
          offlineLibraryChanged: @escaping @MainActor () -> Void = {}) {
         self.artworkFetchGate = artworkFetchGate
         self.offlineLibraryHydration = offlineLibraryHydration
         self.databaseName = databaseName
         self.readsDownloads = readsDownloads
+        self.downloadAccessChanged = downloadAccessChanged
         self.downloadRootPath = downloadRootPath
         self.offlineLibraryChanged = offlineLibraryChanged
     }
 
     func makeReader(account: DulcetLibraryReaderAccount, foreground: Bool) -> any DulcetLibraryReading {
-        DulcetCoreLibraryReader(serverID: account.providerInstanceID, client: AppleLibraryReaderClient(
+        let client = AppleLibraryReaderClient(
             databaseName: databaseName,
             account: AppleLibraryReaderAccount(
                 providerInstanceId: account.providerInstanceID,
@@ -1187,8 +1198,15 @@ final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
             foreground: foreground,
             readsDownloads: readsDownloads,
             downloadRootPath: downloadRootPath
-        ), artworkFetchGate: artworkFetchGate, offlineLibraryHydration: offlineLibraryHydration,
-           offlineLibraryChanged: offlineLibraryChanged)
+        )
+        if readsDownloads {
+            client.observeDownloadAccess { [downloadAccessChanged, id = account.providerInstanceID] allowed in
+                MainActor.assumeIsolated { downloadAccessChanged(id, allowed.boolValue) }
+            }
+        }
+        return DulcetCoreLibraryReader(serverID: account.providerInstanceID, client: client,
+            artworkFetchGate: artworkFetchGate, offlineLibraryHydration: offlineLibraryHydration,
+            offlineLibraryChanged: offlineLibraryChanged)
     }
 }
 
