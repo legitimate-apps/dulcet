@@ -5595,6 +5595,12 @@ func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
     )
     let store = DulcetPresentationStore(source: source)
 
+    var settingsReads = 0
+    source.onProtectedDataAvailable = {
+        #expect(downloads.configuredAccount == nil)
+        #expect(factory.openedAccounts.isEmpty)
+        settingsReads += 1
+    }
     // Before first unlock: no lost-password or persistence error, nothing configured yet.
     #expect(store.snapshot.state == .accountConnectIdle)
     #expect(store.snapshot.accountConnection == .idle)
@@ -5607,6 +5613,7 @@ func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
     #expect(store.snapshot.state == .accountConnectIdle)
     #expect(store.snapshot.accountConnection == .idle)
 
+    #expect(settingsReads == 0)
     // Once Keychain answers and the app comes to the front, everything restores once.
     credentials.failures = [:]
     session.setForeground(false)
@@ -5625,6 +5632,7 @@ func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
     session.setForeground(true)
     #expect(factory.openedAccounts.count == 1)
     #expect(offlineConfigureCount == 1)
+    #expect(settingsReads == 1)
 }
 
 @Test @MainActor

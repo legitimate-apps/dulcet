@@ -404,6 +404,16 @@ enum DulcetAppleProduction {
         store.onPendingPlaybackChoice = { [weak playbackController] in playbackController?.stopWaitingForAutoplay() }
         DulcetSystemActions.shared.store = store
         store.keepQueueGoing(in: .standard)
+        accountSource.onProtectedDataAvailable = { [weak store] in
+            streamingQuality.restorePreference()
+            store?.streamingQualitySetting = streamingQuality
+            #if os(macOS) || os(iOS)
+            downloadQuality.restoreQuality()
+            store?.downloadQualitySetting = downloadQuality
+            (downloads as? DulcetCoreDownloadController)?.restoreDownloadSettings()
+            #endif
+            store?.keepQueueGoing(in: .standard)
+        }
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections

@@ -967,6 +967,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// both read it from every snapshot, whatever the destination.
     private var latestPlaybackPresentation: DulcetPlaybackPresentation = .unavailable
     private var awaitingProtectedDataRestore = false
+    public var onProtectedDataAvailable: (@MainActor () -> Void)?
     #if os(iOS)
     nonisolated(unsafe) private var protectedDataObservers: [any NSObjectProtocol] = []
     #endif
@@ -1186,7 +1187,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             return
         }
         #endif
+        let waited = awaitingProtectedDataRestore
         endProtectedDataWait()
+        if waited { onProtectedDataAvailable?() }
         guard let restored else { savedServerName = nil; return }
         if let storedID = (credentialStore as? any DulcetProviderInstanceCredentialStoring)?.providerInstanceID {
             providerInstanceID = storedID

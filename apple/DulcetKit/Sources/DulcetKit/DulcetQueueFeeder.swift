@@ -324,7 +324,8 @@ extension DulcetQueueFeeder {
     /// Goes on with the queue the app had when it was last open, and keeps later ones in `defaults`.
     func remember(in defaults: UserDefaults) {
         self.defaults = defaults
-        guard feed == nil, let data = defaults.data(forKey: Self.key),
+        // A stop while the phone was locked supersedes even a feed we couldn't read yet.
+        guard feed == nil, turn == 0, let data = defaults.data(forKey: Self.key),
               let stored = try? JSONDecoder().decode(Stored.self, from: data),
               let source = Self.source(stored) else { return }
         feed = Feed(source: source, name: stored.name, provider: stored.provider, username: stored.username, place: stored.place,
