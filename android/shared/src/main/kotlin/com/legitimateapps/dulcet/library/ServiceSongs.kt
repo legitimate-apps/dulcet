@@ -85,6 +85,8 @@ public class ServiceSongs internal constructor(
         val found: Map<String, AndroidTrack> = emptyMap(),
         /** The song that was tapped and is still being looked for, by [DiscoverItem.id]. */
         val looking: String? = null,
+        /** Counts changes to the services, so open pages ask anew. */
+        val turn: Long = 0L,
     ) {
         public fun track(item: DiscoverItem): AndroidTrack? = found[item.id]
 
@@ -130,7 +132,7 @@ public class ServiceSongs internal constructor(
             search.job?.cancel()
         }
         missing.clear()
-        mutableState.value = State()
+        mutableState.value = State(turn = turn)
     }
 
     public fun track(item: DiscoverItem): AndroidTrack? = mutableState.value.track(item)
@@ -187,6 +189,7 @@ public class ServiceSongs internal constructor(
         val looked = mutableMapOf<Int, AndroidTrack>()
         val queued = mutableMapOf<Int, AndroidTrack>()
         var isSilent = false
+        var albumAbsentTurn: Long? = null
         var reportedNothing = false
 
         fun reportNothingPlayable() {
@@ -223,20 +226,46 @@ public class ServiceSongs internal constructor(
             mutableState.update { it.copy(looking = songs[at].item.id) }
             try {
                 val lacking = orderSlice.filter { songs[it].isLacking }.map { songs[it].item }
-                if (album != null) {
+                if (album != null && albumAbsentTurn != turn) {
                     val lackingIds = lacking.mapTo(HashSet()) { it.id }
                     val earlier = songs.filter { it.isLacking && it.item.id !in lackingIds }.map { it.item }
                     // The page may be looking for other songs first; after 5 s ask for this one by itself.
                     val joinDeadline = minOf(clockMillis() + JOIN_WAIT_MILLIS, deadline)
-                    findOnAlbum(lacking + earlier, album.item, album.trackCount, joinDeadlineMillis = joinDeadline) {
+                    if (!findOnAlbum(lacking + earlier, album.item, album.trackCount, joinDeadlineMillis = joinDeadline) {
                         trackAt(at) == null && clockMillis() < joinDeadline
+                    }) albumAbsentTurn = turn
+                }
+                if (trackAt(at) != null || clockMillis() >= deadline) return
+                // Whichever has it first, this or the album's answer.
+                val song = songs[at].item
+                coroutineScope {
+                    val done = CompletableDeferred<Unit>()
+                    val alone = launch {
+                        try {
+                            find(lacking, album = null, filling = false) { false }
+                            while (trackAt(at) == null && isOnItsWay(song) && clockMillis() < deadline) {
+                                awaitOnItsWay(song, deadline)
+                            }
+                            // The first answer can be about songs behind it.
+                            if (trackAt(at) == null && clockMillis() < deadline) {
+                                val answered = find(listOf(song), album = null, filling = false) { clockMillis() < deadline }
+                                if (currentCoroutineContext().isActive) isSilent = !answered
+                            }
+                        } finally {
+                            done.complete(Unit)
+                        }
+                    }
+                    val foundWatcher = launch {
+                        mutableState.first { trackAt(at) != null }
+                        done.complete(Unit)
+                    }
+                    try {
+                        done.await()
+                    } finally {
+                        alone.cancel()
+                        foundWatcher.cancel()
                     }
                 }
-                if (clockMillis() >= deadline) return
-                if (trackAt(at) == null) find(lacking, album = null, filling = false) { false }
-                if (clockMillis() >= deadline) return
-                // The first answer can be about songs behind it.
-                if (trackAt(at) == null) isSilent = !find(listOf(songs[at].item), album = null, filling = false) { clockMillis() < deadline }
             } finally {
                 mutableState.update { if (it.looking == songs[at].item.id) it.copy(looking = null) else it }
             }
@@ -278,8 +307,8 @@ public class ServiceSongs internal constructor(
                             // Those that come next are looked for first.
                             val orderFromStart = (from until songs.size) + (0 until from)
                             val lacking = orderFromStart.filter { songs[it].isLacking }.map { songs[it].item }
-                            if (album != null) {
-                                findOnAlbum(lacking, album.item, album.trackCount, filling = true) { flush(); true }
+                            if (album != null && albumAbsentTurn != turn) {
+                                if (!findOnAlbum(lacking, album.item, album.trackCount, filling = true) { flush(); true }) albumAbsentTurn = turn
                                 flush()
                             }
                             find(lacking, album = null, filling = true) { flush(); true }
@@ -399,7 +428,7 @@ public class ServiceSongs internal constructor(
 
     /**
      * Looks for an album's songs; whoever comes meanwhile takes from the same answers. An album the
-     * service doesn't have says nothing of its songs, so each can still be looked for by itself.
+     * service doesn't have says nothing of its songs, so each can still be looked for by itself; then this is false.
      */
     private suspend fun findOnAlbum(
         items: List<DiscoverItem>,
@@ -408,7 +437,7 @@ public class ServiceSongs internal constructor(
         filling: Boolean = false,
         joinDeadlineMillis: Long? = null,
         goesOn: () -> Boolean,
-    ) {
+    ): Boolean {
         val key = albumKey(items, album)
         var remaining = items
         while (true) {
@@ -417,21 +446,21 @@ public class ServiceSongs internal constructor(
             var seen = search.answers.value
             while (albums[key] === search && !search.done) {
                 currentCoroutineContext().ensureActive()
-                if (!goesOn()) return
+                if (!goesOn()) return turn != joinTurn || !search.isAbsent
                 val waitRemaining = joinDeadlineMillis?.let { it - clockMillis() }
-                if (waitRemaining != null && waitRemaining <= 0L) return
+                if (waitRemaining != null && waitRemaining <= 0L) return turn != joinTurn || !search.isAbsent
                 awaitSearchTick(search, seen, waitRemaining)
                 seen = search.answers.value
             }
             currentCoroutineContext().ensureActive()
-            if (!goesOn()) return
+            if (turn == joinTurn && search.isAbsent) return false
+            if (!goesOn()) return true
             if (turn == joinTurn) {
-                if (search.isAbsent) return
                 remaining = remaining.filter { it.id !in search.asked }
             }
         }
-        if (!canPlay() || remaining.none(::isOpen)) return
-        val artist = album.artist?.takeIf { it.isNotBlank() } ?: return
+        if (!canPlay() || remaining.none(::isOpen)) return true
+        val artist = album.artist?.takeIf { it.isNotBlank() } ?: return true
         val search = AlbumSearch()
         val songs = remaining
         albums[key] = search
@@ -451,6 +480,16 @@ public class ServiceSongs internal constructor(
             job.cancel()
             throw cancelled
         }
+        return !search.isAbsent
+    }
+
+    /** An album's answer that can still bring this song. */
+    private fun isOnItsWay(item: DiscoverItem): Boolean =
+        item.id !in missing && albums.values.any { !it.isAbsent && !it.done && item.id in it.asked }
+
+    private suspend fun awaitOnItsWay(item: DiscoverItem, deadlineMillis: Long) {
+        val search = albums.values.firstOrNull { !it.isAbsent && !it.done && item.id in it.asked } ?: return
+        awaitSearchTick(search, search.answers.value, deadlineMillis - clockMillis())
     }
 
     private suspend fun awaitSearchTick(search: AlbumSearch, seen: Int, remainingWaitMillis: Long?) {
@@ -506,13 +545,16 @@ public class ServiceSongs internal constructor(
             val answer = findSongs(wanted, album)
             currentCoroutineContext().ensureActive()
             if (turn != beforeTurn) continue
-            if (answer != null && (answer.songs.isNotEmpty() || answer.missing.isNotEmpty())) {
+            // One that isn't found by itself can still come with its album.
+            val deferred = if (search == null) next.filter(::isOnItsWay).mapTo(HashSet()) { it.id } else emptySet()
+            val lacking = answer?.missing.orEmpty().filterNot { it in deferred }
+            if (answer != null && (answer.songs.isNotEmpty() || lacking.isNotEmpty())) {
                 stalled = 0
                 silent = 0
                 if (answer.songs.isNotEmpty()) {
                     mutableState.update { it.copy(found = it.found + answer.songs) }
                 }
-                missing.addAll(answer.missing)
+                missing.addAll(lacking)
             } else if (answer != null) {
                 stalled++
             } else {

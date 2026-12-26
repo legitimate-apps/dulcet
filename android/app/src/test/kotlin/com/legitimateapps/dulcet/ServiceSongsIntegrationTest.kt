@@ -346,6 +346,60 @@ class ServiceSongsIntegrationTest {
         }
     }
 
+    @Test fun albumAnswerAfterSingleMissPlaysTappedSong() {
+        val albumFindStarted = CountDownLatch(1)
+        val releaseAlbumFind = CountDownLatch(1)
+        val singleMissAnswered = CountDownLatch(1)
+        server.connectedServices = listOf("apple_music")
+        server.onFind = { keys, albumTitle ->
+            if (albumTitle != null) {
+                albumFindStarted.countDown()
+                assertTrue(releaseAlbumFind.await(30, TimeUnit.SECONDS), "album find released")
+                """{"found":[{"key":"s-1","song":{"id":"svc-1","title":"One","artist":"Artist","duration":180,"suffix":"mp3","dulcetService":"apple_music"}}],"waiting":[],"missing":[],"albumFound":true}"""
+            } else {
+                singleMissAnswered.countDown()
+                """{"found":[],"waiting":[],"missing":[${keys.joinToString(",") { "\"$it\"" }}]}"""
+            }
+        }
+        try {
+            val (lib, playback, binding) = openStack()
+            lib.streamingServices.know()
+            await("streaming service connected") { lib.streamingServices.state.value.canPlay }
+
+            val albumItem = discoverItem("slow-album-match", "album", "Slow Album")
+            val song1 = discoverItem("s-1", "song", "One")
+            lib.streamingServices.songs.findAlbum(listOf(song1), albumItem, trackCount = 1)
+            assertTrue(albumFindStarted.await(10, TimeUnit.SECONDS), "page album search in flight")
+
+            var otherwiseCalls = 0
+            lib.streamingServices.songs.play(
+                songs = listOf(OutsideSong(song1)),
+                playback = binding,
+                album = OutsideAlbum(albumItem, trackCount = 1),
+                source = AndroidQueueSource.Library,
+                name = "Slow Album",
+                otherwise = { otherwiseCalls++ },
+            )
+
+            // Past the 5 s join limit, Play asks for s-1 alone and hears a miss while the album search still runs.
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(5_100))
+            assertTrue(singleMissAnswered.await(10, TimeUnit.SECONDS), "single-song miss answered")
+            drainMillis(200)
+            assertEquals(0, otherwiseCalls, "single miss must not run otherwise while album search still runs")
+            assertEquals("s-1", lib.streamingServices.songs.state.value.looking, "still waiting for album search")
+
+            // The album search now brings s-1; it must play.
+            releaseAlbumFind.countDown()
+            await("album answer plays tapped song") {
+                playback.state.value.queue.map { it.track.rawId } == listOf("svc-1")
+            }
+            assertEquals(0, otherwiseCalls, "otherwise never ran")
+            assertNull(lib.streamingServices.songs.state.value.looking)
+        } finally {
+            releaseAlbumFind.countDown()
+        }
+    }
+
     private fun openStack(): Triple<LibrarySession, AndroidPlaybackController, PlaybackBinding> {
         val account = SearchAccount(provider, server.url, "listener", "fixture-password", allowLocalHttp = true)
         val lib = LibrarySession(context, account, foreground = true).also { session = it }

@@ -38,12 +38,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
@@ -272,8 +275,9 @@ internal fun PhoneDiscoverAlbum(
         }
     } else emptyList()
     val lackingIds = remember(lacking) { lacking.map { it.id } }
-    val askedIds = remember(selectedAlbum?.item?.id, selectedRelease, outside != null) { mutableSetOf<String>() }
-    LaunchedEffect(outside?.songs, selectedAlbum?.item?.id, selectedRelease, lackingIds) {
+    val serviceTurn = outside?.state?.turn ?: 0L
+    val askedIds = remember(selectedAlbum?.item?.id, selectedRelease, outside != null, serviceTurn) { mutableSetOf<String>() }
+    LaunchedEffect(outside?.songs, selectedAlbum?.item?.id, selectedRelease, lackingIds, serviceTurn) {
         val currentAlbum = selectedAlbum ?: return@LaunchedEffect
         if (outside == null || lacking.isEmpty()) return@LaunchedEffect
         val fresh = lacking.filter { askedIds.add(it.id) }
@@ -315,6 +319,34 @@ internal fun PhoneDiscoverAlbum(
             otherwise = from?.let { tapped -> { if (stillOnPage) active.showNotice(context.getString(SharedR.string.discover_not_streamed, tapped.title)) } },
             onNothingPlayable = { if (stillOnPage) active.showNotice(context.getString(SharedR.string.library_nothing_playable)) },
         )
+    }
+    val playScope = rememberCoroutineScope()
+    val currentSelectedAlbum by rememberUpdatedState(selectedAlbum)
+    val currentLoading by rememberUpdatedState(loading)
+    val currentLacking by rememberUpdatedState(lacking)
+    val currentHeld by rememberUpdatedState(held)
+    val currentDownloadedOnly by rememberUpdatedState(downloadedOnly)
+    val currentPlayLibrary by rememberUpdatedState(playLibrary)
+    val currentPlayAll by rememberUpdatedState<(DiscoverItem?, Boolean) -> Unit>({ from, shuffle -> playAll(from, shuffle) })
+    fun playAlbum(shuffle: Boolean) {
+        val active = outside ?: return
+        fun start() {
+            if (currentLacking.isNotEmpty()) currentPlayAll(null, shuffle)
+            else currentHeld?.let { ref -> currentPlayLibrary?.invoke(ref, currentDownloadedOnly) }
+        }
+        if (currentSelectedAlbum != null || !currentLoading) { start(); return }
+        val choice = active.playback.noteChoice()
+        val initialController = active.playback.boundController
+        val initialEpoch = initialController?.queueEpoch?.value
+        val began = android.os.SystemClock.elapsedRealtime()
+        playScope.launch {
+            while (currentSelectedAlbum == null && currentLoading && active.playback.choices == choice &&
+                (initialEpoch == null || initialController.queueEpoch.value == initialEpoch) &&
+                android.os.SystemClock.elapsedRealtime() - began < 5_000L) {
+                delay(100L)
+            }
+            if (active.playback.choices == choice && (initialEpoch == null || initialController.queueEpoch.value == initialEpoch)) start()
+        }
     }
     val tracks = androidx.compose.foundation.lazy.rememberLazyListState()
     val scrollBehavior = rememberPositionTintedBar { tracks.firstVisibleItemIndex > 0 || tracks.firstVisibleItemScrollOffset > 0 }
@@ -361,7 +393,7 @@ internal fun PhoneDiscoverAlbum(
                             playLibrary = playLibrary?.let { play -> { ref -> play(ref, downloadedOnly) } },
                             openArtist = openArtist,
                             hideAvailability = songsPlaying != null,
-                            playAlbumAll = if (outside != null && lacking.isNotEmpty()) ({ shuffle -> playAll(null, shuffle) }) else null,
+                            playAlbumAll = if (outside != null && (lacking.isNotEmpty() || (selectedAlbum == null && loading))) ({ shuffle -> playAlbum(shuffle) }) else null,
                         )
                     }
                 }
