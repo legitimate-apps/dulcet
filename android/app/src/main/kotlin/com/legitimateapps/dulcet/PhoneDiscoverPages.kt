@@ -47,11 +47,6 @@ import kotlinx.coroutines.delay
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
-import com.legitimateapps.dulcet.core.AndroidTrack
-import com.legitimateapps.dulcet.core.StreamingWanted
-import com.legitimateapps.dulcet.core.StreamingWantedAlbum
-import com.legitimateapps.dulcet.library.StreamingServicesSession
-import com.legitimateapps.dulcet.playback.PlaybackBinding
 import com.legitimateapps.dulcet.downloads.AccountDownloadRequests
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
 import com.legitimateapps.dulcet.library.LibrarySession
@@ -255,12 +250,6 @@ internal fun PhoneDiscoverAlbum(
     val own = if (library != null && held != null) library.album(held.id) else null
     var note by remember(mbid) { mutableStateOf<String?>(null) }
     val downloadedOnly = publication?.connection == "offline" || error?.code in setOf("unauthorized", "offline")
-    val total = selectedAlbum?.editions?.firstOrNull { it.releaseId == selectedRelease }?.trackCount
-        ?: selectedAlbum?.tracks?.takeIf { it.nextCursor == null }?.items?.size
-    val mixed = if (library != null && selectedAlbum != null && !downloadedOnly) {
-        library.playableAlbum(selectedAlbum, asked, total)
-    } else null
-    val playable = mixed?.rows?.count { it != null } ?: 0
     val tracks = androidx.compose.foundation.lazy.rememberLazyListState()
     val scrollBehavior = rememberPositionTintedBar { tracks.firstVisibleItemIndex > 0 || tracks.firstVisibleItemScrollOffset > 0 }
     Column(Modifier.fillMaxSize().testTag("discover.album.surface")) {
@@ -281,16 +270,14 @@ internal fun PhoneDiscoverAlbum(
                         }
                     }
                     album?.item?.let { header ->
-                        val part = if (playable > 0 && total != null && playable < total) {
-                            stringResource(R.string.discover_songs_here, playable, pluralStringResource(R.plurals.album_song_count, total, total)).replace(" ", "\u00a0")
-                        } else if (playable == 0 && !header.isWholeAlbum(asked)) header.availability.songsHere() else null
+                        val selectedEdition = album?.editions?.firstOrNull { it.releaseId == selectedRelease }
                         DiscoverDetailHeader(
                             session = session,
                             item = header,
                             source = WishSource("album", mbid),
                             headerTag = "discover.album.header",
                             metadata = listOfNotNull(displayReleaseYear(header.year, header.releaseDate),
-                                part ?: total?.let { pluralStringResource(R.plurals.discover_pages_track_count, it, it).replace(" ", "\u00a0") })
+                                header.availability.songsHere().takeIf { !header.isWholeAlbum(asked) } ?: (selectedEdition?.trackCount ?: selectedAlbum?.tracks?.takeIf { it.nextCursor == null }?.items?.size)?.let { pluralStringResource(R.plurals.discover_pages_track_count, it, it).replace(" ", "\u00a0") })
                                 .metadataLine(),
                             artwork = {
                                 DiscoverArtwork(session, header.artworkId, header.title, null,
@@ -299,7 +286,6 @@ internal fun PhoneDiscoverAlbum(
                             },
                             openLibrary = openLibrary,
                             playLibrary = playLibrary?.let { play -> { ref -> play(ref, header.title, downloadedOnly) } },
-                            playSongs = mixed?.action(),
                             openArtist = openArtist,
                         )
                     }
@@ -358,9 +344,8 @@ internal fun PhoneDiscoverAlbum(
                 val wish = asked.firstOrNull { it.isFor(item.target) }
                 val position = item.libraryRefs(wish).firstOrNull()?.let { ref -> own?.items?.indexOfFirst { it.rawId == ref.id } } ?: -1
                 val track = own?.items?.getOrNull(position) as? AndroidLibraryItem.Track
-                val play = mixed?.action(index)
-                if (library != null && own != null && track != null) Box(Modifier.bleedKeyline()) { library.Song(own, position, track, play) { note = it } }
-                else DiscoverTrackRow(session, item, index, WishSource("album", mbid), openLibrary, play)
+                if (library != null && own != null && track != null) Box(Modifier.bleedKeyline()) { library.Song(own, position, track) { note = it } }
+                else DiscoverTrackRow(session, item, index, WishSource("album", mbid), openLibrary)
             }
             // The rest of a long album comes by itself; the button is left for when that failed.
             if (selectedAlbum?.tracks?.nextCursor != null && error != null) item("more") {
@@ -377,85 +362,17 @@ internal fun PhoneDiscoverAlbum(
 /** What an album page needs of the library for the songs that are in it. */
 @androidx.compose.runtime.Stable
 internal class PhoneAlbumLibrary(private val session: LibrarySession, private val actions: PhoneActions, private val playingRawId: String?,
-    private val myLibrary: MyLibrarySession?, private val provider: String, private val plays: PlaybackBinding, private val showPlayer: () -> Unit) {
-    @Composable
-    fun playableAlbum(album: DiscoverAlbum, wishes: List<WishRow>, total: Int?): DiscoverAlbumPlayback? {
-        val services = session.streamingServices
-        LaunchedEffect(services) { services.opened() }
-        val state by services.state.collectAsState()
-        if (state.connections.none { it.working }) return null
-        val refs = album.tracks.items.map { item ->
-            item.libraryRefs(wishes.firstOrNull { it.isFor(item.target) }).firstOrNull { it.type == "song" && it.providerInstanceId == provider }
-        }
-        if (refs.none { it == null }) return null
-        val playback = remember(services, state.connections, album, refs) {
-            DiscoverAlbumPlayback(album, refs, provider, plays, showPlayer)
-        }
-        DisposableEffect(playback) {
-            val job = playback.find(services, total)
-            onDispose { if (!playback.playing) job.cancel() }
-        }
-        return playback
-    }
-
+    private val myLibrary: MyLibrarySession?) {
     @Composable
     fun album(rawId: String): AndroidLibraryPublication? = rememberSurface(session, "album:$rawId") { openAlbum(rawId) }.state.collectAsState().value
 
     @Composable
-    fun Song(album: AndroidLibraryPublication, position: Int, track: AndroidLibraryItem.Track, play: (() -> Unit)?, say: (String?) -> Unit) {
+    fun Song(album: AndroidLibraryPublication, position: Int, track: AndroidLibraryItem.Track, say: (String?) -> Unit) {
         val context = LocalContext.current
         val requests = remember(context) { AccountDownloadRequests.of(context) }
         val resources = libraryResources()
-        val controls = if (play == null) actions else actions.copy(playAlbum = { _, _, _ -> play() })
-        AlbumTrackRow(session, album, position, track, playingRawId, controls, rememberDownloadStatuses(requests), requests, myLibrary,
+        AlbumTrackRow(session, album, position, track, playingRawId, actions, rememberDownloadStatuses(requests), requests, myLibrary,
             onUnavailable = { say(resources.getString(SharedR.string.library_plays_on_reconnect)) }) { say(null) }
-    }
-}
-
-/** The page and its queue share one lookup. Only the library's own tracks have library actions. */
-internal class DiscoverAlbumPlayback(private val album: DiscoverAlbum, refs: List<DiscoverLibraryRef?>,
-    private val provider: String, private val plays: PlaybackBinding, private val showPlayer: () -> Unit) {
-    private val songs = album.tracks.items
-    var rows by mutableStateOf(songs.mapIndexed { index, song ->
-        refs[index]?.let { AndroidTrack(provider, it.id, song.title, song.artist, album.item.title) }
-    })
-        private set
-    var playing = false
-        private set
-    private var fill: ((List<AndroidTrack?>) -> Unit)? = null
-
-    fun find(services: StreamingServicesSession, total: Int?): kotlinx.coroutines.Job {
-        val on = album.item.artist?.takeIf { it.isNotBlank() }?.let { StreamingWantedAlbum(album.item.title, it, total) }
-        val wanted = songs.mapIndexedNotNull { index, song ->
-            val artist = song.artist?.takeIf { it.isNotBlank() } ?: album.item.artist
-            if (rows[index] != null || artist.isNullOrBlank()) return@mapIndexedNotNull null
-            val isrc = song.target?.mbid?.takeIf { it.startsWith("isrc:") }?.removePrefix("isrc:")
-            StreamingWanted(index.toString(), artist, song.title, isrc, song.disc, song.position, song.duration)
-        }
-        val ids = mutableSetOf<String>()
-        val codes = mutableSetOf<String>()
-        return services.findAlbum(on, wanted) { found ->
-            rows = rows.mapIndexed { index, held ->
-                val song = found[index.toString()]
-                when {
-                    held != null || song == null || song.providerInstanceId != provider -> held
-                    song.rawId in ids || song.isrc?.uppercase()?.let(codes::add) == false -> null
-                    else -> { ids.add(song.rawId); song }
-                }
-            }
-            fill?.invoke(rows)
-        }
-    }
-
-    fun action(index: Int = rows.indexOfFirst { it != null }): (() -> Unit)? {
-        val first = rows.getOrNull(index) ?: return null
-        return {
-            playing = true
-            plays.play(provider, first.title) { controller ->
-                fill = controller.playDiscoverAlbum(rows, index, album.item.title)
-                showPlayer()
-            }
-        }
     }
 }
 

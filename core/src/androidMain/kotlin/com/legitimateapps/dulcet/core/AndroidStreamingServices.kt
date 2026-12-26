@@ -4,10 +4,6 @@ public class AndroidStreamingPageOutcome internal constructor(public val page: S
 
 public class AndroidStreamingStepOutcome internal constructor(public val step: StreamingStep?, public val error: DomainError? = null)
 
-public class AndroidStreamingSongs internal constructor(
-    public val found: Map<String, AndroidTrack>, public val missing: List<String>, public val albumFound: Boolean?,
-)
-
 public class AndroidStreamingFindsOutcome internal constructor(public val finds: StreamingFinds?, public val error: DomainError? = null)
 
 /**
@@ -35,19 +31,6 @@ public class AndroidStreamingServices(private val reader: AndroidLibraryReader) 
     /** What [station] has, or with a service would have, beside the library's songs. */
     public fun finds(station: String, completion: (AndroidStreamingFindsOutcome) -> Unit): Unit =
         read(completion, ::AndroidStreamingFindsOutcome) { it.finds(station) }
-
-    public fun find(songs: List<StreamingWanted>, album: StreamingWantedAlbum?, completion: (AndroidStreamingSongs?) -> Unit) {
-        val provider = providerInstanceId ?: return completion(null)
-        read(completion, { answer: StreamingFound?, _ ->
-            answer?.let {
-                AndroidStreamingSongs(it.found.associate { (key, song) ->
-                    key to AndroidTrack(provider, song.rawId, song.title, song.credits.joinToString { credit -> credit.name },
-                        song.albumTitle, song.durationMilliseconds, song.artworkKey, song.albumRawId, song.service, song.isrc,
-                        trackGainDb = song.trackGainDb, trackPeak = song.trackPeak)
-                }, it.missing, it.albumFound)
-            }
-        }) { it.find(songs, album) }
-    }
 
     public fun cancel(id: String): Unit = step({}) { it.cancel(id); null }
 

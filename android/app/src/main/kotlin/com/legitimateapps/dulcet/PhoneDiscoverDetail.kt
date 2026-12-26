@@ -74,14 +74,13 @@ internal fun DiscoverDetailHeader(
     openLibrary: (DiscoverLibraryRef) -> Unit,
     playLibrary: ((DiscoverLibraryRef) -> Unit)? = null,
     openArtist: ((String) -> Unit)? = null,
-    playSongs: (() -> Unit)? = null,
 ) {
     val publication by session.publication.collectAsState()
     val access = publication?.access
     val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val here = item.libraryRefs(wish).firstOrNull { it.providerInstanceId == publication?.providerInstanceId }
-    val play = playSongs ?: here?.takeIf { it.type == "album" }?.let { ref -> playLibrary?.let { action -> { action(ref) } } }
+    val play = here?.takeIf { it.type == "album" && playLibrary != null }
     val isWhole = item.availability.status == "held" || wish?.wish?.state == "fulfilled"
     val artist = item.artistItem?.let { ref -> { openLibrary(ref) } }
         ?: item.artistTarget?.let { target -> openArtist?.let { open -> { open(target.mbid) } } }
@@ -105,7 +104,7 @@ internal fun DiscoverDetailHeader(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.m)) {
             when {
-                play != null -> Button(play, Modifier.testTag("discover.play.${item.kind}.0")) {
+                play != null -> Button({ playLibrary?.invoke(play) }, Modifier.testTag("discover.play.${item.kind}.0")) {
                     Icon(DulcetIcons.Play, null, Modifier.size(DulcetSizes.icon))
                     Spacer(Modifier.width(DulcetSpacing.s))
                     Text(stringResource(R.string.action_play))
@@ -139,27 +138,25 @@ internal fun DiscoverTrackRow(
     index: Int,
     source: WishSource,
     openLibrary: (DiscoverLibraryRef) -> Unit,
-    playSong: (() -> Unit)? = null,
 ) {
     val publication by session.publication.collectAsState()
     val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val here = item.libraryRefs(wish).firstOrNull()
     val play = titledLibraryAction(openLibrary, item.title)
-    val unavailable = here == null && playSong == null
     val notHere = stringResource(R.string.discover_not_held)
     Column(Modifier.bleedKeyline().fillMaxWidth()) {
         TrackRowVisual(
             title = item.title,
             supporting = null,
             number = item.position ?: index + 1,
-            modifier = Modifier.testTag("discover.item.${item.kind}.$index").semantics { if (unavailable) stateDescription = notHere },
-            unavailable = unavailable,
+            modifier = Modifier.testTag("discover.item.${item.kind}.$index").semantics { if (here == null) stateDescription = notHere },
+            unavailable = here == null,
             trailing = {
                 if (here == null && wish?.isWaiting() == true) DiscoverRequest(session, item, index, source, wish, publication?.access) { saveError = it }
                 else DiscoverItemActions(session, item, index, source, wish, publication?.access, openLibrary) { saveError = it }
             },
-            onClick = playSong ?: here?.let { ref -> { play(ref) } },
+            onClick = here?.let { ref -> { play(ref) } },
             titleMaxLines = if (isLargeText()) 2 else 1,
         )
         (saveError ?: wish?.error)?.let { failure ->
