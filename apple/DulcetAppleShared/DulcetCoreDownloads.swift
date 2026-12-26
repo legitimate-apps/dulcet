@@ -1106,10 +1106,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
-    private func notifyDownloadStateChanged() {
+    private func notifyDownloadStateChanged(refreshMarks: Bool = true) {
         if serverCheck != nil, let boundary = retryNotBeforeWallClock { scheduleRetry(at: boundary) }
         refreshWaitingAlbums()
-        stateRefreshHandler?()
+        if refreshMarks { stateRefreshHandler?() }
     }
 
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState {
@@ -3632,7 +3632,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func publish(_ state: DulcetDownloadState, for id: DulcetProviderItemID) {
         if state == .downloaded { refreshArtworkBudget() }
         statusHandler?(id, state)
-        notifyDownloadStateChanged()
+        notifyDownloadStateChanged(refreshMarks: false)
     }
 
     /// One line in the handoff proof's marker file, in a DEBUG build with the proof's namespace
