@@ -1052,12 +1052,12 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let album = try fixtureAlbum()
         try removeAlbum(album.id)
         try launch()
-        try select("library")
-        XCTAssertTrue(app.buttons["dulcet.myLibrary.section.albums"].waitForExistence(timeout: 30))
+        try openMyLibrary()
+        XCTAssertTrue(libraryRow("albums").waitForExistence(timeout: 30))
         try select("browse")
 #if os(tvOS)
         try addFromFullGridMore(album)
-        try select("library")
+        try openMyLibrary()
         XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20))
         try awaitServerMembership(album.id, added: true)
         try removeAlbum(album.id)
@@ -1100,7 +1100,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try setOffline(false)
         try launch()
 #endif
-        try select("library")
+        try openMyLibrary()
         // The compact root's destination rows precede its lazy Recently Added grid.
         // Relaunch resets its scroll position; reveal the actual tile before observing it.
         revealPhoneAlbumTile(albumTile(album.title))
@@ -1108,7 +1108,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try awaitServerMembership(album.id, added: true)
         app.terminate()
         try launch(connect: false)
-        try select("library")
+        try openMyLibrary()
         revealPhoneAlbumTile(albumTile(album.title))
         XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20), "Saved account paints its durable My Library without reconnecting")
         activate(albumTile(album.title))
@@ -1116,8 +1116,8 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let remove = albumMembershipAction(album.id)
         XCTAssertTrue(remove.waitForExistence(timeout: 20))
         activate(remove)
-        try select("library")
-        XCTAssertTrue(app.buttons["dulcet.myLibrary.section.albums"].waitForExistence(timeout: 20))
+        try openMyLibrary()
+        XCTAssertTrue(libraryRow("albums").waitForExistence(timeout: 20))
         // Restore online to flush the durable remove, then cut only this fixture's HTTP route.
         app.terminate(); try launch()
         try awaitServerMembership(album.id, added: false)
@@ -1127,7 +1127,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let offlineAdd = albumMembershipAction(album.id)
         activate(offlineAdd)
         awaitLabel(offlineAdd, "Remove from My Library", albumMenu: true)
-        try select("library")
+        try openMyLibrary()
         revealPhoneAlbumTile(albumTile(album.title))
         XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20))
         // A direct read bypasses the offline proxy: it proves the write has not reached the server.
@@ -1141,7 +1141,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #else
         try launch(connect: false)
 #endif
-        try select("library")
+        try openMyLibrary()
 #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone {
             // Require an actual scroll at the largest text size, then require the durable
@@ -1164,7 +1164,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         app.terminate()
         try setOffline(false)
         try launch()
-        try select("library")
+        try openMyLibrary()
         revealPhoneAlbumTile(albumTile(album.title))
         XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20))
         try awaitServerMembership(album.id, added: true)
@@ -1188,7 +1188,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         app.terminate()
         try setOffline(true)
         try launch(connect: false)
-        try select("library")
+        try openMyLibrary()
 #if os(iOS)
         // The offline banner can arrive after the saved pin and move every List row
         // between XCTest measuring Downloaded and delivering its touch.
@@ -1229,8 +1229,13 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try capture("Library-Depth-Downloaded")
         try select("library")
 #endif
+#if os(tvOS)
+        // The server's songs: the person's own library has none here, and no sort to show.
+        let songs = app.buttons["dulcet.sidebar.server.songs"].firstMatch
+#else
         try select("browse")
         let songs = app.buttons["dulcet.library.songs"].firstMatch
+#endif
         XCTAssertTrue(songs.waitForExistence(timeout: 10))
 #if os(iOS)
         // Offline status occupies space above the native list. Wait for it to take
@@ -1666,19 +1671,28 @@ final class DulcetMyLibraryUITests: XCTestCase {
         continueAfterFailure = false
         try launch(server: navidrome, username: "dulcet-admin", password: "dulcet-ci-canary-password")
         try select("library")
-        XCTAssertTrue(app.buttons["dulcet.reader.section.favourites"].waitForExistence(timeout: 30))
+#if os(tvOS)
+        let favourites = "dulcet.sidebar.section.favourites"
+#else
+        let favourites = "dulcet.reader.section.favourites"
+#endif
+        XCTAssertTrue(app.buttons[favourites].firstMatch.waitForExistence(timeout: 30))
         for section in ["artists", "albums", "songs"] {
-            XCTAssertTrue(app.buttons["dulcet.myLibrary.section.\(section)"].firstMatch.exists,
+            XCTAssertTrue(libraryRow(section).exists,
                           "Library lists the server's \(section) where the server keeps no personal Library")
         }
-        activate(app.buttons["dulcet.myLibrary.section.albums"].firstMatch)
+        activate(libraryRow("albums"))
         XCTAssertTrue(app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30), "Albums in Library shows the server's albums")
         XCTAssertTrue(destination("browse").exists, "Browse is stable on every server")
+#if os(tvOS)
+        XCTAssertFalse(app.buttons["dulcet.sidebar.server.albums"].firstMatch.exists, "One library has no second heading")
+#else
         try select("browse")
         try openAlbumList()
         let catalog = app.buttons["dulcet.library.album"].firstMatch
         XCTAssertTrue(catalog.waitForExistence(timeout: 30), "The server catalog must load before asserting membership controls are absent")
         XCTAssertFalse(app.descendants(matching: .any)["dulcet.myLibrary"].exists)
+#endif
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dulcet.membership.'")).firstMatch.exists)
     }
 
@@ -1692,16 +1706,16 @@ final class DulcetMyLibraryUITests: XCTestCase {
             try removeAlbum(album.id)
             try launch(variant: variant)
             try select("library")
-            XCTAssertTrue(app.buttons["dulcet.myLibrary.section.albums"].waitForExistence(timeout: 30))
+            XCTAssertTrue(libraryRow("albums").waitForExistence(timeout: 30))
             try capture("Library-\(variant)")
             try select("browse")
-            let catalog = app.buttons["dulcet.reader.section.albums"].firstMatch
 #if os(tvOS)
-            XCTAssertTrue(catalog.waitForExistence(timeout: 30))
+            XCTAssertTrue(app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30), "New must show covers")
 #else
+            let catalog = app.buttons["dulcet.reader.section.albums"].firstMatch
             revealInNew(catalog)
-#endif
             XCTAssertTrue(catalog.isHittable, "Browse must expose its Albums destination")
+#endif
             try capture("Browse-\(variant)")
             try openAlbum(album.title)
             revealAlbumActions()
@@ -1888,6 +1902,24 @@ final class DulcetMyLibraryUITests: XCTestCase {
         selectDestination(section)
 #endif
     }
+    /// One of Library's own pages: a row of its column on Apple TV.
+    @MainActor private func libraryRow(_ name: String) -> XCUIElement {
+#if os(tvOS)
+        app.buttons["dulcet.sidebar.myLibrary.\(name)"].firstMatch
+#else
+        app.buttons["dulcet.myLibrary.section.\(name)"].firstMatch
+#endif
+    }
+
+    /// Library, on Apple TV at the first page of its column: Recently Added with the pins above it.
+    @MainActor private func openMyLibrary() throws {
+        try select("library")
+#if os(tvOS)
+        XCTAssertTrue(libraryRow("recent").waitForExistence(timeout: 30))
+        activate(libraryRow("recent"))
+#endif
+    }
+
     @MainActor private func selectDestination(_ section: String) {
 #if os(macOS)
         if section == "settings" {
@@ -2115,7 +2147,13 @@ final class DulcetMyLibraryUITests: XCTestCase {
     }
 #endif
     @MainActor private func openAlbumList(waitForReconnect: Bool = false) throws {
+#if os(tvOS)
+        // Every page of the server's library is a row of Library's column; New has only shelves.
+        let albumListLink = "dulcet.sidebar.server.albums"
+        try select("library")
+#else
         let albumListLink = "dulcet.reader.section.albums"
+#endif
         let all = app.buttons[albumListLink].firstMatch
         // Wait for the appropriate catalog link to publish before leaving Browse.
         XCTAssertTrue(waitForAlbumListLink(all, waitForReconnect: waitForReconnect),
@@ -2147,13 +2185,15 @@ final class DulcetMyLibraryUITests: XCTestCase {
         return all.waitForExistence(timeout: 30)
     }
     @MainActor private func openAlbum(_ title: String, waitForReconnect: Bool = false) throws {
-        // Horizontal Browse shelves instantiate only visible cards. Enter the full list on
-        // TV as well, so waiting for a named album does not depend on its shelf position.
+#if os(tvOS)
+        try openAlbumList(waitForReconnect: waitForReconnect)
+#else
         // A retained Browse stack can already show the list. A reconnecting proof always
         // requires the list link's own readiness, so its absence is a failure there.
         if waitForReconnect || app.buttons["dulcet.reader.section.albums"].firstMatch.exists {
             try openAlbumList(waitForReconnect: waitForReconnect)
         }
+#endif
         let tile = albumTile(title)
 #if !os(tvOS)
         // The sidebar is also a scroll view. Wait for catalog publication and scroll only the
@@ -2253,25 +2293,6 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #endif
     }
 #if os(tvOS)
-    @MainActor private func focusBrowseShelfAlbum(_ title: String) throws -> XCUIElement {
-        // The membership context-menu proof uses Browse's horizontal shelf, its original
-        // production path. Real RIGHT movement composes lazy tiles outside the viewport.
-        let shelf = app.otherElements["dulcet.reader.home.recentlyAdded"].firstMatch
-        let tiles = shelf.buttons.matching(identifier: "dulcet.library.album")
-        XCTAssertTrue(tiles.firstMatch.waitForExistence(timeout: 30), "Browse must publish its album shelf")
-        focus(tiles.firstMatch)
-        let tile = tiles.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
-        for _ in 0..<20 {
-            if tile.exists {
-                focus(tile)
-                XCTAssertTrue(tile.hasFocus, "The named shelf album must hold focus before its menu")
-                return tile
-            }
-            XCUIRemote.shared.press(.right)
-        }
-        XCTFail("The remote did not reveal shelf album \(title): \(app.debugDescription)")
-        return tile
-    }
     private func snapshotIfPresent(_ element: XCUIElement) -> XCUIElementSnapshot? {
         guard element.exists else { return nil }
         return try? element.snapshot()

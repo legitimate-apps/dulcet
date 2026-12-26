@@ -1,4 +1,4 @@
-#if os(iOS) || os(macOS)
+#if os(iOS) || os(macOS) || os(tvOS)
 import CryptoKit
 import Foundation
 
@@ -44,7 +44,7 @@ public final class DulcetPageFiles: Sendable {
     }
 
     struct Page: Codable, Equatable, Sendable {
-        /// Raised with every change to what is written here. A page of another form is not read.
+        /// Raised with every change that an older page can't be read with. A page of another form is not read.
         static let currentForm = 3
         var form = Page.currentForm
         let owner: String
@@ -57,6 +57,8 @@ public final class DulcetPageFiles: Sendable {
         let coverless: [Coverless]
         /// How many songs of an album on Hear the Rest are in the Library, by the album's id.
         let savedSongs: [String: Int]
+        /// What of this page is in My Library, so + and the check come with the covers. Nil without a My Library.
+        var inLibrary: [String]? = nil
     }
 
     private let folder: URL
@@ -100,6 +102,7 @@ public final class DulcetPageFiles: Sendable {
                 DulcetArtworkReference(serverID: server, artworkKey: $0.artworkKey, albumID: $0.albumID, artistID: $0.artistID, isSong: true)
             })
             pages.savedSongs = page.savedSongs
+            pages.inLibrary = page.inLibrary.map(Set.init)
             let found = DulcetStoredArtwork(count: page.pictures.count)
             DispatchQueue.concurrentPerform(iterations: page.pictures.count) { index in
                 let picture = page.pictures[index]
@@ -121,14 +124,37 @@ public final class DulcetPageFiles: Sendable {
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .binary
             guard let data = try? encoder.encode(page) else { return }
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-#if os(iOS)
-            // As the database beside it: readable once the device was unlocked after its start.
-            try? data.write(to: file(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-#else
-            try? data.write(to: file(name), options: .atomic)
-#endif
+            write(data, to: file(name))
         }
+    }
+
+    /// Translated lyrics, in a folder of their own beside the pages: they go with the account as the pages do, and when
+    /// the system needs the room.
+    private func translationFile(_ name: String) -> URL {
+        folder.appendingPathComponent("Lyrics", isDirectory: true).appendingPathComponent(name + ".plist")
+    }
+
+    func translation(_ name: String) -> [String: String]? {
+        (try? Data(contentsOf: translationFile(name))).flatMap { try? PropertyListDecoder().decode([String: String].self, from: $0) }
+    }
+
+    func write(translation: [String: String], as name: String) {
+        queue.async { [self] in
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            guard let data = try? encoder.encode(translation) else { return }
+            write(data, to: translationFile(name))
+        }
+    }
+
+    private func write(_ data: Data, to file: URL) {
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+#if os(iOS)
+        // As the database beside it: readable once the device was unlocked after its start.
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+#else
+        try? data.write(to: file, options: .atomic)
+#endif
     }
 
     /// Returns when nothing is left of any account.

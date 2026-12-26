@@ -27,6 +27,29 @@ enum DulcetSpacing {
 }
 
 enum DulcetMetrics {
+    /// Signing in with another device: a page's column, the Mac's sheet, and the boxes of a six-digit code.
+#if os(tvOS)
+    static let joinPageWidth: CGFloat = 1000
+    static let joinSquareSize: CGFloat = 340
+    static let joinDigitsSize: CGFloat = 88
+#else
+    static let joinPageWidth: CGFloat = 420
+    static let joinSquareSize: CGFloat = 176
+    static let joinDigitsSize: CGFloat = 44
+#endif
+    static let joinLargeDigitsSize: CGFloat = 56
+    static let joinPanelWidth: CGFloat = 560
+    static let macSignInWidth: CGFloat = 480
+    static let macSignInIconSize: CGFloat = 80
+    static let joinSheetSize = CGSize(width: 460, height: 520)
+    static let joinSquareCornerRadius: CGFloat = 16
+    static let joinSymbolSize: CGFloat = 48
+    static let joinButtonMinHeight: CGFloat = 32
+    static let joinBoxSize = CGSize(width: 48, height: 60)
+    static let joinBoxDigitSize: CGFloat = 30
+    static let joinBoxCornerRadius: CGFloat = 10
+    /// A form on a television, in the middle of the screen.
+    static let tvFormWidth: CGFloat = 1200
     static let sidebarMinWidth: CGFloat = 210
     /// Keeps a list from touching the sidebar, so that it ends there and does not run on beneath it.
     static let listSidebarGap: CGFloat = 1
@@ -42,6 +65,11 @@ enum DulcetMetrics {
     /// The height of a page whose list cannot tell its message.
     static let stateMessagePageHeight: CGFloat = 600
     static let macArtistListMinWidth: CGFloat = 180
+    /// Artists on iPad: the column of names, and the narrowest page that has room for an artist beside it.
+    static let padArtistListWidth: CGFloat = 320
+    static let padArtistColumnsMinWidth: CGFloat = 700
+    /// The artist's round picture beside the names.
+    static let padArtistBesideArtworkSize: CGFloat = 160
     /// The width a page's covers are kept near. Music's: four across in a window 1,180 points wide, five
     /// at 1,518, and three in the smallest.
     static let macCoverWidth: CGFloat = 220
@@ -217,6 +245,8 @@ extension DulcetMetrics {
     /// The artist hero's Play glyph frame inside its glass circle, and Shuffle's beside it.
     static let heroPlayGlyphFrame: CGFloat = 40
     static let heroSecondaryGlyphFrame: CGFloat = 30
+    /// The symbols in the round buttons over a list of albums with their songs, on iPad.
+    static let albumsHeaderGlyphFrame: CGFloat = 22
     /// The artwork on Search's Top Result card, about twice a row's, so the best match leads the page.
     static let topResultArtworkSize: CGFloat = 96
     /// The smallest tappable area on iPhone and iPad (HIG).
@@ -243,6 +273,16 @@ extension DulcetMetrics {
     static let macFormMaxWidth: CGFloat = 520
     /// Nothing beyond the tvOS safe area: the 80 pt overscan inset is the page margin.
     static let tvPageInset: CGFloat = 0
+    /// The column of pages in Apple TV's Library. Four covers stand beside it.
+    static let tvLibraryColumnWidth: CGFloat = 420
+    /// The symbols of that column, so the words beside them share an edge.
+    static let tvLibrarySymbolWidth: CGFloat = 44
+    /// The playing song's bar on Apple TV: at rest, with the remote on it, and the mark that then rides on it.
+    static let tvScrubberHeight: CGFloat = 10
+    static let tvScrubberFocusedHeight: CGFloat = 16
+    static let tvScrubberKnobSize: CGFloat = 36
+    /// The line with a page's name beside that column, as tall as the controls on it.
+    static let tvPageHeadingHeight: CGFloat = 72
     /// Where the system's minimum layout margin steps from 16 to 20 pt: Plus and Max iPhones and
     /// every regular-width iPad column.
     static let wideLayoutMarginThreshold: CGFloat = 414
@@ -714,16 +754,7 @@ extension View {
     @ViewBuilder
     func dulcetNavigationTitle(_ title: String, keepsTVNavigationBar: Bool = false, tvTitleScrolledAway: Bool = false) -> some View {
 #if os(tvOS)
-        if #available(tvOS 18.0, *) {
-            navigationTitle(title)
-                .toolbarTitleDisplayMode(.inline)
-                .toolbarVisibility(keepsTVNavigationBar ? .automatic : .hidden, for: .navigationBar)
-                .modifier(DulcetTVPageTitle(title: title, isShown: keepsTVNavigationBar, scrolledAway: tvTitleScrolledAway))
-        } else {
-            navigationTitle(title)
-                .toolbarTitleDisplayMode(.inline)
-                .modifier(DulcetTVPageTitle(title: title, isShown: keepsTVNavigationBar, scrolledAway: tvTitleScrolledAway))
-        }
+        modifier(DulcetTVNavigationTitle(title: title, keepsBar: keepsTVNavigationBar, scrolledAway: tvTitleScrolledAway))
 #else
         navigationTitle(title)
 #endif
@@ -760,9 +791,9 @@ extension View {
     /// A plain media control. On iPadOS it answers the pointer as system controls do: artwork
     /// lifts, rows and text highlight.
     @ViewBuilder
-    func dulcetMediaButtonStyle(hover: DulcetHoverEffect = .highlight) -> some View {
+    func dulcetMediaButtonStyle(hover: DulcetHoverEffect = .highlight, circular: Bool = false) -> some View {
 #if os(tvOS)
-        buttonStyle(.borderless)
+        buttonStyle(.borderless).buttonBorderShape(circular ? .circle : .automatic)
 #else
         buttonStyle(.plain)
             .dulcetHoverEffect(hover)
@@ -787,24 +818,24 @@ extension View {
     /// its symbol: the effect then drew a square backing around the rounded cover. Apple directs
     /// the effect to another subview with `hoverEffect(.highlight)`. Nothing elsewhere.
     /// Moves a tile's caption clear of its artwork while the artwork is lifted: the system's
-    /// highlight grows the art from its centre by about 13 percent, into the gap under it. Goes
-    /// inside the tile's button label, where focus reaches it. Nothing elsewhere.
+    /// highlight grows the art from its centre by about 13 percent, into the gap under it. Words
+    /// over the artwork rise instead. Goes inside the tile's button label, where focus reaches it. Nothing elsewhere.
     @ViewBuilder
-    func dulcetTVClearsLiftedArtwork(width: CGFloat) -> some View {
+    func dulcetTVClearsLiftedArtwork(width: CGFloat, above: Bool = false) -> some View {
 #if os(tvOS)
-        modifier(DulcetTVLiftedArtworkClearance(artworkWidth: width))
+        modifier(DulcetTVLiftedArtworkClearance(distance: width * (above ? -0.07 : 0.07)))
 #else
         self
 #endif
     }
 
     @ViewBuilder
-    func dulcetTVArtworkFocusEffect(circular: Bool = false) -> some View {
+    func dulcetTVArtworkFocusEffect(circular: Bool = false, cornerRadius: CGFloat = DulcetMetrics.artworkCornerRadius) -> some View {
 #if os(tvOS)
         if #available(tvOS 18.0, *) {
             contentShape(.hoverEffect, circular
                 ? AnyShape(Circle())
-                : AnyShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous)))
+                : AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)))
                 .hoverEffect(.highlight)
         } else {
             hoverEffect(.highlight)
@@ -1368,12 +1399,12 @@ enum DulcetHoverEffect {
 
 #if os(tvOS)
 private struct DulcetTVLiftedArtworkClearance: ViewModifier {
-    let artworkWidth: CGFloat
+    let distance: CGFloat
     @Environment(\.isFocused) private var isFocused
 
     func body(content: Content) -> some View {
         content
-            .offset(y: isFocused ? artworkWidth * 0.07 : 0)
+            .offset(y: isFocused ? distance : 0)
             .animation(.easeOut(duration: 0.16), value: isFocused)
     }
 }
@@ -1383,9 +1414,9 @@ private struct DulcetTVLiftedArtworkClearance: ViewModifier {
 ///
 /// A page's row draws nothing at rest and its plate overhangs the page's inset, so its words stay
 /// on the same leading edge as the headings and tiles around it. A form's row keeps a faint plate
-/// at rest, with its words inset inside it.
+/// at rest, with its words inset inside it. In a column beside a page, the row whose page shows does.
 struct DulcetTVFocusedRowButtonStyle: ButtonStyle {
-    enum Placement { case page, form }
+    enum Placement: Equatable { case page, form, column(isChosen: Bool) }
     /// How far a row's plate reaches past its words.
     static let plateInset: CGFloat = 24
     var placement: Placement = .page
@@ -1404,13 +1435,21 @@ struct DulcetTVFocusedRowButtonStyle: ButtonStyle {
 
         private var showsFocus: Bool { isFocused || keepsFocusAppearance }
 
+        private var restingPlate: Double {
+            switch placement {
+            case .page, .column(isChosen: false): 0
+            case .form: 0.09
+            case .column(isChosen: true): 0.14
+            }
+        }
+
         var body: some View {
             configuration.label
                 // Dark words on the white plate when focused; the page's own at rest.
                 .environment(\.colorScheme, showsFocus ? .light : pageScheme)
                 .padding(.horizontal, DulcetTVFocusedRowButtonStyle.plateInset)
                 .background(
-                    showsFocus ? Color.white : Color.primary.opacity(placement == .form ? 0.09 : 0),
+                    showsFocus ? Color.white : Color.primary.opacity(restingPlate),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                 )
                 .padding(.horizontal, placement == .page ? -DulcetTVFocusedRowButtonStyle.plateInset : 0)
@@ -1418,9 +1457,24 @@ struct DulcetTVFocusedRowButtonStyle: ButtonStyle {
                 // Grouped, so the shadow falls from the plate alone and not from each word on it.
                 .compositingGroup()
                 .shadow(color: .black.opacity(showsFocus ? 0.45 : 0), radius: showsFocus ? 16 : 0, y: showsFocus ? 8 : 0)
-                .opacity(configuration.isPressed ? 0.7 : 1)
+                .modifier(DulcetTVPressLook(isPressed: configuration.isPressed))
                 .animation(.easeOut(duration: 0.16), value: showsFocus)
         }
+    }
+}
+
+/// A control is dimmed while Select is down. A long press that opens a menu never ends for the button (OBSERVED on tvOS 27.0
+/// with a remote's own events: the row stayed dim), so the look also goes when the remote leaves.
+struct DulcetTVPressLook: ViewModifier {
+    let isPressed: Bool
+    @Environment(\.isFocused) private var isFocused
+    @State private var isDown = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isDown ? 0.7 : 1)
+            .onChange(of: isPressed) { _, pressed in isDown = pressed }
+            .onChange(of: isFocused) { isDown = false }
     }
 }
 #endif
@@ -1428,6 +1482,25 @@ struct DulcetTVFocusedRowButtonStyle: ButtonStyle {
 #endif
 
 #if os(tvOS)
+/// A page's name in Apple TV's bar. Beside Library's column a page has it on its own first line instead.
+private struct DulcetTVNavigationTitle: ViewModifier {
+    @Environment(\.dulcetStandsBesideColumn) private var standsBesideColumn
+    let title: String
+    let keepsBar: Bool
+    let scrolledAway: Bool
+
+    func body(content: Content) -> some View {
+        let isShown = keepsBar && !standsBesideColumn
+        let titled = content.navigationTitle(title).toolbarTitleDisplayMode(.inline)
+            .modifier(DulcetTVPageTitle(title: title, isShown: isShown, scrolledAway: scrolledAway))
+        if #available(tvOS 18.0, *) {
+            titled.toolbarVisibility(isShown ? .automatic : .hidden, for: .navigationBar)
+        } else {
+            titled
+        }
+    }
+}
+
 /// The one title of a kept Apple TV bar. The system draws an inline title dimmed, nearly unreadable
 /// on the window colour; Settings' page titles are primary.
 private struct DulcetTVPageTitle: ViewModifier {

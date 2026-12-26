@@ -37,7 +37,7 @@ struct DulcetMacGenrePage: View {
     var body: some View {
         DulcetReaderScreen(query: .albumsByGenre(name), showsDestinationStatus: listTitle == nil) { model in
             DulcetReaderPage(title: listTitle ?? name, titleInHeader: listTitle == nil, windowModel: model) { width in
-                DulcetMacAlbumsHeader(title: name, summary: summary(model.window), identifier: "dulcet.genre",
+                DulcetAlbumsHeader(title: name, summary: summary(model.window), identifier: "dulcet.genre",
                                       isEmpty: isEmpty(model.window)) { shuffle in
                     play(shuffle: shuffle)
                 } menu: {
@@ -47,7 +47,7 @@ struct DulcetMacGenrePage: View {
                 DulcetReaderListBody(model: model) { window in
                     LazyVStack(alignment: .leading, spacing: DulcetSpacing.xl) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, album in
-                            DulcetMacLibraryArtistAlbumView(
+                            DulcetLibraryArtistAlbumView(
                                 album: .init(item: album, songs: nil, isMyLibrary: false, namesArtist: true),
                                 width: width - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)
                             )

@@ -1,4 +1,4 @@
-#if os(macOS) || os(iOS)
+#if os(macOS) || os(iOS) || os(tvOS)
 import SwiftUI
 
 /// The sizes behind New's cards and song grids.
@@ -15,7 +15,11 @@ enum DulcetStorefrontMetrics {
     /// How long a card waits to hear of a photo before it shows the album's cover instead.
     static let photoWait: Duration = .milliseconds(2500)
     /// The album's cover over the corner of its artist's photo.
+#if os(tvOS)
+    static let cornerCoverSize: CGFloat = 96
+#else
     static let cornerCoverSize: CGFloat = 48
+#endif
     /// The blur of a cover behind the cover itself, and the shade that keeps the caption readable on it.
     static let coverGroundBlur: CGFloat = 36
     static let coverGroundShade: CGFloat = 0.25
@@ -25,11 +29,19 @@ enum DulcetStorefrontMetrics {
     static let shadeOpacity: CGFloat = 0.62
     /// Songs in one column before the grid continues to the side.
     static let songsPerColumn = 4
+#if os(tvOS)
+    static let rankColumnWidth: CGFloat = 40
+#else
     static let rankColumnWidth: CGFloat = 24
+#endif
 
-    /// One card, or one column of songs, and a peek of the next.
+    /// One card, or one column of songs, and a peek of the next. Three and a peek on a television.
     static func cardWidth(pageWidth: CGFloat, inset: CGFloat) -> CGFloat {
+#if os(tvOS)
+        (pageWidth - inset * 2 - DulcetLibraryMetrics.shelfTileSpacing * 3) / 3
+#else
         max(200, min(maximumCardWidth, pageWidth - inset * 2 - DulcetListenNowHeroMetrics.nextCardPeek + DulcetSpacing.md))
+#endif
     }
 }
 
@@ -153,7 +165,8 @@ struct DulcetStorefrontView: View {
 
     var body: some View {
         let page = store.librarySession?.newPage
-        DulcetReaderPage(title: DulcetSidebarDestination.browse.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
+        DulcetReaderPage(title: DulcetSidebarDestination.browse.windowTitle, keepsTVNavigationBar: false, sectionSpacing: 0,
+                         titleHeadsPage: true) { width in
             if let page { content(page, width: width) }
         }
         .dulcetShelfPage(page)
@@ -171,26 +184,33 @@ struct DulcetStorefrontView: View {
                                 accessibilityText: dynamicTypeSize.isAccessibilitySize)
         DulcetShelfPageTop(page: page)
         DulcetShelfPagePictures(page: page, next: store.librarySession?.homePage, width: width)
-        DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetStorefrontCards(page: page, width: width) }
-#if os(iOS)
-        // The status floats here and goes after a few seconds.
-        let saysConnection = true
+        let first = page.layout.shown.first
+        DulcetShelfPagePart(page: page, slot: .cards, width: width) {
+            DulcetStorefrontCards(page: page, width: width, takesArrivalFocus: first == .cards)
+        }
+        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.storefront + [.random]) { EmptyView() }
+#if os(tvOS)
+        ForEach(DulcetListenNowShelf.storefront + [.random]) { shelf in
+            DulcetListenNowShelfView(page: page, shelf: shelf, width: width, takesArrivalFocus: first == .shelf(shelf))
+        }
 #else
-        let saysConnection = false
-#endif
-        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.storefront + [.random], saysConnection: saysConnection) { EmptyView() }
         DulcetRequestsShelf(page: page, width: width)
         ForEach(DulcetListenNowShelf.storefront) { DulcetListenNowShelfView(page: page, shelf: $0, width: width) }
         ForEach([DulcetDiscoverShelf.topSongs, .topAlbums, .newReleases, .topPlaylists], id: \.self) {
             DulcetOutsideShelf(page: page, shelf: $0, width: width)
         }
         DulcetListenNowShelfView(page: page, shelf: .random, width: width)
+#endif
         // Where the page's shelves end. Until every one has been decided they may still go on.
         Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
+#if !os(tvOS)
         if page.layout.isComplete { explore }
+#endif
         DulcetShelfPageFoot()
     }
 
+#if !os(tvOS)
+    /// The server's own lists. Apple TV has them in the column beside Library.
     private var explore: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(DulcetStrings.newMoreToExplore)
@@ -218,6 +238,7 @@ struct DulcetStorefrontView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.new.explore")
     }
+#endif
 }
 
 #if os(macOS)
@@ -258,6 +279,7 @@ private struct DulcetMacPlaceButton: View {
 private struct DulcetStorefrontCards: View {
     let page: DulcetShelfPageModel
     let width: CGFloat
+    let takesArrivalFocus: Bool
 
     var body: some View {
         // Once up they stay for the visit. A photo learned later leads at the next visit.
@@ -270,11 +292,16 @@ private struct DulcetStorefrontCards: View {
                 HStack(alignment: .bottom, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
                     ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
                         DulcetStorefrontCardView(card: card, photo: page.photos[card.id], width: cardWidth, index: index)
+                            .modifier(DulcetShelfArrivalFocus(active: takesArrivalFocus && index == 0))
                     }
                 }
                 .scrollTargetLayout()
             }
+#if os(tvOS)
+            .focusSection()
+#else
             .scrollTargetBehavior(.viewAligned)
+#endif
             .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
             .dulcetReleasesFarCovers()
             .background {
@@ -299,6 +326,12 @@ private struct DulcetStorefrontCardView: View {
     let width: CGFloat
     let index: Int
 
+#if os(tvOS)
+    private static let wordsFont = Font.callout
+#else
+    private static let wordsFont = Font.title3
+#endif
+
     private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
     private var spoken: String {
         [card.label, card.item.displayTitle, card.item.artistName ?? String(), card.caption]
@@ -316,16 +349,18 @@ private struct DulcetStorefrontCardView: View {
                         .dulcetForeground(.secondaryTextOnWindow)
                         .lineLimit(lines)
                     Text(verbatim: card.item.displayTitle)
-                        .font(.title3)
+                        .font(Self.wordsFont)
                         .dulcetForeground(.primaryTextOnWindow)
                         .lineLimit(lines)
                     Text(verbatim: card.item.artistName ?? String())
-                        .font(.title3)
+                        .font(Self.wordsFont)
                         .dulcetForeground(.secondaryTextOnWindow)
                         .lineLimit(lines)
                 }
                 .multilineTextAlignment(.leading)
+                .dulcetTVClearsLiftedArtwork(width: width * DulcetStorefrontMetrics.pictureHeightPerWidth, above: true)
                 picture
+                    .dulcetTVArtworkFocusEffect(cornerRadius: DulcetStorefrontMetrics.cornerRadius)
                 // At the accessibility sizes the line would cover the picture, so it goes under it.
                 if dynamicTypeSize.isAccessibilitySize, !card.caption.isEmpty {
                     Text(card.caption)
@@ -339,6 +374,8 @@ private struct DulcetStorefrontCardView: View {
             .contentShape(Rectangle())
         }
         .dulcetMediaButtonStyle(hover: .lift)
+        .dulcetTVPlaysOnPlayPause(card.item)
+        .dulcetTakesFocusOnReturn(to: card.item.route, tile: zoomID)
         .accessibilityLabel(spoken)
         .accessibilityIdentifier("dulcet.new.card.\(index)")
         .dulcetReaderItemContextMenu(card.item)
@@ -441,7 +478,7 @@ private struct DulcetArtistPhotoLoad: View {
 
 /// The artist's photo with the album's cover in its corner. When the server has no real photo, the cover
 /// stands whole on a blur of itself: cut to this shape, it would lose the words printed on it. Quiet until that is known, for a moment;
-/// what comes up then stays for the visit, so a card never changes its picture while someone looks at it.
+/// then the cover stands in, and a photo that comes after all fades in over it. Otherwise a card keeps its picture for the visit.
 private struct DulcetStorefrontPicture: View {
     private enum Picture: Equatable { case cover, photo(DulcetArtwork) }
 
@@ -449,6 +486,14 @@ private struct DulcetStorefrontPicture: View {
     @State private var kept: Picture?
     /// A photo the server is known to have may still not be on this device, and offline it won't come.
     @State private var photoArrived = false
+    /// The cover is up because the answer took too long or the question failed, not because there is no photo.
+    @State private var coverStandsIn = false
+#if os(macOS)
+    @Environment(\.dulcetKeptPage) private var keptPage
+    private var isShown: Bool { keptPage?.isShown ?? true }
+#else
+    private let isShown = true
+#endif
     let card: DulcetStorefrontCard
     let photo: DulcetArtistPhoto?
     let width: CGFloat
@@ -493,10 +538,16 @@ private struct DulcetStorefrontPicture: View {
         }
         .frame(width: width, height: height)
         .animation(.easeInOut(duration: DulcetStorefrontMetrics.photoFade), value: picture)
-        .onChange(of: known, initial: true) { _, known in kept = kept ?? known }
-        .task {
+        // On a page that stays open behind another, a photo that came too late takes its place unseen.
+        .onChange(of: known, initial: true) { _, known in
+            if case .photo = known, coverStandsIn { kept = known } else { kept = isShown ? kept ?? known : known }
+            coverStandsIn = photo == .failed
+        }
+        .onChange(of: isShown) { _, isShown in if !isShown { kept = known } }
+        .task(id: isShown) {
+            guard isShown else { return }
             try? await Task.sleep(for: DulcetStorefrontMetrics.photoWait)
-            if !Task.isCancelled, !photoArrived { kept = .cover }
+            if !Task.isCancelled, !photoArrived { (coverStandsIn, kept) = (known == nil, .cover) }
         }
     }
 
@@ -504,7 +555,11 @@ private struct DulcetStorefrontPicture: View {
 
     private var caption: some View {
         Text(card.caption)
+#if os(tvOS)
+            .font(.caption)
+#else
             .font(.subheadline)
+#endif
             .dulcetForeground(.primaryTextOnArtworkTint)
             // Beside the whole cover the line has half the card.
             .lineLimit(2)
@@ -518,6 +573,13 @@ struct DulcetShelfSongGrid: View {
     let window: DulcetLibraryWindow
     let shelf: DulcetListenNowShelf
     let width: CGFloat
+    var takesArrivalFocus = false
+
+#if os(tvOS)
+    private static let columnSpacing = DulcetLibraryMetrics.shelfTileSpacing
+#else
+    private static let columnSpacing = DulcetSpacing.md
+#endif
 
     var body: some View {
         let inset = DulcetLibraryMetrics.horizontalInset(forWidth: width)
@@ -528,9 +590,12 @@ struct DulcetShelfSongGrid: View {
                 ForEach(columns, id: \.self) { start in
                     VStack(spacing: 0) {
                         ForEach(start..<min(start + DulcetStorefrontMetrics.songsPerColumn, window.items.count), id: \.self) { index in
+#if !os(tvOS)
                             if index > start { Divider() }
+#endif
                             DulcetShelfSongRow(item: window.items[index], rank: shelf == .topSongs ? index + 1 : nil,
                                 window: window, shelf: shelf, index: index)
+                                .modifier(DulcetShelfArrivalFocus(active: takesArrivalFocus && index == 0))
                         }
                     }
                     .frame(width: columnWidth)
@@ -538,7 +603,11 @@ struct DulcetShelfSongGrid: View {
             }
             .scrollTargetLayout()
         }
+#if os(tvOS)
+        .focusSection()
+#else
         .scrollTargetBehavior(.viewAligned)
+#endif
         .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
     }
 
@@ -546,10 +615,24 @@ struct DulcetShelfSongGrid: View {
     /// until the accessibility sizes let a title wrap.
     @ViewBuilder private func row<Columns: View>(@ViewBuilder _ columns: () -> Columns) -> some View {
         if dynamicTypeSize.isAccessibilitySize {
-            HStack(alignment: .top, spacing: DulcetSpacing.md, content: columns)
+            HStack(alignment: .top, spacing: Self.columnSpacing, content: columns)
         } else {
-            LazyHStack(alignment: .top, spacing: DulcetSpacing.md, content: columns)
+            LazyHStack(alignment: .top, spacing: Self.columnSpacing, content: columns)
         }
+    }
+}
+
+/// The one part of a shelf's song that a change of songs draws again.
+private struct DulcetShelfSongTitle: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let title: String
+    let track: DulcetTrack?
+    let playable: Bool
+    var body: some View {
+        Text(verbatim: title)
+            .font(.body)
+            .dulcetForeground(!playable ? .secondaryTextOnWindow
+                : track.map(store.isNowPlaying) == true ? .accentTextOnWindow : .primaryTextOnWindow)
     }
 }
 
@@ -577,39 +660,14 @@ private struct DulcetShelfSongRow: View {
     var body: some View {
         let track = item.playableTrack
         let playable = track != nil && !item.isUnavailableOffline
+#if os(tvOS)
+        songButton(track, playable: playable)
+            .buttonStyle(DulcetTVFocusedRowButtonStyle())
+            .modifier(DulcetShelfSongMenu(item: item, play: play))
+#else
         HStack(spacing: DulcetSpacing.xs) {
-            Button { if let track { play(track) } } label: {
-                HStack(spacing: DulcetSpacing.sm) {
-                    if let rank {
-                        Text(rank.formatted())
-                            .font(.body.weight(.semibold).monospacedDigit())
-                            .dulcetForeground(.primaryTextOnWindow)
-                            .frame(minWidth: rankWidth)
-                    }
-                    // At the accessibility sizes the words need the cover's room.
-                    if !dynamicTypeSize.isAccessibilitySize {
-                        DulcetArtworkView(artwork: item.artwork, size: DulcetMetrics.rowArtworkSize, muted: !playable)
-                    }
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(verbatim: item.displayTitle)
-                            .font(.body)
-                            .dulcetForeground(!playable ? .secondaryTextOnWindow
-                                : track.map(store.isNowPlaying) == true ? .accentTextOnWindow : .primaryTextOnWindow)
-                            .lineLimit(lines)
-                        Text(verbatim: item.artistName ?? String())
-                            .font(.subheadline)
-                            .dulcetForeground(.secondaryTextOnWindow)
-                            .lineLimit(lines)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .multilineTextAlignment(.leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!playable)
-            .accessibilityLabel(spoken)
-            .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue).track.\(index)")
+            songButton(track, playable: playable)
+                .buttonStyle(.plain)
             if let target = item.favouriteTarget {
                 DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, style: .row, itemTitle: item.displayTitle)
             }
@@ -617,6 +675,45 @@ private struct DulcetShelfSongRow: View {
         .padding(.vertical, DulcetSpacing.xxs)
         .frame(minHeight: DulcetMetrics.rowMinHeight(artwork: true))
         .modifier(DulcetShelfSongMenu(item: item, play: play))
+#endif
+    }
+
+    private func songButton(_ track: DulcetTrack?, playable: Bool) -> some View {
+        Button { if let track { play(track) } } label: {
+            HStack(spacing: DulcetSpacing.sm) {
+                if let rank {
+                    Text(rank.formatted())
+                        .font(.body.weight(.semibold).monospacedDigit())
+                        .dulcetForeground(.primaryTextOnWindow)
+                        .frame(minWidth: rankWidth)
+                }
+                // At the accessibility sizes the words need the cover's room.
+                if !dynamicTypeSize.isAccessibilitySize {
+                    DulcetArtworkView(artwork: item.artwork, size: DulcetMetrics.rowArtworkSize, muted: !playable)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    DulcetShelfSongTitle(title: item.displayTitle, track: track, playable: playable)
+                        .lineLimit(lines)
+                    Text(verbatim: item.artistName ?? String())
+#if os(tvOS)
+                        .font(.caption)
+#else
+                        .font(.subheadline)
+#endif
+                        .dulcetForeground(.secondaryTextOnWindow)
+                        .lineLimit(lines)
+                }
+                Spacer(minLength: 0)
+            }
+            .multilineTextAlignment(.leading)
+#if os(tvOS)
+            .frame(minHeight: DulcetMetrics.rowMinHeight(artwork: true))
+#endif
+            .contentShape(Rectangle())
+        }
+        .disabled(!playable)
+        .accessibilityLabel(spoken)
+        .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue).track.\(index)")
     }
 
     private func play(_ track: DulcetTrack) {

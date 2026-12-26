@@ -274,6 +274,29 @@ class AppleDiscoverFacadeTest {
         assertEquals(2,h.onReader {h.lookupRequests})
     }
 
+    /** A song's own answer is no evidence that its file is there (spec §16.11 rule 4); its album's list is. */
+    @Test fun aSongSeenAsGoneIsBackOnceItsAlbumListsIt()=facadeTest { h ->
+        val results=mutableListOf<AppleLibrarySongLookup>()
+        val ask={count:Int -> h.reader.lookupLibrarySong(AppleDiscoverLibraryRef(h.provider,"song","exact-id")){results+=it}
+            pumpUntil("lookup $count"){results.size==count}}
+        h.reader.setOnline(true)
+        h.waitFor("reader online"){h.onReader {h.session.load()?.reader?.online==true}}
+        ask(1)
+        assertNotNull(results.last().item);assertEquals(0,h.onReader {h.albumRequests})
+        h.onReader {
+            val cache=checkNotNull(h.session.load()).reader.cache
+            val old=CacheAlbumRecord("new-album","B")
+            cache.writeAlbumDetail(CacheWriteStamp(cache.issue(),cache.now(),null),old,emptyList())
+            assertTrue(checkNotNull(cache.track("exact-id")).row.gone)
+            h.albumHasSong=false
+        }
+        ask(2)
+        assertNull(results.last().item);assertEquals("not-found",results.last().errorKind)
+        h.onReader {h.albumHasSong=true}
+        ask(3)
+        assertEquals("exact-id",results.last().item?.rawId);assertEquals(2,h.onReader {h.albumRequests})
+    }
+
     @Test fun scopedSongLookupCancellationAndAccountEpochRevokeQueuedDelivery()=facadeTest { h ->
         val results=mutableListOf<AppleLibrarySongLookup>()
         val release=h.holdReader()
@@ -305,12 +328,19 @@ class AppleDiscoverFacadeTest {
         var malformedRequests=0
         var lookupRequests=0
         var lookupWrongID=false
+        var albumRequests=0
+        var albumHasSong=true
         private val wire=object:LibraryEndpointTransport by server {
             override suspend fun request(endpoint:String,parameters:Map<String,String>):LibraryEndpointResponse {
                 if(endpoint=="getSong") {
                     lookupRequests++
                     val id=if(lookupWrongID) "wrong-id" else parameters["id"]
-                    return LibraryEndpointResponse(200,discoverEnvelope("\"song\":{\"id\":\"$id\",\"title\":\"A\",\"duration\":1}"),"https://fixture.invalid?<redacted>")
+                    return LibraryEndpointResponse(200,discoverEnvelope("\"song\":{\"id\":\"$id\",\"title\":\"A\",\"albumId\":\"new-album\",\"duration\":1}"),"https://fixture.invalid?<redacted>")
+                }
+                if(endpoint=="getAlbum") {
+                    albumRequests++
+                    val songs=if(albumHasSong) "{\"id\":\"exact-id\",\"title\":\"A\",\"albumId\":\"new-album\",\"duration\":1}" else ""
+                    return LibraryEndpointResponse(200,discoverEnvelope("\"album\":{\"id\":\"new-album\",\"name\":\"B\",\"songCount\":1,\"song\":[$songs]}"),"https://fixture.invalid?<redacted>")
                 }
                 if(malformed && endpoint=="getOpenSubsonicExtensions")return LibraryEndpointResponse(200,
                     discoverEnvelope("\"openSubsonicExtensions\":[{\"name\":\"dulcetDiscover\",\"versions\":[1]}]"),"https://fixture.invalid?<redacted>")

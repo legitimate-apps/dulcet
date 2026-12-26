@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.streaming
 
+import com.legitimateapps.dulcet.server.RadioSkips
 import com.legitimateapps.dulcet.server.SeasonalAlbums
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.db.Db
@@ -45,12 +46,21 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     class Pick(val id: String, val artist: String, val weight: Double)
 
     /** The songs found for [station] of [userId]: "" is the person's own taste, else the id of an artist or genre station. Those heard lately seldom come again. */
-    fun picks(userId: String, station: String = "", now: Long = System.currentTimeMillis()): List<Pick> = ctx.db.read {
+    fun picks(userId: String, station: String = "", now: Long = System.currentTimeMillis()): List<Pick> {
+        val skipped = ctx.radioSkips.of(userId, now)
+        // An artist whose new songs keep being waved off comes less for some weeks.
+        val against = if (skipped.isEmpty()) emptyMap() else ctx.db.read {
+            query("SELECT id,artist,played FROM service_song WHERE user_id=?", userId) { Triple(it.string("id"), it.string("artist"), it.longOrNull("played")) }
+        }.groupBy { SongTitles.artist(it.second) }.mapValues { (_, songs) -> RadioSkips.artist(songs.mapNotNull { (id) -> skipped[id]?.at }, songs.count { it.third != null }, now) }
+        return ctx.db.read {
         query("SELECT s.id,s.artist,p.weight,s.played FROM service_pick p JOIN service_song s ON s.id=p.song_id WHERE p.user_id=? AND p.station=? AND p.retired IS NULL ORDER BY s.id", userId, station) {
             val rested = it.longOrNull("played")?.let { at -> ((now - at).toDouble() / REST_MILLIS).coerceIn(0.0, 1.0).let { share -> share * share } } ?: 1.0
-            Pick(it.string("id"), it.string("artist"), it.double("weight") * rested)
+            val left = skipped[it.string("id")]?.let { one -> RadioSkips.new(one, now) } ?: 1.0
+            val liked = against[SongTitles.artist(it.string("artist"))] ?: 1.0
+            Pick(it.string("id"), it.string("artist"), it.double("weight") * rested * left * liked)
         }
-    }.filter { it.weight > 0 }
+        }.filter { it.weight > 0 }
+    }
 
     private val turn = kotlinx.coroutines.sync.Mutex()
     /** When each search last ended, also one that found nothing. */
@@ -317,6 +327,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
 
         fun install(session: Db.Session) = with(session) {
             execute("CREATE TABLE IF NOT EXISTS service_taste(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, artist TEXT NOT NULL, weight REAL NOT NULL, PRIMARY KEY(user_id,artist))")
+            execute("CREATE TABLE IF NOT EXISTS service_loved(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, song_id TEXT NOT NULL, weight REAL NOT NULL, PRIMARY KEY(user_id,song_id))")
+            execute("CREATE TABLE IF NOT EXISTS radio_skip(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, song_id TEXT NOT NULL, times INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(user_id,song_id))")
             // Picks from before there were stations are found again; no release has had them.
             if (string("SELECT 1 FROM sqlite_master WHERE name='service_pick'") != null && string("SELECT 1 FROM pragma_table_info('service_pick') WHERE name='station'") == null) execute("DROP TABLE service_pick")
             execute("""CREATE TABLE IF NOT EXISTS service_pick(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, station TEXT NOT NULL DEFAULT '',

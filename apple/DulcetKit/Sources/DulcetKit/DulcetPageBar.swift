@@ -70,13 +70,23 @@ import AppKit
 
 private struct DulcetMacRefreshes: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+    @Environment(\.dulcetKeptPage) private var kept
+    @State private var isCounted = false
     let refresh: () -> Void
+    private var isShown: Bool { kept?.isShown ?? true }
 
     func body(content: Content) -> some View {
         content
-            .onAppear { store?.refreshablePages += 1 }
-            .onDisappear { store?.refreshablePages -= 1 }
-            .onChange(of: store?.pageRefreshes) { _, _ in refresh() }
+            .onAppear { count(isShown) }
+            .onDisappear { count(false) }
+            .onChange(of: isShown) { _, shown in count(shown) }
+            .onChange(of: store?.pageRefreshes) { _, _ in if isShown { refresh() } }
+    }
+
+    private func count(_ counts: Bool) {
+        guard counts != isCounted else { return }
+        isCounted = counts
+        store?.refreshablePages += counts ? 1 : -1
     }
 }
 

@@ -153,10 +153,19 @@ public sealed interface DownloadScheduleResult {
 
     public data object NothingQueued : DownloadScheduleResult
     public data object DiskBudgetExceeded : DownloadScheduleResult
+    /** The device itself has no room now. */
+    public data object NotEnoughSpace : DownloadScheduleResult
     public data object TranscodeBudgetReservedForPlayback : DownloadScheduleResult
     /** Downloads are queued, but none can start on the current network. */
     public data object WaitingForUnmeteredNetwork : DownloadScheduleResult
 }
+
+/**
+ * What the device can still take, as its system answers (spec §14.6): [automaticBytes] for songs that
+ * load by themselves, [requestedBytes] for those somebody asked for. Both before the downloads on
+ * their way, which the scheduler takes off.
+ */
+public data class DownloadFreeSpace(val automaticBytes: Long, val requestedBytes: Long)
 
 public data class DownloadSchedulingContext(
     val serverId: String,
@@ -168,6 +177,8 @@ public data class DownloadSchedulingContext(
     val playbackSessionActive: Boolean = false,
     /** False on expensive/constrained networks unless automatic downloads over cellular are enabled. */
     val allowAutomaticDownloads: Boolean = true,
+    /** Null where the platform folds its free space into [diskBudgetBytes]. */
+    val freeSpace: DownloadFreeSpace? = null,
 ) {
     init {
         require(serverId.isNotBlank())
@@ -384,10 +395,21 @@ internal class DownloadPolicyEngine(
         rows.forEach { row ->
             if (!files.destinationExists(row)) files.deleteMix(row)
             val currentCredentialGeneration = currentCredentialGenerations[row.identity.serverId]
+            // A file recorded complete was validated before it got its name. At its recorded length
+            // it stands, as in [verifyStoredFiles]: this runs before a library of thousands of files
+            // can be used, on Apple on the main thread, and playback validates what it opens.
+            val stands = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
+                row.exactByteLength != null && files.destinationExists(row) && files.destinationMatchesMetadata(row)
             if (
                 currentCredentialGeneration != null &&
                 currentCredentialGeneration != row.credentialGeneration
             ) {
+                // The songs on the device belong to the account, not to its password.
+                if (stands) {
+                    store.adoptCredentialGeneration(row, currentCredentialGeneration)
+                    recovered += row.downloadId
+                    return@forEach
+                }
                 if (row.downloadId in activeTaskIds) cancel += row.downloadId
                 store.requeueForCredentialChange(row, currentCredentialGeneration)
                 interrupted += row.downloadId
@@ -395,12 +417,7 @@ internal class DownloadPolicyEngine(
             }
 
             if (files.destinationExists(row)) {
-                // A file recorded complete was validated before it got its name. At its recorded length
-                // it stands, as in [verifyStoredFiles]: this runs before a library of thousands of files
-                // can be used, on Apple on the main thread, and playback validates what it opens.
-                val isSettled = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
-                    row.exactByteLength != null
-                if (isSettled && files.destinationMatchesMetadata(row)) {
+                if (stands) {
                     recovered += row.downloadId
                 } else if (recoverDestination(row)) {
                     recovered += row.downloadId
@@ -447,7 +464,7 @@ internal class DownloadPolicyEngine(
             pinMetadata(it.identity, request.wallClockMilliseconds)
             if (it.state !in setOf(DownloadState.Complete, DownloadState.Stale) &&
                 it.transferQuality == null &&
-                it.expectedContainer != request.expectedContainer
+                it.expectedContainer.databaseValue() != request.expectedContainer.databaseValue()
             ) {
                 database.downloadsQueries.updateDownloadExpectedContainer(
                     request.expectedContainer.databaseValue(),
@@ -494,11 +511,12 @@ internal class DownloadPolicyEngine(
         budget: Long,
         reservation: Long,
         rows: List<DownloadRecord> = records(serverId),
+        onTheirWay: Long = 0,
     ): Boolean {
         fun available(items: List<DownloadRecord>): Long {
             val used = items.filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
                 .sumOf { it.fileSizeBytes + files.mixBytes(it) }
-            return (budget - used).coerceAtLeast(0)
+            return (budget - used - onTheirWay).coerceAtLeast(0)
         }
         val remaining = available(rows)
         if (reservation <= remaining) return true
@@ -518,7 +536,7 @@ internal class DownloadPolicyEngine(
         val rows = store.forServer(context.serverId)
         val retentionByIdentity = database.offlineLibraryQueries.selectServerRetentions(context.serverId)
             .executeAsList().associateBy { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) }
-        val explicitPlaylistTracks = if (context.allowAutomaticDownloads) {
+        val explicitPlaylistTracks = if (context.allowAutomaticDownloads && context.freeSpace == null) {
             emptySet()
         } else {
             explicitPlaylistTrackIds(context.serverId)
@@ -543,16 +561,32 @@ internal class DownloadPolicyEngine(
         val allowed = candidates.filter { row ->
             (context.allowAutomaticDownloads || isManual(row)) && eligibleOnCurrentNetwork(row)
         }
-        val eligible = (allowed.firstOrNull(prioritize) ?: allowed.firstOrNull()) ?: return if (candidates.isNotEmpty()) {
+        val first = (allowed.firstOrNull(prioritize) ?: allowed.firstOrNull()) ?: return if (candidates.isNotEmpty()) {
             DownloadScheduleResult.WaitingForUnmeteredNetwork
         } else {
             DownloadScheduleResult.NothingQueued
         }
 
-        val reservation = eligible.exactByteLength
-            ?: eligible.serverSnapshot.sizeBytes
-            ?: context.unknownLengthReservationBytes
-        if (!reserveMediaSpace(context.serverId, context.diskBudgetBytes, reservation, rows)) {
+        fun reservation(row: DownloadRecord): Long =
+            row.exactByteLength ?: row.serverSnapshot.sizeBytes ?: context.unknownLengthReservationBytes
+        // An executor may have handed many songs to its system at once; their bytes are spoken for.
+        val onTheirWay = rows.filter { it.state == DownloadState.Downloading }.sumOf(::reservation)
+        fun fitsDevice(row: DownloadRecord): Boolean {
+            val free = context.freeSpace ?: return true
+            return reservation(row) <= (if (isManual(row)) free.requestedBytes else free.automaticBytes) - onTheirWay
+        }
+        // While something somebody asked for waits for room, nothing starts by itself, but a smaller
+        // download they also asked for may still fit.
+        val eligible = when {
+            fitsDevice(first) -> first
+            isManual(first) -> allowed.firstOrNull { isManual(it) && fitsDevice(it) }
+            else -> null
+        } ?: return DownloadScheduleResult.NotEnoughSpace
+        // The account's own limit is for what loads by itself: what somebody asks for stops only
+        // where the device is full.
+        if ((context.freeSpace == null || !isManual(eligible)) &&
+            !reserveMediaSpace(context.serverId, context.diskBudgetBytes, reservation(eligible), rows, onTheirWay)
+        ) {
             return DownloadScheduleResult.DiskBudgetExceeded
         }
         if (
@@ -624,10 +658,7 @@ internal class DownloadPolicyEngine(
         return identity.rawId in explicitPlaylistTrackIds(identity.serverId)
     }
 
-    internal fun isRetryExhausted(row: DownloadRecord): Boolean =
-        row.state == DownloadState.Interrupted &&
-            row.retryNotBeforeWallClock == Long.MAX_VALUE &&
-            row.retryAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
+    internal fun isRetryExhausted(row: DownloadRecord): Boolean = row.isRetryExhausted
 
     internal fun isWaitingForUnmeteredNetwork(row: DownloadRecord, allowAutomaticDownloads: Boolean): Boolean {
         if (allowAutomaticDownloads) return false
@@ -710,24 +741,24 @@ internal class DownloadPolicyEngine(
      * When the quality differs from a prior interrupted attempt, any saved resume data is cleared
      * so the transfer restarts from byte zero at the new quality.
      *
-     * [sourceContainer] is what an original answer will hold. A row that once finished as an MP3 and
+     * [arrivesAs] is what an answer without a cap will hold. A row that once finished as an MP3 and
      * lost its file still names MP3, and would refuse the FLAC it now asks for.
      */
     fun recordTransferQuality(
         downloadId: DownloadId,
         quality: DownloadQuality,
-        sourceContainer: AudioContainer? = null,
+        arrivesAs: AudioContainer? = null,
     ): DownloadRecord? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
         if (row.transferQuality != null && row.transferQuality != quality.wireName) {
             store.clearResumeData(downloadId)
         }
-        if (sourceContainer != null && quality.maxBitRateKbps == null && sourceContainer != row.expectedContainer &&
+        if (arrivesAs != null && quality.maxBitRateKbps == null && arrivesAs != row.expectedContainer &&
             row.state != DownloadState.Complete && row.state != DownloadState.Stale
         ) {
             database.downloadsQueries.updateDownloadExpectedContainer(
-                sourceContainer.databaseValue(),
+                arrivesAs.databaseValue(),
                 row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
             )
         }
@@ -1372,6 +1403,14 @@ internal class DownloadFileStore(
     }
 }
 
+internal val DownloadRecord.isRetryExhausted: Boolean
+    get() = state == DownloadState.Interrupted && retryNotBeforeWallClock == Long.MAX_VALUE &&
+        retryAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
+
+/** Every download row of [serverId], for a reader on a connection of its own. */
+internal fun readDownloadRecords(database: DulcetDatabase, serverId: String): List<DownloadRecord> =
+    SqlDownloadStore(database).forServer(serverId)
+
 private class SqlDownloadStore(private val database: DulcetDatabase) {
     private val queries = database.downloadsQueries
 
@@ -1458,15 +1497,19 @@ private class SqlDownloadStore(private val database: DulcetDatabase) {
         )
     }
 
+    fun adoptCredentialGeneration(row: DownloadRecord, generation: Long) {
+        queries.updateDownloadCredentialGeneration(
+            auth_generation = generation,
+            updated_at_wall_clock = row.updatedAtWallClock,
+            server_id = row.identity.serverId,
+            raw_id = row.identity.rawId,
+            transcode_profile = row.identity.transcodeProfile,
+        )
+    }
+
     fun requeueForCredentialChange(row: DownloadRecord, generation: Long) {
         database.transaction {
-            queries.updateDownloadCredentialGeneration(
-                auth_generation = generation,
-                updated_at_wall_clock = row.updatedAtWallClock,
-                server_id = row.identity.serverId,
-                raw_id = row.identity.rawId,
-                transcode_profile = row.identity.transcodeProfile,
-            )
+            adoptCredentialGeneration(row, generation)
             queries.resetDownloadRetry(
                 updated_at_wall_clock = row.updatedAtWallClock,
                 server_id = row.identity.serverId,
@@ -1602,11 +1645,12 @@ private fun validateDownloadBytes(
     totalBodyLength = totalLength,
 )
 
+/** What a download will hold. A song in a format no player knows arrives as a FLAC (see [isKeptWhole]). */
 private fun AudioContainer.databaseValue(): String = when (this) {
     AudioContainer.Mp3 -> "mp3"
     AudioContainer.Mp4 -> "mp4"
     AudioContainer.Wav -> "wav"
-    AudioContainer.Flac -> "flac"
+    AudioContainer.Flac, AudioContainer.Other -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "adts_aac"
 }
@@ -1615,7 +1659,7 @@ private fun AudioContainer.codecWireName(): String = when (this) {
     AudioContainer.Mp3 -> "mp3"
     AudioContainer.Mp4 -> "mp4"
     AudioContainer.Wav -> "wav"
-    AudioContainer.Flac -> "flac"
+    AudioContainer.Flac, AudioContainer.Other -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "aac"
 }
@@ -1634,7 +1678,7 @@ private fun AudioContainer.fileExtension(): String = when (this) {
     AudioContainer.Mp3 -> "mp3"
     AudioContainer.Mp4 -> "m4a"
     AudioContainer.Wav -> "wav"
-    AudioContainer.Flac -> "flac"
+    AudioContainer.Flac, AudioContainer.Other -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "aac"
 }

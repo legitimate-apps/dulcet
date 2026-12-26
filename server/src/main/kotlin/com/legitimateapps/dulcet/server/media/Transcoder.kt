@@ -1,26 +1,33 @@
 package com.legitimateapps.dulcet.server.media
 
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.Semaphore
+import kotlinx.coroutines.CompletableDeferred
 
 /** One output format the server can encode to: the container, the codec and its MIME type. */
 data class OutputFormat(val name: String, val container: String, val codec: String, val contentType: String, val suffix: String) {
+    /** What ffmpeg calls the container. */
+    val muxer: String get() = if (container == "aac") "adts" else container
+
     fun ffmpegArgs(bitrateKbps: Int, channels: Int?): List<String> = buildList {
         add("-map"); add("0:a:0")
         add("-vn"); add("-sn"); add("-dn")
         if (channels != null && channels > 0) { add("-ac"); add(channels.toString()) }
         when (codec) {
-            "mp3" -> { add("-c:a"); add("libmp3lame"); add("-b:a"); add("${bitrateKbps}k"); add("-f"); add("mp3") }
-            "opus" -> { add("-c:a"); add("libopus"); add("-b:a"); add("${bitrateKbps}k"); add("-f"); add("ogg") }
+            "mp3" -> { add("-c:a"); add("libmp3lame"); add("-b:a"); add("${bitrateKbps}k") }
+            "opus" -> { add("-c:a"); add("libopus"); add("-b:a"); add("${bitrateKbps}k") }
             "aac" -> {
                 add("-c:a"); add("aac"); add("-b:a"); add("${bitrateKbps}k")
-                if (container == "mp4") { add("-movflags"); add("frag_keyframe+empty_moov+default_base_moof"); add("-f"); add("mp4") } else { add("-f"); add("adts") }
+                if (container == "mp4") { add("-movflags"); add("frag_keyframe+empty_moov+default_base_moof") }
             }
-            "flac" -> { add("-c:a"); add("flac"); add("-f"); add("flac") }
+            "flac" -> { add("-c:a"); add("flac") }
             else -> error("unsupported codec $codec")
         }
     }
@@ -90,14 +97,57 @@ class Transcoder(private val ffmpeg: String) {
     }
 
     val active: Boolean get() = slots.availablePermits() < 4
-    fun start(source: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, offsetSeconds: Int, prefetch: Boolean = false): Process {
+
+    private val making = ConcurrentHashMap<Path, CompletableDeferred<Unit>>()
+
+    /**
+     * Converts a whole song into [target], once for all who ask at the same time: who comes later waits for the one
+     * at work. That one keeps its thread to the end, so a listener who skips on or closes the app takes nothing from
+     * the others, and the song lies ready the next time. Where it fails, the next one tries; [target] is then missing.
+     */
+    suspend fun convert(source: Path, target: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, prefetch: Boolean = false) {
+        val mine = CompletableDeferred<Unit>()
+        while (true) {
+            if (Files.exists(target)) return
+            (making.putIfAbsent(target, mine) ?: break).join()
+        }
+        try {
+            // The one before may have finished between the look and the turn.
+            if (Files.exists(target)) return
+            val part = Files.createTempFile(target.parent, target.fileName.toString().substringBefore('.'), ".part")
+            try {
+                val process = start(source, format, bitrateKbps, channels, 0, prefetch, file = part, live = false)
+                try {
+                    if (process.waitFor() == 0) Files.move(part, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } finally { process.destroyForcibly() }
+            } finally { Files.deleteIfExists(part) }
+        } finally {
+            making.remove(target)
+            mine.complete(Unit)
+        }
+    }
+
+    /**
+     * Writes to standard output, and with [file] there as well, or [live] off, only there. A FLAC names its length in
+     * its header, which ffmpeg can fill in at the end of a file and never in what has already been sent.
+     */
+    fun start(source: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, offsetSeconds: Int, prefetch: Boolean = false,
+              file: Path? = null, live: Boolean = true): Process {
         val command = buildList {
             add(ffmpeg); add("-hide_banner"); add("-loglevel"); add("error"); add("-nostdin")
             if (offsetSeconds > 0) { add("-ss"); add(offsetSeconds.toString()) }
             addAll(AUDIO_INPUT_ARGS)
             add("-i"); add(source.toString())
             addAll(format.ffmpegArgs(bitrateKbps, channels))
-            add("-")
+            add("-f")
+            when {
+                file == null -> { add(format.muxer); add("-") }
+                live -> {
+                    val path = file.toString().replace(Regex("[\\\\'|]")) { "\\" + it.value }
+                    add("tee"); add("[f=${format.muxer}]pipe:1|[f=${format.muxer}]$path")
+                }
+                else -> { add(format.muxer); add("-y"); add(file.toString()) }
+            }
         }
         return admitted(command, foreground = !prefetch)
     }

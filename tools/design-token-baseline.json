@@ -128,8 +128,7 @@
       "frame": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLibraryDepth.swift": {
-      "frame": 3,
-      "local-metric": 1
+      "frame": 3
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLibraryReadingViews.swift": {
       "artwork-size": 1,
@@ -147,9 +146,6 @@
       "local-metric": 3,
       "padding": 2,
       "stack-spacing": 1
-    },
-    "apple/DulcetKit/Sources/DulcetKit/DulcetListenNow.swift": {
-      "frame": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLyricsView.swift": {
       "local-metric": 3,

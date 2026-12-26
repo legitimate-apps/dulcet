@@ -1967,6 +1967,7 @@ internal fun AudioContainer.cacheWireName(): String = when (this) {
     AudioContainer.Flac -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "adts_aac"
+    AudioContainer.Other -> "other"
 }
 
 internal fun audioContainerFromCacheWireName(value: String): AudioContainer? =

@@ -807,7 +807,7 @@ enum DulcetDownloadIndicator: Equatable {
     init?(_ state: DulcetDownloadState) {
         switch state {
         case .notDownloaded, .cached: return nil
-        case .queued: self = .waiting
+        case .queued, .waitingForSpace: self = .waiting
         case .waitingForWiFi: self = .waitingForWiFi
         case .downloading: self = .transferring
         case .downloaded: self = .downloaded
@@ -831,20 +831,25 @@ enum DulcetDownloadIndicator: Equatable {
     var isFailure: Bool { self == .failed }
 }
 
-#if os(macOS)
+#if os(macOS) || os(iOS)
 /// A row's menu button, there on every row as in Music: shown only under the pointer it left its column
 /// empty, and the times beside it looked out of line.
-struct DulcetMacRowMore<Items: View>: View {
+struct DulcetRowMore<Items: View>: View {
     let title: String
     let pair: DulcetRegisteredContrastPair
     let identifier: String
     @ViewBuilder let items: () -> Items
+#if os(macOS)
+    private let size = DulcetMetrics.macRowMoreButtonSize
+#else
+    private let size = DulcetMetrics.minimumTouchTarget
+#endif
 
     var body: some View {
         Menu(content: items) {
             Image(systemName: "ellipsis")
                 .font(.body)
-                .frame(width: DulcetMetrics.macRowMoreButtonSize, height: DulcetMetrics.macRowMoreButtonSize)
+                .frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
         // A plain button-style menu preserves SwiftUI label opacity when AppKit paints it.
@@ -1150,7 +1155,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                         itemTitle: track.title
                     )
                 }
-                DulcetMacRowMore(title: track.title, pair: drawnSurface.secondaryPair,
+                DulcetRowMore(title: track.title, pair: drawnSurface.secondaryPair,
                                  identifier: moreIdentifier) {
                     trackMenuItems
                 }
@@ -1695,12 +1700,13 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var downloadStateAccessibilityValue: String {
         if track.downloadState == .missingFile { return DulcetStrings.downloadMissing }
         guard !offline || track.downloadState == .downloaded || track.downloadState == .stale
-            || track.downloadState == .waitingForWiFi else { return "" }
+            || track.downloadState == .waitingForWiFi || track.downloadState == .waitingForSpace else { return "" }
         switch track.downloadState {
         case .notDownloaded: return ""
         case .cached: return "Cached for offline playback"
         case .queued: return DulcetStrings.downloadQueued
         case .waitingForWiFi: return DulcetStrings.downloadWaitingForWiFi
+        case .waitingForSpace: return DulcetStrings.downloadNotEnoughSpace
         case .downloading: return DulcetStrings.downloading
         case .downloaded: return DulcetStrings.downloaded
         case .interrupted, .failed: return DulcetStrings.downloadFailed
@@ -1765,6 +1771,12 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .buttonStyle(.borderless)
                 .help(DulcetStrings.downloadWaitingForWiFi)
                 .accessibilityLabel(DulcetStrings.downloadWaitingForWiFi)
+        case .waitingForSpace:
+            Button(DulcetStrings.download, systemImage: "arrow.down.circle.dotted", action: action)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(DulcetStrings.downloadNotEnoughSpace)
+                .accessibilityLabel(DulcetStrings.downloadNotEnoughSpace)
         case .interrupted, .failed:
             Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: action)
                 .labelStyle(.iconOnly)
@@ -2289,7 +2301,7 @@ struct DulcetTrackDownloadMenuItem: View {
     var body: some View {
         if let onDownload {
             switch state {
-            case .notDownloaded, .cached:
+            case .notDownloaded, .cached, .waitingForSpace:
                 Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: onDownload)
                     .accessibilityIdentifier(downloadIdentifier)
             case .waitingForWiFi:

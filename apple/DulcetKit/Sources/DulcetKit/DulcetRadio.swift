@@ -350,6 +350,7 @@ public final class DulcetRadioPageModel {
                 session?.noteSurfaceAnswered(.radio)
             case let .failed(kind):
                 failure = .some(kind)
+                if kind?.isRefusedSignIn == true { session?.onSignInRefused?() }
                 guard let session, kind?.isTransportFailure == true else { return }
                 // A window that reopens on Radio reads before its reader is connected. The answer that
                 // connected it may already be here, and no other would bring the page back.
@@ -451,6 +452,17 @@ private struct DulcetRadioTile: View {
         .accessibilityLabel(station.queueTitle)
         .accessibilityValue(playing.map { $0.isPlaying ? DulcetStrings.radioPlaying : DulcetStrings.radioPaused } ?? String())
         .accessibilityHint(playing?.isPlaying == true ? DulcetStrings.radioTapToPause : DulcetStrings.radioTapToPlay)
+#if os(macOS)
+        .contextMenu {
+            Button(playing?.isPlaying == true ? DulcetStrings.pause : DulcetStrings.play,
+                   systemImage: playing?.isPlaying == true ? "pause" : "play") { starter.tap(station, store: store) }
+            if let artistID = station.artistID, let provider = store.librarySession?.account?.providerInstanceID {
+                Button(DulcetStrings.goToArtist, systemImage: "music.mic") {
+                    store.showArtist(DulcetProviderItemID(providerInstanceID: provider, rawID: artistID))
+                }
+            }
+        }
+#endif
     }
 
     @ViewBuilder private var picture: some View {

@@ -135,6 +135,7 @@ PROD_KEYS = {
     "macos": COMMON | {
         "CFBundleIconFile", "CFBundleIconName", "LSApplicationCategoryType", "LSMinimumSystemVersion",
         "NSHumanReadableCopyright", "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes",
+        "NSBonjourServices",
     },
     "ios": COMMON | {
         "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
@@ -142,7 +143,18 @@ PROD_KEYS = {
         "CFBundleIcons", "CFBundleIcons~ipad", "MinimumOSVersion", "UIDeviceFamily",
         "UIRequiredDeviceCapabilities", "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
         "SKIncludeConsumableInAppPurchaseHistory", "NSAppleMusicUsageDescription", "CFBundleURLTypes",
+        "NSBonjourServices", "NSCameraUsageDescription",
+
+        "INIntentsSupported", "INSupportedMediaCategories", "NSSiriUsageDescription",
     },
+}
+
+
+# What the PROD iOS app says to Siri, word for word; tools/verify_release_policy.py holds the source to the same.
+SIRI_KEYS = {
+    "INIntentsSupported": ["INPlayMediaIntent"],
+    "INSupportedMediaCategories": ["INMediaCategoryMusic"],
+    "NSSiriUsageDescription": "So you can ask Siri to play your music.",
 }
 
 
@@ -219,6 +231,9 @@ def prod_problems(platform: str, info: dict, app: Path) -> list[str]:
     urls = sorted(key for key, value in info.items() if holds_url(value))
     if extra or urls:
         problems.append(f"PROD Info.plist: unexpected keys {extra}, URL-valued keys {urls}")
+    if platform == "ios":
+        problems += [f"PROD Info.plist {key} must be {value!r}, not {info.get(key)!r}"
+                     for key, value in SIRI_KEYS.items() if info.get(key) != value]
     needles = [SERVER_KEY.encode(encoding) for encoding in ("utf-8", "utf-16-le", "utf-16-be")]
     for directory, _, files in os.walk(app, followlinks=False):
         for name in files:

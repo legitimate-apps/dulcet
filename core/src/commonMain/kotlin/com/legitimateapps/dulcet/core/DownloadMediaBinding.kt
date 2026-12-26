@@ -113,6 +113,9 @@ internal data class DownloadMediaBindingResult(val purgedDownloadIds: Set<Downlo
 // A reserved device preference, deliberately outside SeenCacheStore's namespace purge. This is
 // persisted by existing schema-v10 library_depth_entry; no cache issue-sequence owns this value.
 internal const val MEDIA_BINDING_CATEGORY = "download.mediaBinding"
+
+/** Downloads a person sent over mobile data although the setting says Wi-Fi only. */
+internal const val METERED_DOWNLOAD_CATEGORY = "download.meteredOverride"
 internal const val MEDIA_BINDING_KEY = "binding"
 
 internal fun encodeMediaBinding(binding: DownloadMediaBinding): String = JsonArray(listOf(

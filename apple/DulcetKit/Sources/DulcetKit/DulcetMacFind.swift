@@ -26,6 +26,11 @@ struct DulcetMacTypedWords: Equatable {
         }
     }
 
+    /// Whether the item is called exactly what was typed.
+    func isName(of item: DulcetReaderItem) -> Bool {
+        !isEmpty && Self.folded(item.displayTitle).split(whereSeparator: \.isWhitespace) == words
+    }
+
     func matches(_ item: DulcetReaderItem) -> Bool { matches(Self.names(of: item)) }
 
     fileprivate func matches(_ names: String) -> Bool { words.allSatisfy { names.contains($0) } }
@@ -64,8 +69,8 @@ struct DulcetMacFindInPage {
 
 extension View {
     /// "Find in Songs", at the end of the toolbar, as in Music.
-    func dulcetMacFind(_ text: Binding<String>, title: String) -> some View {
-        modifier(DulcetMacFindField(text: text, title: title))
+    func dulcetMacFind(_ text: Binding<String>, title: String, isShown: Bool = true) -> some View {
+        modifier(DulcetMacFindField(text: text, title: title, isShown: isShown))
     }
 }
 
@@ -73,16 +78,26 @@ private struct DulcetMacFindField: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Binding var text: String
     let title: String
+    let isShown: Bool
     @State private var requests = 0
     @State private var answered = DulcetMacAnsweredFocus()
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
-            .transformPreference(DulcetMacPageBar.self) { $0.find = .init(text: $text, title: title) }
+            .transformPreference(DulcetMacPageBar.self) { if isShown { $0.find = .init(text: $text, title: title) } }
             .background { DulcetMacToolbarFieldFocus(prompt: title, requests: requests, answered: answered) }
-            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { requests += 1 } }
+            .onAppear(perform: takeCommandF)
+            .onChange(of: isShown) { _, _ in takeCommandF() }
             .onDisappear { if store.findInPage?.id == id { store.findInPage = nil } }
+    }
+
+    private func takeCommandF() {
+        if isShown {
+            store.findInPage = DulcetMacFindInPage(id: id, title: title) { requests += 1 }
+        } else if store.findInPage?.id == id {
+            store.findInPage = nil
+        }
     }
 }
 

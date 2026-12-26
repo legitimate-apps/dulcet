@@ -158,7 +158,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val apart = apple(of(userId)) && !apple(sources)
         ctx.db.write {
             // What the device said they play came with that connection and goes with it.
-            if (apart) execute("DELETE FROM service_taste WHERE user_id=?", userId)
+            if (apart) { execute("DELETE FROM service_taste WHERE user_id=?", userId); execute("DELETE FROM service_loved WHERE user_id=?", userId) }
             execute("DELETE FROM service_source WHERE user_id=? AND server=?", userId, id)
             batch("INSERT INTO service_source(user_id,server,instance,service,account,own,working,nobodys,place) VALUES(?,?,?,?,?,?,?,?,?)", sources.mapIndexed { place, it -> listOf(userId, id, it.instance, it.service, it.account, if (it.own) 1 else 0, if (it.working) 1 else 0, if (it.nobodys) 1 else 0, place) })
             execute("UPDATE service_person SET changed=? WHERE user_id=?", System.currentTimeMillis(), userId)
@@ -191,11 +191,21 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         of(userId).let { left -> if (left.any { it.instance == source.instance }) put(userId, left.filter { it.instance != source.instance }) }
     }
 
-    /** Whom the person plays elsewhere, counted on their own device. It replaces what was said before, and nobody else is told. */
-    fun plays(userId: String, artists: Map<String, Double>) {
+    /** A song somebody plays elsewhere, and how much. */
+    class Played(val artist: String, val title: String, val weight: Double)
+
+    /**
+     * Whom and what the person plays elsewhere, counted on their own device. It replaces what was said
+     * before, and nobody else is told. Of the [songs] only those the library has are kept, by their ids
+     * here; the others are forgotten at once.
+     */
+    fun plays(userId: String, artists: Map<String, Double>, songs: List<Played> = emptyList()) {
+        val here = if (songs.isEmpty()) emptyMap() else ctx.radio.held(userId, songs)
         val known = ctx.db.write {
             (execute("DELETE FROM service_taste WHERE user_id=?", userId) > 0).also {
                 batch("INSERT INTO service_taste(user_id,artist,weight) VALUES(?,?,?)", artists.map { (name, weight) -> listOf(userId, name, weight) })
+                execute("DELETE FROM service_loved WHERE user_id=?", userId)
+                batch("INSERT INTO service_loved(user_id,song_id,weight) VALUES(?,?,?)", here.map { (id, weight) -> listOf(userId, id, weight) })
             }
         }
         if (!known && artists.isNotEmpty()) changed(userId)

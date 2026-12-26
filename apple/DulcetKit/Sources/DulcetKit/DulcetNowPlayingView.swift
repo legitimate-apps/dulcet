@@ -49,6 +49,7 @@ struct DulcetNowPlayingView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #if os(iOS)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dulcetPlayerTransition) private var playerTransition
     /// The cover is on its way between its place on the player and the small one over lyrics and Up Next.
     @State private var coverTravels = false
@@ -104,7 +105,9 @@ struct DulcetNowPlayingView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let padding = horizontalPadding(for: width)
-            if sideBySide(geometry.size) {
+            if liesOnItsSide(geometry.size) {
+                sidewaysPage(geometry.size, padding: padding)
+            } else if sideBySide(geometry.size) {
                 let showsSideColumn = showingLyrics || !hidingSideColumn
                 let artworkSize = Self.fittedArtworkSize(
                     // Half the room at most, or a narrow window squeezes the queue beside the cover.
@@ -158,14 +161,7 @@ struct DulcetNowPlayingView: View {
                 // transport the lyrics button left -- and the lines take the rest of the screen
                 // at a size that reads from a sofa.
                 HStack(alignment: .center, spacing: DulcetSpacing.xxl) {
-                    VStack(alignment: .leading, spacing: Self.coverToTitleSpacing) {
-                        playerCover(size: Self.televisionLyricsArtworkSize)
-                        trackIdentity(alignment: .leading)
-                        playbackProgress
-                        transportControls
-                        footer(alignment: .leading, showsQueueToggle: true)
-                    }
-                    .frame(width: Self.televisionLyricsColumnWidth)
+                    televisionColumn
                     lyricsPanel
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -194,14 +190,7 @@ struct DulcetNowPlayingView: View {
             } else if showingQueue {
 #if os(tvOS)
                 HStack(alignment: .center, spacing: DulcetSpacing.xxl) {
-                    VStack(alignment: .leading, spacing: Self.coverToTitleSpacing) {
-                        playerCover(size: Self.televisionLyricsArtworkSize)
-                        trackIdentity(alignment: .leading)
-                        playbackProgress
-                        transportControls
-                        footer(alignment: .leading, showsQueueToggle: true)
-                    }
-                    .frame(width: Self.televisionLyricsColumnWidth)
+                    televisionColumn
                     queueColumn
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .focusSection()
@@ -247,8 +236,14 @@ struct DulcetNowPlayingView: View {
                     .padding(.horizontal, padding)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: geometry.size.height, alignment: .center)
+                    // Down from the bar goes to Play, not to the heart, which lies nearer.
+                    .focusSection()
+                    .defaultFocus($playPauseFocused, true, priority: .userInitiated)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                // It all fits but for the largest text. OBSERVED on tvOS 27.0: after a few presses of Up the page
+                // stood 615 points past its end, the heart that had the focus above the screen.
+                .scrollDisabled(!dynamicTypeSize.isAccessibilitySize)
 #else
                 let verticalPadding = presentation == .sheet ? Self.sheetVerticalPadding : DulcetSpacing.xl
                 let bottomPadding = oneColumnBottomPadding
@@ -306,6 +301,7 @@ struct DulcetNowPlayingView: View {
             regularLayout = $0
         }
 #if os(tvOS)
+        .onExitCommand(perform: closePanel)
         .onAppear(perform: claimArrivalFocus)
         // The focus engine can fall back to the section bar after this appeared.
         .onChange(of: arrivalFocus?.wantsSectionFocus == true) { _, wants in
@@ -497,13 +493,57 @@ struct DulcetNowPlayingView: View {
         min(windowHeight, playerHeight ?? windowHeight)
     }
 
+    /// A phone held sideways: too short for a cover, a name and controls under one another.
+    private func liesOnItsSide(_ size: CGSize) -> Bool {
+#if os(iOS)
+        presentation != .destination && verticalSizeClass == .compact && size.width > size.height
+#else
+        false
+#endif
+    }
+
+    /// The cover, the lyrics or Up Next in one half, the name and the controls in the other, where
+    /// they stay while the first half changes.
+    @ViewBuilder
+    private func sidewaysPage(_ size: CGSize, padding: CGFloat) -> some View {
+#if os(iOS)
+        let half = max(0, (size.width - 2 * padding - Self.playerToQueueSpacing) / 2)
+        HStack(spacing: Self.playerToQueueSpacing) {
+            Group {
+                if showingLyrics {
+                    lyricsPanel
+                } else if showingQueue {
+                    queueColumn
+                } else {
+                    playerCover(size: max(Self.stackedMinimumArtwork, min(half, size.height - DulcetSpacing.md)).rounded(.down))
+                }
+            }
+            .frame(width: half)
+            .frame(maxHeight: .infinity)
+            ScrollView {
+                VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                    if showsPanel { compactIdentity } else {
+                        // Like the small header, it stops growing where the controls would leave the screen.
+                        trackIdentity(alignment: .leading, actionsBeside: true).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    }
+                    oneColumnControls
+                }
+                .frame(minHeight: size.height, alignment: .center)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: half)
+        }
+        .padding(.horizontal, padding)
+        .frame(maxWidth: .infinity)
+#endif
+    }
+
     private func sideBySide(_ size: CGSize) -> Bool {
 #if os(tvOS)
         false
 #else
-        // A phone's sheet stays one column however wide a landscape phone is: its queue is one
-        // tap away, and a split sheet leaves both halves too short to use.
-        presentation != .sheet
+        // A phone has its own page when it is held sideways (`sidewaysPage`).
+        presentation != .sheet && !liesOnItsSide(size)
             && !(fillsPage && size.height > size.width)
             && Self.usesSideBySideLayout(
                 width: size.width,
@@ -650,21 +690,23 @@ struct DulcetNowPlayingView: View {
 #endif
     }
 
-    private var lyricsToggle: some View {
-        Button {
-            switchPanel(shows: !showingLyrics) {
-                showingLyrics.toggle()
-                if showingLyrics {
-                    showingQueue = false
-                    hidingSideColumn = false
-                }
+    private func toggleLyrics() {
+        switchPanel(shows: !showingLyrics) {
+            showingLyrics.toggle()
+            if showingLyrics {
+                showingQueue = false
+                hidingSideColumn = false
             }
+        }
 #if os(tvOS)
-            // The layout under the button changes; keep the remote on it, so the same press
-            // closes what it opened.
-            DispatchQueue.main.async { focusedFooterControl = .lyrics }
+        // The layout under the button changes; keep the remote on it, so the same press
+        // closes what it opened.
+        DispatchQueue.main.async { focusedFooterControl = .lyrics }
 #endif
-        } label: {
+    }
+
+    private var lyricsToggle: some View {
+        Button(action: toggleLyrics) {
             Image(systemName: showingLyrics ? "quote.bubble.fill" : "quote.bubble")
                 .font(Self.footerGlyphFont)
                 .frame(minWidth: Self.footerControlSide, minHeight: Self.footerControlSide)
@@ -727,22 +769,33 @@ struct DulcetNowPlayingView: View {
         showingQueue || (regularLayout && !hidingSideColumn && !showingLyrics)
     }
 
-    private var upNextToggle: some View {
-        Button {
-            switchPanel(shows: !showingQueue) {
-                if regularLayout {
-                    hidingSideColumn = showingLyrics ? false : !hidingSideColumn
-                    showingLyrics = false
-                } else {
-                    showingQueue.toggle()
-                    if showingQueue { showingLyrics = false }
-                }
+    private func toggleUpNext() {
+        switchPanel(shows: !showingQueue) {
+            if regularLayout {
+                hidingSideColumn = showingLyrics ? false : !hidingSideColumn
+                showingLyrics = false
+            } else {
+                showingQueue.toggle()
+                if showingQueue { showingLyrics = false }
             }
+        }
 #if os(tvOS)
-            // As lyrics: the same press closes what it opened (OBSERVED: focus fell to Shuffle).
-            DispatchQueue.main.async { focusedFooterControl = .upNext }
+        // As lyrics: the same press closes what it opened (OBSERVED: focus fell to Shuffle).
+        DispatchQueue.main.async { focusedFooterControl = .upNext }
 #endif
-        } label: {
+    }
+
+#if os(tvOS)
+    /// Back takes one step: lyrics or Up Next first, then the player.
+    private var closePanel: (() -> Void)? {
+        if showingLyrics { return toggleLyrics }
+        if showingQueue { return toggleUpNext }
+        return nil
+    }
+#endif
+
+    private var upNextToggle: some View {
+        Button(action: toggleUpNext) {
             Image(systemName: "list.bullet")
                 .font(Self.footerGlyphFont)
                 .frame(minWidth: Self.footerControlSide, minHeight: Self.footerControlSide)
@@ -939,17 +992,18 @@ struct DulcetNowPlayingView: View {
         player.isPlaying || presentation == .destination || reduceMotion ? 1 : DulcetPlayerCover.pausedScale
     }
 
-    private func trackIdentity(alignment: HorizontalAlignment) -> some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+    private func trackIdentity(alignment: HorizontalAlignment, actionsBeside: Bool = false) -> some View {
+        let actionsBeside = actionsBeside || !dynamicTypeSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
 #if os(iOS) || os(macOS)
             // A row of its own: the cover gives way for it where there is no room to spare.
             DulcetListeningLine()
 #endif
             HStack(spacing: DulcetSpacing.sm) {
                 identityText
-                if !dynamicTypeSize.isAccessibilitySize { identityActions }
+                if actionsBeside { identityActions }
             }
-            if dynamicTypeSize.isAccessibilitySize { identityActions }
+            if !actionsBeside { identityActions }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 #if os(tvOS)
@@ -992,10 +1046,9 @@ struct DulcetNowPlayingView: View {
         // The title grows; its two actions stay in proportion with the transport below them.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
 #if os(tvOS)
-        // These sit past Repeat's right edge, and sections alone left Down from them going
-        // nowhere (OBSERVED on tvOS 27: focus stayed on More for every press), so a remote could
-        // not get back to the transport from here.
-        .onMoveCommand { if $0 == .down { playPauseFocused = true } }
+        // The bar lies under them. While a song can't be moved in there is nothing down there: they sit past
+        // Repeat's right edge, and sections alone left Down from them going nowhere (OBSERVED on tvOS 27).
+        .onMoveCommand { if $0 == .down, !canScrub { playPauseFocused = true } }
 #endif
     }
 
@@ -1006,6 +1059,22 @@ struct DulcetNowPlayingView: View {
 #endif
         return menu.equatable()
     }
+
+#if os(tvOS)
+    /// The player beside lyrics or Up Next. From any line there Left comes to Play, also from one above every control.
+    private var televisionColumn: some View {
+        VStack(alignment: .leading, spacing: Self.coverToTitleSpacing) {
+            playerCover(size: Self.televisionLyricsArtworkSize)
+            trackIdentity(alignment: .leading)
+            playbackProgress
+            transportControls
+            footer(alignment: .leading, showsQueueToggle: true)
+        }
+        .frame(width: Self.televisionLyricsColumnWidth)
+        .focusSection()
+        .defaultFocus($playPauseFocused, true, priority: .userInitiated)
+    }
+#endif
 
     private var transportControls: some View {
 #if os(tvOS)
@@ -1018,6 +1087,7 @@ struct DulcetNowPlayingView: View {
                 symbol: "shuffle",
                 font: .title3,
                 label: DulcetStrings.shuffle,
+                enabled: player.stationID == nil,
                 value: player.shuffleEnabled ? DulcetStrings.controlOn : DulcetStrings.controlOff
             ) {
                 onControl(.setShuffle(!player.shuffleEnabled))
@@ -1061,6 +1131,7 @@ struct DulcetNowPlayingView: View {
                 symbol: repeatSymbol,
                 font: .title3,
                 label: DulcetStrings.repeatMode,
+                enabled: player.stationID == nil,
                 value: repeatAccessibilityValue
             ) {
                 onControl(.cycleRepeat)
@@ -1071,6 +1142,9 @@ struct DulcetNowPlayingView: View {
         }
         // Centred on the scrubber above it and the controls below it.
         .frame(maxWidth: .infinity)
+        // From above and from below the remote comes to Play, not to whichever control lies nearest.
+        .focusSection()
+        .defaultFocus($playPauseFocused, true, priority: .userInitiated)
 #else
         HStack(spacing: 0) {
             controlButton(
@@ -1216,13 +1290,13 @@ struct DulcetNowPlayingView: View {
         .anchorPreference(key: DulcetPlayerLayoutKey.self, value: .bounds) { [.footer: $0] }
     }
 
-    /// iOS holds the time row in place as a selection opens. Its progress reads from the
+    /// iOS and Apple TV hold the time row in place as a selection opens. Its progress reads from the
     /// new session immediately, including before that session is ready to seek.
     static func showsProgressIndicator(
         progressBegan: Bool,
         phase: DulcetPlaybackPresentationPhase
     ) -> Bool {
-#if os(iOS)
+#if os(iOS) || os(tvOS)
         true
 #else
         progressBegan || phase == .paused
@@ -1236,20 +1310,6 @@ struct DulcetNowPlayingView: View {
         let timesGap = DulcetSpacing.xxs
 #endif
         return VStack(spacing: timesGap) {
-#if os(tvOS)
-            if player.phase == .buffering, bufferingCueShown || !player.progressBegan {
-                // An opening song lays it out from the start and shows it once the wait is long
-                // enough, so the controls under it do not jump when it appears. A quick jump
-                // inside a song never lays it out.
-                HStack(spacing: DulcetSpacing.xs) {
-                    ProgressView().controlSize(.small)
-                    Text(store.connectionTrouble ?? DulcetStrings.buffering).font(.footnote)
-                }
-                .opacity(bufferingCueShown ? 1 : 0)
-                .accessibilityHidden(!bufferingCueShown)
-                .accessibilityIdentifier("dulcet.now-playing.buffering")
-            }
-#endif
             if Self.showsProgressIndicator(progressBegan: player.progressBegan, phase: player.phase) {
                 // The state is read here, so a scrub redraws the player; the position is read
                 // inside, so a playback tick redraws only the progress and the times.
@@ -1322,7 +1382,6 @@ struct DulcetNowPlayingView: View {
             // the title doubled (round 11 XXXL frames), and uncapped they outgrew the
             // queue's own capped titles.
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-#if !os(tvOS)
             .overlay {
                 if player.phase == .buffering, cueShown {
                     HStack(spacing: DulcetSpacing.xs) {
@@ -1334,17 +1393,17 @@ struct DulcetNowPlayingView: View {
                     .accessibilityIdentifier("dulcet.now-playing.buffering")
                 }
             }
-#endif
         }
     }
 
     @ViewBuilder
     private func playbackProgressIndicator(seconds: Double) -> some View {
 #if os(tvOS)
-        ProgressView(value: player.duration == nil ? 0 : seconds, total: durationSeconds)
-            // The system's unplayed track is close to the window's colour.
-            .tint(Color.white)
-            .background(Color.white.opacity(0.28), in: Capsule())
+        DulcetTVScrubber(value: scrubValue(player.duration == nil ? 0 : seconds), duration: durationSeconds,
+                         song: ScrubSelection(player), isSeekable: canScrub, onEditingChanged: scrubEditingChanged) {
+            onControl(player.isPlaying ? .pause : .play)
+        }
+        .onDisappear { scrubPreview = nil }
 #else
         if player.seekability == .seekable, player.duration != nil {
 #if os(macOS)
@@ -1370,6 +1429,10 @@ struct DulcetNowPlayingView: View {
         }
 #endif
     }
+
+#if os(tvOS)
+    private var canScrub: Bool { player.seekability == .seekable && player.duration != nil }
+#endif
 
     private struct ScrubSelection: Hashable {
         let sessionID: DulcetPlaybackSessionID?
@@ -1775,6 +1838,10 @@ struct DulcetNowPlayingSheet: View {
                     )
                 }
             }
+            // The page in a navigation stack has a safe area of its own. Opened after a search on an
+            // iPad since turned, it kept the upright keyboard's room at its bottom, 340 points on an
+            // iPad mini, though the window and the player's host had let go of it (OBSERVED on iPadOS 27.0).
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

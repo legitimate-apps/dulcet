@@ -35,7 +35,7 @@ import XCTest
 ///
 /// Self-contained on purpose: it shares no helper with DulcetTVUITests.swift.
 final class DulcetTVAccountConnectStatesUITests: XCTestCase {
-    private static let sections = ["listenNow", "library", "browse", "search", "nowPlaying", "settings"]
+    private static let sections = DulcetTVPages.sections
     private var afterTest: [() -> Void] = []
 
     override func setUp() {
@@ -75,8 +75,8 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         // 0. A clean start: a saved account from an earlier test is connected and signed out.
         app.launchArguments = []
         app.launch()
-        guard let firstSection = awaitSection(app, among: ["Account", "Listen Now"]) else { return }
-        if firstSection == "Listen Now" {
+        guard let firstSection = awaitSection(app, among: ["Account", "Home"]) else { return }
+        if firstSection == "Home" {
             print("DULCET TV ACCOUNT STATE cleanup=saved-account-signed-out")
             guard connectByLaunchHook(app, server: server), signOutByRemote(app) else { return }
             app.terminate()
@@ -119,7 +119,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         guard typeByRemote(server.url, into: addressField, in: app),
               setLocalHTTPByRemote(app, on: false),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let plaintextRefused = element(labelPrefix: "Local HTTP Is Not Allowed", in: app)
+        let plaintextRefused = element(labelPrefix: "This Address Isn’t Encrypted", in: app)
         guard plaintextRefused.waitForExistence(timeout: 15) else {
             XCTFail("Plain HTTP without the consent must show the security error: " + app.debugDescription)
             return
@@ -131,7 +131,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         guard setLocalHTTPByRemote(app, on: true),
               typeByRemote(refusedURL, into: addressField, in: app),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let unreachable = element(labelPrefix: "The Server Could Not Be Reached", in: app)
+        let unreachable = element(labelPrefix: "Can’t Reach the Server", in: app)
         guard unreachable.waitForExistence(timeout: 45), tryAgain.waitForExistence(timeout: 5) else {
             XCTFail("A refused connection must show the transport error: " + app.debugDescription)
             return
@@ -143,7 +143,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
               typeByRemote(server.password + "-wrong", into: app.secureTextFields["dulcet.account-connect.password"].firstMatch,
                            in: app, secure: true),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let rejected = element(labelPrefix: "The Username or Password Was Not Accepted", in: app)
+        let rejected = element(labelPrefix: "Wrong Username or Password", in: app)
         guard rejected.waitForExistence(timeout: 45) else {
             XCTFail("A wrong password must show the server's authentication answer: " + app.debugDescription)
             return
@@ -155,7 +155,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         guard typeByRemote(server.url + "/app", into: addressField, in: app),
               typeByRemote(server.password, into: passwordField, in: app, secure: true),
               pressByRemote(app.buttons["Sign In Again"].firstMatch, in: app, name: "Sign In Again") else { return }
-        let notOpenSubsonic = element(labelPrefix: "This Is Not an OpenSubsonic Endpoint", in: app)
+        let notOpenSubsonic = element(labelPrefix: "This Isn’t a Music Server Dulcet Knows", in: app)
         guard notOpenSubsonic.waitForExistence(timeout: 45) else {
             XCTFail("The web-player address must show the protocol error: " + app.debugDescription)
             return
@@ -170,7 +170,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         afterTest.append { _ = proxy.control("POST", "state=off") }
         guard typeByRemote(proxy.url, into: addressField, in: app),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let serverRejected = element(labelPrefix: "The Server Rejected Account Setup", in: app)
+        let serverRejected = element(labelPrefix: "The Server Couldn’t Sign You In", in: app)
         guard serverRejected.waitForExistence(timeout: 45) else {
             XCTFail("An OpenSubsonic server error must show the server error: " + app.debugDescription)
             return
@@ -202,7 +202,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         XCTAssertGreaterThan(accepted, 0, "The progress shown must have been a real connection to the silent port")
         print("DULCET TV ACCOUNT STATE left=in-progress via=cancel silent-connections=\(accepted)")
 
-        // 9. Connected: the account submitted through Connect's own path lands on Listen Now,
+        // 9. Connected: the account submitted through Connect's own path lands on Home,
         //    and Connection, reached through the section bar, says connected.
         app.terminate()
         guard connectByLaunchHook(app, server: (url: proxy.url, username: server.username, password: server.password)) else { return }
@@ -224,7 +224,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         defer { setLocalFixtureServer(running: true) }
         defer { _ = proxy.control("POST", "state=off", path: "/__dulcet/outage") }
         app.terminate(); app.launch()
-        guard awaitSection(app, among: ["Listen Now"]) != nil else { return }
+        guard awaitSection(app, among: ["Home"]) != nil else { return }
         guard selectSection(app, "library") else {
             XCTFail("Offline Home must reach Library through the section bar: " + app.debugDescription)
             return
@@ -264,7 +264,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         app.terminate()
         app.launchArguments = []
         app.launch()
-        guard awaitSection(app, among: ["Listen Now"]) != nil else { return }
+        guard awaitSection(app, among: ["Home"]) != nil else { return }
         guard selectSection(app, "settings") else { return }
         XCTAssertTrue(connected.waitForExistence(timeout: 20),
                       "The saved account must reconnect after an unreadable pointer: " + app.debugDescription)
@@ -274,7 +274,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
     // MARK: - Steps
 
     /// Launches with the account handed to the form by the DEBUG hook, which submits it through
-    /// Connect's own path, waits for Listen Now, and opens Connection by remote.
+    /// Connect's own path, waits for Home, and opens Connection by remote.
     @MainActor
     private func connectByLaunchHook(_ app: XCUIApplication, server: Server) -> Bool {
         app.terminate()
@@ -286,15 +286,15 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         ]
         app.launch()
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
-        while app.navigationBars.firstMatch.identifier != "Listen Now", ContinuousClock.now < deadline {
+        while DulcetTVPages.title(app) != "Home", ContinuousClock.now < deadline {
             Thread.sleep(forTimeInterval: 0.25)
         }
-        guard app.navigationBars.firstMatch.identifier == "Listen Now" else {
-            XCTFail("A connection made at launch must land on Listen Now: " + app.debugDescription)
+        guard DulcetTVPages.title(app) == "Home" else {
+            XCTFail("A connection made at launch must land on Home: " + app.debugDescription)
             return false
         }
         guard selectSection(app, "settings") else {
-            XCTFail("The section bar must reach Connection from Listen Now: " + app.debugDescription)
+            XCTFail("The section bar must reach Connection from Home: " + app.debugDescription)
             return false
         }
         guard app.buttons["Sign Out"].firstMatch.waitForExistence(timeout: 60) else {
@@ -451,7 +451,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
 
     // MARK: - Focus
 
-    /// The navigation bar's identifier once it is one of `sections`, within 30 seconds.
+    /// The page's name once it is one of `sections`, within 30 seconds.
     @MainActor
     private func awaitSection(_ app: XCUIApplication, among sections: [String]) -> String? {
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
@@ -459,12 +459,11 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
             if sections.contains("Account"), app.descendants(matching: .any)["dulcet.account.settingsForm"].firstMatch.exists {
                 return "Account"
             }
-            let bar = app.navigationBars.firstMatch
-            if bar.exists, sections.contains(bar.identifier) { return bar.identifier }
+            if let title = DulcetTVPages.title(app), sections.contains(title) { return title }
             Thread.sleep(forTimeInterval: 0.25)
         } while ContinuousClock.now < deadline
         XCTFail("Launch must open one of \(sections); observed "
-                + "\(app.navigationBars.firstMatch.identifier.debugDescription): " + app.debugDescription)
+                + "\(DulcetTVPages.title(app).debugDescription): " + app.debugDescription)
         return nil
     }
 
@@ -567,6 +566,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
     /// Reaches a section through the bar, by remote: Up onto the bar, across to the section, Select.
     @MainActor
     private func selectSection(_ app: XCUIApplication, _ section: String) -> Bool {
+        if DulcetTVPages.isReady(section, leavingPlayerIn: app) { return true }
         guard let target = Self.sections.firstIndex(of: section) else { return false }
         var reached = focusedSection(app) != nil
         for _ in 0..<4 where !reached {

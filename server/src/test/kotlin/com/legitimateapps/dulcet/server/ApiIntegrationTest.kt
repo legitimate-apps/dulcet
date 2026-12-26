@@ -166,6 +166,12 @@ class ApiIntegrationTest {
         assertContentEquals(Files.readAllBytes(ctx.config.musicFolder.resolve(file)),full.readRawBytes())
         val head=client.head(path);assertEquals(HttpStatusCode.OK,head.status);assertEquals(Files.size(ctx.config.musicFolder.resolve(file)).toString(),head.headers["Content-Length"]);assertTrue(head.readRawBytes().isEmpty())
         val range=client.get(path) { header("Range","bytes=0-15") };assertEquals(HttpStatusCode.PartialContent,range.status);assertEquals(16,range.readRawBytes().size)
+        // A download that was cut off goes on by the song's mark, and starts anew once the file is another one.
+        suspend fun goOn(url:String,mark:String)=client.get(url) { header("Range","bytes=16-31");header("If-Range",mark) }
+        for(url in listOf(path,"/rest/stream?u=media&p=password&v=1.16.1&c=test&f=json&format=raw&id=$track")) {
+            val mark=client.get(url).headers[HttpHeaders.ETag]!!
+            assertEquals(HttpStatusCode.PartialContent,goOn(url,mark).status);assertEquals(HttpStatusCode.OK,goOn(url,"\"another file\"").status)
+        }
         val unsatisfiable=client.get(path) { header("Range","bytes=99999999-") }
         assertEquals(HttpStatusCode.RequestedRangeNotSatisfiable,unsatisfiable.status)
         assertEquals("bytes */${Files.size(ctx.config.musicFolder.resolve(file))}",unsatisfiable.headers[HttpHeaders.ContentRange])
