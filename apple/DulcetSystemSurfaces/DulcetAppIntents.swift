@@ -83,6 +83,13 @@ struct DulcetFavouriteCurrentIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Favorite Current Song"
     @MainActor func perform() async throws -> some IntentResult { try await DulcetSystemActions.shared.favouriteCurrent(); return .result() }
 }
+struct DulcetRequestCurrentIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "Request Current Song"
+    @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
+        let title = try await DulcetSystemActions.shared.requestCurrent()
+        return .result(dialog: "Requested “\(title)”.")
+    }
+}
 struct DulcetAddCurrentToPlaylistIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Add Current Song to Playlist"
     @Parameter(title: "Playlist name") var name: String
@@ -99,6 +106,7 @@ struct DulcetShortcuts: AppShortcutsProvider {
         AppShortcut(intent: DulcetFavouritesIntent(), phrases: ["Play my favorites in \(.applicationName)", "Play my favorite songs in \(.applicationName)"], shortTitle: "Play Favorites", systemImageName: "heart.fill")
         AppShortcut(intent: DulcetAddCurrentToPlaylistIntent(), phrases: ["Add this song to a playlist in \(.applicationName)"], shortTitle: "Add to Playlist", systemImageName: "text.badge.plus")
         AppShortcut(intent: DulcetFavouriteCurrentIntent(), phrases: ["Favorite this song in \(.applicationName)"], shortTitle: "Favorite Song", systemImageName: "heart")
+        AppShortcut(intent: DulcetRequestCurrentIntent(), phrases: ["Request this song in \(.applicationName)"], shortTitle: "Request Song", systemImageName: "arrow.down.to.line")
     }
 }
 
