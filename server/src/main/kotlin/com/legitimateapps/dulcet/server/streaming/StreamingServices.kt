@@ -360,29 +360,39 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     // ---- connecting ----------------------------------------------------------------------------
 
-    private data class Visit(val picture: String, val words: String, val expires: Long?) {
+    internal fun personName(userId: String) = ctx.db.read {
+        string("SELECT COALESCE(NULLIF(TRIM(p.display_name),''),u.name) FROM user u LEFT JOIN api_profile p ON p.user_id=u.id WHERE u.id=?", userId)
+    }
+
+    private class Visit(step: JsonObject, val target: String?, val words: String?, until: Long?) {
         val ticket = secret(24)
+        val expires = minOf(until ?: Long.MAX_VALUE, System.currentTimeMillis() + 10 * 60_000L)
+        val image = step.text("image").takeIf { step.text("type") == "progress" }
+        val code = step.text("copy_text")
+        private val type = step.text("type")
+        private val id = step.text("step_id")
+        private val url = step.text("url")
+        fun matches(step: JsonObject) = type == step.text("type") && id == step.text("step_id") &&
+            url == step.text("url") && code == step.text("copy_text") && (type != "progress" || image == step.text("image"))
     }
 
     /** A connection being made. [relay] opens its pages on this server, for a browser that cannot reach Music Assistant. */
     private class Flow(val id: String, val userId: String, val service: String, val before: Set<String>, val repair: String?) {
         val relay = secret(24)
-        private var visit: Visit? = null
+        @Volatile private var visit: Visit? = null
 
-        // Polls keep the address stable until somebody opens it or the service changes the step.
-        @Synchronized fun address(origin: String, next: Visit): String {
-            if (visit != next) visit = next
-            return "$origin$PATH/open/${visit!!.ticket}"
+        // A phone can fetch a scanned address twice. Polling must neither replace it nor extend its lifetime.
+        @Synchronized fun observe(step: JsonObject) {
+            if (visit?.matches(step) == false) visit = null
         }
 
-        @Synchronized fun clearVisit() { visit = null }
-
-        @Synchronized fun take(ticket: String): Visit? {
-            val page = visit ?: return null
-            if (page.ticket != ticket || expired || over != null || finish != null || System.currentTimeMillis() >= (page.expires ?: Long.MAX_VALUE)) return null
-            visit = null
-            return page
+        @Synchronized fun address(origin: String, step: JsonObject, target: String?, words: String?, until: Long?): String {
+            val page = visit?.takeIf { it.matches(step) } ?: Visit(step, target, words, until).also { visit = it }
+            return "$origin$PATH/open/${page.ticket}"
         }
+
+        fun page(ticket: String) = visit?.takeIf { it.ticket == ticket && !expired && over == null && finish == null && System.currentTimeMillis() < it.expires }
+
         val began = System.currentTimeMillis()
         /** Forms without a question answered so far. */
         var skipped = 0
@@ -482,6 +492,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                         if (step != null) when (step.text("type")) {
                             "abort" -> stop(flow, step.text("reason"), closed = true)
                             "finish" -> scope.launch { confirm(flow, step) }
+                            else -> if (step.text("type") != null) flow.observe(step)
                         }
                     }
                 }
@@ -524,7 +535,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     private suspend fun current(flow: Flow): JsonObject? {
         flow.finish?.let { return it }
         return try {
-            (ask(flow.userId, "config/flows/get") { put("flow_id", flow.id) } as JsonObject).also { flow.lost = 0 }
+            (ask(flow.userId, "config/flows/get") { put("flow_id", flow.id) } as JsonObject).also { flow.lost = 0; flow.observe(it) }
         } catch (error: MusicAssistantFailure) {
             if (error.status in 400..499 && error.status != 429) {
                 stop(flow, ServiceWords.failure(error))
@@ -688,13 +699,17 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     private suspend fun present(flow: Flow, step: JsonObject, origin: String): JsonObject {
         flow.over?.let { return it }
         flow.finish?.let { return confirm(flow, it) }
-        if (step.text("type") != "progress" || step.text("image").isNullOrBlank()) flow.clearVisit()
+        flow.observe(step)
         val spotifyForm = step.text("step_id").takeIf { flow.service == SPOTIFY && step.text("type") == "form" }
         if (flow.spotifyForm != spotifyForm) flow.approval = null
         flow.spotifyForm = spotifyForm
         // Signed in to on the service's own page, whose cookies fill in the form.
         val isSignIn = BROWSER[flow.service]?.let { browser -> step["entries"].objects().any { it.text("key") in browser.cookies } } == true
-        fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j("id" to flow.id, "service" to flow.service, "type" to type, "title" to ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn, kind(flow.service)?.name ?: ServiceKind.name(flow.service)), "text" to ServiceWords.text(flow.service, step.text("step_id"), step.text("description"), isSignIn), *more).filterValues { it != JsonNull })
+        val text = ServiceWords.text(flow.service, step.text("step_id"), step.text("description"), isSignIn)
+        val title = ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn, kind(flow.service)?.name ?: ServiceKind.name(flow.service))
+        fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j(
+            "id" to flow.id, "service" to flow.service, "type" to type, "title" to title, "text" to text, *more,
+        ).filterValues { it != JsonNull })
         val expires = (step["expires_at"] as? JsonPrimitive)?.doubleOrNull?.let { (it * 1000).toLong() }
         val until = expires?.let { Instant.ofEpochMilli(it).toString() }
         return when (step.text("type")) {
@@ -741,12 +756,15 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 }, url)
             }
             "external" -> {
-                val url = step.text("url").orEmpty()
-                if (flow.service == APPLE) {
-                    // Its page lives at Music Assistant; a device gets one from here, or signs in with the token alone.
+                val url = step.text("url") ?: return stop(flow, ServiceWords.interrupted)
+                val target = if (flow.service == APPLE) {
                     flow.developerToken = flow.developerToken ?: developerToken(url)
-                    answer("open", "url" to "$origin$PATH/sign-in/${flow.relay}", "developerToken" to flow.developerToken, "until" to until)
-                } else answer("open", "url" to returning(url, "$origin$PATH/callback/${flow.relay}"), "code" to step.text("copy_text"), "until" to until)
+                    "$origin$PATH/sign-in/${flow.relay}"
+                } else returning(url, "$origin$PATH/callback/${flow.relay}")
+                if (!webAddress(target)) return stop(flow, ServiceWords.interrupted)
+                val words = text ?: "Enter this code to sign in.".takeUnless { step.text("copy_text").isNullOrBlank() }
+                val short = flow.address(origin, step, target, words, expires)
+                answer("open", "url" to target, "shortUrl" to short, "code" to step.text("copy_text"), "developerToken" to flow.developerToken, "until" to until)
             }
             "progress" -> {
                 val progress = ServiceWords.progress(step.text("step_id"), step.text("progress_text"))
@@ -754,13 +772,18 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     ?: return answer("wait", "progress" to progress, "until" to until)
                 if (image.length > MAX_PICTURE || !PICTURE.containsMatchIn(image) || image.endsWith(',')) return stop(flow, ServiceWords.interrupted)
                 val words = listOfNotNull(ServiceWords.help(step.text("title")), ServiceWords.help(step.text("description")), progress).distinct().joinToString(" ")
-                val url = flow.address(origin, Visit(image, words, expires))
-                answer("open", "url" to url, "until" to until)
+                val url = flow.address(origin, step, step.text("url")?.takeIf(::webAddress), words, expires)
+                answer("open", "url" to url, "shortUrl" to url, "code" to step.text("copy_text"), "until" to until)
             }
             "finish" -> confirm(flow, step)
             else -> stop(flow, step.text("reason"), closed = step.text("type") == "abort")
         }
     }
+
+    private fun webAddress(url: String) = runCatching {
+        val uri = URI(url)
+        uri.scheme?.lowercase() in setOf("http", "https") && uri.host != null && uri.rawUserInfo == null
+    }.getOrDefault(false)
 
     /** [url] with this server's own address in `state`, where Music Assistant put its. */
     private fun returning(url: String, callback: String): String = STATE.replace(url) { found ->
@@ -790,14 +813,16 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             call.response.header("Cache-Control", "no-store")
             call.response.header("Referrer-Policy", "no-referrer")
             val ticket = call.parameters["ticket"].orEmpty()
-            val visit = if (call.request.httpMethod == HttpMethod.Get) flows.values.firstNotNullOfOrNull { it.take(ticket) } else null
-            if (visit == null) return@handle call.respondText("", status = HttpStatusCode.NotFound)
+            val page = if (call.request.httpMethod == HttpMethod.Get) flows.values.firstNotNullOfOrNull { flow ->
+                flow.page(ticket)?.let { flow to it }
+            } else null
+            if (page == null) return@handle call.respondText("", status = HttpStatusCode.NotFound)
+            val (flow, visit) = page
+            val person = personName(flow.userId) ?: return@handle call.respondText("", status = HttpStatusCode.NotFound)
             val nonce = secret(18)
-            call.response.header("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; sandbox")
+            call.response.header("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; sandbox allow-top-navigation-by-user-activation")
             call.response.header("X-Content-Type-Options", "nosniff")
-            call.respondText("""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-                <style nonce="$nonce">body{margin:10vh auto;width:min(90%,26rem);font:18px/1.45 system-ui;text-align:center;overflow-wrap:anywhere}img{width:100%;max-height:65vh;object-fit:contain}</style>
-                <img alt="" src="${Players.escape(visit.picture)}"><p>${Players.escape(visit.words)}</p>""", ContentType.Text.Html)
+            call.respondText(connectPage(flow.service, person, visit, nonce), ContentType.Text.Html)
         } }
         route.route("$PATH/sign-in/{relay}") { handle { page(call) { flow -> flow.developerToken?.let { SIGN_IN.replace("%TOKEN%", JsonPrimitive(it).toString()).replace("%CALLBACK%", "../callback/${flow.relay}").replace("%NAME%", name(flow)) } } } }
         route.route("$PATH/callback/{relay}") { handle { page(call) { flow ->
@@ -813,7 +838,35 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         } } }
     }
 
-    private fun name(flow: Flow) = Players.escape(ctx.users.byId(flow.userId)?.name.orEmpty())
+    private fun connectPage(service: String, person: String, visit: Visit, nonce: String): String {
+        val kind = kind(service) ?: ServiceKind(service, ServiceKind.name(service), "#303036")
+        val symbol = kind.symbol?.let { ServiceKind.symbol(it) }?.let {
+            """<img alt="" src="data:image/png;base64,${Base64.getEncoder().encodeToString(it)}">"""
+        } ?: Players.escape(kind.name.take(1).uppercase())
+        val code = visit.code?.takeIf { it.isNotBlank() }?.let { """<strong dir="ltr">${Players.escape(it)}</strong>""" }.orEmpty()
+        val image = visit.image?.let { """<img class="picture" alt="Sign-in code" src="${Players.escape(it)}">""" }.orEmpty()
+        val words = visit.words?.takeIf { it.isNotBlank() }?.let { "<p>${Players.escape(it)}</p>" }.orEmpty()
+        val button = visit.target?.let { """<a href="${Players.escape(it)}" rel="noreferrer">Continue</a>""" }.orEmpty()
+        return """<!doctype html><html lang="en"><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <meta name="color-scheme" content="light dark"><title>Connect ${Players.escape(kind.name)}</title>
+            <style nonce="$nonce">
+            body{margin:0;min-height:100vh;display:grid;place-items:center;font:1.125rem/1.5 system-ui,sans-serif;text-align:center;overflow-wrap:anywhere}
+            main{width:min(88vw,23rem);padding:2rem 0}
+            header{display:grid;place-items:center;margin:auto;width:4rem;height:4rem;border-radius:24%;background:${kind.color};color:white;font-size:2rem;font-weight:700}
+            header img{width:75%}
+            h1{font-size:1.55rem;line-height:1.25;margin:1.25rem 0}
+            strong{font-size:2rem;letter-spacing:.06em;user-select:all}
+            .picture{display:block;margin:1rem auto;width:90%;max-height:50vh;object-fit:contain;background:white;padding:4%}
+            p{margin:1rem 0 0}
+            a{display:block;margin-top:1.75rem;background:#c90038;color:white;font-weight:650;text-decoration:none;border-radius:1rem;padding:.85rem}
+            @media(prefers-color-scheme:dark){header{outline:1px solid #666}a{background:#ff5275;color:#160209}}
+            </style><main><header aria-hidden="true">$symbol</header>
+            <h1>Connect <bdi>${Players.escape(kind.name)}</bdi> for <bdi>${Players.escape(person)}</bdi></h1>
+            $code$image$words$button</main></html>"""
+    }
+
+    private fun name(flow: Flow) = Players.escape(personName(flow.userId).orEmpty())
 
     /** What a page of ours sent; null when it can't be read, which is nobody's business to log. */
     private suspend fun body(call: ApplicationCall): Map<String, String>? {

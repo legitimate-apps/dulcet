@@ -18,6 +18,10 @@ follow [Discover](dulcet-discover-extension.md).
 | `cancelDulcetStreamingStep` | `id` | none |
 | `setDulcetStreamingTaste` | `artists` | none |
 
+Both `dulcetStreaming` and every `dulcetStreamingStep` include `person` (the signed-in account ID, a string) and
+`personName` (its display name or username, a string). Both fields are optional when reading older servers.
+Use the ID to compare accounts on the same server.
+
 `dulcetStreaming` has `service[]`, what the person can play from in the order it is asked, and `available[]`, what
 can be connected: `apple_music`, `spotify`, `tidal`, `deezer`, `qobuz`, `soundcloud`. A service has `id`,
 `service`, `account` where it says whose it is, `own`, and `working`. One with `own` false is shared with the person
@@ -41,9 +45,15 @@ what to do, and are left out where the page or the form does.
 | `done` | Connected. |
 | `failed` | It ended; `error` says why. |
 
-A picture to scan comes as `open`. Its `url` is a one-use `GET /streaming/open/{ticket}` on the same server
-under the same route prefix. The random address needs no sign-in and expires with the step or setup.
-The page displays only the instructions and a PNG, JPEG, WebP or SVG data image (up to 512 KiB encoded).
+Every `open` step also has `shortUrl` (an absolute URL string, optional on older servers). Use it for the
+television's QR code. It points to `GET /streaming/open/{ticket}` on the requesting device's server address,
+including its route prefix. No sign-in is needed. The page names the service and person, shows any code
+and instructions, and offers Continue to open the sign-in address. The original `url` still works directly.
+A picture to scan comes as `open` with the same page in `url` and `shortUrl`. It displays the PNG, JPEG, WebP
+or SVG data image (up to 512 KiB encoded) and needs no button when there is no further address.
+
+The random ticket belongs to one step. Browsers can load it repeatedly. It returns 404 once the step
+changes, setup ends, or ten minutes pass, whichever comes first. Polling does not extend it.
 
 Read the step again every two seconds during `open` and `wait`. `until` is when the step runs out. Answers go in
 `values`, a JSON object of field keys; send them as a form POST, never in an address. At Apple Music's `open` step

@@ -4,6 +4,7 @@ import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.streaming.AskedAlbum
 import com.legitimateapps.dulcet.server.streaming.AskedSong
 import com.legitimateapps.dulcet.server.streaming.ServiceSong
+import com.legitimateapps.dulcet.server.streaming.text
 import com.legitimateapps.dulcet.server.v1.j
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -37,13 +38,31 @@ class ServiceSongsTest {
                 Db.temporary().use { db -> ServerContext(config, db).use { ctx ->
                     val user = ctx.users.create("listener", "password", false)
                     testApplication {
-                        application { routing { ctx.restApi().install(this) } }
+                        application { routing { ctx.restApi().install(this); ctx.serviceSongs.services!!.install(this) } }
                         assistant.connect(ctx)
                         Station(ctx, assistant, client, user.id).block()
                     }
                 } }
             }
         } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun `a scanned sign-in belongs to one person and expires when they change steps`() = station {
+        var page = j("flow_id" to "sign-in", "type" to "external", "url" to "https://music.example/", "copy_text" to "1234")
+        assistant.setup = { command, _ -> if (command in setOf("config/providers/setup", "config/flows/get")) 200 to page.toString() else null }
+        val services = ctx.serviceSongs.services!!
+        val first = services.connect(user, "tidal", "https://home.example/music")
+        val short = first.text("shortUrl")!!
+        assertEquals(short, services.step(user, "sign-in", "https://home.example/music").text("shortUrl"))
+        val path = short.removePrefix("https://home.example/music")
+        assertTrue(path.startsWith("/streaming/open/"))
+        repeat(2) {
+            val html = client.get(path).bodyAsText()
+            assertTrue("listener" in html && "1234" in html && "https://music.example/" in html)
+        }
+        page = j("type" to "progress")
+        services.step(user, "sign-in", "https://home.example/music")
+        assertEquals(HttpStatusCode.NotFound, client.get(path).status)
     }
 
     @Test fun `two performers on a compilation get their own recordings of the same title`() = station {
