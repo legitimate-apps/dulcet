@@ -655,6 +655,9 @@ public final class DulcetPresentationStore {
     /// Listening with others (SharePlay), installed by the production composition.
     @ObservationIgnored public var listenTogether: DulcetListening? {
         didSet {
+            listenTogether?.onUpdateNeeded = { [weak self] in
+                self?.librarySession?.post(String(localized: "Update Dulcet on both devices to listen together."))
+            }
             listenTogether?.onParticipation = { [weak self] together, keepsQueue in
                 guard let self else { return }
                 queueFeeder.temporaryQueue = !keepsQueue

@@ -12,7 +12,7 @@ import AppKit
 /// "Listen to this with me", as the system carries it to the people invited. The song is named only
 /// for the invitation; the queue itself travels inside the session.
 public struct DulcetListenActivity: GroupActivity, Transferable {
-    public static let activityIdentifier = (Bundle.main.bundleIdentifier ?? "com.legitimateapps.dulcet") + ".listen"
+    public static let activityIdentifier = (Bundle.main.bundleIdentifier ?? "com.legitimateapps.dulcet") + ".listen.v2"
 
     let title: String
     let artist: String
@@ -30,6 +30,11 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
     public static var transferRepresentation: some TransferRepresentation {
         GroupActivityTransferRepresentation { $0 }
     }
+}
+
+struct LegacyListenActivity: GroupActivity {
+    static let activityIdentifier = (Bundle.main.bundleIdentifier ?? "com.legitimateapps.dulcet") + ".listen"
+    var metadata: GroupActivityMetadata { GroupActivityMetadata() }
 }
 
 /// "What are you playing?", from someone who has just come and heard nothing yet.
@@ -54,6 +59,8 @@ struct DulcetListenQuestion: Codable, Sendable {}
     @ObservationIgnored private var watches: Set<AnyCancellable> = []
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var arrivals: Task<Void, Never>?
+    @ObservationIgnored private var olderInvitations: Task<Void, Never>?
+    @ObservationIgnored var onUpdateNeeded: (() -> Void)?
     /// Sessions this app has started with its queue. Back in one of them, the others' queue counts.
     @ObservationIgnored private var hosted: Set<UUID> = []
 
@@ -70,6 +77,12 @@ struct DulcetListenQuestion: Codable, Sendable {}
         self.account = account
         arrivals = Task { [weak self] in
             for await session in DulcetListenActivity.sessions() { self?.begin(session) }
+        }
+        olderInvitations = Task { [weak self] in
+            for await session in LegacyListenActivity.sessions() {
+                session.leave()
+                self?.onUpdateNeeded?()
+            }
         }
         #if DEBUG
         // Shows the player's line without a session: `-dulcet-debug-listening 3` people, or a missing song's title.

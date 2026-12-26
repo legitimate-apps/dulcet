@@ -100,7 +100,7 @@ public enum DulcetListenChange: Equatable, Sendable {
 /// The queue everyone in the session shares. Always sent whole, so whoever joins late or misses a
 /// message is right again with the next one.
 public struct DulcetListenState: Codable, Equatable, Sendable {
-    public static let currentFormat = 1
+    public static let currentFormat = 2
     /// Keeps a message well under the size the system allows for one.
     public static let maximumUpcoming = 150
     public static let maximumPlayed = 20

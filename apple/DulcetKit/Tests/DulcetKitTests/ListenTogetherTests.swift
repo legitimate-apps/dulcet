@@ -58,6 +58,19 @@ import Testing
         #expect(again == nil)
     }
 
+    @Test func olderInvitationsAndQueuesCannotStartANewGroup() throws {
+        #if os(iOS) || os(macOS)
+        #expect(LegacyListenActivity.activityIdentifier != DulcetListenActivity.activityIdentifier)
+        #endif
+        var receiver = DulcetListenQueue(me: Self.b)
+        let data = try JSONEncoder().encode(started([song("Old")], [Self.a])[0].state)
+        var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old["format"] = 1
+        let state = try JSONDecoder().decode(DulcetListenState.self, from: JSONSerialization.data(withJSONObject: old))
+        _ = receiver.receive(state)
+        #expect(receiver.state.turn == 0 && receiver.state.format != 1)
+    }
+
     @Test func aLateListenerGetsTheWholeQueueFromOneMessage() {
         let songs = [song("1"), song("2")]
         let queues = started(songs, [Self.a, Self.b])
