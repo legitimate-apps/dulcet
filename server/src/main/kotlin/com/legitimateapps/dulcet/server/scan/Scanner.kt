@@ -598,24 +598,26 @@ class Scanner(
             runCatching { afterCatalogCommit(delta) }.onFailure { log.warn("wish fulfilment wakeup deferred") }
         }
 
-        val moves = if (rehearsedChanges > 0 && probed.size + removed.size > rehearsedChanges && removed.isNotEmpty())
-            db.read { independentMoves(probed.filter { it.path !in existing }, removed.toSet(), allFingerprints) }
-        else emptyMap()
-        if (moves.isEmpty()) writePart(probed, removed, true)
-        else {
+        if (rehearsedChanges <= 0 || probed.size + removed.size <= rehearsedChanges || removed.isEmpty()) {
+            writePart(probed, removed, true)
+        } else {
+            val independent = db.read { independentArrivals(probed.filter { it.path !in existing }, removed.toSet(), allFingerprints) }
             val pending = probed.associateByTo(LinkedHashMap()) { it.path }
             val gone = removed.toMutableSet()
-            var entries = moves.keys.map { present.getValue(it) }
+            var entries = independent.keys.map { present.getValue(it) }
             // A move takes two changes, and its old row stays in the catalog until its new one goes in.
             while (entries.isNotEmpty() && pending.size + gone.size > rehearsedChanges) {
                 val end = endOfPart(entries, (rehearsedChanges / 2).coerceAtLeast(1))
                 val batch = entries.take(end).map { pending.remove(it.relative)!! }
-                val sources = batch.map { moves.getValue(it.path) }
+                val sources = batch.mapNotNull { independent.getValue(it.path) }
                 gone.removeAll(sources.toSet())
                 writePart(batch, sources, pending.isEmpty() && gone.isEmpty())
                 entries = entries.subList(end, entries.size)
             }
-            if (pending.isNotEmpty() || gone.isNotEmpty()) writePart(pending.values.toList(), gone.toList(), true)
+            if (pending.isNotEmpty()) writePart(pending.values.toList(), gone.toList(), true)
+            else gone.chunked(rehearsedChanges).let { parts ->
+                parts.forEachIndexed { index, paths -> writePart(emptyList(), paths, index == parts.lastIndex) }
+            }
         }
         val result = ScanResult(added = probed.count { existing[it.path] == null }, updated = probed.count { existing[it.path] != null }, removed = removed.size, unchanged = unchanged, failed = failed)
         log.info("scan work: tracks={} tags_read={} unreadable={} identities_adopted={}", files.size, changed.size, waiting.size, files.count { it.relative !in previousIdentities })
@@ -623,13 +625,24 @@ class Scanner(
         return result
     }
 
-    /** Only take a move out of the set together with its one source. Swaps, retags and ambiguous
+    /** A new song has no source, a move goes with its one source. Swaps, retags and ambiguous
      * copies still need to be considered together, even when the files are all the same size. */
-    private fun Db.Session.independentMoves(arrivals: List<TrackInfo>, removed: Set<String>, fingerprints: Map<String, String>): Map<String, String> {
+    private fun Db.Session.independentArrivals(arrivals: List<TrackInfo>, removed: Set<String>, fingerprints: Map<String, String>): Map<String, String?> {
         val counts = fingerprints.values.groupingBy { it }.eachCount()
-        val moves = LinkedHashMap<String, String>()
+        val sources = LinkedHashMap<String, String?>()
+        // Before probing, every arrival the size of a missing file was a possible move.
+        val keys by lazy {
+            val known = removed.mapNotNullTo(HashSet<SongKey>()) { songAt(it)?.key }
+            query("SELECT $SONG_COLUMNS FROM track_vanished_v1", map = ::knownSong).mapNotNullTo(known) { it.key }
+        }
+        val legacy by lazy { query("SELECT track_id FROM track_identity WHERE fingerprint IS NULL") { it.string("track_id") }.toSet() }
         for (file in arrivals) {
             val audio = fingerprints.getValue(file.path)
+            if (long("SELECT EXISTS(SELECT 1 FROM track_identity WHERE fingerprint=? OR path=?)", audio, file.path) == 0L &&
+                file.candidateId() !in legacy && file.songKey()?.let { it in keys } != true) {
+                sources[file.path] = null
+                continue
+            }
             if (counts[audio] != 1) continue
             val source = string("""SELECT t.path FROM track_identity i JOIN track t ON t.path=i.path AND t.id=i.track_id
                 WHERE i.fingerprint=? AND t.artist=? AND t.album_artist=? AND t.album=? AND COALESCE(t.mbz_album_id,'')=?
@@ -639,9 +652,9 @@ class Scanner(
             if (source !in removed) continue
             val composers = query("""SELECT name FROM track_artist WHERE track_id=(SELECT id FROM track WHERE path=?)
                 AND role='composer' ORDER BY position""", source) { it.string("name") }
-            if (composers == file.composers.map { it.name }) moves[file.path] = source
+            if (composers == file.composers.map { it.name }) sources[file.path] = source
         }
-        return moves
+        return sources
     }
 
     /** How many of [files] a part of at most [part] takes: up to where the folder above changes, or at least the folder, so that no album is shown by halves. */
