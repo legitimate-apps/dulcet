@@ -115,7 +115,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Signs on at Music Assistant. It fetches the players' descriptions at once, so this server has to be listening. */
     fun start() {
         val players = players ?: return
-        services!!.changed = { userId -> finder!!.again(userId); lookup!!.forget(userId) }
+        services!!.changed = { userId ->
+            // What did not start came from services as they were before.
+            quietUntil.remove(userId); failures.remove(userId)
+            finder!!.again(userId); lookup!!.forget(userId)
+        }
         scope.launch {
             var said = ""
             while (isActive) {
