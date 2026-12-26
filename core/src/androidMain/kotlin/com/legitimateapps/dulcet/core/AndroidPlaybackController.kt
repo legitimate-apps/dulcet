@@ -493,7 +493,7 @@ public class AndroidPlaybackController internal constructor(
             wantsPlay = wanted
             syncDataSourcePaused()
             if (!wanted) {
-                if (lookupChoice() != null) choosePlayback()
+                if (queueLoading()) choosePlayback()
                 routeRecoveryJob?.cancel(); routeRecoveryJob = null
                 routeRecoveryInterrupted = false
                 waitingGuard.release()
@@ -1031,11 +1031,10 @@ public class AndroidPlaybackController internal constructor(
         startJob?.cancel()
         admittedTracks.forEach { remember(it) }
         val chosen = admittedTracks[admittedStartIndex]
+        fun superseded() = closed || generation != requestGeneration || choice != playbackChoice
         fun replaceSelection(song: Song?, allowUnavailable: Boolean = false): PlaybackQueueStartDirective? {
-            if (pending != null) {
-                if (choice != playbackChoice) return null
-                wantsPlay = true
-            }
+            if (superseded()) return null
+            if (pending != null) wantsPlay = true
             queueConfirmation = null
             command(PlaybackCommand.Stop(id()))
             failure = null; consumed = AtomicLong()
@@ -1103,7 +1102,7 @@ public class AndroidPlaybackController internal constructor(
             do {
                 contact.awaitOpen()
                 coroutineContext.ensureActive()
-                if (generation != requestGeneration || closed ||
+                if (superseded() ||
                     authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) return false
             } while (!contactOpen())
             recoveredRawContact = true
@@ -1116,7 +1115,7 @@ public class AndroidPlaybackController internal constructor(
                 // Clear Cache can remove it and also touches LRU for a choice not yet started.
                 val downloaded = localPlans?.isLocallyPlayable(chosen.rawId) == true
                 val localMetadata = if (downloaded) localTrack(chosen.rawId) else null
-                if (generation != requestGeneration || closed) return@launch
+                if (superseded()) return@launch
                 localMetadata?.let(::remember)
                 // Cached neighbors need their album identity too: it decides gapless boundaries
                 // even when the selection came from Search or a library list. This only enriches
@@ -1127,7 +1126,7 @@ public class AndroidPlaybackController internal constructor(
                     if (known?.durationMilliseconds != null && known.albumRawId != null) continue
                     val kept = localTrack(track.rawId)
                     coroutineContext.ensureActive()
-                    if (generation != requestGeneration || closed) return@launch
+                    if (superseded()) return@launch
                     kept?.let(::remember)
                 }
                 // Wait for an in-flight lineage check before resolving this selection. A rejected
@@ -1141,8 +1140,9 @@ public class AndroidPlaybackController internal constructor(
                     serverContact?.awaitValidation()
                     android.util.Log.d("DulcetPlayQueue", "validation-finished contact=${contactOpen()} current=${generation == requestGeneration} generation=$generation")
                 }
+                if (superseded()) return@launch
                 if (!downloaded) awaitRawContact()
-                if (generation != requestGeneration || closed) return@launch
+                if (superseded()) return@launch
                 if (!downloaded && !authorizesRemoteReply(authorization) && holdSelectionForContact()) return@launch
                 if (!downloaded && !authorizesRemoteReply(authorization)) {
                     android.util.Log.d("DulcetPlayQueue", "refused before-metadata contact=${contactOpen()} authorizationPresent=${authorization != null} epochMatches=${authorization != null && authorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)} generation=$generation")
@@ -1164,17 +1164,8 @@ public class AndroidPlaybackController internal constructor(
                 }
                 val song = if (downloaded || knownOffline) null else {
                     var resolved: Song? = null
-                    var waitingForServer = false
-                    fun superseded(): Boolean {
-                        if (generation != requestGeneration || closed) return true
-                        if (choice == playbackChoice) return false
-                        dropHeldAdditions()
-                        wantsPlay = wantsPlay && previousWantsPlay
-                        publish()
-                        return true
-                    }
                     while (resolved == null && !lineLost) {
-                        if (waitingForServer && superseded()) return@launch
+                        if (superseded()) return@launch
                         try { resolved = loadSong(chosen.rawId) }
                         catch (cancelled: CancellationException) {
                             coroutineContext.ensureActive()
@@ -1187,7 +1178,6 @@ public class AndroidPlaybackController internal constructor(
                             }
                             if (error is DomainError.Server.Busy) {
                                 if (superseded()) return@launch
-                                waitingForServer = true
                                 delay((error.retryAfter?.inWholeMilliseconds ?: 5_000L).coerceAtLeast(1_000L))
                                 if (superseded()) return@launch
                                 if (!authorizesRemoteReply(authorization) && !awaitRawContact()) break
@@ -1197,10 +1187,9 @@ public class AndroidPlaybackController internal constructor(
                             lineLost = true
                         }
                     }
-                    if (waitingForServer && superseded()) return@launch
                     resolved
                 }
-                if (generation != requestGeneration || closed) return@launch
+                if (superseded()) return@launch
                 if (!downloaded && !authorizesRemoteReply(authorization) && holdSelectionForContact()) return@launch
                 if (!downloaded && !authorizesRemoteReply(authorization)) {
                     android.util.Log.d("DulcetPlayQueue", "refused after-metadata contact=${contactOpen()} authorizationPresent=${authorization != null} epochMatches=${authorization != null && authorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)} generation=$generation")
@@ -1211,6 +1200,7 @@ public class AndroidPlaybackController internal constructor(
                 // start() consumes this authorization after local acquisition, as for a held queue.
                 if (recoveredRawContact) heldQueueAuthorization = authorization
                 val directive = replaceSelection(song, allowUnavailable = lineLost) ?: run {
+                    if (superseded()) return@launch
                     wantsPlay = false; failure = DomainError.Transport.Unreachable; publish()
                     return@launch
                 }
@@ -1223,7 +1213,7 @@ public class AndroidPlaybackController internal constructor(
                 }
             } catch (cancelled: CancellationException) {
                 android.util.Log.d("DulcetPlayQueue", "cancelled current=${generation == requestGeneration} contact=${contactOpen()}")
-                if (generation == requestGeneration && !closed && !contactOpen()) {
+                if (!superseded() && !contactOpen()) {
                     if (coroutineContext.isActive && holdSelectionForContact()) return@launch
                     dropHeldAdditions(); wantsPlay = false; needsReconnect = true; publish()
                 }
@@ -1236,11 +1226,16 @@ public class AndroidPlaybackController internal constructor(
             // is of a queue nobody is waiting for.
             catch (error: AndroidPlaybackIOException) {
                 android.util.Log.d("DulcetPlayQueue", "failed playback-io current=${generation == requestGeneration}")
-                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = error.error; publish() }
+                if (!superseded()) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = error.error; publish() }
             } catch (_: Exception) {
                 android.util.Log.d("DulcetPlayQueue", "failed unexpected current=${generation == requestGeneration}")
-                if (generation == requestGeneration) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish() }
+                if (!superseded()) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish() }
             } finally {
+                if (!closed && generation == requestGeneration && choice != playbackChoice && installedChoice != choice) {
+                    dropHeldAdditions()
+                    wantsPlay = wantsPlay && previousWantsPlay
+                    publish()
+                }
                 pending?.complete(Unit)
             }
         }
@@ -1294,11 +1289,12 @@ public class AndroidPlaybackController internal constructor(
 
     public fun play() {
         if (!live()) return
+        val resolving = resolution?.takeIf { it.isActive }
         if (opening == null) {
             if (pendingChoice?.job?.isActive == true) return
-            choosePlayback()
+            // Media3 follows a selection with Play while that same selection is still resolving.
+            if (resolving == null) choosePlayback()
         }
-        val resolving = resolution?.takeIf { it.isActive }
         if (resolving != null) {
             // A new selection is still being fetched: keep the wish to play without unpausing the outgoing track.
             if (!waitingGuard.isActive) startWakeLock.hold().let { hold ->
