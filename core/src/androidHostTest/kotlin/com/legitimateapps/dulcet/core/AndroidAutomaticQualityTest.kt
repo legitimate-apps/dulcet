@@ -413,12 +413,12 @@ class AndroidAutomaticQualityTest {
                     val sessionId = assertNotNull(c.state.value.playbackSessionId)
                     val attempt256 = assertNotNull(c.state.value.attemptId)
 
-                    // Drop speed to 160 kbps and hold the 256 stream after 56 KiB (enough for a
-                    // full 32 KiB slow window so steadySpeedKbps drops to ~160, before 3 slow
-                    // windows can trigger readLighterAhead) so ExoPlayer drains its buffer and
-                    // triggers a direct mid-song change-over on Buffering.
+                    // Drop speed to 160 kbps and hold the 256 stream after 70,000 bytes: always two slow
+                    // windows, which the steady speed needs to fall below 256, and never the three
+                    // that start readLighterAhead. ExoPlayer drains its buffer and triggers a direct
+                    // mid-song change-over on Buffering.
                     server.throttleKbps.set(160)
-                    server.holdStream("s1", "256", afterAdditionalBytes = 56_000L, gate = stall256Gate)
+                    server.holdStream("s1", "256", afterAdditionalBytes = 70_000L, gate = stall256Gate)
                     // The moment the change-over leaves attempt256 (next getSong for s1), kill the line.
                     val songLookupsBeforeSwap = server.getSongCount.get()
                     server.refuseOnGetSongAfter.set(songLookupsBeforeSwap)
