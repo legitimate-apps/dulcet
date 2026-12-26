@@ -5219,6 +5219,57 @@ func theAccountIsBackOnceItsPageCloses() throws {
     #expect(store.snapshot.selectedDestination == .settings)
     #expect(shownFailureKind(store) == .transportUnreachable)
     #expect(delays.pending == 0)
+
+    // Another library answers at the open account's own address: it isn't online any more, whatever it was before.
+    store.accountPageClosed()
+    #expect(store.snapshot.accountConnection.isConnected)
+    store.addServer()
+    store.accountServerURL = saved.serverURL
+    store.accountUsername = saved.username
+    store.accountPassword = "typed"
+    store.submitAccountConnection()
+    connector.complete(.connected(.init(serverName: "Navidrome", normalizedServerURL: saved.serverURL,
+        canonicalUsername: saved.username, serverIdentity: "dulcet")))
+    store.cancelServerReplacement()
+    store.accountPageClosed()
+    #expect(!store.snapshot.accountConnection.isConnected && connector.requests.last == saved)
+}
+
+/// It could open somebody else's account.
+@Test @MainActor
+func whatWasCancelledIsNotTriedByItselfAndASignOutMeansTheOpenAccount() async throws {
+    let saved = DulcetAccountConnectRequest(serverURL: "https://one.example.invalid",
+        username: "alice", password: "one", allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(saved, providerInstanceID: "server-a", serverIdentity: "navidrome")
+    let connector = ControlledAccountConnector()
+    let session = DulcetLibrarySession(factory: nil)
+    var removed: [String] = []
+    let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials, librarySession: session,
+        reconnectDelays: ManualDelays(), removeSavedAccountData: { id, _ in removed.append(id); return true })
+    let store = DulcetPresentationStore(source: source)
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "One"))))
+    store.selectDestination(.settings)
+    store.accountServerURL = "https://two.example.invalid"
+    store.accountUsername = "bob"
+    store.accountPassword = "two"
+    store.submitAccountConnection()
+    let asked = connector.requests.count
+    #expect(connector.requests.last?.username == "bob")
+    store.cancelAccountConnection()
+    session.onSavedReconnectRequested?()
+    #expect(connector.requests.count == asked, "somebody comes back to the app")
+    #expect(store.accountUsername == "bob")
+    store.accountPageClosed()
+    #expect(connector.requests.count == asked + 1 && connector.requests.last == saved)
+    connector.complete(.connected(.init(serverName: "Navidrome", normalizedServerURL: saved.serverURL,
+        canonicalUsername: saved.username, serverIdentity: "navidrome")))
+
+    // Add Server was tapped while the changes were still being counted.
+    store.addServer()
+    source.signOut(discarding: 0) { _ in }
+    for _ in 0 ..< 200 where credentials.providerInstanceID != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(removed == ["server-a"] && credentials.providerInstanceID == nil)
 }
 
 @Test @MainActor

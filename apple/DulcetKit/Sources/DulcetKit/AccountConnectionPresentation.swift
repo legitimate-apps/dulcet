@@ -1533,7 +1533,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             // On the way to another saved server: back to the account that is open here.
             if currentSnapshot.accountConnection == .connecting, let account = accountBehindForm, !addingServer, !formIsOpenAccounts {
                 returnToOpenAccount(account)
-            } else { cancelActiveSubmission() }
+            } else {
+                cancelActiveSubmission()
+                // A changed sign-in somebody has cancelled isn't tried again by itself.
+                if accountBehindForm != nil { savedReconnectEnabled = false }
+            }
         case .removeAccount:
             signOut(discarding: 0) { _ in }
         case .dismissAccountRemovalFailure:
@@ -1999,6 +2003,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     public func signOut(discarding count: Int64?, askAgain: @escaping @MainActor (Int64?) -> Void) {
         guard accountRemovalStatus != .removing, pendingConnection == nil else { return }
+        // It was confirmed for the account that is open here, also if another form was begun while its changes were counted.
+        if !formIsOpenAccounts, let account = accountBehindForm { returnToOpenAccount(account) }
         savedReconnectEnabled = false
         cancelReconnectRetry()
         removeAccount(discarding: count, askAgain: askAgain)
@@ -3966,17 +3972,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         }
         playbackController?.rejectServerIdentity()
         downloadController?.rejectServerIdentity()
+        // Behind another form it is asked again once the page closes.
+        if let savedServerName { accountBehindForm?.status = .saved(serverName: savedServerName) }
     }
 
     private func handleServerIdentityChanged() {
         guard accountRemovalStatus == .idle, !handlingIdentityRejection else { return }
         quarantineServerIdentity()
-        if accountBehindForm != nil, let savedServerName {
-            // It is asked again once the page with the other form closes.
-            accountBehindForm?.status = .saved(serverName: savedServerName)
-            return
-        }
-        guard pendingConnection == nil, currentSnapshot.accountConnection != .connecting,
+        guard accountBehindForm == nil, pendingConnection == nil, currentSnapshot.accountConnection != .connecting,
               // Somebody is typing the password for a new server.
               !savedAddressHasAnotherServer || currentSnapshot.accountForm.password.isEmpty,
               let saved = try? credentialStore?.load() else { return }
@@ -4124,7 +4127,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             status: status
         )
         if case .connected = status { return }
-        if savedServerName != nil {
+        // Not with what somebody has begun to type: the open account is asked again once the page closes.
+        if savedServerName != nil, accountBehindForm == nil {
             savedReconnectEnabled = true
             requestSavedReconnect()
         }
