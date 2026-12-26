@@ -65,7 +65,7 @@ extension DulcetPresentationStore {
             switch snapshot.accountConnection {
             case .connecting: continue
             // Straight to the music, not to the account page the sign-in runs on.
-            case .connected: if isDemoGuest { selectDestination(.listenNow) }; return
+            case .connected: if isDemoGuest { selectDestination(.listenNow); demosBegun += 1 }; return
             // The account page says why.
             case .idle, .saved, .failed: emptyDemoFields(); return
             }

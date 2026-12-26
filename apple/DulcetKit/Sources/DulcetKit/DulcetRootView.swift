@@ -170,6 +170,7 @@ public struct DulcetRootView: View {
         .onOpenURL(perform: open)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { open($0.webpageURL) }
         .onChange(of: songLink != nil && store.readerOwnsLibrary) { _, shows in if shows { accountPresented = false } }
+        .onChange(of: store.demosBegun) { accountPresented = false }
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
