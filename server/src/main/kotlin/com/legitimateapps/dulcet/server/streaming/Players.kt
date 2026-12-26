@@ -3,6 +3,8 @@ package com.legitimateapps.dulcet.server.streaming
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.path
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
 import com.legitimateapps.dulcet.server.v1.BodyRead
@@ -68,6 +70,9 @@ internal class Players(private val assistant: MusicAssistant, private val settin
     }
 
     private val path = "/players/$secret"
+    @Volatile private var authority: String? = null
+
+    fun callback(call: ApplicationCall) = call.request.path().startsWith("$path/")
     /** Tells this running server from one on a copy of its data. */
     private val run = UUID.randomUUID().toString()
     val all = List(count) { Player(it + 1) }
@@ -131,7 +136,9 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         val provider = dlna() ?: run { assistant.call("config/providers/setup") { put("provider_domain", "dlna") }; dlna() }
             ?: throw MusicAssistantFailure(0, "Music Assistant has no DLNA player provider")
         val held = (assistant.call("config/providers/get_value") { put("instance_id", provider); put("key", ADDRESSES) } as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        val home = settings.playerUrl ?: withContext(Dispatchers.IO) { ownAddress(settings.url, port) }
+        val home = settings.playerUrl?.let { URI(it).resolve("/").toString().trimEnd('/') }
+            ?: withContext(Dispatchers.IO) { ownAddress(settings.url, port) }
+        authority = URI(home).rawAuthority
         val ours = all.map { "$home$path/${it.number}/description.xml" }
         // A server on a copy of this one's data has the same players. Both signing on would take turns at replacing each other.
         held.filter { "$path/" in it && it !in ours }.distinctBy { it.substringBefore(path) }.forEach { address ->
@@ -171,10 +178,9 @@ internal class Players(private val assistant: MusicAssistant, private val settin
 
     // ---- what Music Assistant asks of a player ---------------------------------------------------
 
-    fun install(route: Route) = route.route("$path/{player}/{rest...}") {
+    fun install(route: Route, addresses: com.legitimateapps.dulcet.server.auth.ClientAddresses) = route.route("$path/{player}/{rest...}") {
         handle {
-            // Reached from anywhere this server is, but meant for Music Assistant alone.
-            if (!fromAssistant(call)) return@handle call.respondText("", status = HttpStatusCode.NotFound)
+            if (addresses.isTrustedProxy(call.request.local.remoteAddress) || !fromAssistant(call)) return@handle call.respondText("", status = HttpStatusCode.NotFound)
             val player = call.parameters["player"]?.toIntOrNull()?.let { all.getOrNull(it - 1) }
             val rest = call.parameters.getAll("rest").orEmpty().joinToString("/")
             when {
@@ -198,7 +204,9 @@ internal class Players(private val assistant: MusicAssistant, private val settin
      */
     private fun fromAssistant(call: RoutingCall): Boolean {
         val peer = call.request.local.remoteAddress.substringBefore('%')
-        val ok = fromHome(call)
+        val ok = callback(call) && fromHome(call) &&
+            call.request.headers.getAll("Host")?.singleOrNull()?.equals(authority, ignoreCase = true) == true &&
+            call.request.headers.names().none { it.startsWith("X-Forwarded-", ignoreCase = true) }
         if (!ok && refused.size < 20 && refused.add(peer)) log.warn("refused a call to this server's players from outside the home network or through a proxy")
         return ok
     }
