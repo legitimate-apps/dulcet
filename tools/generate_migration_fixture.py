@@ -52,7 +52,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tools/migration-fixtures"
 MIGRATIONS = ROOT / "core/src/commonMain/sqldelight/migrations"
 SQLITE_VERSION = "3.51.0"
-SQLITE_VERSION_BY_FIXTURE = {10: "3.54.0", 11: "3.54.0", 12: "3.53.4", 13: "3.54.0", 14: "3.53.4", 15: "3.53.4", 16: "3.54.0", 17: "3.54.0", 18: "3.54.0", 19: "3.54.0", 20: "3.54.0", 21: "3.54.0", 22: "3.54.0", 23: "3.54.0", 24: "3.54.0"}
+SQLITE_VERSION_BY_FIXTURE = {10: "3.54.0", 11: "3.54.0", 12: "3.53.4", 13: "3.54.0", 14: "3.53.4", 15: "3.53.4", 16: "3.54.0", 17: "3.54.0", 18: "3.54.0", 19: "3.54.0", 20: "3.54.0", 21: "3.54.0", 22: "3.54.0", 23: "3.54.0", 24: "3.54.0", 25: "3.54.0"}
 PAGE_SIZE = 4096
 
 
@@ -409,7 +409,14 @@ def seed_v24(connection):
     )
 
 
-SEEDS = {7: seed_v7, 8: seed_v8, 9: seed_v9, 10: seed_v10, 11: seed_v11, 12: seed_v12, 13: seed_v13, 14: seed_v14, 15: seed_v15, 16: seed_v16, 17: seed_v17, 18: seed_v18, 19: seed_v19, 20: seed_v20, 21: seed_v21, 22: seed_v22, 23: seed_v23, 24: seed_v24}
+def seed_v25(connection):
+    """The report at the start of the transfer stays with the partial download."""
+    connection.execute(
+        "UPDATE download_policy_state SET transfer_source_size_bytes = source_size_bytes WHERE transfer_quality IS NOT NULL"
+    )
+
+
+SEEDS = {7: seed_v7, 8: seed_v8, 9: seed_v9, 10: seed_v10, 11: seed_v11, 12: seed_v12, 13: seed_v13, 14: seed_v14, 15: seed_v15, 16: seed_v16, 17: seed_v17, 18: seed_v18, 19: seed_v19, 20: seed_v20, 21: seed_v21, 22: seed_v22, 23: seed_v23, 24: seed_v24, 25: seed_v25}
 
 
 def require_sqlite_version(version):
