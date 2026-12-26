@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
+import com.legitimateapps.dulcet.core.AndroidPlaybackStorage
 import com.legitimateapps.dulcet.playback.PlaybackService
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchAccount
@@ -19,6 +20,8 @@ import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
 import com.legitimateapps.dulcet.search.conformance.awaitController
 import com.legitimateapps.dulcet.search.conformance.leaveEarlierRun
 import com.legitimateapps.dulcet.search.conformance.waitOnMain
+import kotlinx.coroutines.runBlocking
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.After
@@ -49,6 +52,22 @@ class SavedLaunchPlaybackTest {
         server.close()
         context.deleteDatabase("dulcet.db")
         context.getSharedPreferences("dulcet.ui", 0).edit().clear().commit()
+    }
+
+    @Test fun signingInAgainDuringRestoreKeepsTheSavedQueue() {
+        val store = AndroidAccountCredentialStore(context)
+        val saved = store.save("Fixture", server.url, "earlier-run", "earlier-run", true)
+        leaveEarlierRun(context, saved.id, server.url, listOf("jazz-song-1"), emptyList())
+        val owner = Robolectric.buildService(PlaybackService::class.java).create().also { service = it }.get()
+        owner.onBind(Intent(PlaybackService.LOCAL_BIND))
+        // Behind the account read on storage, before its reply on the paused main looper.
+        runBlocking(AndroidPlaybackStorage.dispatcher) {
+            checkNotNull(store.saveAuthenticatedContinuation(saved, saved.copy(password = "new")))
+        }
+        val player = owner.awaitController()
+        waitOnMain("the restored queue") { player.state.value.queue.isNotEmpty() }
+        assertEquals("jazz-song-1", player.state.value.queue.single().track.rawId)
+        assertFalse(player.state.value.playWhenReady)
     }
 
     @Test fun aRelaunchWithAQueueAndAnUnsentPlaySendsNothingUntilReconnectThenDeliversThePlay() {

@@ -244,24 +244,38 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private suspend fun restorePlayback(ready: CompletableDeferred<Unit>): AndroidPlaybackController? {
-        val snapshot = try {
-            withContext(AndroidPlaybackStorage.dispatcher) {
-                val store = AndroidAccountCredentialStore(this@PlaybackService)
-                val id = store.activeAccountId() ?: return@withContext null
-                if (AndroidAccountData.removalInProgress(id) || id in AccountRemovalJournal(this@PlaybackService).pending())
-                    return@withContext null
-                val record = AndroidAccountCredentialStore.recordVersion(this@PlaybackService, id)
-                val account = store.load()?.takeIf { it.id == id } ?: return@withContext null
-                account to record
-            }
-        } catch (_: CredentialStoreException) {
-            unavailableReason = "Saved credentials are unavailable. Reconnect your account."
-            null
+        var snapshot = readPlaybackAccount()
+        while (snapshot != null) {
+            val (account, record) = snapshot
+            val player = restorePlayback(snapshot, ready)
+            // A sign-in can replace this record while the queue opens. Never carry a play to another account.
+            if (player != null || releaseBindings.get() != 0 ||
+                AndroidAccountCredentialStore.recordVersion(this, account.id) == record) return player
+            snapshot = readPlaybackAccount()?.takeIf { it.first.id == account.id }
         }
-        if (snapshot == null) {
-            if (playback != null) retirePlayback()
-            return null
+        if (playback != null) retirePlayback()
+        return null
+    }
+
+    private suspend fun readPlaybackAccount(): Pair<StoredAccount, String?>? = try {
+        withContext(AndroidPlaybackStorage.dispatcher) {
+            val store = AndroidAccountCredentialStore(this@PlaybackService)
+            val id = store.activeAccountId() ?: return@withContext null
+            if (AndroidAccountData.removalInProgress(id) || id in AccountRemovalJournal(this@PlaybackService).pending())
+                return@withContext null
+            val record = AndroidAccountCredentialStore.recordVersion(this@PlaybackService, id)
+            val account = store.load()?.takeIf { it.id == id } ?: return@withContext null
+            account to record
         }
+    } catch (_: CredentialStoreException) {
+        unavailableReason = "Saved credentials are unavailable. Reconnect your account."
+        null
+    }
+
+    private suspend fun restorePlayback(
+        snapshot: Pair<StoredAccount, String?>,
+        ready: CompletableDeferred<Unit>,
+    ): AndroidPlaybackController? {
         val (account, record) = snapshot
         if (!matches(account.id, record)) return null
         if (!MediaBindingIdentity.isValidBinding(account.id, account.serverUrl, account.username)) {
