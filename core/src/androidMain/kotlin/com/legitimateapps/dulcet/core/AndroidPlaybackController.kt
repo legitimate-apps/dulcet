@@ -2622,7 +2622,8 @@ public class AndroidPlaybackController internal constructor(
             activePlan?.androidItemId?.rawId?.let(::add)
             preloadAttempt?.let(preparedRawIds::get)?.let(::add)
         })
-        val current = session?.let { metadata[it.itemId] }
+        val current = session?.let { metadata[it.itemId] } ?: if (autoplayWait != null)
+            snapshot.currentIndex?.let { metadata[snapshot.entries[it].itemId] } else null
         val entries = snapshot.entries.map { entry ->
             AndroidQueueEntry(entry.queueEntryId.value, metadata[entry.itemId]
                 ?: AndroidTrack(entry.itemId.providerInstanceId, entry.itemId.rawId, ""), entry.isAutoplay)

@@ -215,7 +215,7 @@ private fun PlayPauseButton(state: AndroidPlaybackState, playback: AndroidPlayba
     val playing = opening || state.playWhenReady
     val label = stringResource(if (playing) R.string.action_pause else R.string.action_play)
     val toggle: () -> Unit = { if (playing) playback?.pause() else playback?.playFromApp() }
-    val buffering = !opening && playing && (state.phase == "Preparing" || state.phase == "Buffering")
+    val buffering = state.hasSession && !opening && playing && (state.phase == "Preparing" || state.phase == "Buffering")
     val modifier = Modifier.size(size)
         .semantics { contentDescription = label }
         .testTag(if (filled) "player.playpause" else "player.mini.playpause")
@@ -361,7 +361,7 @@ private fun PlayerLayout(
     val displayTitle = when {
         !state.hasSession && opening != null -> opening.ifBlank { stringResource(R.string.now_playing_loading) }
         state.title.isNotBlank() -> state.title
-        state.hasSession || opening != null -> stringResource(R.string.now_playing_loading)
+        state.hasSession || state.playWhenReady -> stringResource(R.string.now_playing_loading)
         else -> stringResource(R.string.now_playing_nothing)
     }
     SubcomposeLayout(modifier) { constraints ->

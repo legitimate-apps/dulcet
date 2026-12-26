@@ -478,7 +478,8 @@ internal fun PhoneFrame(
             contentWindowInsets = WindowInsets(0),
             bottomBar = {
                 if (!hideBottomBar) Column {
-                    if (playbackState.hasSession) MiniPlayer(account, playbackState, playback) { setPlayerOpen(true) }
+                    if (playbackState.hasSession || playbackState.playWhenReady)
+                        MiniPlayer(account, playbackState, playback) { setPlayerOpen(true) }
                     tabs()
                 }
             },

@@ -289,8 +289,10 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
     }
     val provider = playback?.providerInstanceId ?: account?.providerInstanceId
     val opening = provider?.let { PlaybackService.openingTitle(it) }
-    if (!state.hasSession && provider != null && opening != null) {
-        TvOpeningSong(opening) { PlaybackService.pauseOpening(provider) }
+    if (!state.hasSession && provider != null && (opening != null || state.playWhenReady)) {
+        TvOpeningSong(opening ?: state.title) {
+            if (opening != null) PlaybackService.pauseOpening(provider) else playback?.pause()
+        }
         return
     }
     TvNowPlayingScreen(account, if (opening != null) state.copy(playWhenReady = true) else state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
