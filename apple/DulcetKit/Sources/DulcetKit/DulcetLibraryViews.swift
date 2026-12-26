@@ -2369,6 +2369,9 @@ struct DulcetTrackDownloadMenuItem: View {
 
 /// One action vocabulary for the row's More button and its context menu.
 struct DulcetTrackMenuItems: View {
+#if os(macOS)
+    @Environment(\.dulcetShowsLibrary) private var showsLibrary
+#endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var store
     let track: DulcetTrack
@@ -2511,7 +2514,11 @@ struct DulcetTrackMenuItems: View {
         }
 #if os(macOS)
         Section {
-            Button(DulcetStrings.getInfo, systemImage: "info.circle") { store.songInfo.shown = track }
+            Button(DulcetStrings.getInfo, systemImage: "info.circle") {
+                guard store.isSessionItem(track.id) else { return }
+                showsLibrary()
+                store.songInfo.shown = track
+            }
                 .keyboardShortcut("i", modifiers: .command)
         }
 #endif

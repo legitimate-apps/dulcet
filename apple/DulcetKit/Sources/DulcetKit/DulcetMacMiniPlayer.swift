@@ -43,7 +43,7 @@ public struct DulcetMacMiniPlayer: View {
             if let panel {
                 Divider()
                 DulcetMacPanelContent(store: store, panel: panel)
-                    .environment(\.dulcetShowsLibrary, showMainWindow)
+                    .id(store.accountPresentationID)
                     .frame(height: DulcetMetrics.macMiniPlayerPanelHeight)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("\(Self.identifier).panel.\(panel.rawValue)")
@@ -62,6 +62,7 @@ public struct DulcetMacMiniPlayer: View {
         .onHover { isHovering = $0 }
         .background(DulcetMacMiniPlayerWindow(floats: staysOnTop))
         .environment(store)
+        .environment(\.dulcetShowsLibrary, showMainWindow)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(Self.identifier)
     }

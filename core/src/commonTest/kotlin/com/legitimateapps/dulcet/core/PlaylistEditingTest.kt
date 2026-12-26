@@ -37,6 +37,26 @@ class PlaylistEditingTest {
     }
 
     @Test
+    fun undoRestoresRunsAfterTheirSurvivingCopiesInOneEdit() = playlistTest { env ->
+        val original = listOf("song-1", "song-2", "song-2", "song-3", "song-2", "song-4")
+        val p = env.server.add("Mix", original)
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        session.setOnline(false)
+        val edits = session.playlists
+        val removed = setOf(0, 3, 4)
+        assertEquals(PlaylistEditRecord.Pending, edits.remove(p.id, removed, original))
+        assertEquals(PlaylistEditRecord.CompactedAway, edits.restore(p.id, removed, original))
+        assertEquals(original, detail.last.items.map { it.rawId })
+        edits.remove(p.id, removed, original)
+        edits.move(p.id, 2, 1, listOf("song-2", "song-2", "song-4"))
+        edits.append(p.id, listOf("song-5"))
+        assertEquals(PlaylistEditRecord.Pending, edits.restore(p.id, removed, original))
+        assertEquals(listOf("song-1", "song-2", "song-4", "song-2", "song-3", "song-2", "song-5"), detail.last.items.map { it.rawId })
+    }
+
+    @Test
     fun aRemovalAimedAtAMovedListIsRefusedAndRemovesNothing() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1", "song-2", "song-3", "song-4"))
         val session = env.session()

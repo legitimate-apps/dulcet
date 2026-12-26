@@ -18,7 +18,7 @@ struct DulcetMacQueueChoice {
 }
 
 extension EnvironmentValues {
-    /// What brings the page a queue's menu goes to in sight, where the queue has a window of its own.
+    /// Brings the library window forward for pages and sheets opened from Mini Player.
     @Entry var dulcetShowsLibrary: @MainActor () -> Void = {}
 }
 
@@ -57,6 +57,7 @@ struct DulcetMacQueueMenu: View {
 /// Add to Playlist… for several songs at once.
 struct DulcetMacSongsPlaylistMenuItem: View {
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dulcetShowsLibrary) private var showsLibrary
     let songs: [DulcetProviderItemID]
     /// A service's songs are in no library, and a playlist holds the library's.
     private var areTheServers: Bool { songs.allSatisfy { !$0.rawID.hasPrefix("svc-") && store.isSessionItem($0) } }
@@ -64,6 +65,7 @@ struct DulcetMacSongsPlaylistMenuItem: View {
     var body: some View {
         if let editor = store.playlistEditor, areTheServers {
             Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
+                showsLibrary()
                 editor.addition = .songs(songs.map(\.rawID), title: DulcetStrings.trackCount(songs.count))
             }
         }

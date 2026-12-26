@@ -208,7 +208,7 @@ public final class DulcetAtmosOutputMonitor: @unchecked Sendable {
         return String(decoding: model.prefix { $0 != 0 }, as: UTF8.self)
     }()
 
-    private static func number(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector,
+    static func number(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector,
                                _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> UInt32? {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
         var value: UInt32 = 0
@@ -229,7 +229,7 @@ public final class DulcetAtmosOutputMonitor: @unchecked Sendable {
         lock.withLock { self.handler = handler }
     }
 
-    private static func defaultOutput() -> AudioObjectID? {
+    static func defaultOutput() -> AudioObjectID? {
         var device = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         var deviceAddress = AudioObjectPropertyAddress(

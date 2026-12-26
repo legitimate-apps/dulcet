@@ -50,6 +50,19 @@ class PlaybackQueueControllerTest {
     }
 
     @Test
+    fun playlistCopiesStayWithTheirEntriesThroughShuffle() {
+        val fixture = fixture(shuffleSeed = 71)
+        val source = QueueSourceContext(QueueSourceKind.Playlist, ProviderItemId(SERVER.value, "p"), "Mix")
+        val queue = request(listOf("a", "b", "c", "b", "d"), shuffle = true).copy(sourceContext = source)
+        val shuffled = fixture.controller.replaceAndStart(queue).snapshot.entries
+        val ordered = fixture.controller.setShuffle(false).snapshot.entries
+        assertEquals(0, ordered[1].playlistCopy)
+        assertEquals(1, ordered[3].playlistCopy)
+        assertEquals(1, shuffled.single { it.queueEntryId == ordered[3].queueEntryId }.playlistCopy)
+        fixture.driver.close()
+    }
+
+    @Test
     fun replacementAndShuffleArePersistedCoreDecisions() {
         val fixture = fixture(shuffleSeed = 71)
 

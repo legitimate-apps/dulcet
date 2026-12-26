@@ -936,6 +936,30 @@ internal class PlaylistEditor(
             else view.filterIndexed { index, _ -> index !in indices }
         }
 
+    /** Match surviving copies in order. Each removed run follows its nearest surviving predecessor. */
+    fun restore(playlistId: String, indices: Set<Int>, original: List<String>): PlaylistEditRecord =
+        positional(playlistId, null) { view ->
+            if (indices.isEmpty() || indices.any { it !in original.indices || original[it].isBlank() }) return@positional null
+            val positions = view.indices.groupBy { view[it] }.mapValues { it.value.iterator() }
+            val after = mutableMapOf<Int, MutableList<String>>()
+            var anchor = -1
+            original.forEachIndexed { index, song ->
+                if (index in indices) {
+                    after.getOrPut(anchor) { mutableListOf() }.add(song)
+                } else {
+                    val copies = positions[song]
+                    if (copies != null && copies.hasNext()) anchor = copies.next()
+                }
+            }
+            buildList {
+                addAll(after[-1].orEmpty())
+                view.forEachIndexed { index, song ->
+                    add(song)
+                    addAll(after[index].orEmpty())
+                }
+            }
+        }
+
     /** Moves the entry at [from] to [to] (both positions in [expectedEntries]). */
     fun move(playlistId: String, from: Int, to: Int, expectedEntries: List<String>): PlaylistEditRecord =
         positional(playlistId, expectedEntries) { view ->
@@ -1023,7 +1047,7 @@ internal class PlaylistEditor(
 
     private fun positional(
         playlistId: String,
-        expectedEntries: List<String>,
+        expectedEntries: List<String>?,
         edit: (List<String>) -> List<String>?,
     ): PlaylistEditRecord {
         reader.checkConfined()
@@ -1032,7 +1056,7 @@ internal class PlaylistEditor(
                 when (val target = resolveTarget(playlistId)) {
                     is Target.Refused -> target.record
                     is Target.Local -> {
-                        if (target.row.songs != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
+                        if (expectedEntries != null && target.row.songs != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
                         val songs = edit(target.row.songs) ?: return@transactionWithResult PlaylistEditRecord.Invalid
                         outbox.put(target.row.copy(songs = songs))
                         PlaylistEditRecord.Pending
@@ -1041,7 +1065,7 @@ internal class PlaylistEditor(
                         val existing = outbox.find(target.id, PlaylistRowKind.Entries) as PendingPlaylistRow.Entries?
                         val cachedEntries = target.cachedEntries
                         val view = viewOf(existing, cachedEntries) ?: return@transactionWithResult PlaylistEditRecord.NotCached
-                        if (view != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
+                        if (expectedEntries != null && view != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
                         val next = edit(view) ?: return@transactionWithResult PlaylistEditRecord.Invalid
                         // A positional edit carries the base it will be verified against: what the
                         // server holds if nobody else changed it. Over a pending append that is the

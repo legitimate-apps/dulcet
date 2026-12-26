@@ -356,6 +356,7 @@ public struct DulcetSettingsView: View {
         .fixedSize(horizontal: false, vertical: true)
         .environment(store)
         .dulcetAccountAlerts(store: store)
+        .id(store.accountPresentationID)
         .onAppear { store.settingsWindowOpen = true }
         .onDisappear { store.settingsWindowOpen = false }
         .modifier(DulcetSupportRefresh(support: store.support))

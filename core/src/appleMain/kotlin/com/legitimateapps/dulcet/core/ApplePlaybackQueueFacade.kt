@@ -168,6 +168,7 @@ public class ApplePlaybackQueueEntryDto internal constructor(
     /** The source's own id (an album's, a playlist's, an artist's), null for `library` and `search`. */
     public val sourceRawId: String?,
     public val isAutoplay: Boolean = false,
+    public val playlistCopy: Int = 0,
 )
 
 public class ApplePlaybackCoreSessionDto internal constructor(
@@ -1704,6 +1705,7 @@ private fun PlaybackQueueEntrySnapshot.toAppleDto() = ApplePlaybackQueueEntryDto
     sourceKind = sourceKind.storageValue,
     sourceRawId = sourceRawId,
     isAutoplay = isAutoplay,
+    playlistCopy = playlistCopy,
 )
 
 private fun PlaybackQueueTransition.toAppleDto(entries: EntryDtos) = ApplePlaybackQueueTransitionDto(

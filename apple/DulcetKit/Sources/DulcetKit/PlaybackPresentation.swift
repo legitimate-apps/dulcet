@@ -47,9 +47,12 @@ public struct DulcetPlaybackSource: Sendable, Hashable {
     /// The source's own id; nil for `library` and `search`, which have none.
     public let id: DulcetProviderItemID?
 
-    public init(kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID?) {
+    public let playlistCopy: Int?
+
+    public init(kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID?, playlistCopy: Int? = nil) {
         self.kind = kind
         self.id = id
+        self.playlistCopy = playlistCopy
     }
 
     /// Similar-song playback is not the seed artist's own Play or Shuffle collection.

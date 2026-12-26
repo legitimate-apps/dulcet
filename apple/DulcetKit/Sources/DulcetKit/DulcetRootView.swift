@@ -139,6 +139,11 @@ public struct DulcetRootView: View {
         .background(DulcetMacSpaceKey(store: store))
         .modifier(DulcetMacPlaylistDialogs(store: store))
         .modifier(DulcetMacSongInfoSheet(store: store))
+        .id(store.accountPresentationID)
+        .onChange(of: store.librarySession?.account?.providerInstanceID) { old, _ in
+            if old != nil { songLink = nil }
+            store.resetReaderNavigation()
+        }
         .modifier(DulcetJoinNotice(model: store.joining))
         .modifier(DulcetNewDeviceQuestion(store: store))
         .dulcetPlainWindowToolbar()
@@ -235,8 +240,10 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
 #endif
             .dulcetAccountAlerts(store: store, isActive: showsAccountAlerts ?? showsLibraryPresentations)
             .dulcetPlaylistSheets(store: store, isActive: showsLibraryPresentations)
+#if !os(macOS)
             // The same account's pages read again by themselves when its reader is made anew; another account's are other pages.
             .onChange(of: store.librarySession?.account?.providerInstanceID) { _, _ in store.resetReaderNavigation() }
+#endif
             // Foreground is "not in the background": an inactive app -- another window in
             // front, a system sheet -- still shows its library and keeps it current (§16.14).
             .onAppear {
