@@ -112,6 +112,9 @@ struct DulcetOutsideSongRow: View {
     private var song: DulcetDiscoverItem { songs[index] }
     private var isPlaying: Bool { store.isPlayingOutside(song) }
     private var isLooking: Bool { store.serviceSongs?.looking == song.id }
+    private var plays: Bool { model.isHere(song) || store.serviceSongs != nil }
+    /// One that neither plays nor has a page is no button.
+    private var opens: Bool { plays || song.target != nil }
     private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 3 : 1 }
     private var spoken: String {
         [(index + 1).formatted(), song.title, song.artist ?? String(), model.isHere(song) ? String() : DulcetStrings.discoverNotHeld]
@@ -142,8 +145,9 @@ struct DulcetOutsideSongRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .allowsHitTesting(opens)
             .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(opens ? .isButton : [])
             .accessibilityLabel(spoken)
             .accessibilityIdentifier("dulcet.outside.song.\(index)")
             if !isHere { DulcetRequestButton(item: song, model: model, source: source) }
@@ -153,7 +157,6 @@ struct DulcetOutsideSongRow: View {
     }
 
     private func open() {
-        let plays = model.isHere(song) || store.serviceSongs != nil
         guard plays else { return openPage() }
         // From this song on, whatever of the list can play.
         store.playOutside(songs[index...].map { DulcetOutsideSong(item: $0, ref: model.references(for: $0).first) }, name: name, otherwise: openPage)
