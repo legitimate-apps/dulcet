@@ -3388,7 +3388,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             allowLocalHttp: account.allowLocalHttp
         )
         let operation: any AppleLibraryBrowseOperation
-        if let station = request.station {
+        if let startAutoplayCandidates {
+            operation = startAutoplayCandidates(browseRequest, request.seedRawId,
+                request.excludedRawIds, request.count, completion)
+        } else if let station = request.station {
             // A station's next page, from its place in its order (§29.4).
             let lastArtist = catalog[DulcetProviderItemID(providerInstanceID: account.providerInstanceId,
                                                           rawID: request.seedRawId)]?.credits.first?.name
@@ -3398,9 +3401,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     errorKind: outcome.error?.kind, retryAfterMilliseconds: outcome.retryAfterMilliseconds?.int64Value,
                     station: (Int(outcome.returned), outcome.session)))
             }
-        } else if let startAutoplayCandidates {
-            operation = startAutoplayCandidates(browseRequest, request.seedRawId,
-                request.excludedRawIds, request.count, completion)
         } else {
             operation = autoplayClient.startCandidates(request: browseRequest,
                 seedRawId: request.seedRawId, excludedRawIds: request.excludedRawIds, count: request.count) { outcome in
