@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Keeps a queue going that was started from a whole list. A queue takes only so many songs at once, so
@@ -83,8 +84,7 @@ final class DulcetQueueFeeder {
         var place: Place
         /// The songs queued from the source last. A queue with none of them is not this one's any more.
         var lastBatch: Set<String>
-        /// Everything Shuffle has put in this queue, oldest first.
-        var drawn: [String] = []
+        var drawn = Draws()
         /// My Library as its page showed it: every page of it sorts and filters the same songs anew.
         var order: [String] = []
         var partialOrder = false
@@ -115,7 +115,7 @@ final class DulcetQueueFeeder {
         guard !tracks.isEmpty, let account = session.account else { return }
         let ids = tracks.map(\.id.rawID)
         feed = Feed(source: source, name: name, provider: account.providerInstanceID, username: account.username,
-                    place: place, lastBatch: Set(ids), drawn: source.remembersDraws ? ids : [], order: order)
+                    place: place, lastBatch: Set(ids), drawn: Draws(source.remembersDraws ? ids : []), order: order)
     }
 
     /// Another queue was started, this one was cleared, or its account is being removed.
@@ -155,8 +155,8 @@ final class DulcetQueueFeeder {
             readMyLibrary(feed.order, from: feed.place, in: session, turn: mine, goOn: goOn)
         case let .songs(query):
             readOn(query, count: Self.songBatch, in: session, turn: mine) { [weak self] run in
-                var drawn = Set(feed.drawn)
-                let songs = run.items.compactMap(\.playableTrack).filter { !feed.source.remembersDraws || drawn.insert($0.id.rawID).inserted }
+                let tracks = run.items.compactMap(\.playableTrack)
+                let songs = feed.source.remembersDraws ? feed.drawn.newSongs(tracks) : tracks
                 self?.take(songs, of: run, in: session, turn: mine, goOn: goOn)
             }
         case let .albums(query):
@@ -182,7 +182,7 @@ final class DulcetQueueFeeder {
         if !songs.isEmpty {
             add(songs, in: session, goOn: goOn) {
                 $0.place.move(past: run.passed, to: run.nextOffset)
-                if $0.source.remembersDraws { $0.drawn += songs.map(\.id.rawID) }
+                if $0.source.remembersDraws { $0.drawn.append(songs.map(\.id.rawID)) }
             }
         } else if session.serverAnswers {
             // Without the server, what comes next may play later.
@@ -240,10 +240,9 @@ final class DulcetQueueFeeder {
         let online = session.serverAnswers
         session.resolveTracks(of: online ? .shuffleSongs : .downloaded, waitForFresh: online) { [weak self] tracks, window in
             guard let self, self.turn == mine, let feed = self.feed, !online || window.freshness == .live else { return }
-            let drawn = Set(feed.drawn)
-            let new = (online ? tracks : tracks.shuffled()).filter { !drawn.contains($0.id.rawID) }.prefix(Self.songBatch)
+            let new = feed.drawn.newSongs(online ? tracks : tracks.shuffled()).prefix(Self.songBatch)
             if !new.isEmpty {
-                self.add(Array(new), in: session, goOn: goOn) { $0.drawn += new.map(\.id.rawID) }
+                self.add(Array(new), in: session, goOn: goOn) { $0.drawn.append(new.map(\.id.rawID)) }
             } else if online, attempt < Self.emptyDraws {
                 // Not from inside the answer to the read before.
                 Task { @MainActor in self.draw(attempt: attempt + 1, in: session, turn: mine, goOn: goOn) }
@@ -277,7 +276,7 @@ final class DulcetQueueFeeder {
     private func end(in session: DulcetLibrarySession, goOn: @escaping GoOn) {
         guard var feed else { return }
         endRead()
-        guard queue.repeatsAll, !(feed.place.passed.isEmpty && feed.drawn.isEmpty) else {
+        guard queue.repeatsAll, !(feed.place.passed.isEmpty && feed.drawn.recent.isEmpty) else {
             feed.ended = true
             self.feed = feed
             return
@@ -287,7 +286,7 @@ final class DulcetQueueFeeder {
             feed.order = []
             feed.partialOrder = false
         }
-        feed.drawn = []
+        feed.drawn = Draws()
         self.feed = feed
         readingSince = .now
         let again = turn
@@ -317,7 +316,48 @@ extension DulcetLibraryQuery {
 extension DulcetQueueFeeder {
     private static let key = "dulcet.queue.feed"
     /// A long evening's draws stay a small setting.
-    private static let storedDraws = 5_000
+    nonisolated private static let storedDraws = 5_000
+
+    /// Keep recent draws exactly. A fixed-size Bloom filter for older ones can skip a new
+    /// draw in a very long run, but never lets a song through twice after a restart.
+    private struct Draws: Equatable {
+        private static let byteCount = 128 * 1024
+        var recent: [String] = []
+        var earlier = Data()
+
+        init(_ ids: [String] = [], earlier: Data? = nil) {
+            if let earlier, earlier.count == Self.byteCount { self.earlier = earlier }
+            append(ids)
+        }
+
+        mutating func append(_ ids: [String]) {
+            recent += ids
+            let excess = recent.count - DulcetQueueFeeder.storedDraws
+            guard excess > 0 else { return }
+            if earlier.isEmpty { earlier = Data(count: Self.byteCount) }
+            for id in recent.prefix(excess) {
+                for bit in bits(id) { earlier[bit / 8] |= 1 << (bit % 8) }
+            }
+            recent.removeFirst(excess)
+        }
+
+        func newSongs(_ tracks: [DulcetTrack]) -> [DulcetTrack] {
+            var drawn = Set(recent)
+            return tracks.filter { drawn.insert($0.id.rawID).inserted && !heardEarlier($0.id.rawID) }
+        }
+
+        private func heardEarlier(_ id: String) -> Bool {
+            !earlier.isEmpty && bits(id).allSatisfy { earlier[$0 / 8] & (1 << ($0 % 8)) != 0 }
+        }
+
+        private func bits(_ id: String) -> [Int] {
+            let digest = Array(SHA256.hash(data: Data(id.utf8)))
+            return stride(from: 0, to: 24, by: 3).map { i in
+                let index = Int(digest[i]) << 16 | Int(digest[i + 1]) << 8 | Int(digest[i + 2])
+                return index % (Self.byteCount * 8)
+            }
+        }
+    }
 
     private struct Stored: Codable {
         var kind: String
@@ -329,6 +369,7 @@ extension DulcetQueueFeeder {
         var place: Place
         var lastBatch: [String]
         var drawn: [String]
+        var earlier: Data?
         var order: [String]?
         var partialOrder: Bool?
         var ended: Bool
@@ -342,7 +383,8 @@ extension DulcetQueueFeeder {
               let stored = try? JSONDecoder().decode(Stored.self, from: data),
               let source = Self.source(stored) else { return }
         feed = Feed(source: source, name: stored.name, provider: stored.provider, username: stored.username, place: stored.place,
-                    lastBatch: Set(stored.lastBatch), drawn: stored.drawn, order: stored.order ?? [],
+                    lastBatch: Set(stored.lastBatch), drawn: Draws(stored.drawn, earlier: stored.earlier),
+                    order: stored.order ?? [],
                     partialOrder: stored.partialOrder ?? false, ended: stored.ended)
     }
 
@@ -350,7 +392,8 @@ extension DulcetQueueFeeder {
         guard let defaults else { return }
         guard let feed else { return defaults.removeObject(forKey: Self.key) }
         var stored = Stored(kind: "shuffle", name: feed.name, provider: feed.provider, username: feed.username, place: feed.place,
-                            lastBatch: feed.lastBatch.sorted(), drawn: feed.drawn.suffix(Self.storedDraws), ended: feed.ended)
+                            lastBatch: feed.lastBatch.sorted(), drawn: feed.drawn.recent,
+                            earlier: feed.drawn.earlier.isEmpty ? nil : feed.drawn.earlier, ended: feed.ended)
         switch feed.source {
         case .shuffle: break
         case .myLibrary:

@@ -5203,6 +5203,23 @@ func myLibraryPlaysPastTheSavedSliceAndRepeatsFromTheTop() async throws {
 }
 
 @Test @MainActor
+func shuffleRemembersSongsOlderThanItsSavedList() async throws {
+    let name = "queue-feeder-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let first = try FeederRig()
+    first.feeder.remember(in: defaults)
+    first.begin(.shuffle, (0...5000).map(String.init))
+    let again = try FeederRig()
+    again.feeder.remember(in: defaults)
+    await again.queue(["5000"], playing: 0)
+    let draw = try #require(again.reader.windows.last)
+    draw.publish(window(songs(["0", "5000", "new", "new"])))
+    await again.settle()
+    #expect(again.added == [["new"]])
+}
+
+@Test @MainActor
 func aRestoredQueueGoesOnWhereItWas() async throws {
     let name = "queue-feeder-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: name))
