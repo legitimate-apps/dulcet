@@ -219,6 +219,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             cancelDownloadedAssetsSync()
             cancelRemoteValidation()
             awaitingInitialMembership = false
+            storedFilesVerificationInFlight = false
+            storedFilesVerifiedAt = nil
             myLibraryPlan?.cancel()
             myLibraryPlan = nil
             myLibraryPlanAgain = false
@@ -885,34 +887,37 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let exactByteLength: Int64?
     }
 
-    /// Checks that each complete download's file is still there at its recorded size. The core
-    /// lists the files on the main actor (a database read); the size checks run off it; the core
-    /// then re-checks and repairs only the files that failed. At most one check per client per
-    /// `storedFilesVerificationInterval`, and never two at once.
+    /// List files on the planner lane and check their sizes off the main actor. The core
+    /// re-checks and repairs only the files that failed.
     func verifyStoredFiles() {
         guard reconciled, account != nil, let client, !storedFilesVerificationInFlight else { return }
         let clientID = ObjectIdentifier(client)
         let now = ContinuousClock.now
         if let last = storedFilesVerifiedAt, last.client == clientID,
            last.at.duration(to: now) < Self.storedFilesVerificationInterval { return }
-        let listed = client.storedFileChecks()
-        guard listed.errorKind == nil,
-              listed.downloadIdentifiers.count == listed.paths.count,
-              listed.paths.count == listed.exactByteLengths.count else { return }
-        let checks = listed.downloadIdentifiers.indices.map { index in
-            let length = listed.exactByteLengths[index].int64Value
-            return StoredFileCheck(
-                downloadIdentifier: listed.downloadIdentifiers[index],
-                path: listed.paths[index],
-                exactByteLength: length < 0 ? nil : length
-            )
-        }
-        storedFilesVerifiedAt = (clientID, now)
         storedFilesVerificationInFlight = true
         let generation = reconciliationGeneration
-        Task.detached(priority: .utility) { [weak self] in
-            let failing = Self.storedFilesFailingMetadata(checks)
-            await self?.finishStoredFilesVerification(failing: failing, clientID: clientID, generation: generation)
+        Task { @MainActor [weak self] in
+            let checks: [StoredFileCheck]? = await withCheckedContinuation { continuation in
+                _ = client.readStoredFileChecks { @Sendable rows in
+                    continuation.resume(returning: rows?.map {
+                        StoredFileCheck(downloadIdentifier: $0.downloadId.value, path: $0.path,
+                                        exactByteLength: $0.exactByteLength?.int64Value)
+                    })
+                }
+            }
+            guard let self, generation == reconciliationGeneration, self.client === client, reconciled else { return }
+            guard let checks else {
+                storedFilesVerificationInFlight = false
+                return
+            }
+            storedFilesVerifiedAt = (clientID, now)
+            let failing = await Task.detached(priority: .utility) {
+                Self.storedFilesFailingMetadata(checks)
+            }.value
+            guard generation == reconciliationGeneration, self.client === client, reconciled else { return }
+            storedFilesVerificationInFlight = false
+            finishStoredFilesVerification(failing: failing)
         }
     }
 
@@ -928,10 +933,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
-    private func finishStoredFilesVerification(failing: [String], clientID: ObjectIdentifier, generation: Int) {
-        storedFilesVerificationInFlight = false
-        guard !failing.isEmpty, reconciled, generation == reconciliationGeneration,
-              let account, let client, ObjectIdentifier(client) == clientID else { return }
+    private func finishStoredFilesVerification(failing: [String]) {
+        guard !failing.isEmpty, let account, let client else { return }
         let outcome = client.verifyStoredFiles(
             wallClockMilliseconds: Date().downloadWallClockMilliseconds,
             downloadIdentifiers: failing

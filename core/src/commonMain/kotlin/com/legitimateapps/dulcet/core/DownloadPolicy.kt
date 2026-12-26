@@ -1359,9 +1359,7 @@ internal class DownloadPolicyEngine(
     fun storedFileChecks(serverId: String): List<StoredFileCheck> {
         requireReconciled()
         requireMediaBinding(serverId)
-        return store.forServer(serverId)
-            .filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
-            .map { StoredFileCheck(it.downloadId, files.destinationPath(it).toString(), it.exactByteLength) }
+        return files.storedFileChecks(store.forServer(serverId))
     }
 
     /**
@@ -1521,6 +1519,12 @@ internal class DownloadFileStore(
         if (row.identity.isTranscoded) 0L else lengthOrNull(mixPath(row)) ?: 0L
 
     fun destinationExists(row: DownloadRecord): Boolean = fileSystem.exists(destinationPath(row))
+
+    fun storedFileChecks(rows: List<DownloadRecord>): List<StoredFileCheck> = rows.mapNotNull {
+        if (it.state == DownloadState.Complete || it.state == DownloadState.Stale) {
+            StoredFileCheck(it.downloadId, destinationPath(it).toString(), it.exactByteLength)
+        } else null
+    }
 
     fun destinationMetadata(row: DownloadRecord): FileMetadata? = fileSystem.metadataOrNull(destinationPath(row))
 
