@@ -822,7 +822,8 @@ public class AccountConnector private constructor(
             target.hostHeader?.let { header(HttpHeaders.Host, it) }
         }.execute { response ->
             if (response.status.value.let { it == 429 || it in 500..599 })
-                throw RedirectPolicyFailure(statusWithoutEnvelope(response.status.value, response.headers[HttpHeaders.RetryAfter]))
+                throw RedirectPolicyFailure(readBusyStatus(response.status.value, response.headers[HttpHeaders.RetryAfter])
+                    ?: statusWithoutEnvelope(response.status.value, response.headers[HttpHeaders.RetryAfter]))
             if (response.status.value != 200) throw RedirectPolicyFailure(DomainError.Protocol.MalformedEnvelope)
             if ((response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) > 65_536) {
                 throw RedirectPolicyFailure(DomainError.Protocol.TooLarge)
@@ -941,13 +942,15 @@ public class AccountConnector private constructor(
             if (response.status.value !in REDIRECT_STATUS_CODES) {
                 val status = response.status.value
                 val body = logSink.accountPhase("$endpoint.body") { response.bodyAsText() }
-                if (status == 429 || (status.isGatewayStatus && parseEnvelope(body) == null))
-                    throw RedirectPolicyFailure(statusWithoutEnvelope(status, response.headers[HttpHeaders.RetryAfter]))
+                val retryAfter = response.headers[HttpHeaders.RetryAfter]
+                readBusyStatus(status, retryAfter, body)?.let { throw RedirectPolicyFailure(it) }
+                if (status.isGatewayStatus && parseEnvelope(body) == null)
+                    throw RedirectPolicyFailure(DomainError.Server.HttpStatus(status))
                 return WireResponse(
                     statusCode = status,
                     body = body,
                     logicalRequestUrl = traceRecorder.latestRedactedUrl(),
-                    retryAfter = response.headers[HttpHeaders.RetryAfter],
+                    retryAfter = retryAfter,
                 )
             }
 

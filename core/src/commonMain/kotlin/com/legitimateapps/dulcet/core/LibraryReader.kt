@@ -1721,7 +1721,8 @@ internal class LibraryReader(
                 retryOutboxes = true
                 outboxRetry.update(0)
             }
-            if (watched && !whileOffline) suspectServerUnreachable()
+            val askedToWait = !outbox && readBusyStatus(response.statusCode, response.retryAfter) != null
+            if (watched && !whileOffline && !askedToWait) suspectServerUnreachable()
         } else {
             setServerUnreachable(false, republish = true)
         }

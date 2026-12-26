@@ -133,11 +133,10 @@ internal class ArtworkFetcher private constructor(
                     "size" to request.sizeBucket.pixels.toString(),
                 ),
             )
-            busyStatus(response.statusCode, response.retryAfter)?.let { return ArtworkFetchResult.Failed(it) }
-            if (response.statusCode == 503 && response.retryAfter != null) {
-                return ArtworkFetchResult.Failed(DomainError.Server.Busy(parseRetryAfterSeconds(response.retryAfter)))
-            }
-            when (val envelope = response.body.inspectSubsonicBinaryEnvelope()) {
+            val envelope = response.body.inspectSubsonicBinaryEnvelope()
+            readBusyStatus(response.statusCode, response.retryAfter,
+                envelopeCode = (envelope as? SubsonicBinaryEnvelopeInspection.Error)?.code)?.let { return ArtworkFetchResult.Failed(it) }
+            when (envelope) {
                 is SubsonicBinaryEnvelopeInspection.Error -> {
                     if (envelope.code == ARTWORK_NOT_FOUND_ERROR_CODE) {
                         ArtworkFetchResult.Unavailable

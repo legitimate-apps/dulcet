@@ -125,7 +125,7 @@ public class ServerSearch private constructor(
         val transport = transportFactory(request)
         return try {
             val response = transport.request(request.parameters())
-            busyStatus(response.statusCode, response.retryAfter)?.let { throw SearchRequestFailure(it) }
+            readBusyStatus(response.statusCode, response.retryAfter, response.body)?.let { throw SearchRequestFailure(it) }
             val envelope = parseSearchEnvelope(response.body)
                 ?: throw SearchRequestFailure(statusWithoutEnvelope(response.statusCode, response.retryAfter))
             if (envelope.status != "ok") {

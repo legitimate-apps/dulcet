@@ -825,9 +825,8 @@ public class PlaybackWireClient private constructor(
 
     private fun responseError(response: AuthenticatedEndpointResponse): DomainError? {
         val envelope = response.body.inspectSubsonicBinaryEnvelope()
-        if (response.statusCode == 429) {
-            return DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
-        }
+        readBusyStatus(response.statusCode, response.headers.retryAfter,
+            envelopeCode = (envelope as? SubsonicBinaryEnvelopeInspection.Error)?.code)?.let { return it }
         if (envelope is SubsonicBinaryEnvelopeInspection.Error) {
             return AccountConnectionContract.mapSubsonicError(
                 envelope.code,
