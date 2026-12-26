@@ -1845,6 +1845,27 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun theNextSongWaitsForTheNewChoiceAndOnlyPlaysIfItFails() {
+        for (accepted in listOf(true, false)) {
+            val answer = kotlinx.coroutines.CompletableDeferred<AuthenticatedEndpointResponse>()
+            val reads = mutableListOf<String>()
+            Fixture(loadSong = { id ->
+                reads += id
+                if (id == "b") answer.await() else song(id)
+            }).use { f ->
+                f.controller.playQueue(album("a", "c"), 0, AndroidQueueSource.Library, "Songs")
+                ready(f)
+                f.controller.playSong(OWNER, "b", "B")
+                f.probe.state = androidx.media3.common.Player.STATE_ENDED
+                f.probe.events()
+                assertEquals(listOf("a", "b"), reads)
+                answer.complete(if (accepted) song("b") else missingSong())
+                assertEquals(listOf("a", if (accepted) "b" else "c"), f.prepared.map { it.itemId.rawId })
+                assertTrue(f.probe.requested)
+            }
+        }
+    }
+
     @Test fun failedReplacementOfAnUnpreparedSongReleasesFocus() {
         Fixture(loadSong = { if (it == "b") missingSong() else song(it) },
             resolve = { kotlinx.coroutines.awaitCancellation() }).use { f ->
