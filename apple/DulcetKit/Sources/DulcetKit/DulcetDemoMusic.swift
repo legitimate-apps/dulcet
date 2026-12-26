@@ -116,7 +116,7 @@ struct DulcetDemoButton: View {
 struct DulcetDemoEndButton: View {
     let store: DulcetPresentationStore
     var body: some View {
-        Button(DulcetStrings.demoEnd) { store.navigate(to: .settings); store.signOutDiscardingChanges() }
+        Button(DulcetStrings.demoEnd) { store.navigate(to: .settings); store.leaveDemo() }
             .accessibilityIdentifier("dulcet.demo.end")
     }
 }
