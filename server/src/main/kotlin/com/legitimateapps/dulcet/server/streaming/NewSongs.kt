@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -378,7 +379,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>): List<ServiceSong?>? {
         val all = arrayOfNulls<ServiceSong>(rows.size)
         try {
-            services.of(userId).filter { it.working }.firstAnswer { source ->
+            services.of(userId).filter { it.working }.also { check(it.isNotEmpty()) }.firstAnswer { source ->
                 album(userId, title, artist, tracks, rows, source)?.forEachIndexed { n, song -> if (all[n] == null) all[n] = song }
                 all.takeIf { found -> found.all { it != null } }
             }
@@ -390,14 +391,14 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     }
 
     private suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>, source: StreamingServices.Source): List<ServiceSong?>? {
-        val albums = (services.ask(userId, "music/search") {
+        val albums = ((services.ask(userId, "music/search") {
             put("search_query", "$artist $title"); putJsonArray("media_types") { add("album") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
-        } as? JsonObject)?.get("albums").objects().filter { album ->
+        } as JsonObject).getValue("albums") as JsonArray).objects().filter { album ->
             at(album, source) != null && SongTitles.album(name(album)) == SongTitles.album(title) && album["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), artist) }
         }
         // Editions of one name: the one that holds most of what is asked for.
         return albums.take(EDITIONS).firstNotNullOfOrNull { album ->
-            val on = services.ask(userId, "music/albums/album_tracks") { put("item_id", at(album, source)); put("provider_instance_id_or_domain", source.instance) }.objects().filter { at(it, source) != null }
+            val on = (services.ask(userId, "music/albums/album_tracks") { put("item_id", at(album, source)); put("provider_instance_id_or_domain", source.instance) } as JsonArray).objects().filter { at(it, source) != null }
             val matched = rows.map { row -> onAlbum(on, row)?.let { song(userId, row, it, source, album) } }
             matched.takeIf { found -> found.any { it != null } && (found.all { it != null } || tracks == null || on.size >= tracks || album === albums.last()) }
         }
