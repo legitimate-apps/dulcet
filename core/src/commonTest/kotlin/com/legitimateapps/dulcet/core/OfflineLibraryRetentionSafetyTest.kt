@@ -106,7 +106,7 @@ class OfflineLibraryRetentionSafetyTest {
     fun aChangedServerItemMarksTheCachedFileStaleWithoutDestroyingOfflinePlayback() = withFixture { f ->
         val request = request("account-a", "changed")
         cache(f, request)
-        val reconciled = f.engine.reconcileServerItem(request.identity, DownloadServerSnapshot(181_000, 100), 20)
+        val reconciled = f.engine.reconcileServerItem(request.identity, DownloadServerSnapshot(181_000, 100))
         assertEquals(DownloadState.Stale, reconciled?.state)
         assertIs<OfflinePlaybackPlanResult.Available>(f.policy.offlinePlaybackPlan("account-a", "changed", 21))
     }

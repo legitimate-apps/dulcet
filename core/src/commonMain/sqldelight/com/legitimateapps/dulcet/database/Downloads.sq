@@ -221,11 +221,6 @@ UPDATE download_policy_state
 SET auth_generation = ?, updated_at_wall_clock = ?
 WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
 
-updateDownloadServerSnapshot:
-UPDATE download_policy_state
-SET source_duration_milliseconds = ?, source_size_bytes = ?, updated_at_wall_clock = ?
-WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
-
 deleteDownload:
 DELETE FROM download WHERE download_id = ?;
 

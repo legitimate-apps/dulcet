@@ -427,6 +427,12 @@ internal class DownloadPolicyEngine(
             // can be used, on Apple on the main thread, and playback validates what it opens.
             val stands = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
                 row.exactByteLength != null && destination != null && files.destinationMatchesMetadata(row, destination)
+            // Older versions also marked a rounded duration stale. The file is already here.
+            if (stands && row.state == DownloadState.Stale && row.isOriginalFile &&
+                destination?.size == row.serverSnapshot.sizeBytes
+            ) {
+                store.markComplete(row.downloadId, requireNotNull(row.exactByteLength))
+            }
             if (
                 currentCredentialGeneration != null &&
                 currentCredentialGeneration != row.credentialGeneration
@@ -1183,20 +1189,11 @@ internal class DownloadPolicyEngine(
     fun reconcileServerItem(
         identity: DownloadIdentity,
         snapshot: DownloadServerSnapshot,
-        wallClockMilliseconds: Long,
     ): DownloadRecord? {
         requireReconciled()
         requireMediaBinding(identity.serverId)
-        val row = store.byIdentity(identity) ?: return null
-        val changed = listOf(
-            row.serverSnapshot.durationMilliseconds to snapshot.durationMilliseconds,
-            row.serverSnapshot.sizeBytes to snapshot.sizeBytes,
-        ).any { (before, after) -> before != null && after != null && before != after }
-        if (changed && row.state in setOf(DownloadState.Complete, DownloadState.Stale)) {
-            store.markStale(row.downloadId)
-        }
-        store.updateServerSnapshot(row, snapshot, wallClockMilliseconds)
-        return ownedRecord(row.downloadId)
+        database.transaction { database.reconcileServerItem(identity.serverId, identity.rawId, snapshot) }
+        return store.byIdentity(identity)
     }
 
     /**
@@ -1665,6 +1662,16 @@ internal class DownloadFileStore(
     private companion object { const val RESUME_DATA_SUFFIX = ".resume" }
 }
 
+internal val DownloadRecord.isOriginalFile: Boolean
+    get() = !identity.isTranscoded && deliveredBitRateKbps == null
+
+/** Part of the transaction that accepted the live track. */
+internal fun DulcetDatabase.reconcileServerItem(serverId: String, rawId: String, snapshot: DownloadServerSnapshot) {
+    val size = snapshot.sizeBytes?.takeIf { it > 0 }
+    if (size != null) offlineLibraryQueries.reconcileSourceSize(size, serverId, rawId)
+    offlineLibraryQueries.adoptLiveSourceSnapshot(snapshot.durationMilliseconds, size, serverId, rawId)
+}
+
 internal val DownloadRecord.isRetryExhausted: Boolean
     get() = state == DownloadState.Interrupted && retryNotBeforeWallClock == Long.MAX_VALUE &&
         retryAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
@@ -1780,17 +1787,6 @@ private class SqlDownloadStore(private val database: DulcetDatabase) {
             )
             queries.markDownloadQueued(row.downloadId.value)
         }
-    }
-
-    fun updateServerSnapshot(row: DownloadRecord, snapshot: DownloadServerSnapshot, updatedAt: Long) {
-        queries.updateDownloadServerSnapshot(
-            source_duration_milliseconds = snapshot.durationMilliseconds,
-            source_size_bytes = snapshot.sizeBytes,
-            updated_at_wall_clock = updatedAt,
-            server_id = row.identity.serverId,
-            raw_id = row.identity.rawId,
-            transcode_profile = row.identity.transcodeProfile,
-        )
     }
 
     fun delete(id: DownloadId) { queries.deleteDownload(id.value) }

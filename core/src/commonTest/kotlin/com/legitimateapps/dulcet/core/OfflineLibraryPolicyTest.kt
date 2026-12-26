@@ -120,7 +120,7 @@ class OfflineLibraryPolicyTest {
 
     @Test fun cachedServerChangeIsStaleJustLikeDownload() = fixture { engine, policy ->
         cache(policy, "changed", 1)
-        val result = engine.reconcileServerItem(request("changed").identity, DownloadServerSnapshot(1000, 99), 2)
+        val result = engine.reconcileServerItem(request("changed").identity, DownloadServerSnapshot(1000, 99))
         assertEquals(DownloadState.Stale, result?.state)
         assertIs<OfflinePlaybackPlanResult.Available>(policy.offlinePlaybackPlan("a", "changed", 3))
     }
@@ -267,7 +267,7 @@ class OfflineLibraryPolicyTest {
 
     @Test fun cacheStalenessSurvivesLaunchRecoveryOfAnExistingValidFile() = fixtureDetailed { engine, policy, database ->
         cache(policy, "stale-relaunch", 1)
-        engine.reconcileServerItem(request("stale-relaunch").identity, DownloadServerSnapshot(2000, 99), 2)
+        engine.reconcileServerItem(request("stale-relaunch").identity, DownloadServerSnapshot(2000, 99))
         val relaunched = DownloadPolicyEngine(database.database, engine.files)
         relaunched.reconcile(emptyList(), mapOf("a" to 1L))
         assertEquals(DownloadState.Stale, relaunched.record(request("stale-relaunch").identity)?.state)

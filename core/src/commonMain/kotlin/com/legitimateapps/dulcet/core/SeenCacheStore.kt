@@ -864,13 +864,11 @@ internal class BoundSeenCache internal constructor(
             )
         }
         val previousSource = database.offlineLibraryQueries.selectSourceSnapshot(serverId, track.rawId).executeAsOneOrNull()
+        val size = track.sourceSizeBytes?.takeIf { it > 0 }
         database.offlineLibraryQueries.upsertSourceSnapshot(serverId, track.rawId,
             track.durationMilliseconds ?: previousSource?.duration_milliseconds,
-            track.sourceSizeBytes ?: previousSource?.size_bytes)
-        database.offlineLibraryQueries.markChangedSourceStale(serverId, track.rawId,
-            track.durationMilliseconds, track.sourceSizeBytes)
-        database.offlineLibraryQueries.adoptLiveSourceSnapshot(track.durationMilliseconds,
-            track.sourceSizeBytes, serverId, track.rawId)
+            size ?: previousSource?.size_bytes)
+        database.reconcileServerItem(serverId, track.rawId, DownloadServerSnapshot(track.durationMilliseconds, size))
         replaceCredits("track", track.rawId, track.credits)
         return true
     }

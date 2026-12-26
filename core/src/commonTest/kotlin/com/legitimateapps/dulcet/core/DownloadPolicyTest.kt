@@ -152,8 +152,7 @@ class DownloadPolicyTest {
             )).record
             if (stale) fixture.engine.reconcileServerItem(
                 row.identity,
-                DownloadServerSnapshot(durationMilliseconds = 2_000, sizeBytes = MP3_BYTES.size.toLong()),
-                NOW + 1,
+                DownloadServerSnapshot(durationMilliseconds = 2_000, sizeBytes = MP3_BYTES.size + 1L),
             )
             assertEquals(if (stale) DownloadState.Stale else DownloadState.Complete,
                 fixture.engine.record(row.downloadId)?.state)
@@ -185,8 +184,7 @@ class DownloadPolicyTest {
             ))
             if (stale) fixture.engine.reconcileServerItem(
                 row.identity,
-                DownloadServerSnapshot(durationMilliseconds = 2_000, sizeBytes = MP3_BYTES.size.toLong()),
-                NOW + 1,
+                DownloadServerSnapshot(durationMilliseconds = 2_000, sizeBytes = MP3_BYTES.size + 1L),
             )
 
             val changed = DownloadPolicyEngine(fixture.database.database, fixture.files)
@@ -326,18 +324,18 @@ class DownloadPolicyTest {
                 ),
             ),
         )
-        val stale = fixture.engine.reconcileServerItem(
+        val rounded = fixture.engine.reconcileServerItem(
             complete.identity,
             DownloadServerSnapshot(durationMilliseconds = 2_000, sizeBytes = MP3_BYTES.size.toLong()),
-            NOW + 1,
         )
-        assertEquals(DownloadState.Stale, stale?.state)
+        assertEquals(DownloadState.Complete, rounded?.state)
+        fixture.database.database.downloadsQueries.markDownloadStale(complete.downloadId.value)
         assertIs<OfflinePlaybackPlanResult.Available>(fixture.engine.offlinePlaybackPlan(complete.identity))
 
         val relaunched = DownloadPolicyEngine(fixture.database.database, fixture.files)
         relaunched.reconcile(emptyList(), mapOf(SERVER_ID to 1L), NOW + 31.days.inWholeMilliseconds)
         assertEquals(DownloadState.Interrupted, relaunched.record(partial.downloadId)?.state)
-        assertEquals(DownloadState.Stale, fixture.engine.record(complete.downloadId)?.state)
+        assertEquals(DownloadState.Complete, relaunched.record(complete.downloadId)?.state)
     }
 
     @Test

@@ -3633,8 +3633,9 @@ and reconciliation against a changed server item. The platform owns the **execut
   songs can still queue a download.
 - **Credential change mid-flight** invalidates outstanding tasks; the reconciler re-issues them.
   Finished files stay as they are: they belong to the account, not to its password.
-- **Server-side change** (duration or size changed since download) is detected at the next sync and
-  marks the file stale; stale files still play but are flagged for re-download. **Revision 104:**
+- **Server-side change** in a known positive source size marks the file stale. Durations can be
+  rounded differently. A stale original already at the reported length is current, and without
+  a known size it stays playable as it is. **Revision 104:**
   there is no next sync. The change is detected when the track's album is next read live, and after
   every catalog-epoch change the albums containing downloads are re-read at concurrency 1 (§16.11
   rule 4). A track is `gone` when a successful `getAlbum` of its album no longer lists it, or when a
