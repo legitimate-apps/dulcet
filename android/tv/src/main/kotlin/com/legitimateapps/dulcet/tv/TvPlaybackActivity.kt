@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -339,6 +340,9 @@ private fun TvHintOnCover(account: SearchAccount?, hint: TvPlayerHint, focus: Fo
     }
 }
 
+private val immediatePlaybackKeys = setOf(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY,
+    KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK)
+
 /** Lean-back Now Playing for [state]; null [playback] before the service is bound or without an account. */
 @Composable
 internal fun TvNowPlayingScreen(
@@ -365,7 +369,22 @@ internal fun TvNowPlayingScreen(
     val hasUpcoming = state.upcoming().isNotEmpty()
     val hintFocus = remember { FocusRequester() }
     val card = hint?.takeIf { state.hasSession && !queueOpen }
-    LaunchedEffect(playback != null, state.hasSession, card != null) {
+    val playing = state.hasSession && state.playWhenReady && state.error == null && !state.needsReconnect
+    val watching = playing && !queueOpen && LocalWindowInfo.current.isWindowFocused
+    val canRest = watching && !showLyrics && card == null && playback != null
+    var presses by remember { mutableStateOf(0) }
+    var calm by remember(canRest) { mutableStateOf(false) }
+    var drift by remember(calm) { mutableStateOf(0) }
+    LaunchedEffect(canRest, presses) {
+        if (!canRest) return@LaunchedEffect
+        delay(12_000)
+        calm = true
+        while (true) {
+            delay(30_000)
+            drift = (drift + 1) % 4
+        }
+    }
+    LaunchedEffect(playback != null, state.hasSession, card != null, calm) {
         if (card != null) {
             firstFocus.give(hintFocus)
         } else if (state.hasSession) {
@@ -387,14 +406,31 @@ internal fun TvNowPlayingScreen(
         return
     }
     val view = LocalView.current
-    val playing = state.playWhenReady && state.error == null && !state.needsReconnect
-    val watching = playing && !queueOpen && LocalWindowInfo.current.isWindowFocused
     if (watching) DisposableEffect(view) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
     }
     if (card != null) BackHandler(onBack = card.close)
+    fun wake() {
+        presses++
+        calm = false
+    }
+    BackHandler(enabled = calm) { wake() }
+    // A held wake key belongs to the calm player through its repeats and release.
+    val waking = remember { mutableSetOf<Key>() }
     Surface(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyUp) {
+            if (waking.remove(event.key)) return@onPreviewKeyEvent true
+        } else if (event.type == KeyEventType.KeyDown) {
+            if (event.nativeKeyEvent.repeatCount == 0) waking.remove(event.key)
+            if (event.key in waking) return@onPreviewKeyEvent true
+            val wasCalm = calm
+            wake()
+            if (wasCalm && event.nativeKeyEvent.keyCode !in immediatePlaybackKeys) {
+                waking.add(event.key)
+                return@onPreviewKeyEvent true
+            }
+        }
         if (card == null) return@onPreviewKeyEvent false
         when (event.key) {
             Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown -> true
@@ -405,7 +441,9 @@ internal fun TvNowPlayingScreen(
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(
             MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), MaterialTheme.colorScheme.surface)))) {
             Row(
-                Modifier.fillMaxSize().padding(horizontal = TV_PAGE_GUTTER, vertical = TV_SAFE_VERTICAL),
+                Modifier.fillMaxSize().padding(horizontal = TV_PAGE_GUTTER, vertical = TV_SAFE_VERTICAL)
+                    .offset(if (drift == 1) TvSpacing.s else if (drift == 3) -TvSpacing.s else 0.dp,
+                        if (drift == 2) TvSpacing.s else if (drift == 3) -TvSpacing.s else 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(TvSpacing.xxxl),
             ) {
                 Box(
@@ -418,13 +456,20 @@ internal fun TvNowPlayingScreen(
                             TV_PLAYER_COVER_REQUEST, ArtworkEntity.Song,
                         )
                         // Keep the skip notice on the cover, clear of all focus stops (spec §12.12 rule 8).
-                        Column(Modifier.matchParentSize()) {
+                        if (!calm) Column(Modifier.matchParentSize()) {
                             SkipNoticeRegion(state.skipNotice, visible = true, MaterialTheme.colorScheme.inverseSurface,
                                 MaterialTheme.colorScheme.inverseOnSurface, MaterialTheme.typography.titleMedium,
                                 Modifier.fillMaxWidth().weight(1f))
                             if (card != null) TvHintOnCover(account, card, hintFocus)
                         }
                     }
+                }
+                if (calm) {
+                    Text(state.title, Modifier.weight(1f).align(Alignment.CenterVertically)
+                        .focusRequester(playFocus).focusable().testTag("tv.player.calm"),
+                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    return@Row
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
                     val previewLimit = (maxHeight - TV_PLAYER_FACE_MIN_HEIGHT).coerceAtLeast(0.dp)
