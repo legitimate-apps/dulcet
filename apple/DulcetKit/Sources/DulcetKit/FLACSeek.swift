@@ -151,6 +151,60 @@ struct FLACIndex: Sendable {
     }
 }
 
+/// Where a song goes that is brought to this device ahead of its turn.
+public struct DulcetSongKeeper: Sendable {
+    public typealias Keep = @MainActor @Sendable (DulcetPlaybackResourceLoadRequest, Data, DulcetPlaybackContentInformation) async -> Bool
+    let keep: Keep
+    let end: @MainActor @Sendable () -> Void
+
+    /// `keep` answers whether that piece is kept, `end` is called once, after the last one.
+    public init(keep: @escaping Keep, end: @escaping @MainActor @Sendable () -> Void) {
+        self.keep = keep
+        self.end = end
+    }
+}
+
+public enum DulcetWholeRead: Sendable {
+    case whole
+    case failed(DulcetPlaybackFailure)
+    /// Too long, or it can't be kept.
+    case refused
+    /// Called off, or the link was never free.
+    case over
+}
+
+public extension DulcetPlaybackResourceLoading {
+    /// Reads the song from its first byte to its last. The next piece is asked for once the last one is kept and the link
+    /// `isFree`, for which it waits two minutes at most.
+    func readWhole(when isFree: @escaping @MainActor () -> Bool, into keeper: DulcetSongKeeper) async -> DulcetWholeRead {
+        let result = await readPieces(when: isFree, into: keeper)
+        await keeper.end()
+        return result
+    }
+
+    private func readPieces(when isFree: @escaping @MainActor () -> Bool, into keeper: DulcetSongKeeper) async -> DulcetWholeRead {
+        var at: Int64 = 0, length = Int64.max
+        while at < length {
+            let since = ContinuousClock.now
+            while await !isFree() {
+                guard since.duration(to: .now) < .seconds(120), (try? await Task.sleep(for: .milliseconds(500))) != nil else { return .over }
+            }
+            let range = DulcetPlaybackByteRange(start: at, endInclusive: min(length, at + DulcetPlaybackPieces.largest / 2) - 1)
+            switch await FLACProbe().read(self, range) {
+            case .cancelled: return .over
+            case let .failed(error, _): return .failed(error)
+            case let .loaded(data, information):
+                guard !Task.isCancelled else { return .over }
+                guard !data.isEmpty, information.contentLength <= DulcetURLSessionPlaybackResource.mostAhead,
+                      await keeper.keep(.init(range: range, requiresAudioSignature: at == 0), data, information) else { return .refused }
+                at += Int64(data.count)
+                length = information.contentLength
+            }
+        }
+        return .whole
+    }
+}
+
 private final class FLACProbe: @unchecked Sendable {
     typealias Result = DulcetPlaybackResourceLoadOutcome
     private let lock = NSLock()
@@ -229,7 +283,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     /// song's turn comes in the middle of one.
     private static let secondsAhead = 30, mostAhead = 5 * 1024 * 1024
     /// Nine of ten lossless songs are smaller.
-    private static let mostWhole = 48 * 1024 * 1024
+    static let mostWhole = 48 * 1024 * 1024
 
     init(_ source: any DulcetPlaybackResourceLoading,
          scheduleRefill: @escaping @Sendable (@escaping MetadataRefill) -> Void = { $0() }) {
