@@ -633,6 +633,22 @@ class PlaylistEditingTest {
     }
 
     @Test
+    fun anotherAppendAfterALostReplyDoesNotRepeatOurSongs() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.applyThenLose += "updatePlaylist"
+        session.playlists.append(p.id, listOf("song-2", "song-2"))
+        advanceUntilIdle()
+        p.entries.add("song-3")
+        env.server.applyThenLose.clear()
+        session.playlists.flush()
+        assertEquals(1, env.server.count("updatePlaylist"))
+        assertEquals(0L, session.playlists.pendingCount())
+    }
+
+    @Test
     fun anAppendAfterAnAppendInDoubtSendsOnlyTheRest() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1"))
         val session = env.session()
