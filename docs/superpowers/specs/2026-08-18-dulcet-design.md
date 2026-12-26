@@ -291,8 +291,8 @@ set" is only true for a stated configuration. CONF-02 asserts the set **for the 
 the pinned configuration**, and treats an unknown newly advertised extension as informational drift,
 not a failure (§20.3).
 
-**OBSERVED:** Navidrome does not advertise `apiKeyAuthentication`. Dulcet does not implement API-key
-auth and never speculatively tries an API key against a server that does not advertise the extension.
+**OBSERVED:** Navidrome 0.63.2 does not advertise `apiKeyAuthentication`. Player keys require version 1
+of that extension (§13.1).
 
 ### 2.4 Hard rule: no server-private surfaces
 
@@ -3055,7 +3055,9 @@ the UTF-8 password concatenated with the salt.
 - **A fresh salt per request**, from a cryptographically secure RNG (`SecureRandom` on the JVM,
   `SecRandomCopyBytes` on Apple), **16 random bytes rendered as 32 hex characters**. Six characters is
   the protocol floor, not a target.
-- **No API-key auth** (§2.3), and no speculative API-key attempts.
+- An entry matching exactly `nds_[A-Za-z0-9]{22}` is a player key. Send it alone as `apiKey` only
+  after discovery advertises `apiKeyAuthentication` version 1, and read its owner with `tokenInfo`.
+  A password always uses salted authentication, even after a refusal.
 - Plaintext-password auth (`p=`) is never used, even where a server accepts it.
 
 **Decided Phase-1 Darwin limitation:** the URL session challenge handler performs default handling

@@ -742,8 +742,9 @@ public class AccountConnector internal constructor(
             KnownServers.shared.saw(baseUrl, confirmed, asked)
             if (KnownServers.isPlain(baseUrl)) routeScope?.askedOn = asked.name
         }
-        val savedKey = storedApiKey(request.password)
-        val extensionResponse = if (identityOnly && savedKey == null) WireResponse(404, "", "") else request(
+        val newKey = PLAYER_KEY.matches(request.password)
+        val usesKey = newKey || storedApiKey(request.password) != null
+        val extensionResponse = if (identityOnly && !usesKey) WireResponse(404, "", "") else request(
             client = client,
             baseUrl = baseUrl,
             endpoint = "getOpenSubsonicExtensions",
@@ -755,7 +756,7 @@ public class AccountConnector internal constructor(
             routeScope = routeScope,
         )
         val extensionEnvelope = parseEnvelope(extensionResponse.body)
-        if (savedKey != null) {
+        if (usesKey) {
             if (extensionEnvelope?.status == "failed") {
                 return AccountConnectionResult.Failed(mapEnvelopeError(extensionEnvelope, extensionResponse.logicalRequestUrl))
             }
@@ -772,25 +773,14 @@ public class AccountConnector internal constructor(
         }
         val formPost = extensions["formPost"]?.contains(1) == true
 
-        val acceptsKey = extensionResponse.statusCode in 200..299 && 1 in extensions["apiKeyAuthentication"].orEmpty()
-        if (savedKey != null && !acceptsKey) {
+        if (usesKey && 1 !in extensions["apiKeyAuthentication"].orEmpty()) {
             return AccountConnectionResult.Failed(DomainError.Auth.TokenAuthUnsupported)
         }
-        var credentials = request
+        val credentials = if (newKey) request.copy(password = API_KEY_PREFIX + request.password) else request
         suspend fun ask(endpoint: String) = authenticatedRequest(client, baseUrl, endpoint, emptyMap(),
             credentials, formPost, traceRecorder, routeScope)
 
-        var ping = ask("ping")
-        val first = parseEnvelope(ping.body)
-        val refused = (first?.payload?.get("error") as? JsonObject)?.int("code")
-        val type = first?.string("type") ?: extensionEnvelope?.string("type")
-        val tryKey = acceptsKey && savedKey == null && request.password.startsWith("nds_") &&
-            (type.isNullOrBlank() || type.equals("navidrome", ignoreCase = true)) &&
-            first?.status == "failed" && (refused == 40 || refused == 41)
-        if (tryKey) {
-            credentials = request.copy(password = API_KEY_PREFIX + request.password)
-            ping = ask("ping")
-        }
+        val ping = ask("ping")
         if (identityOnly) {
             // Reconnect previously used the library transport. Keep its status-first busy and
             // gateway semantics so a maintenance page remains retryable instead of appearing
@@ -802,7 +792,7 @@ public class AccountConnector internal constructor(
                 return AccountConnectionResult.Failed(failure.error)
             }
         }
-        val pingEnvelope = (if (tryKey) parseEnvelope(ping.body) else first)
+        val pingEnvelope = parseEnvelope(ping.body)
             ?: return AccountConnectionResult.Failed(
                 if (extensionListUnavailable) {
                     DomainError.Protocol.NotASubsonicServer
@@ -865,7 +855,7 @@ public class AccountConnector internal constructor(
             requests = traceRecorder.snapshot(), serverIdentity = ServerIdentityPolicy.identity(serverType, instanceId),
         ))
 
-        val username = if (storedApiKey(credentials.password) == null) request.username else {
+        val username = if (!usesKey) request.username else {
             val info = ask("tokenInfo")
             val envelope = parseEnvelope(info.body)
                 ?: return AccountConnectionResult.Failed(DomainError.Protocol.MalformedEnvelope)
@@ -922,7 +912,7 @@ public class AccountConnector internal constructor(
                 ),
                 requests = traceRecorder.snapshot(),
                 canonicalUsername = user.string("username")?.takeIf { it.isNotBlank() } ?: username.takeIf { it != request.username },
-                passwordPrefix = if (tryKey) API_KEY_PREFIX else "",
+                passwordPrefix = if (newKey) API_KEY_PREFIX else "",
             ),
         )
     }
@@ -1324,8 +1314,10 @@ private val SALT_PATTERN = Regex("[0-9a-f]{32}")
 // The password slot stays a string. Older clients salt the whole marked value and fail sign-in.
 private const val API_KEY_PREFIX = "dulcet_api_key:"
 
+private val PLAYER_KEY = Regex("nds_[a-zA-Z0-9]{22}")
+
 private fun storedApiKey(password: String): String? =
-    password.takeIf { it.startsWith(API_KEY_PREFIX + "nds_") }?.removePrefix(API_KEY_PREFIX)
+    password.takeIf { it.startsWith(API_KEY_PREFIX) }?.removePrefix(API_KEY_PREFIX)?.takeIf(PLAYER_KEY::matches)
 
 internal fun restAuthentication(username: String, password: String, source: SaltSource): Map<String, String> {
     storedApiKey(password)?.let { return mapOf("apiKey" to it) }
