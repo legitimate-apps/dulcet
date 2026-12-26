@@ -58,7 +58,7 @@ enum DulcetCollectionDownloadState: Equatable {
     }
 
     init(playlist download: DulcetPlaylistDownload?) {
-        guard let download, download.wanted else { self = .offered; return }
+        guard let download, download.wanted, !download.hasGivenUp else { self = .offered; return }
         if download.isComplete {
             self = .here
         } else if download.isWaitingForSpace {

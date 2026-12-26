@@ -22,6 +22,8 @@ extension DulcetCoreLibraryReader: DulcetPlaylistEditing {
         switch edit {
         case let .create(name, songs, inServerLibrary):
             _ = playlists.create(name: name, songRawIds: songs, inServerLibrary: inServerLibrary, completion: done)
+        case let .createFromAlbum(name, albumID, inServerLibrary):
+            _ = playlists.createFromAlbum(name: name, albumRawId: albumID, inServerLibrary: inServerLibrary, completion: done)
         case let .publish(playlistID, inServerLibrary):
             _ = playlists.setInServerLibrary(playlistId: playlistID, inServerLibrary: inServerLibrary, completion: done)
         case let .rename(playlistID, name):
