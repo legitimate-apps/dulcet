@@ -488,6 +488,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Ends playback for sign-out (spec §14.7) and always clears the widget, even without a live controller. */
     fun releasePlayback() {
+        buttonSequence++
         loading?.cancel()
         loading = null
         retirePlayback()
@@ -643,10 +644,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun resumeQueue(bound: AndroidPlaybackController? = null, entry: AndroidQueueEntry? = null) {
+    private fun resumeQueue(bound: AndroidPlaybackController? = null, entry: AndroidQueueEntry? = null, accountId: String? = null) {
         serviceScope.launch {
             val available = installed()
-            val start = PlaybackStart(this@PlaybackService, (bound ?: available)?.providerInstanceId.orEmpty(),
+            val start = PlaybackStart(this@PlaybackService, accountId ?: (bound ?: available)?.providerInstanceId.orEmpty(),
                 entry?.track?.title ?: available?.state?.value?.resumeTitle(this@PlaybackService).orEmpty(), coroutineContext.job)
             try {
                 takeOver(start)
@@ -728,11 +729,18 @@ class PlaybackService : MediaLibraryService() {
                 // Notification navigation uses getService. Hardware events can start us in the foreground.
                 val foreground = intent.data == null || toggle || key == KeyEvent.KEYCODE_MEDIA_PLAY
                 val answered = !foreground || answerStart()
+                val accountId = intent.getStringExtra(BUTTON_ACCOUNT)
+                if (accountId != null && (intent.getLongExtra(BUTTON_SEQUENCE, -1) != buttonSequence ||
+                        generation != AndroidPlaybackController.playbackChoice || releaseBindings.get() != 0 ||
+                        AndroidAccountCredentialStore(this).activeAccountId() != accountId)) {
+                    restorePaused()
+                    return START_NOT_STICKY
+                }
                 val playing = pending != null || playback?.state?.value?.playWhenReady == true
                 when {
                     key == KeyEvent.KEYCODE_MEDIA_PAUSE || toggle && playing -> pauseSelection()
                     toggle || key == KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                        if (answered && !playing) playWhenLoaded()
+                        if (answered && !playing) playWhenLoaded(accountId)
                         else if (!playing) restorePaused()
                     }
                     else -> {
@@ -794,8 +802,8 @@ class PlaybackService : MediaLibraryService() {
         restorePaused()
     }
 
-    private fun playWhenLoaded() {
-        if (pending == null && libraryCallback?.playSelection() != true && playback?.state?.value?.playWhenReady != true) resumeQueue()
+    private fun playWhenLoaded(accountId: String? = null) {
+        if (pending == null && libraryCallback?.playSelection() != true && playback?.state?.value?.playWhenReady != true) resumeQueue(accountId = accountId)
     }
 
     override fun onDestroy() {
@@ -817,6 +825,16 @@ class PlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        private const val BUTTON_ACCOUNT = "playback.button.account"
+        private const val BUTTON_SEQUENCE = "playback.button.sequence"
+        private var buttonSequence = 0L
+
+        public fun markButton(intent: Intent, accountId: String) {
+            intent.putExtra(BUTTON_ACCOUNT, accountId)
+                .putExtra(BUTTON_SEQUENCE, ++buttonSequence)
+                .putExtra(GENERATION, AndroidPlaybackController.playbackChoice)
+        }
+
         private const val MEDIA_BUTTON = -2L
         private const val KEEP_PLAYING = "com.legitimateapps.dulcet.playback.KEEP_PLAYING"
         private const val START_SELECTION = "com.legitimateapps.dulcet.playback.START_SELECTION"
