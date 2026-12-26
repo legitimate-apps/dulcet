@@ -999,8 +999,8 @@ internal suspend fun LibraryReader.confirms(change: PendingMutation): Boolean {
     val item = send(endpoint, mapOf("id" to id)).response.okPayload()[kind] as? JsonObject ?: malformed()
     if (item.requiredOpaqueId("id") != id) malformed()
     return when (change.field) {
-        MutationField.Starred -> !item.string("starred").isNullOrBlank()
-        MutationField.Rating -> item.int("userRating") == change.value
+        MutationField.Starred -> "starred" in item && (item.string("starred") ?: malformed()).isNotBlank()
+        MutationField.Rating -> "userRating" in item && (item.int("userRating") ?: malformed()) == change.value
         MutationField.InLibrary -> error("membership has its own delivery")
     }
 }

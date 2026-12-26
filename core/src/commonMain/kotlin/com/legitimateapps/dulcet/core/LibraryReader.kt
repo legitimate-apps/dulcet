@@ -914,8 +914,10 @@ internal class LibraryReader(
     }
 
     // Writes go first on reconnect. Acknowledgements share the catalog read that follows them.
-    internal var afterReconnectEpoch: MutableList<suspend () -> Unit>? = null
+    internal var awaitingReconnectEpoch = false
         private set
+
+    internal var checkAcknowledgements: (suspend (CatalogEpoch?) -> Unit)? = null
 
     private suspend fun performReconnect(onlyCar: Boolean = false): ReaderConnectionOutcome {
         invalidateExtensions()
@@ -937,17 +939,15 @@ internal class LibraryReader(
             val baseline = completedSequence
                 ?: CompletedSequence((sessionEpoch ?: cache.storedEpoch()?.let(CatalogEpoch::fromStored))?.key)
             completedSequence = baseline
-            val acknowledgements = mutableListOf<suspend () -> Unit>()
-            afterReconnectEpoch = acknowledgements
+            awaitingReconnectEpoch = true
             val reading = try {
                 flushOutboxes()
                 readEpochReporting(reconnectEpochReader)
             } finally {
-                if (afterReconnectEpoch === acknowledgements) afterReconnectEpoch = null
+                awaitingReconnectEpoch = false
             }
             when (reading) {
                 is ReaderConnectionOutcome.Read -> {
-                    for (acknowledge in acknowledgements) acknowledge()
                     val hadDeferredPhonePages = phonePagesDeferred
                     val open = visibleHandles()
                     // Shuffle has no page: it plays what this list brings, for the car as well.
@@ -1942,16 +1942,26 @@ internal class LibraryReader(
      * and then the reading is not adopted ([adoptEpoch]).
      */
     internal suspend fun readEpochReporting(epochs: CatalogEpochReader = epochReader): ReaderConnectionOutcome {
-        val epoch = try {
-            epochs.readFull()
+        val result = try {
+            ReaderConnectionOutcome.Read(epochs.readFull())
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Throwable) {
-            return ReaderConnectionOutcome.Failed(failure.asReaderError())
+            ReaderConnectionOutcome.Failed(failure.asReaderError())
         }
         currentCoroutineContext().ensureActive()
-        adoptEpoch(epoch)
-        return ReaderConnectionOutcome.Read(epoch)
+        val epoch = (result as? ReaderConnectionOutcome.Read)?.epoch
+        if (epoch != null) adoptEpoch(epoch)
+        if (!awaitingReconnectEpoch || epochs === reconnectEpochReader) {
+            try {
+                checkAcknowledgements?.invoke(epoch)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                uncaughtFailures += failure
+            }
+        }
+        return result
     }
 
     private var firstEpoch: Deferred<Result<ReaderConnectionOutcome>>? = null

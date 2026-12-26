@@ -347,11 +347,37 @@ class MutationOutboxTest {
         session.setOnline(true)
         advanceUntilIdle()
         assertEquals(1L, session.favourites.pendingCount())
+        session.setOnline(false)
         env.server.failWithError.clear()
-        session.reader.reconnect()
+        val reopened = env.session()
+        reopened.reader.reconnect()
         advanceUntilIdle()
-        assertEquals(0L, session.favourites.pendingCount())
-        assertEquals(5, session.favourites.rating(album4))
+        assertEquals(0L, reopened.favourites.pendingCount())
+        assertEquals(5, reopened.favourites.rating(album4))
+        assertEquals(1, sends(env).size)
+        assertEquals(2, env.server.count("getAlbum"))
+    }
+
+    @Test
+    fun aMissingHeartGetsOneMoreReadingButNeverAnotherWrite() = sessionTest { env ->
+        val session = openGrid(env).session
+        val outcomes = mutableListOf<MutationOutcome>()
+        session.favourites.addOutcomeListener { outcomes += it }
+        session.setOnline(false)
+        session.favourites.setFavourite(album4, true)
+        env.server.base.lastScan = "2026-09-23T10:00:00Z"
+        env.server.answerInstead = {
+            if (it == "getAlbum") LibraryEndpointResponse(200,
+                """{"subsonic-response":{"status":"ok","album":{"id":"${album4.rawId}"}}}""", "")
+            else null
+        }
+        session.setOnline(true)
+        advanceUntilIdle()
+        assertTrue(outcomes.isEmpty())
+        session.reader.refreshEpoch()
+        assertIs<MutationOutcome.NotSaved>(outcomes.single())
+        assertEquals(2, env.server.count("getAlbum"))
+        assertEquals(1, sends(env).size)
     }
 
     @Test
