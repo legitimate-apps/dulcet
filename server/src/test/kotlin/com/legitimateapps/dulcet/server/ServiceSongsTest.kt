@@ -77,10 +77,20 @@ class ServiceSongsTest {
         assistant.status = { if (it.endsWith("/busy")) 409 else 200 }
         assertEquals("x".repeat(256), play(first).bodyAsText())
         assertEquals("x".repeat(256), play(other).bodyAsText())
-        assertEquals(HttpStatusCode.TooManyRequests, play(song("busy")).status)
+        val busy = play(song("busy"))
+        assertEquals(HttpStatusCode.TooManyRequests, busy.status)
+        assertEquals("service-busy", busy.headers["Dulcet-Reason"])
         assertEquals("x".repeat(256), play(other).bodyAsText())
         assertEquals("x".repeat(256), play(first).bodyAsText())
         assertEquals(listOf("first", "other", "busy", "first"), assistant.plays.map { it.substringAfterLast('/') })
+    }
+
+    @Test fun `another device is named only when the service confirms it`() = station {
+        assistant.status = { 409 }
+        assistant.refusal = """{"translation_key":"provider_stream_held"}"""
+        val error = client.rest("stream", "listener", "password", "id" to song("busy"))["error"]!!.jsonObject
+        assertEquals("service-playing-elsewhere", error["reason"]!!.jsonPrimitive.content)
+        assertTrue(error["message"]!!.jsonPrimitive.content.contains("TIDAL"))
     }
 
     @Test fun `only a missing recording is a missing song`() = station {
@@ -99,7 +109,7 @@ class ServiceSongsTest {
             assistant.status = { code }
             val song = song("$code")
             assertEquals(HttpStatusCode.TooManyRequests, play(song).status)
-            assertEquals(0, errorCode(song))
+            assertEquals(91, errorCode(song))
         }
         assertEquals(8, assistant.plays.size)
         assertEquals(listOf(next), ctx.serviceSongs.station(user, "discovery", "now", 1, 0, 1, { emptyList() }, { emptyList() }))
@@ -112,11 +122,11 @@ class ServiceSongsTest {
         assistant.status = { 409 }
         val busy = listOf(first, song("third"), other)
         for (id in busy) assertEquals(HttpStatusCode.TooManyRequests, play(id).status)
-        for (id in busy) assertEquals(0, errorCode(id))
+        for (id in busy) assertEquals(92, errorCode(id))
         assistant.status = { 401 }
-        for (id in listOf(first, other)) assertEquals(0, errorCode(id))
+        for (id in listOf(first, other)) assertEquals(95, errorCode(id))
         assertFalse(ctx.serviceSongs.quiet(user, "tidal-b"))
-        assertEquals(0, errorCode(song("second")))
+        assertEquals(95, errorCode(song("second")))
         assertTrue(ctx.serviceSongs.quiet(user, "tidal-a"))
         ctx.db.write {
             for (id in listOf(first, other)) execute("INSERT INTO service_pick(user_id,song_id,weight,seen) VALUES(?,?,1,?)", user, id, System.currentTimeMillis())
@@ -127,28 +137,28 @@ class ServiceSongsTest {
     @Test fun `two different songs refused at sign-in have their connection checked`() = station {
         assistant.status = { 401 }
         val first = song("first")
-        repeat(2) { assertEquals(0, errorCode(first)) }
+        repeat(2) { assertEquals(95, errorCode(first)) }
         assertTrue(assistant.reloads.isEmpty())
-        assertEquals(0, errorCode(song("second")))
+        assertEquals(95, errorCode(song("second")))
         withTimeout(5_000) { while (assistant.reloads.isEmpty()) delay(10) }
         assertEquals(listOf("tidal-a"), assistant.reloads.toList())
     }
 
     @Test fun `a connection given to someone else never gets a play request`() = station {
         assistant.owner = "another"
-        assertEquals(0, errorCode(song("first")))
+        assertEquals(95, errorCode(song("first")))
         assertTrue(assistant.plays.isEmpty())
     }
 
     @Test fun `a substitute account is refused before the first request and again when sound arrives`() = station {
         assistant.provider = { "another" }
-        assertEquals(0, errorCode(song("first")))
+        assertEquals(95, errorCode(song("first")))
         assertEquals(1, assistant.clears.size)
         assertEquals(0, assistant.reads)
         assistant.provider = { if (assistant.reads == 0) it else "another" }
         val next = song("next")
         ctx.db.write { execute("UPDATE service_song SET size=256 WHERE id=?", next) }
-        assertEquals(0, errorCode(next))
+        assertEquals(95, errorCode(next))
         assertEquals(2, assistant.clears.size)
         assertEquals(2, assistant.plays.size)
         assertEquals(1, assistant.reads)

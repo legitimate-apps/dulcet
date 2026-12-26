@@ -75,6 +75,7 @@ import com.legitimateapps.dulcet.library.rememberWatchedFavourite
 import com.legitimateapps.dulcet.library.rememberWatchedRating
 import com.legitimateapps.dulcet.ui.sleepTimerLabel
 import com.legitimateapps.dulcet.shared.R as SharedR
+import com.legitimateapps.dulcet.ui.playbackFailureMessage
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -454,7 +455,7 @@ internal fun TvNowPlayingScreen(
                         }
                         Column(Modifier.fillMaxWidth().padding(horizontal = TV_ROW_INSET)) {
                             TvScrubber(state, playback)
-                            if (state.error != null) Text(stringResource(SharedR.string.now_playing_failed),
+                            if (state.error != null) Text(playbackFailureMessage(state),
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.padding(top = TvSpacing.m).testTag("tv.player.error"))
                             // Between the scrubber and the transport, so UP from Play reaches Reconnect.

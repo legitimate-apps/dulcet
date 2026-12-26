@@ -281,6 +281,12 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             call.respondText("Transcode capacity reached", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
             return
         } catch (error: SubsonicError) {
+            if (method == "stream" && error.retryAfterSeconds != null && error.reason?.startsWith("service-") == true) {
+                call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, error.retryAfterSeconds.toString())
+                call.response.headers.append("Dulcet-Reason", error.reason)
+                call.respondText(error.message, ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
+                return
+            }
             Envelope.error(error.code, error.message, error.reason, error.retryAfterSeconds, error.replacedBy)
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error

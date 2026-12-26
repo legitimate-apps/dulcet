@@ -141,6 +141,7 @@ import com.legitimateapps.dulcet.ui.SkipNoticeRegion
 import com.legitimateapps.dulcet.ui.queueEditRefused
 import com.legitimateapps.dulcet.ui.rememberSkipNoticeCard
 import com.legitimateapps.dulcet.shared.R as SharedR
+import com.legitimateapps.dulcet.ui.playbackFailureMessage
 import kotlin.math.roundToInt
 
 /**
@@ -667,7 +668,7 @@ private fun PlayerError(state: AndroidPlaybackState, saved: (@Composable () -> U
         if (state.error != null) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                 modifier = Modifier.fillMaxWidth().testTag("player.error")) {
-                Text(stringResource(SharedR.string.now_playing_failed), Modifier.padding(16.dp),
+                Text(playbackFailureMessage(state), Modifier.padding(16.dp),
                     color = MaterialTheme.colorScheme.onErrorContainer)
             }
         }

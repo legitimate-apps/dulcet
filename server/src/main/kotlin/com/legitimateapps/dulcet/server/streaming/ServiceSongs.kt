@@ -13,7 +13,6 @@ import com.legitimateapps.dulcet.server.discover.CoverArtClient
 import com.legitimateapps.dulcet.server.discover.PinnedImageHttp
 import com.legitimateapps.dulcet.server.media.Artwork
 import com.legitimateapps.dulcet.server.media.Image
-import com.legitimateapps.dulcet.server.media.TranscodeBusyException
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -399,7 +398,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
                     // One whose song is still opening is never taken: that song's address could arrive for the next.
                     val now = System.nanoTime()
                     val longest = playing.values.filter { it.open.isCompleted }.maxByOrNull { it.idle(now) }
-                    if (longest == null || longest.idle(now) < BUSY_NANOS) throw TranscodeBusyException()
+                    if (longest == null || longest.idle(now) < BUSY_NANOS) throw busy(song)
                     playing.remove(longest.song.id)
                     longest.stop()
                     longest.player
@@ -411,7 +410,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
             it.leave()
             if (error is CancellationException && !currentCoroutineContext().isActive) throw error
             opening.withLock { if (playing[song.id] === it) close(it) }
-            if (error is CancellationException) throw TranscodeBusyException()
+            if (error is CancellationException) throw busy(song)
             throw error
         }
     }
@@ -511,10 +510,15 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         scope.launch { try { players?.release(it.player) } finally { leaving.remove(it.player) } }
     }
 
+    private fun busy(song: ServiceSong, retry: Boolean = true) =
+        SubsonicError(92, "${ServiceKind.name(song.service)} is busy. Try again shortly.", "service-busy", if (retry) 1L else null)
+
+    private val MusicAssistantFailure.needsSignIn get() = translationKey == "auth_failed" || translationKey == "playback_auth_required"
+
     private fun temporary(error: Exception) = when (error) {
         is MissingSong, is SignedOut, is OtherAccount -> false
         is java.io.IOException -> true
-        is MusicAssistantFailure -> error.status !in setOf(400, 401, 403, 409)
+        is MusicAssistantFailure -> !error.needsSignIn && error.status !in setOf(400, 401, 403, 409)
         else -> false
     }
 
@@ -523,14 +527,19 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         log.warn("a song did not start: {}", reason(error))
         val user = song.userId
         val id = song.id
-        val trouble = SubsonicError(0, "Playback failed")
+        val name = ServiceKind.name(song.service)
+        fun unavailable(retryAfter: Long? = null) = SubsonicError(91, "$name couldn't play this song. Try again shortly.", "service-unavailable", retryAfter)
+        fun account() = SubsonicError(95, "Check your $name account in Streaming Services.", "service-account")
         if (error is MusicAssistantFailure && error.status == 409) {
-            if (!retry(song)) return trouble
+            if (error.translationKey == "provider_stream_held") {
+                return SubsonicError(93, "$name is already playing on another device. Stop it there and try again.", "service-playing-elsewhere")
+            }
+            if (!retry(song)) return busy(song, retry = false)
             opening.withLock { playing.values.filter { it.song.userId == user && it.song.instance == song.instance && it.song.id != id && it.idle(System.nanoTime()) >= 0 }.forEach(::close) }
-            return TranscodeBusyException()
+            return busy(song)
         }
-        if (error is OtherAccount) return SubsonicError(0, "Check your ${ServiceKind.name(song.service)} connection before playing this song.", "service-account")
-        if (temporary(error)) return if (retry(song)) TranscodeBusyException() else trouble
+        if (error is OtherAccount) return account()
+        if (temporary(error)) return unavailable(if (retry(song)) 1L else null)
         // A service whose sign-in ended can answer as though each song were missing.
         val now = System.nanoTime()
         val remaining = failures.compute(song.connection) { _, last ->
@@ -540,7 +549,13 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
             if (error !is MissingSong) quietUntil[song.connection] = now + QUIET_NANOS
             scope.launch { try { services?.check(user, song.instance) } catch (error: CancellationException) { throw error } catch (error: Exception) { log.info("a service was not checked: {}", reason(error)) } }
         }
-        return if (error is MissingSong) SubsonicError.notFound("Song") else trouble
+        return when {
+            error is MissingSong -> SubsonicError.notFound("Song")
+            error is SignedOut || error is MusicAssistantFailure && error.needsSignIn ->
+                SubsonicError(94, "Reconnect $name in Streaming Services.", "service-sign-in")
+            error is MusicAssistantFailure && error.status in setOf(401, 403) -> account()
+            else -> unavailable()
+        }
     }
 
     suspend fun serve(call: Call, id: String, prefetch: Boolean) {

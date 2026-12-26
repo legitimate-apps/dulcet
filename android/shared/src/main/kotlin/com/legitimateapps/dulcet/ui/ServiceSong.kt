@@ -18,7 +18,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
+import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.AndroidTrack
+import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.core.DiscoverAvailability
 import com.legitimateapps.dulcet.core.DiscoverItem
 import com.legitimateapps.dulcet.core.DiscoverKind
@@ -45,6 +47,21 @@ public fun streamingServiceName(id: String): String = serverNames[id] ?: when (i
     "qobuz" -> "Qobuz"
     "soundcloud" -> "SoundCloud"
     else -> id.split('_').joinToString(" ") { word -> word.replaceFirstChar(Char::uppercase) }
+}
+
+@Composable
+public fun playbackFailureMessage(state: AndroidPlaybackState): String {
+    val service = state.queue.getOrNull(state.currentIndex ?: -1)?.track?.service
+        ?: return stringResource(R.string.now_playing_failed)
+    val message = when ((state.error as? DomainError.Server.Unknown)?.code) {
+        91 -> R.string.service_playback_unavailable
+        92 -> R.string.service_playback_busy
+        93 -> R.string.service_playback_elsewhere
+        94 -> R.string.service_playback_sign_in
+        95 -> R.string.service_playback_account
+        else -> return stringResource(R.string.now_playing_failed)
+    }
+    return stringResource(message, streamingServiceName(service))
 }
 
 /** The first services by name, and whether there are more; null without any. */

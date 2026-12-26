@@ -198,6 +198,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The attempt the engine last reported failed. The engine still reports device events
     /// (an interruption, a lost output) for it, which must reach recovery but not the core.
     private var lastFailedAttemptID: String?
+    private var serverFailure: (attempt: String, code: Int)?
     /// Where the song stood when the failure route recovery now holds was reported.
     private(set) var routeRecoveryFailedAtMilliseconds: Int64 = 0
     private static let routeRecoveryRestartLimit = 5
@@ -3130,6 +3131,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             canRecoverRoute(attemptID: event.attemptID.rawValue, error: $0, afterProgress: failedAfterProgress)
         } == true
         if let recoveryError {
+            if case let .unrecognizedServerError(code) = recoveryError {
+                serverFailure = (event.attemptID.rawValue, code)
+            }
             failedWhilePlaying = routePlaybackWanted ? event.attemptID.rawValue : nil
             Self.log.notice("engine failure kind=\(recoveryError.coreName, privacy: .public) recovering=\(recovering, privacy: .public) wanted=\(self.routePlaybackWanted, privacy: .public) afterProgress=\(failedAfterProgress, privacy: .public)")
         }
@@ -5401,7 +5405,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             stoppedPartway: snapshot.currentSession?.failure == "afterPartial",
             retryLimitReached: retryLimitReachedForCurrentTrack,
             queueEntryID: entry.queueEntryId,
-            attemptID: snapshot.currentSession?.attemptId
+            attemptID: snapshot.currentSession?.attemptId,
+            serverCode: serverFailure?.attempt == snapshot.currentSession?.attemptId ? serverFailure?.code : nil
         )
     }
 

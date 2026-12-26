@@ -30,6 +30,7 @@ internal class FakeMusicAssistant : AutoCloseable {
     @Volatile var reads = 0
     @Volatile var longSong = false
     @Volatile var disconnected = false
+    @Volatile var refusal = "{}"
     @Volatile var status: (String) -> Int = { 200 }
 
     init {
@@ -77,7 +78,7 @@ internal class FakeMusicAssistant : AutoCloseable {
                 val uri = args.text("media")!!
                 plays += uri
                 val code = status(uri)
-                if (code != 200) return call.answer("{}", code)
+                if (code != 200) return call.answer(refusal, code)
                 playing[queue] = uri.substringBefore("://")
                 val player = players.all.single { it.queue == queue }
                 player.address = URI("$url/song")

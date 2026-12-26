@@ -167,6 +167,7 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
     /// The queue entry and the attempt that failed, when the controller has them.
     public let queueEntryID: String?
     public let attemptID: String?
+    private let serverCode: Int?
 
     public init(
         track: DulcetTrack?,
@@ -175,7 +176,8 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
         stoppedPartway: Bool = false,
         retryLimitReached: Bool = false,
         queueEntryID: String? = nil,
-        attemptID: String? = nil
+        attemptID: String? = nil,
+        serverCode: Int? = nil
     ) {
         self.track = track
         self.canSkip = canSkip
@@ -184,6 +186,19 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
         self.retryLimitReached = retryLimitReached
         self.queueEntryID = queueEntryID
         self.attemptID = attemptID
+        self.serverCode = serverCode
+    }
+
+    var serviceMessage: String? {
+        guard let name = track?.streamed?.serviceName else { return nil }
+        return switch serverCode {
+        case 91: DulcetStrings.dynamicFormatted("service.playback.unavailable", fallback: "%@ couldn’t play this song. Try again shortly.", name)
+        case 92: DulcetStrings.dynamicFormatted("service.playback.busy", fallback: "%@ is busy. Try again shortly.", name)
+        case 93: DulcetStrings.dynamicFormatted("service.playback.elsewhere", fallback: "%@ is already playing on another device. Stop it there and try again.", name)
+        case 94: DulcetStrings.dynamicFormatted("service.playback.signIn", fallback: "Reconnect %@ in Streaming Services.", name)
+        case 95: DulcetStrings.dynamicFormatted("service.playback.account", fallback: "Check your %@ account in Streaming Services.", name)
+        default: nil
+        }
     }
 
     /// Which failure this is, apart from what can be done about it: the entry and the attempt

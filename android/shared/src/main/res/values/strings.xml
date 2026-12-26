@@ -3,6 +3,11 @@
      (spec §16.14, §16.15). Words the person sees are "Available offline", "Downloaded" and
      "Not available offline"; never "cached" or "sync". -->
 <resources>
+    <string name="service_playback_unavailable">%1$s couldn’t play this song. Try again shortly.</string>
+    <string name="service_playback_busy">%1$s is busy. Try again shortly.</string>
+    <string name="service_playback_elsewhere">%1$s is already playing on another device. Stop it there and try again.</string>
+    <string name="service_playback_sign_in">Reconnect %1$s in Streaming Services.</string>
+    <string name="service_playback_account">Check your %1$s account in Streaming Services.</string>
     <string name="now_playing_failed">Playback failed. Check your connection, then press Play to try again.</string>
     <string name="library_seen_at">Last\u00A0updated\u00A0%1$s</string>
     <string name="library_seen_unknown_age">Showing what this device had saved, age unknown</string>

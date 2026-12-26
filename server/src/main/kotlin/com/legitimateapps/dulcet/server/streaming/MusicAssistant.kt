@@ -63,7 +63,7 @@ internal fun ownAddress(url: String, port: Int): String = java.net.DatagramSocke
 }
 
 /** Music Assistant answered with an error, or did not answer. [status] is its HTTP status, 0 without one; its own words are in [details], which no log gets. */
-internal class MusicAssistantFailure(val status: Int, message: String, val details: String = "") : Exception(message)
+internal class MusicAssistantFailure(val status: Int, message: String, val details: String = "", val translationKey: String? = null) : Exception(message)
 
 /** Music Assistant's command interface: every command is a POST to `/api`, the token rides in a header. */
 internal class MusicAssistant(private val url: String, @Volatile var token: String?) {
@@ -99,8 +99,8 @@ internal class MusicAssistant(private val url: String, @Volatile var token: Stri
             throw MusicAssistantFailure(0, "$command: ${error.javaClass.simpleName}")
         }
         if (response.statusCode() !in 200..299) {
-            val details = runCatching { (json.parseToJsonElement(response.body()) as JsonObject).text("details") }.getOrNull()
-            throw MusicAssistantFailure(response.statusCode(), "$command: status ${response.statusCode()}", details.orEmpty())
+            val error = runCatching { json.parseToJsonElement(response.body()) as JsonObject }.getOrNull()
+            throw MusicAssistantFailure(response.statusCode(), "$command: status ${response.statusCode()}", error?.text("details").orEmpty(), error?.text("translation_key"))
         }
         return withContext(Dispatchers.Default) { if (response.body().isBlank()) JsonNull else runCatching { json.parseToJsonElement(response.body()) }.getOrElse { throw MusicAssistantFailure(0, "$command: no JSON") } }
     }
