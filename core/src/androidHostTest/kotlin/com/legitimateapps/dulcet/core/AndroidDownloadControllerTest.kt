@@ -130,7 +130,7 @@ class AndroidDownloadControllerTest {
             val range = request.headers["range"]
             if (range == null) WireReply(200, AUDIO)
             else WireReply(206, AUDIO.copyOfRange(STOP_AT, AUDIO.size),
-                headers = mapOf("Content-Range" to "bytes $STOP_AT-${AUDIO.lastIndex}/${AUDIO.size}"))
+                headers = mapOf("ETag" to TAG, "Content-Range" to "bytes $STOP_AT-${AUDIO.lastIndex}/${AUDIO.size}"))
         }.use { server ->
             val tasks = RecordingTasks(); val controller = controller(server, tasks)
             controller.download(listOf(AndroidDownloadItem(RAW_ID, AudioContainer.Wav, null)))
@@ -139,7 +139,7 @@ class AndroidDownloadControllerTest {
             partial.parentFile!!.mkdirs()
             partial.writeBytes(AUDIO.copyOfRange(0, STOP_AT).also { it[it.lastIndex] = (it.last() + 1).toByte() })
             withStore { it.database.downloadsQueries.updateDownloadResumeData(
-                "android-range:1:${AUDIO.size}".encodeToByteArray(), NOW, id) }
+                "android-range:2:${AUDIO.size}:$TAG".encodeToByteArray(), NOW, id) }
             val anchor = OwnershipAnchor(SERVER_ID, server.url, USER, "fixture")
             // Fixed HTTP injection is a host-only seam; this test claims restart semantics, not TLS.
             ConnectionRouteRegistry.publish(anchor, RouteLease(server.url, "fixture", "fixture", 1, 1))
@@ -154,7 +154,7 @@ class AndroidDownloadControllerTest {
 
     @Test fun removedCapturedRouteCannotAppendOrPromoteAResponseReleasedAfterRemoval() = runBlocking {
         val reached = CountDownLatch(1); val release = CountDownLatch(1)
-        WireServer { WireReply(200, AUDIO, pauseAfter = STOP_AT, pause = {
+        WireServer { WireReply(200, AUDIO, headers = mapOf("ETag" to TAG), pauseAfter = STOP_AT, pause = {
             reached.countDown(); check(release.await(10, TimeUnit.SECONDS))
         }) }.use { server ->
             val tasks = RecordingTasks(); val controller = controller(server, tasks)
@@ -177,7 +177,7 @@ class AndroidDownloadControllerTest {
     @Test fun duplicateOsDeliveryOfOneDownloadCannotRunTwoWriters() = runBlocking {
         val ready = CountDownLatch(1); val release = CountDownLatch(1)
         WireServer(concurrentRequests = true) {
-            WireReply(200, AUDIO, pauseAfter = STOP_AT, pause = {
+            WireReply(200, AUDIO, headers = mapOf("ETag" to TAG), pauseAfter = STOP_AT, pause = {
                 ready.countDown(); check(release.await(10, TimeUnit.SECONDS))
             })
         }.use { server ->
@@ -376,6 +376,7 @@ class AndroidDownloadControllerTest {
             assertEquals(2, server.requests.size)
             val resumed = server.requests.last()
             assertEquals("bytes=$kept-", resumed.headers["range"], "the rerun asks only for the rest, never from zero")
+            assertEquals(TAG, resumed.headers["if-range"])
             assertEquals(listOf("raw"), resumed.query["format"])
             val row = rows().single()
             assertEquals("complete", row.state)
@@ -386,17 +387,17 @@ class AndroidDownloadControllerTest {
 
     @Test fun aResumeAnsweredForADifferentFileRestartsFromZeroAndNeverStitches() = runBlocking {
         val stopped = CountDownLatch(1)
-        val changed = AUDIO.copyOf().also { it[AUDIO.size - 1] = 7 } + ByteArray(333) { 5 }
+        val changed = AUDIO.copyOf().also { it[STOP_AT - 1] = 7 }
         WireServer { request ->
             val range = request.headers["range"]
             when {
                 range == null && stopped.count > 0 -> rangeAware(request, stopped)
                 range == null -> WireReply(200, changed)
-                // The server's file is no longer the one the prefix came from: its length moved.
+                // The server ignored If-Range and the new recording has exactly the same length.
                 else -> {
                     val start = range.removePrefix("bytes=").removeSuffix("-").toInt()
                     WireReply(206, changed.copyOfRange(start, changed.size),
-                        headers = mapOf("Content-Range" to "bytes $start-${changed.size - 1}/${changed.size}"))
+                        headers = mapOf("ETag" to "\"new\"", "Content-Range" to "bytes $start-${changed.size - 1}/${changed.size}"))
                 }
             }
         }.use { server ->
@@ -508,7 +509,7 @@ class AndroidDownloadControllerTest {
         WireServer { request ->
             if (request.headers["range"] == null && first.getAndSet(false)) {
                 // The first transfer: STOP_AT bytes, held until they are on disk, then the connection drops.
-                WireReply(200, AUDIO, pauseAfter = STOP_AT, resetAfterPause = true, pause = {
+                WireReply(200, AUDIO, headers = mapOf("ETag" to TAG), pauseAfter = STOP_AT, resetAfterPause = true, pause = {
                     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                     while ((partialPath.get()?.let(::File)?.length() ?: 0L) < STOP_AT) {
                         check(System.nanoTime() < deadline) { "the executor never wrote the first bytes" }
@@ -605,7 +606,7 @@ class AndroidDownloadControllerTest {
             else refusal
         }) { request ->
             if (request.headers["range"] == null && first.getAndSet(false)) {
-                WireReply(200, AUDIO, pauseAfter = STOP_AT, resetAfterPause = true, pause = {
+                WireReply(200, AUDIO, headers = mapOf("ETag" to TAG), pauseAfter = STOP_AT, resetAfterPause = true, pause = {
                     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                     while ((partialPath.get()?.let(::File)?.length() ?: 0L) < STOP_AT) {
                         check(System.nanoTime() < deadline) { "the executor never wrote the first bytes" }
@@ -687,7 +688,7 @@ class AndroidDownloadControllerTest {
         val first = java.util.concurrent.atomic.AtomicBoolean(true)
         WireServer { request ->
             if (request.headers["range"] == null && first.getAndSet(false)) {
-                WireReply(200, AUDIO, pauseAfter = STOP_AT, resetAfterPause = true, pause = {
+                WireReply(200, AUDIO, headers = mapOf("ETag" to TAG), pauseAfter = STOP_AT, resetAfterPause = true, pause = {
                     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                     while ((partialPath.get()?.let(::File)?.length() ?: 0L) < STOP_AT) {
                         check(System.nanoTime() < deadline) { "the executor never wrote the first bytes" }
@@ -727,12 +728,12 @@ class AndroidDownloadControllerTest {
 
     /** The whole file, pausing after [STOP_AT] bytes until [stopped]; the rest for a range request. */
     private fun rangeAware(request: WireRequest, stopped: CountDownLatch): WireReply {
-        val range = request.headers["range"] ?: return WireReply(200, AUDIO, pauseAfter = STOP_AT, pause = {
+        val range = request.headers["range"] ?: return WireReply(200, AUDIO, headers = mapOf("ETag" to TAG), pauseAfter = STOP_AT, pause = {
             check(stopped.await(10, TimeUnit.SECONDS)) { "the test never stopped the transfer" }
         })
         val start = range.removePrefix("bytes=").removeSuffix("-").toInt()
         return WireReply(206, AUDIO.copyOfRange(start, AUDIO.size),
-            headers = mapOf("Content-Range" to "bytes $start-${AUDIO.size - 1}/${AUDIO.size}"))
+            headers = mapOf("ETag" to TAG, "Content-Range" to "bytes $start-${AUDIO.size - 1}/${AUDIO.size}"))
     }
 
     /**
@@ -1119,7 +1120,7 @@ class AndroidDownloadControllerTest {
         for (resetConnection in listOf(false, true)) {
             val reached = CountDownLatch(1)
             val release = CountDownLatch(1)
-            WireServer { WireReply(200, AUDIO, pauseAfter = STOP_AT, pause = {
+            WireServer { WireReply(200, AUDIO, headers = mapOf("ETag" to TAG), pauseAfter = STOP_AT, pause = {
                 reached.countDown()
                 check(release.await(10, TimeUnit.SECONDS))
             }, resetAfterPause = resetConnection) }.use { server ->
@@ -1637,6 +1638,7 @@ class AndroidDownloadControllerTest {
     }
 
     private companion object {
+        const val TAG = "\"song\""
         const val GENUINE_FAULT = "a genuine failure on a current binding"
         const val TITLE = "Canary Title Read Online"
 

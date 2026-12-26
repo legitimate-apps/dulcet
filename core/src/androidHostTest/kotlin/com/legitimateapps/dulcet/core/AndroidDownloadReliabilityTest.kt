@@ -56,14 +56,14 @@ class AndroidDownloadReliabilityTest {
         WireServer { request ->
             val range = request.headers["range"]
             if (request.query["id"]?.single() == "song:wifi-pause" && range == null && firstChunk.getAndSet(false)) {
-                WireReply(200, WAV_AUDIO, pauseAfter = STOP_AT, pause = {
+                WireReply(200, WAV_AUDIO, headers = mapOf("ETag" to TAG), pauseAfter = STOP_AT, pause = {
                     pausedMidTransfer.countDown()
                     allowServerToContinue.await(10, TimeUnit.SECONDS)
                 })
             } else if (range != null) {
                 val start = range.removePrefix("bytes=").removeSuffix("-").toInt()
                 WireReply(206, WAV_AUDIO.copyOfRange(start, WAV_AUDIO.size),
-                    headers = mapOf("Content-Range" to "bytes $start-${WAV_AUDIO.size - 1}/${WAV_AUDIO.size}"))
+                    headers = mapOf("ETag" to TAG, "Content-Range" to "bytes $start-${WAV_AUDIO.size - 1}/${WAV_AUDIO.size}"))
             } else {
                 WireReply(200, WAV_AUDIO)
             }
@@ -150,7 +150,7 @@ class AndroidDownloadReliabilityTest {
         WireServer { request ->
             if (request.headers["range"] == "bytes=$STOP_AT-") {
                 WireReply(206, WAV_AUDIO.copyOfRange(STOP_AT, WAV_AUDIO.size),
-                    headers = mapOf("Content-Range" to "bytes $STOP_AT-${WAV_AUDIO.size - 1}/${WAV_AUDIO.size}"))
+                    headers = mapOf("ETag" to TAG, "Content-Range" to "bytes $STOP_AT-${WAV_AUDIO.size - 1}/${WAV_AUDIO.size}"))
             } else WireReply(200, WAV_AUDIO)
         }.use { server ->
             val tasks = RecordingTasks()
@@ -162,7 +162,7 @@ class AndroidDownloadReliabilityTest {
                 val db = store.database
                 val row = db.downloadsQueries.selectDownloadsForServer(SERVER_ID).executeAsOne()
                 db.offlineLibraryQueries.upsertRetention(SERVER_ID, item.rawId, DownloadIdentity.ORIGINAL_PROFILE, 0, 1, 0, NOW)
-                db.downloadsQueries.updateDownloadResumeData("android-range:1:${WAV_AUDIO.size}".encodeToByteArray(), NOW, row.download_id)
+                db.downloadsQueries.updateDownloadResumeData("android-range:2:${WAV_AUDIO.size}:$TAG".encodeToByteArray(), NOW, row.download_id)
                 row.download_id
             } finally { store.close() }
             val partial = File(controller.temporaryPathForTest(id))
@@ -469,6 +469,7 @@ class AndroidDownloadReliabilityTest {
     }
 
     private companion object {
+        const val TAG = "\"song\""
         const val SERVER_ID = "server:reliability"
         const val USER = "user"
         const val PASSWORD = "password"

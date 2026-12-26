@@ -1330,20 +1330,18 @@ public class AndroidDownloadController internal constructor(
         }?.let(::decodeRangeResume)
         return withContext(Dispatchers.IO) {
             val partial = if (temporary.exists()) temporary.length() else 0L
-            val resumeAt = resumable?.takeIf { partial in 1 until it }?.let { partial }
+            val resume = resumable?.takeIf { partial in 1 until it.totalBytes }
             ensureServerNotRejected(authorization)
             if (row.downloadId.value in pausedForWiFi) throw PauseForWiFiException()
             // A range makes the server convert the song to its end first, so that the FLAC names its length.
-            if (resumeAt == null && plan.isKeptWhole()) resource.open(0L, 1L).close()
-            var response = resource.open(resumeAt ?: 0L, -1)
+            if (resume == null && plan.isKeptWhole()) resource.open(0L, 1L).close()
+            var response = if (resume == null) resource.open(0L, -1) else resource.open(partial, -1, resume.etag)
             var continuing = false
-            if (resumeAt != null) {
-                // Only exactly the rest of a file of the first-declared length continues the prefix.
-                // A 200 is the whole file again; any other range means the file is not the one the
-                // prefix came from, so the prefix goes and the transfer starts over from zero.
-                continuing = response.status == 206 &&
-                    response.headers.contentRange?.trim() == "bytes $resumeAt-${resumable - 1}/$resumable"
-                if (!continuing && response.status != 200 && (response.status == 206 || response.status == 416)) {
+            if (resume != null) {
+                val total = resume.totalBytes
+                continuing = response.status == 206 && strongEtag(response.headers.etag) == resume.etag &&
+                    response.headers.contentRange?.trim() == "bytes $partial-${total - 1}/$total"
+                if (!continuing && (response.status == 206 || response.status == 416)) {
                     try { response.close() } catch (_: Exception) { }
                     ensureServerNotRejected(authorization)
                     if (row.downloadId.value in pausedForWiFi) throw PauseForWiFiException()
@@ -1369,16 +1367,17 @@ public class AndroidDownloadController internal constructor(
                         else -> DomainError.Server.Unknown(response.status)
                     })
                 }
-                val exact = if (continuing) resumable else (response.headers.contentLength as? PlaybackContentLength.Exact)?.byteCount
+                val exact = if (continuing) requireNotNull(resume).totalBytes else (response.headers.contentLength as? PlaybackContentLength.Exact)?.byteCount
                 if (!continuing) {
-                    // The declared length is what a later run's range must match; without one there
-                    // is nothing to check a continuation against, so such a transfer never resumes.
+                    val tag = strongEtag(response.headers.etag)
                     withContext(database) {
                         ensureServerNotRejected(authorization)
                         response.authorizeRead()
                         if (closed || !engine.isMediaBindingCurrent()) throw CancellationException("download controller closed")
-                        if (supportsByteRanges && exact != null && exact > 0) {
-                            engine.recordResumeData(row.downloadId, encodeRangeResume(exact), wall())
+                        // A stop after saving the new tag must never leave it beside the old prefix.
+                        if (temporary.exists() && !temporary.delete()) throw IOException("Cannot discard partial download")
+                        if (supportsByteRanges && exact != null && exact > 0 && tag != null) {
+                            engine.recordResumeData(row.downloadId, RangeResume(exact, tag).encode(), wall())
                         } else {
                             engine.clearResumeData(row.downloadId)
                         }
@@ -1433,7 +1432,7 @@ public class AndroidDownloadController internal constructor(
                 }
                 Transferred(DownloadResponseMetadata(
                     response.headers.contentType,
-                    if (continuing) PlaybackContentLength.Exact(requireNotNull(resumable)) else response.headers.contentLength,
+                    if (continuing) PlaybackContentLength.Exact(requireNotNull(exact)) else response.headers.contentLength,
                 ), response.authorizeRead)
             } catch (failure: Exception) {
                 // Close both the writer (.use above) and response before another preparation can
@@ -1843,16 +1842,19 @@ private fun Throwable.keepsPartialFile(): Boolean = when (this) {
     else -> false
 }
 
-/** The resume record Android keeps on a row: the exact length the first response declared. */
-private fun encodeRangeResume(totalBytes: Long): ByteArray = "$RANGE_RESUME_PREFIX$totalBytes".encodeToByteArray()
+private const val RANGE_RESUME_PREFIX = "android-range:2:"
 
-private fun decodeRangeResume(data: ByteArray): Long? = data.decodeToString()
-    .takeIf { it.startsWith(RANGE_RESUME_PREFIX) }
-    ?.removePrefix(RANGE_RESUME_PREFIX)
-    ?.toLongOrNull()
-    ?.takeIf { it > 0 }
+private data class RangeResume(val totalBytes: Long, val etag: String) {
+    fun encode(): ByteArray = "$RANGE_RESUME_PREFIX$totalBytes:$etag".encodeToByteArray()
+}
 
-private const val RANGE_RESUME_PREFIX = "android-range:1:"
+private fun decodeRangeResume(data: ByteArray): RangeResume? {
+    val record = data.decodeToString()
+    if (!record.startsWith(RANGE_RESUME_PREFIX)) return null
+    val fields = record.removePrefix(RANGE_RESUME_PREFIX)
+    val total = fields.substringBefore(':').toLongOrNull()?.takeIf { it > 0 } ?: return null
+    return RangeResume(total, strongEtag(fields.substringAfter(':')) ?: return null)
+}
 
 private class PauseForWiFiException : IOException("paused for unmetered network")
 
