@@ -195,6 +195,24 @@ class PlaybackQueueEditingTest {
     }
 
     @Test
+    fun aSingleRemovalNeverReinsertsTheRemainingSongs() {
+        val fixture = fixture(shuffleSeed = 71)
+        val controller = fixture.controller
+        val original = controller.replaceAndStart(request(listOf("a", "b", "c", "d", "e"), startIndex = 1)).snapshot
+        val shuffled = controller.setShuffle(true).snapshot
+        fixture.driver.execute(null, "CREATE TRIGGER refuse_insert BEFORE INSERT ON queue_entry " +
+            "BEGIN SELECT RAISE(ABORT, 'unexpected rewrite'); END", 0)
+
+        val removed = controller.remove(original.entries.first().queueEntryId).snapshot
+
+        assertEquals(shuffled.entries.drop(1), removed.entries)
+        assertEquals(0, removed.currentIndex)
+        fixture.driver.execute(null, "DROP TRIGGER refuse_insert", 0)
+        assertEquals(original.entries.drop(1), controller.setShuffle(false).snapshot.entries)
+        fixture.driver.close()
+    }
+
+    @Test
     fun removeClosesTheGapAndRefusesTheCurrentEntry() {
         val fixture = fixture()
         val started = fixture.controller.replaceAndStart(request(listOf("a", "b", "c"), startIndex = 1))

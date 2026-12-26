@@ -87,6 +87,16 @@ deleteQueueEntries:
 DELETE FROM queue_entry
 WHERE server_id = ?;
 
+deleteQueueEntry:
+DELETE FROM queue_entry WHERE server_id = ? AND queue_entry_id = ?;
+
+selectOriginalQueueOrder:
+SELECT queue_entry_id FROM queue_entry WHERE server_id = ? ORDER BY original_position;
+
+moveOriginalQueueEntry:
+UPDATE queue_entry SET original_position = ?
+WHERE server_id = ? AND queue_entry_id = ?;
+
 insertQueueEntry:
 INSERT INTO queue_entry(
   server_id,

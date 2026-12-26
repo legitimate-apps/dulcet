@@ -399,16 +399,40 @@ internal class PersistentQueueStore(
             if (removed.isEmpty()) return@transactionWithResult null
 
             val order = QueueOrder(serverId, state.entries.filterNot { it.queueEntryId in removed })
-            val updated = state.copy(order = order, currentIndex = current?.let(order.positions::getValue))
-            val original = if (state.shuffleState == QueueShuffleState.Enabled) {
-                selectByOriginalPosition(serverId).map { it.entry }.filterNot { it.queueEntryId in removed }
+            val updated = state.copy(order = order, currentIndex = current?.let { order.positions.getValue(it) })
+            val originalIds = if (state.shuffleState == QueueShuffleState.Enabled) {
+                database.queueQueries.selectOriginalQueueOrder(serverId.value).executeAsList()
             } else {
-                order.entries
+                null
             }
+            if (removed.size == 1) {
+                deleteEntry(state, removed.single(), updated.currentIndex, originalIds)
+                return@transactionWithResult updated
+            }
+            val original = originalIds?.mapNotNull { order.positions[QueueEntryId(it)]?.let(order.entries::get) }
+                ?: order.entries
             replaceQueueEntries(updated, original.mapIndexed { index, entry ->
                 StoredQueueEntry(entry, index.toLong(), order.positions.getValue(entry.queueEntryId).toLong())
             })
             updated
+        }
+    }
+
+    private fun deleteEntry(state: QueueState, id: QueueEntryId, currentIndex: Int?, original: List<String>?) {
+        val queries = database.queueQueries
+        val server = state.serverId.value
+        check(queries.deleteQueueEntry(server, id.value).value == 1L)
+        // Fill the vacant position first in each unique order. Unshuffled, place closes both gaps.
+        for (index in state.order.positions.getValue(id) + 1 until state.entries.size) {
+            place(state, state.entries[index], index - 1)
+        }
+        if (original != null) {
+            for (index in original.indexOf(id.value) + 1 until original.size) {
+                check(queries.moveOriginalQueueEntry(index.toLong() - 1, server, original[index]).value == 1L)
+            }
+        }
+        if (currentIndex != state.currentIndex) {
+            check(queries.updateQueuePosition(currentIndex?.toLong(), server).value == 1L)
         }
     }
 
