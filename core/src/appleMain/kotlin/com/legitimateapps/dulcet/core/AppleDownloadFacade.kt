@@ -524,6 +524,21 @@ public class AppleDownloadClient(
         return evaluateRedirect(sourceUrl, proposedUrl, redirectsAlreadyFollowed)
     }
 
+    public fun nextDownloadWork(): Long = try {
+        requireReconciled()
+        requireNotNull(database).database.downloadsQueries.nextDownloadWork(account.providerInstanceId)
+            .executeAsOneOrNull()?.let { it.retry_not_before_wall_clock ?: 0L } ?: Long.MAX_VALUE
+    } catch (_: Throwable) { Long.MAX_VALUE }
+
+    public var serverNotBefore: Long = 0
+        private set
+
+    private fun rememberWait(error: DomainError?) {
+        val delay = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds ?: return
+        val now = wallClockNow()
+        serverNotBefore = maxOf(serverNotBefore, now + minOf(delay, Long.MAX_VALUE - now))
+    }
+
     /** Authenticated shared gate, used before resuming OS tasks or promoting their deliveries. */
     public fun startValidateServerIdentity(completion: (String?) -> Unit): AppleDownloadOperation =
         AppleDownloadOperationImpl(scope) {
@@ -536,10 +551,13 @@ public class AppleDownloadClient(
     internal suspend fun validateServerIdentity(): DomainError? {
         if (identityRejected) return DomainError.Protocol.ServerIdentityChanged
         check(!closed && !initializationFailed)
+        val remaining = serverNotBefore - wallClockNow()
+        if (remaining > 0) return DomainError.Server.Busy(remaining.milliseconds)
         val connection = currentIdentityConnection()
         val validator = identityValidator
         val error = if (validator != null) validator() else ServerIdentityGate(requireNotNull(database).database, account.providerInstanceId,
             AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
+        rememberWait(error)
         currentCoroutineContext().ensureActive()
         if (error == DomainError.Protocol.ServerIdentityChanged) identityRejected = true
         // A probe suspended before a newer rejection cannot reopen the old client.
@@ -927,6 +945,7 @@ public class AppleDownloadClient(
                 )
                 else -> DomainError.Server.Unknown(statusCode)
             }
+            rememberWait(failure)
             return notKept(failure)
         }
         when (
@@ -1867,6 +1886,7 @@ public class AppleDownloadClient(
         requireReconciled() // The network suspension may have outlived this account binding.
         if (identityRejected) return AppleDownloadPreparationOutcomeDto(null, "interrupted", "serverIdentityChanged", null)
         if (resolution is PlaybackResolutionResult.Failed) {
+            rememberWait(resolution.error)
             val retry = requireNotNull(engine).recordFailure(
                 row.downloadId,
                 resolution.error,

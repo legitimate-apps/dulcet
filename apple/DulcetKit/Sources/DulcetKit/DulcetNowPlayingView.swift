@@ -725,6 +725,7 @@ struct DulcetNowPlayingView: View {
                 track: player.current,
                 elapsed: elapsed,
                 isPlaying: player.isPlaying,
+                progressing: player.phase == .progressing,
                 lineColor: .primaryTextOnArtworkTint,
                 canSeek: player.seekability == .seekable,
                 presentationState: lyricsPresentation,

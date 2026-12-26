@@ -512,6 +512,27 @@ extension PlaybackResourceLoadingTests {
     }
 
     @Test
+    func pauseKeepsTheBeginningOfABrokenReadUntilPlay() async throws {
+        let log = ScriptedRequestLog()
+        let resource = ridingResource(policy: .init(delays: [0.2], budget: 5, silence: 0.1), log: log) { number in
+            guard number == 2 else { return partialAnswer() }
+            return .endedByLostConnection(status: 206, headers: [
+                "Content-Type": "audio/mpeg", "Content-Length": "96", "Content-Range": "bytes 100-195/960"
+            ], body: Data("ID3".utf8))
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        async let pending = load(resource, range: .init(start: 100, endInclusive: 195))
+        for _ in 0..<200 where log.observed.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        resource.setPlaybackPaused(true)
+        resource.wakeTransportRetries(topologyChanged: true)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(log.observed.count == 2)
+        resource.setPlaybackPaused(false)
+        guard case .loaded = await pending else { Issue.record("Play did not resume"); return }
+        #expect(log.observed.last == "bytes=103-195")
+    }
+
+    @Test
     func aCut503KeepsTheServersWaitWithoutReportingTheAddress() async {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]

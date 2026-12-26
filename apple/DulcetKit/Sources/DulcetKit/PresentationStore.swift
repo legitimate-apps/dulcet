@@ -1083,6 +1083,14 @@ public final class DulcetPresentationStore {
         removeAccountNow(discarding: offer.pendingCount)
     }
 
+    /// Leaves the demo. A guest is asked nothing: what they changed there goes with the demo.
+    func leaveDemo() {
+        guard isDemoGuest else { return }
+        dismissSignOutOffer()
+        signOutOwner = signOutAccountID
+        removeAccountNow(discarding: nil)
+    }
+
     /// Sends the unsent changes, then signs out once none are left. If the server cannot be
     /// reached the offer comes back saying so, and the account stays.
     public func sendChangesThenSignOut() {

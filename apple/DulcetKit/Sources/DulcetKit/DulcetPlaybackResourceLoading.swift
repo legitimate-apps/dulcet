@@ -794,21 +794,12 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.unlock()
         attempt(request, progressive: progressive, retrying: retrying)
         if progressive == nil || automaticMP3, let silence = transportRetry.silence {
-            watch(request, progressive: progressive, retrying: retrying, silence: silence, after: silence)
+            retrying.watch(after: silence) { [weak self, weak retrying] in
+                guard let self, let retrying else { return nil }
+                return checkForSilence(request, progressive: progressive, retrying: retrying, silence: silence)
+            }
         }
         return retrying
-    }
-
-    /// Has a read that brings nothing asked for once more beside it (``DulcetPlaybackTransportRetryPolicy/silence``).
-    /// The beginning of a light version is one of them: nothing of it reaches the player before all of it is here.
-    private func watch(_ request: DulcetPlaybackResourceLoadRequest, progressive: ProgressivePlaybackBuffer?,
-                       retrying: RetryingPlaybackLoadOperation,
-                       silence: TimeInterval, after wait: TimeInterval) {
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self, weak retrying] in
-            guard let self, let retrying,
-                  let wait = checkForSilence(request, progressive: progressive, retrying: retrying, silence: silence) else { return }
-            watch(request, progressive: progressive, retrying: retrying, silence: silence, after: wait)
-        }
     }
 
     private func checkForSilence(_ request: DulcetPlaybackResourceLoadRequest, progressive: ProgressivePlaybackBuffer?,
@@ -1895,7 +1886,9 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     private var beside: (generation: UInt64, operation: (any DulcetPlaybackResourceLoadOperation)?)?
     /// Monotonic: the budget is a duration, never a wall-clock difference.
     private var firstLoss: TimeInterval?
-    private var paused = false
+    private var pausedAt: TimeInterval?
+    private var paused: Bool { pausedAt != nil }
+    private var watcher: DispatchSourceTimer?
     private var busyDeadline: DispatchTime?
     // Headers block both reads immediately. A sign-in envelope can withdraw its own wait.
     private var refusals: [UInt64: TimeInterval] = [:]
@@ -1926,6 +1919,10 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         lock.lock()
         defer { lock.unlock() }
         guard !cancelled, completion != nil else { return nil }
+        if paused, restartWork != nil {
+            retryWork = restart
+            return nil
+        }
         attemptGeneration = nextGeneration()
         receivedProgress = false
         lastSign = ProcessInfo.processInfo.systemUptime
@@ -1944,7 +1941,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         lock.lock()
         guard !cancelled, completion != nil else { lock.unlock(); return nil }
         let left = lastSign + silence - ProcessInfo.processInfo.systemUptime
-        guard asks, inner != nil, busyDeadline == nil, capacityDeadline == nil, left <= 0 else {
+        guard asks, !paused, inner != nil, busyDeadline == nil, capacityDeadline == nil, left <= 0 else {
             lock.unlock()
             return (left > 0 ? left : silence, nil)
         }
@@ -2042,23 +2039,46 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         losses += 1
         let first = firstLoss ?? now
         firstLoss = first
-        if let delay = policy.delay(afterFailures: losses, elapsed: now - first) {
+        if let delay = policy.delay(afterFailures: losses, elapsed: max(0, (pausedAt ?? now) - first)) {
             return .retry(delay)
         }
         return .budgetExhausted
     }
 
-    // A paused player retains its loading request but no polling timer.
-    // Only Play can restart it, and never before the original deadline.
+    func watch(after delay: TimeInterval, check: @escaping @Sendable () -> TimeInterval?) {
+        lock.withLock {
+            guard completion != nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+            watcher = timer
+            timer.setEventHandler { [weak self] in
+                guard let self, let wait = check() else { return }
+                self.lock.withLock {
+                    if !self.paused { self.watcher?.schedule(deadline: .now() + wait) }
+                }
+            }
+            if !paused { timer.schedule(deadline: .now() + delay) }
+            timer.activate()
+        }
+    }
+
     func setPlaybackPaused(_ value: Bool) {
         lock.withLock {
-            paused = value
-            if let busyDeadline {
+            guard value != paused, completion != nil else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if value {
+                pausedAt = now
                 pending?.cancel()
                 pending = nil
-                if !paused, let restartWork {
-                    scheduleLocked(deadline: busyDeadline, generation: attemptGeneration, restartWork)
+                watcher?.schedule(deadline: .distantFuture)
+            } else {
+                // Pause spends none of the loss budget. The server's deadline still runs.
+                if let firstLoss, let pausedAt { self.firstLoss = firstLoss + now - max(pausedAt, firstLoss) }
+                pausedAt = nil
+                if let work = retryWork ?? (busyDeadline == nil ? nil : restartWork) {
+                    scheduleLocked(deadline: max(busyDeadline ?? .now(), capacityDeadline ?? .now()),
+                                   generation: attemptGeneration, work)
                 }
+                watcher?.schedule(deadline: .now())
             }
         }
     }
@@ -2088,7 +2108,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
             return
         }
         let remaining = max(0, until - now)
-        guard max(now, until) - (firstLoss ?? now) <= budget else {
+        guard max(0, (pausedAt ?? now) - (firstLoss ?? now)) + remaining <= budget else {
             lock.unlock()
             completeAttempt(.failed(error: .serverBusy(retryAfter: remaining.rounded(.up)), refreshReason: nil), generation: generation)
             return
@@ -2114,7 +2134,8 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
                 if !paused, let busyDeadline { scheduleLocked(deadline: busyDeadline, generation: generation, work) }
             } else {
                 retryWork = work
-                scheduleLocked(deadline: .now() + delay, generation: generation, work)
+                inner = nil
+                if !paused { scheduleLocked(deadline: .now() + delay, generation: generation, work) }
             }
             return true
         }
@@ -2124,7 +2145,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let proceeds = !self.cancelled && self.pending != nil && self.attemptGeneration == generation
+            let proceeds = !self.cancelled && !self.paused && self.pending != nil && self.attemptGeneration == generation
             if proceeds {
                 self.pending = nil
                 self.busyDeadline = nil
@@ -2141,7 +2162,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     func wake(cancelInFlight: Bool) {
         lock.lock()
         guard !cancelled, completion != nil else { lock.unlock(); return }
-        guard capacityDeadline == nil else { lock.unlock(); return }
+        guard !paused, capacityDeadline == nil else { lock.unlock(); return }
         if let pending, let work = retryWork {
             self.pending = nil
             self.retryWork = nil
@@ -2181,6 +2202,8 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         let onFinish = onFinish
         self.completion = nil
         self.onFinish = nil
+        watcher?.cancel()
+        watcher = nil
         self.retryWork = nil
         self.restartWork = nil
         self.inner = nil

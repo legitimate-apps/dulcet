@@ -1628,6 +1628,7 @@ private final class DulcetCoreWindowSubscription: DulcetLibraryWindowSubscribing
     func jumpToPositions(first: Int, last: Int) {
         subscription.jumpToPositions(first: Int32(clamping: first), last: Int32(clamping: last))
     }
+    func setCovered(_ covered: Bool) { subscription.setCovered(value: covered) }
     func setViewport(first: Int, last: Int) {
         subscription.setViewport(first: Int32(clamping: first), last: Int32(clamping: last))
     }

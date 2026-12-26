@@ -178,10 +178,12 @@ import Testing
         #expect(player.starts == 0 && player.own?.current == "own")
         let state2 = others.perform(.go(leaving: others.state.turn, to: second.id, playing: true, ended: true))
         link.receive(try #require(state2))
+        for _ in 0..<4_000 where player.starts == 0 { try await Task.sleep(for: .milliseconds(5)) }
         #expect(player.starts == 1)
         #expect(link.missing == nil)
         let state3 = others.perform(.go(leaving: others.state.turn, to: third.id, playing: true, ended: false))
         link.receive(try #require(state3))
+        for _ in 0..<4_000 where link.missing == nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(link.missing == .init(title: "Third", hasNext: false))
         #expect(player.starts == 1)
     }

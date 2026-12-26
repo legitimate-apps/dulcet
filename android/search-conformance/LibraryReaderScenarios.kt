@@ -271,6 +271,8 @@ class LibraryReaderScenarios<A : ComponentActivity>(
         assertEquals(emptyList(), readerRequests(offlineMark).map { it.endpoint }, "a change made offline sends nothing")
         ui.backFromAlbum()
         await("the home rows to say offline") { HOME.all { last(it).freshness.isOfflineCached() } }
+        // A list read within the last minute isn't read again when the connection returns.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(2))
 
         val mark = proxy.log().size
         val reconnectsBefore = observed().reconnects

@@ -4,7 +4,9 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -306,6 +308,9 @@ public class ApplePlaybackQueueClient private constructor(
     private var lastWaitsForServer = false
     private val pendingEffects = ArrayDeque<PlaybackCoreEffect>()
     private val deliveryScope = CoroutineScope(SupervisorJob() + deliveryDispatcher)
+    // Only wire work stops on path loss. The event consumer and account retirement stay alive.
+    private val sends = CoroutineScope(deliveryScope.coroutineContext + SupervisorJob(deliveryScope.coroutineContext[Job]))
+    private var recoveryDrain: Job? = null
     private val deliveryEvents = Channel<ApplePlaybackDeliveryEvent>(Channel.UNLIMITED)
     private val nowPlayingSend = Mutex()
     private var delivery: ApplePlaybackDeliveryComposition? = null
@@ -320,7 +325,9 @@ public class ApplePlaybackQueueClient private constructor(
         resumePositions = compositionResult.composition?.resumePositions
         initializationErrorKind = compositionResult.errorKind
         deliveryScope.launch {
-            for (event in deliveryEvents) deliverNetworkEvent(event)
+            for (event in deliveryEvents) {
+                if (lastNetworkAvailable && event.delivery === delivery) sends.launch { deliverNetworkEvent(event) }.join()
+            }
         }
     }
 
@@ -439,6 +446,12 @@ public class ApplePlaybackQueueClient private constructor(
         ensureOpen()
         val wasOffline = !lastNetworkAvailable || availability?.online == false
         lastNetworkAvailable = available
+        if (!available && !wasOffline) {
+            pendingEffects.removeAll { it is PlaybackCoreEffect.RecordPlaybackEvent && it.event is RecordedPlaybackEvent.NowPlaying }
+            // Invalidate events already queued, even if the path returns before they are consumed.
+            delivery = delivery?.copy()
+            sends.coroutineContext.cancelChildren()
+        }
         // A reachable/foreground report revalidates the connection even without a prior outage.
         if (available) delivery?.sender?.invalidateCapabilities()
         // Each report re-reads what is on this phone at the next question, so a queue that goes
@@ -471,10 +484,11 @@ public class ApplePlaybackQueueClient private constructor(
 
     /** Sends waiting plays once through this client's serialized delivery loop. */
     public fun drainPendingPlays(clearTransportBackoff: Boolean = false) {
+        if (!lastNetworkAvailable || recoveryDrain?.isActive == true) return
         val active = delivery ?: return
         val retry = active.retry ?: return
         active.sender?.invalidateCapabilities()
-        deliveryScope.launch {
+        recoveryDrain = sends.launch {
             if (clearTransportBackoff) active.worker?.clearTransportBackoff()
             retry.drainNow()
         }
@@ -623,7 +637,7 @@ public class ApplePlaybackQueueClient private constructor(
         // client lives (spec §15.3). Every drain reports through the callbacks below, whether an
         // ingestion or the loop's own timer started it; both run on the delivery dispatcher.
         val retry = ScrobbleOutboxRetryLoop(
-            scope = deliveryScope,
+            scope = sends,
             drain = { worker.onForeground() },
             onDrained = { result ->
                 // Counts server acknowledgements and nothing else: a drain that found no pending
@@ -645,7 +659,7 @@ public class ApplePlaybackQueueClient private constructor(
         val waiting = pendingEffects.toList()
         pendingEffects.clear()
         captureEffects(waiting)
-        deliveryScope.launch { retry.drainNow() }
+        if (lastNetworkAvailable) sends.launch { retry.drainNow() }
     }
 
     public fun replaceAndStart(
@@ -1432,7 +1446,7 @@ public class ApplePlaybackQueueClient private constructor(
                 is PlaybackCoreEffect.RecordPlaybackEvent -> {
                     val activeDelivery = delivery
                     if (activeDelivery == null) {
-                        pendingEffects += effect
+                        if (lastNetworkAvailable || effect.event is RecordedPlaybackEvent.SubmittedPlay) pendingEffects += effect
                     } else {
                         if (effect.event is RecordedPlaybackEvent.SubmittedPlay) {
                             activeDelivery.outbox.persistSynchronously(effect.event)
@@ -1442,7 +1456,7 @@ public class ApplePlaybackQueueClient private constructor(
                         }
                         // Offline now-playing must never be deferred until Reconnect. Submitted
                         // plays are already durable; installing network delivery drains them.
-                        if (activeDelivery.sender != null) {
+                        if (lastNetworkAvailable && activeDelivery.sender != null) {
                             check(deliveryEvents.trySend(ApplePlaybackDeliveryEvent(activeDelivery, effect.event)).isSuccess)
                         }
                     }
@@ -1469,7 +1483,7 @@ public class ApplePlaybackQueueClient private constructor(
         // must not send an old now-playing through a later account or reconnect; submitted plays
         // remain durable and the new worker drains them independently.
         val activeDelivery = delivery ?: return
-        if (activeDelivery !== queued.delivery) return
+        if (!lastNetworkAvailable || activeDelivery !== queued.delivery) return
         when (val event = queued.event) {
             is RecordedPlaybackEvent.NowPlaying -> nowPlayingSend.withLock {
                 if (activeDelivery.validateServerIdentity() != null || delivery !== activeDelivery) return
