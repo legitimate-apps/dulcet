@@ -180,10 +180,16 @@ enum DulcetAppleProduction {
             let count = AppleMediaBindingClient.shared.accountRowCount(databaseName: databaseName, providerInstanceId: old)
             return count < 0 ? nil : count > 0
         }, cleanFiles: { old, names in
-            await artworkFetcher.removeRetiredArtwork(serverID: old)
-            return await Task.detached(priority: .utility) {
-                AppleMediaBindingClient.shared.deleteRetiredFiles(downloadRootPath: downloadRoot, names: names)
+            let artworkGone = await artworkFetcher.removeRetiredArtwork(serverID: old)
+            let downloadsGone = await Task.detached(priority: .utility) {
+                let removed = AppleMediaBindingClient.shared.deleteRetiredFiles(downloadRootPath: downloadRoot, names: names)
+                #if os(macOS) || os(iOS)
+                return DulcetCoreDownloadController.removeRetiredDeliveries(root: downloadRoot, serverID: old, names: names) && removed
+                #else
+                return removed
+                #endif
             }.value
+            return artworkGone && downloadsGone
         })
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
         _ = connections.restore()

@@ -1996,7 +1996,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         tasks.forEach { $0.cancel() }
         let outcome = client.removeAccountDataWithin(timeoutMillis: timeout, deferFiles: deferFiles)
         guard outcome.errorKind == nil else { return false }
-        removeSecuredDownloadInbox()
+        removeSecuredDownloadInbox(deferFiles: deferFiles)
         client.close()
         self.client = nil
         account = nil
@@ -3451,10 +3451,43 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         try? FileManager.default.removeItem(at: secured.metadataURL(in: downloadInboxURL))
     }
 
-    private func removeSecuredDownloadInbox() {
+    private func removeSecuredDownloadInbox(deferFiles: Bool) {
         earlyEnds = []
+        waitingDeliveries = []
         finishBackgroundEventsIfReady()
-        try? FileManager.default.removeItem(at: downloadInboxURL)
+        if !deferFiles { try? FileManager.default.removeItem(at: downloadInboxURL) }
+    }
+
+    // The inbox is shared with the next sign-in. Receipts name the download, even after its row has gone.
+    nonisolated static func removeRetiredDeliveries(root: String, serverID: String, names: [String]) -> Bool {
+        let ids = Set(names.map { String($0.prefix { $0 != "." }) })
+        let inbox = URL(fileURLWithPath: root).appendingPathComponent(".incoming", isDirectory: true)
+        let manager = FileManager.default
+        func remove(_ file: URL) throws {
+            do { try manager.removeItem(at: file) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile {}
+        }
+        do {
+            for file in try manager.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil) {
+                guard file.pathExtension == "json" || file.pathExtension == "interruption" else { continue }
+                let data: Data
+                do { data = try Data(contentsOf: file) }
+                catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
+                if file.pathExtension == "json" {
+                    guard let delivery = try? JSONDecoder().decode(DulcetSecuredDownload.self, from: data),
+                          let id = delivery.downloadIdentifier, ids.contains(id), UUID(uuidString: delivery.identifier) != nil,
+                          delivery.metadataURL(in: inbox).lastPathComponent == file.lastPathComponent else { continue }
+                    try remove(delivery.payloadURL(in: inbox))
+                    try remove(file)
+                } else {
+                    guard let receipt = try? PropertyListDecoder().decode(SecuredInterruption.self, from: data),
+                          receipt.providerInstanceID == serverID || ids.contains(receipt.downloadIdentifier) else { continue }
+                    try remove(file)
+                }
+            }
+            return true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return true }
+        catch { return false }
     }
 
     func allSessionTasks() async -> [URLSessionTask] {

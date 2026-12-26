@@ -122,7 +122,7 @@ struct Outcome { var errorKind: String? = nil }
     func cancelRetry() {}
     func clearStoredFramingCutOffCounts() {}
     func finishBackgroundEventsIfReady() {}
-    func removeSecuredDownloadInbox() { inboxRemovals += 1 }
+    func removeSecuredDownloadInbox(deferFiles: Bool = false) { inboxRemovals += 1 }
     func notifyDownloadStateChanged() { stateRefreshHandler?() }
     func allSessionTasks() async -> [SessionTask] {
         if !shouldSuspend { return [sessionTask] }
