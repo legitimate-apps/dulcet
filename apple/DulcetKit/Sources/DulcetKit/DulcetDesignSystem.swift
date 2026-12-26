@@ -236,6 +236,9 @@ extension DulcetMetrics {
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
     /// The Mac's page of people is as high as what is on it, up to this.
     static let macPeopleSheetMaxHeight: CGFloat = 640
+    /// Get Info on the Mac.
+    static let macSongInfoWidth: CGFloat = 420
+    static let macSongInfoCover: CGFloat = 88
     /// The rules of a smart playlist on the Mac: one rule to a line.
     static let macRulesSheetSize = CGSize(width: 600, height: 560)
     /// In a rule, a number of up to six digits, before Dynamic Type scaling, and what is typed into on iPhone and iPad.
@@ -968,6 +971,7 @@ struct DulcetArtworkView: View {
     var onPicture: (() -> Void)? = nil
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var scenePhase
     @State private var decodedImage: CGImage?
     @State private var decodedReference: DulcetArtworkReference?
     @State private var operation: (any DulcetArtworkFetchOperation)?
@@ -1021,6 +1025,7 @@ struct DulcetArtworkView: View {
             startLoading()
         }
         .onChange(of: loadIdentity) { _, _ in if isOnScreen { startLoading() } }
+        .onChange(of: defersRemoteLoad) { _, deferred in if !deferred && isOnScreen { startLoading() } }
         .onDisappear {
             cancelLoading()
             isOnScreen = false
@@ -1104,6 +1109,10 @@ struct DulcetArtworkView: View {
         DulcetUIProofMarkers.record("artwork-\(image == nil ? "placeholder" : "image"):\(outcome)")
     }
 
+    private var defersRemoteLoad: Bool {
+        scenePhase == .background && store.librarySession?.isMeteredNetwork == true
+    }
+
     private func startLoading() {
         cancelLoading()
         loadFinished = false
@@ -1116,8 +1125,14 @@ struct DulcetArtworkView: View {
             onPicture?()
             return
         }
-        guard artwork.remoteReference != nil else {
+        guard let reference = artwork.remoteReference else {
             loadFinished = true
+            return
+        }
+        if defersRemoteLoad {
+            if let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket) {
+                decodedImage = isNearViewport ? cached : nil
+            }
             return
         }
         load(attempt: 0)

@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
 
 /**
  * The Android composition root of the reader (spec §16.18, the Android paragraph): one
@@ -226,7 +227,7 @@ public class AndroidLibraryReader internal constructor(
                 made.session.reader.reconnectObserver = { outcome ->
                     serverAvailableForPlayback = when (outcome) {
                         is ReaderConnectionOutcome.Read -> true
-                        is ReaderConnectionOutcome.Failed -> if (outcome.error == DomainError.Transport.Unreachable) false else serverAvailableForPlayback
+                        is ReaderConnectionOutcome.Failed -> if (outcome.error.forReaderDisplay() == DomainError.Transport.Unreachable) false else serverAvailableForPlayback
                         else -> serverAvailableForPlayback
                     }
                     automaticDownloadsMayStart = outcome is ReaderConnectionOutcome.Read
@@ -541,6 +542,8 @@ public class AndroidLibraryReader internal constructor(
                             artworkKey = record.artworkKey,
                             albumRawId = record.albumRawId,
                             artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
+                            trackGainDb = record.trackGainDb,
+                            trackPeak = record.trackPeak,
                         )
                     }
                 }
@@ -847,6 +850,8 @@ public class AndroidLibraryReader internal constructor(
         account?.providerInstanceId?.let(AndroidDownloadController::notifyMyLibraryChanged)
     }
 
+    private fun removingAccount(): Boolean = account?.providerInstanceId?.let(AndroidAccountData::removalInProgress) == true
+
     /**
      * One call that answers: returns at once, runs [work] on the reader's thread after every call made
      * before it — up to its first suspension before any later call, so an edit is recorded, and in
@@ -866,7 +871,7 @@ public class AndroidLibraryReader internal constructor(
         }
         onReader(onDropped = { finish(failed(AndroidOperationFailure.Closed)) }) {
             val session = try {
-                composed()?.session
+                if (removingAccount()) null else composed()?.session
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
@@ -908,7 +913,7 @@ public class AndroidLibraryReader internal constructor(
 
     /** My Library's add or remove (§29.9), as [change] does a favourite; [AndroidMyLibrary] is the entry point. */
     internal fun changeInLibrary(target: AndroidLibraryEntity, member: Boolean, albumRawId: String? = null): Boolean {
-        if (target.rawId.isBlank() || closed.get()) return false
+        if (target.rawId.isBlank() || closed.get() || removingAccount()) return false
         val ref = LibraryEntityRef(target.kind.toCore(), target.rawId)
         onReader {
             val library = composed()?.session?.myLibrary
@@ -932,7 +937,7 @@ public class AndroidLibraryReader internal constructor(
         field: MutationField,
         apply: (LibraryFavourites, LibraryEntityRef) -> Unit,
     ): Boolean {
-        if (target.rawId.isBlank() || closed.get()) return false
+        if (target.rawId.isBlank() || closed.get() || removingAccount()) return false
         val ref = LibraryEntityRef(target.kind.toCore(), target.rawId)
         onReader {
             val favourites = composed()?.session?.favourites
@@ -1169,7 +1174,7 @@ public class AndroidLibraryReaderAccount(
 /** A session and what closing it releases; the production one owns its database and transport. */
 internal class AndroidLibraryReaderComposition(
     val session: LibraryReaderSession,
-    val searchConfig: LibrarySearchConfig = LibrarySearchConfig(),
+    val searchConfig: LibrarySearchConfig = LibrarySearchConfig(searchLyrics = true),
     val release: () -> Unit = {},
 )
 
@@ -1187,7 +1192,7 @@ private fun LibraryReaderSession.connection(outcome: ReaderConnectionOutcome, di
             readerOnline = reader.online,
         )
         is ReaderConnectionOutcome.Failed -> AndroidLibraryConnection(
-            false, false, discarded, outcome.error, internalFailure = false, closed = false, readerOnline = reader.online,
+            false, false, discarded, outcome.error.forReaderDisplay(), internalFailure = false, closed = false, readerOnline = reader.online,
         )
         ReaderConnectionOutcome.InternalFailure -> AndroidLibraryConnection(
             false, false, discarded, null, internalFailure = true, closed = false, readerOnline = reader.online,
@@ -1307,6 +1312,11 @@ public class AndroidLibraryWindow internal constructor(
     /** Re-reads the visible pages whatever their age. */
     public fun refresh() {
         call { it.refresh() }
+    }
+
+    /** Moves an alphabetical catalog list to [letter] ("A".."Z" or "#"). */
+    public fun jumpToLetter(letter: String) {
+        call(publishFailure = false) { it.jumpToLetter(letter) }
     }
 
     /**
@@ -1487,6 +1497,7 @@ public class AndroidLibrarySearch internal constructor(
 
     public fun updateQuery(text: String) {
         if (listener.get() == null) return
+        val typedAt = TimeSource.Monotonic.markNow()
         lastTyped.set(text)
         owner.onReader(onDropped = ::emitClosed) {
             memory.type(text)
@@ -1496,7 +1507,7 @@ public class AndroidLibrarySearch internal constructor(
                 return@onReader
             }
             try {
-                current.updateQuery(text)
+                current.updateQuery(text, typedAt)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {

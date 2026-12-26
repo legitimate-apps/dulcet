@@ -100,7 +100,7 @@ import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.AccountConnectOutcome
 import com.legitimateapps.dulcet.AccountCredentialStore
 import com.legitimateapps.dulcet.CredentialStoreException
-import com.legitimateapps.dulcet.accountFailurePresentation
+import com.legitimateapps.dulcet.signInFailurePresentation
 import com.legitimateapps.dulcet.connectAndSaveAccount
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AccountConnectionResult
@@ -127,11 +127,15 @@ internal fun TvConnectScreen(
     val context = LocalContext.current
     val replacement = remember(store) { com.legitimateapps.dulcet.AndroidAccountReplacement(context, store) }
     val replacementOffer by replacement.offer.collectAsStateWithLifecycle()
-    replacementOffer?.let { offer ->
+    replacementOffer?.let showOffer@{ offer ->
+        offer.warning?.let { warning ->
+            TvSignOutDialogs(warning, replacement.callbacks(offer))
+            return@showOffer
+        }
         androidx.compose.ui.window.Dialog(onDismissRequest = { replacement.answer(false) }) {
             Surface(Modifier.width(640.dp).testTag("account.replacement")) {
                 Column(Modifier.padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(stringResource(com.legitimateapps.dulcet.shared.R.string.account_replacement_title))
+                    Text(stringResource(com.legitimateapps.dulcet.shared.R.string.account_replacement_title, offer.serverName))
                     Text(stringResource(com.legitimateapps.dulcet.shared.R.string.account_replacement_body, offer.downloadCount))
                     Button(onClick = { replacement.answer(false) }, modifier = Modifier.testTag("account.replacement.cancel")) {
                         Text(stringResource(R.string.tv_cancel)) }
@@ -152,6 +156,7 @@ internal fun TvConnectScreen(
     var failure by remember { mutableStateOf<DomainError?>(null) }
     var ownKeyFailed by remember { mutableStateOf(false) }
     var offered by remember { mutableStateOf<AccountConnectionRequest?>(null) }
+    var plainOffer by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
     val httpFocus = remember { FocusRequester() }
@@ -195,7 +200,7 @@ internal fun TvConnectScreen(
             finishAttempt()
             when (outcome) {
                 is AccountConnectOutcome.Connected -> onConnected()
-                is AccountConnectOutcome.Failed -> {
+                is AccountConnectOutcome.Failed -> if (outcome.plainHttpAddress != null) plainOffer = outcome.plainHttpAddress else {
                     failure = outcome.error
                     ownKeyFailed = hasOwnKey
                     // Nobody can correct this television's own key; the field is left for a password, unless the server was just out of reach.
@@ -236,7 +241,20 @@ internal fun TvConnectScreen(
         }
     }
 
-    val errorPresentation = failure?.accountFailurePresentation(ownKeyFailed)
+    plainOffer?.let { address ->
+        TvMessageDialog("tv.connect.plainOffer", stringResource(SharedR.string.plain_offer_title),
+            stringResource(SharedR.string.plain_offer_body, address.removePrefix("http://")), { plainOffer = null }, width = TvDialogWidth.List) {
+            TvDialogButton(stringResource(R.string.tv_cancel), "tv.connect.plainOffer.cancel", { plainOffer = null }, initialFocus = true)
+            TvDialogButton(stringResource(SharedR.string.plain_offer_confirm), "tv.connect.plainOffer.connect", {
+                plainOffer = null
+                server = address
+                allowLocalHttp = true
+                submit()
+            })
+        }
+    }
+
+    val errorPresentation = failure?.signInFailurePresentation(ownKeyFailed)
     val addressError = if (failure is DomainError.Input.InvalidServerUrl) {
         errorPresentation?.let { stringResource(it.title) }
     } else null

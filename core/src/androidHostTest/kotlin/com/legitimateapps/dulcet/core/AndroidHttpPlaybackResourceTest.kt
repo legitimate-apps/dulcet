@@ -87,10 +87,13 @@ class AndroidHttpPlaybackResourceTest {
     @Test fun aDevicesOwnKeyStaysWithItsServerAndOutOfEveryAddress() {
         val key = "dulcet_dk_0a1b2c3d-0000-4000-8000-000000000000." + "k".repeat(43)
         WireServer { WireReply.audio() }.use { elsewhere ->
-            WireServer { request -> if (request.path == "/rest/stream.view") WireReply.redirect("/moved?${request.rawQuery}")
-                else WireReply.redirect("${elsewhere.url}/audio?${request.rawQuery}") }.use { home ->
+            WireServer { request -> when (request.path) {
+                "/.well-known/dulcet" -> WireReply.named("home")
+                "/rest/stream.view" -> WireReply.redirect("/moved?${request.rawQuery}")
+                else -> WireReply.redirect("${elsewhere.url}/audio?${request.rawQuery}") } }.use { home ->
                 consume(home.url, password = "$key@home")
-                assertEquals(listOf<String?>("Bearer $key", "Bearer $key"), home.requests.map { it.authorization })
+                assertEquals(listOf("/.well-known/dulcet" to null, "/rest/stream.view" to "Bearer $key", "/moved" to "Bearer $key"),
+                    home.requests.map { it.path to it.authorization })
             }
             assertNull(elsewhere.requests.single().authorization)
             assertEquals(setOf("v", "c", "f", "id"), elsewhere.requests.single().query.keys)
@@ -184,6 +187,111 @@ class AndroidHttpPlaybackResourceTest {
      * and closed after 23,385. The fixture replays that answer: the capped plan must not ask for an
      * estimate, and the cut-off body must fail rather than end the track early as if it finished.
      */
+    /** The way a saved account really comes back: its server's id, Android's number of the network, a song that is read on later. */
+    @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+    @Test fun aSongReadOnOverAnotherNetworkGoesToItsOwnServerOnly() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val networks = org.robolectric.Shadows.shadowOf(context.getSystemService(android.net.ConnectivityManager::class.java))
+        fun network(number: Int) {
+            val state = org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED, number, 0, true,
+                android.net.NetworkInfo.State.CONNECTED)
+            networks.addNetwork(org.robolectric.shadows.ShadowNetwork.newInstance(number), state)
+            networks.setActiveNetworkInfo(state)
+        }
+        var id = "home"
+        var onTheWay = {}
+        WireServer { request ->
+            when {
+                request.path == "/.well-known/dulcet" -> WireReply.named(id)
+                request.path == "/rest/stream.view" && request.query["id"] != null -> { onTheWay(); WireReply.redirect("/audio?${request.rawQuery}") }
+                else -> WireReply.audio()
+            }
+        }.use { server ->
+            val anchor = OwnershipAnchor("another-network", server.url, USER, ServerIdentityPolicy.identity("dulcet", "home"))
+            val account = PlaybackEndpointAccount(anchor.accountId, server.url, USER, PASSWORD, true)
+            val authorizer = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(server.url, USER, PASSWORD, true), "playback-resource-test")
+            val resource = AndroidHttpPlaybackResource(account, playbackPlan(), authorizer)
+            fun paths() = server.requests.map { it.path }.also { server.requests.clear() }
+            try {
+                network(android.net.ConnectivityManager.TYPE_WIFI)
+                AndroidConnections(context).restore(anchor)
+                resource.open(0, -1).close()
+                assertEquals(listOf("/.well-known/dulcet", "/rest/stream.view", "/audio"), paths(), "at home")
+                id = "somebody else"
+                network(android.net.ConnectivityManager.TYPE_ETHERNET)
+                assertEquals(DomainError.Protocol.ServerIdentityChanged, assertFailsWith<AndroidPlaybackIOException> { resource.open(4096, -1) }.error)
+                assertEquals(listOf("/.well-known/dulcet"), paths())
+                id = "home"
+                onTheWay = { id = "somebody else"; network(android.net.ConnectivityManager.TYPE_WIFI) }
+                assertFailsWith<AndroidPlaybackIOException> { resource.open(4096, -1) }
+                assertEquals(listOf("/.well-known/dulcet", "/rest/stream.view", "/.well-known/dulcet"), paths(), "not after a redirect either")
+            } finally {
+                authorizer.close()
+                KnownServers.shared.know(server.url, USER, "")
+                ConnectionRouteRegistry.forget(anchor.accountId)
+                ConnectionNetworkEvents.whichNetwork.store(null)
+            }
+        }
+    }
+
+    /** The phone leaves home between the server's answer and the connection: nothing is sent on it, neither by the player nor by a page. */
+    @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+    @Test fun nothingIsSentOnAConnectionMadeOnTheNextNetwork() {
+        WireServer { request -> if (request.path == "/.well-known/dulcet") WireReply.named("home") else WireReply.audio() }.use { server ->
+            val account = PlaybackEndpointAccount("next-network", server.url, USER, PASSWORD, true)
+            val client = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(server.url, USER, PASSWORD, true), "playback-resource-test")
+            val player = AndroidHttpPlaybackResource(account, playbackPlan(), client)
+            try {
+                KnownServers.shared.know(server.url, USER, ServerIdentityPolicy.identity("dulcet", "home"))
+                val sends = listOf<() -> Unit>({ player.open(0, -1).close() }, { kotlinx.coroutines.runBlocking { client.request("ping", emptyMap()) } })
+                for ((which, send) in sends.withIndex()) for (leaves in listOf(false, true)) {
+                    val looks = java.util.concurrent.atomic.AtomicInteger()
+                    val here = 10L * which + if (leaves) 1 else 2
+                    // The first two looks belong to the question, the third to the connection.
+                    ConnectionNetworkEvents.whichNetwork.store(NetworkName(tellsAll = true) { if (leaves && looks.incrementAndGet() > 2) -here else here })
+                    val outcome = runCatching(send)
+                    val signed = server.requests.map { it.path }.filterNot { it == "/.well-known/dulcet" }
+                    server.requests.clear()
+                    if (leaves) assertEquals(true to emptyList<String>(), outcome.isFailure to signed, "sender $which")
+                    else assertEquals(1, signed.size, "control: at home it is sent, sender $which, $outcome")
+                }
+            } finally {
+                client.close()
+                KnownServers.shared.know(server.url, USER, "")
+                ConnectionNetworkEvents.whichNetwork.store(null)
+            }
+        }
+    }
+
+    /** A better line came: the hanging ask is cut and asked again. Cut too often it is a lost line, which the player waits out, never "stopped". */
+    @Test fun anAskWeCutOurselvesIsAskedAgainAndCountsAsALostLine() {
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { silent ->
+            val url = "http://127.0.0.1:${silent.localPort}"
+            val account = PlaybackEndpointAccount("silent-server", url, USER, PASSWORD, true)
+            val authorizer = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(url, USER, PASSWORD, true), "playback-resource-test")
+            val plan = playbackPlan()
+            val factory = AndroidPlaybackDataSourceFactory(plan, AndroidHttpPlaybackResource(account, plan, authorizer))
+            val source = factory.createDataSource()
+            val asked = java.util.concurrent.atomic.AtomicInteger()
+            val held = CopyOnWriteArrayList<Socket>()
+            kotlin.concurrent.thread(isDaemon = true) {
+                try {
+                    while (true) {
+                        val client = silent.accept(); held += client
+                        if (client.getInputStream().read() >= 0) { asked.incrementAndGet(); factory.wakeRetries(topologyChanged = true) }
+                    }
+                } catch (_: java.io.IOException) { }
+            }
+            try {
+                val failure = assertFailsWith<AndroidPlaybackIOException> {
+                    source.open(DataSpec.Builder().setUri(Uri.parse("dulcet://resource")).build())
+                }
+                assertEquals<Any>(DomainError.Transport.Unreachable to true, failure.error to failure.cutByUs)
+                assertTrue(asked.get() >= 3, "asked ${asked.get()} times")
+            } finally { held.forEach { it.close() }; source.close(); authorizer.close() }
+        }
+    }
+
     @Test fun aCappedStreamAsksForNoEstimateAndACutOffBodyFailsRatherThanEnding() {
         val body = MP3.copyOf(23_385)
         WireServer { WireReply(200, body, declaredLength = 24_576, contentType = "audio/mpeg") }.use { server ->
@@ -286,6 +394,7 @@ class AndroidHttpPlaybackResourceTest {
         companion object {
             fun redirect(location: String) = WireReply(302, byteArrayOf(), location)
             fun audio() = WireReply(200, AUDIO)
+            fun named(id: String) = WireReply(200, """{"standard":"dulcet","server":{"instanceId":"$id"}}""".toByteArray(), contentType = "application/json")
         }
     }
     private class WireServer(tls: SSLContext? = null, private val respond: (WireRequest) -> WireReply) : AutoCloseable {
@@ -306,7 +415,8 @@ class AndroidHttpPlaybackResourceTest {
         private fun serve(client: Socket) {
             client.soTimeout = 10_000
             val reader = client.getInputStream().bufferedReader(Charsets.US_ASCII)
-            val line = checkNotNull(reader.readLine())
+            // A connection that was closed again with nothing sent on it.
+            val line = reader.readLine() ?: return
             val headers = generateSequence { reader.readLine()?.takeIf { it.isNotEmpty() } }.toList()
             val request = WireRequest(line.split(' ')[1], headers.firstOrNull { it.startsWith("Host:", true) }?.substringAfter(':')?.trim(),
                 headers.firstOrNull { it.startsWith("X-Dulcet-Playback-Origin:", true) }?.substringAfter(':')?.trim(),

@@ -163,6 +163,19 @@ class PlaybackQueueOfflineTest {
         assertEquals("first", repeated.startDirective?.itemId?.rawId, "Repeat One is the same song again, once it can play")
     }
 
+    @Test
+    fun previousWhileAutoplayLoadsKeepsTheAnswerForTheSameTail() = withQueue { queue, available ->
+        val ids = listOf("first", "second", "third")
+        available += ids + "picked"
+        queue.setAutoplay(true)
+        queue.replaceAndStart(request(ids))
+        queue.next()
+        val key = assertNotNull(queue.takeAutoplayRequest()).key
+        assertEquals("first", queue.previous().startDirective?.itemId?.rawId)
+        queue.appendAutoplay(key, listOf(PlaybackQueueItem(ProviderItemId("account", "picked"), 180.seconds)))
+        assertEquals("picked", queue.snapshot().entries.last().itemId.rawId)
+    }
+
     /** What follows the last chosen song is AutoPlay's, and out of reach: the timer still ends the queue. */
     @Test
     fun theEndOfQueueTimerStopsBeforeAnAutoplaySongThatIsOutOfReach() = withQueue { queue, available ->

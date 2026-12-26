@@ -142,6 +142,50 @@ class AndroidDownloadReliabilityTest {
         }
     }
 
+    @Test fun downloadNowKeepsTheWifiPrefixAndAutomaticRetention() = resumeAutomaticDownload(makeExplicit = false)
+
+    @Test fun makingAnAutomaticDownloadExplicitKeepsItsWifiPrefixOnMobileData() = resumeAutomaticDownload(makeExplicit = true)
+
+    private fun resumeAutomaticDownload(makeExplicit: Boolean) = runBlocking<Unit> {
+        WireServer { request ->
+            if (request.headers["range"] == "bytes=$STOP_AT-") {
+                WireReply(206, WAV_AUDIO.copyOfRange(STOP_AT, WAV_AUDIO.size),
+                    headers = mapOf("Content-Range" to "bytes $STOP_AT-${WAV_AUDIO.size - 1}/${WAV_AUDIO.size}"))
+            } else WireReply(200, WAV_AUDIO)
+        }.use { server ->
+            val tasks = RecordingTasks()
+            val controller = controller(server, tasks, initialNetworkMetered = true)
+            val item = AndroidDownloadItem("partial", AudioContainer.Wav, 1_000)
+            controller.download(listOf(item))
+            val store = openStore()
+            val id = try {
+                val db = store.database
+                val row = db.downloadsQueries.selectDownloadsForServer(SERVER_ID).executeAsOne()
+                db.offlineLibraryQueries.upsertRetention(SERVER_ID, item.rawId, DownloadIdentity.ORIGINAL_PROFILE, 0, 1, 0, NOW)
+                db.downloadsQueries.updateDownloadResumeData("android-range:1:${WAV_AUDIO.size}".encodeToByteArray(), NOW, row.download_id)
+                row.download_id
+            } finally { store.close() }
+            val partial = File(controller.temporaryPathForTest(id))
+            partial.parentFile?.mkdirs()
+            partial.writeBytes(WAV_AUDIO.copyOf(STOP_AT))
+            if (makeExplicit) controller.downloadNow(listOf(item)) else {
+                controller.allowDownloadNow(listOf(item.rawId)) { false }
+                assertTrue(tasks.started.isEmpty())
+                controller.allowDownloadNow(listOf(item.rawId))
+            }
+            val check = openStore()
+            try {
+                val retention = check.database.offlineLibraryQueries.selectRetention(
+                    SERVER_ID, item.rawId, DownloadIdentity.ORIGINAL_PROFILE).executeAsOne()
+                assertEquals(if (makeExplicit) 1L else 0L, retention.explicit_download)
+            } finally { check.close() }
+            assertEquals(id to true, tasks.started.single())
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(id))
+            assertEquals("bytes=$STOP_AT-", server.requests.single().headers["range"])
+            assertContentEquals(WAV_AUDIO, File(assertNotNull(controller.localPlan(item.rawId)).absolutePath).readBytes())
+        }
+    }
+
     @Test fun missingOrDamagedFilesAreUnmarkedAndBroughtAgainWhileHealthyFileStays() = runBlocking<Unit> {
         WireServer { WireReply(200, WAV_AUDIO) }.use { server ->
             val tasks = RecordingTasks()
@@ -214,6 +258,31 @@ class AndroidDownloadReliabilityTest {
             assertEquals(AndroidDownloadState.WaitingForWiFi, controller.statuses.value["song:legacy-task"]?.state)
             assertTrue(server.requests.isEmpty(), "server must receive no stream request on metered network")
             assertTrue(server.lookups.isEmpty(), "server must receive no metadata request on metered network")
+        }
+    }
+
+    @Test fun signingBackInResumesBothDownloadsAfterRejectionBeforeTheWorkerStarts() = runBlocking<Unit> {
+        WireServer { WireReply(200, WAV_AUDIO) }.use { server ->
+            val id = "server:rejected-${UUID.randomUUID()}"
+            val tasks = RecordingTasks()
+            val controller = controller(server, tasks, serverId = id)
+            controller.download(listOf(
+                AndroidDownloadItem("song:one", AudioContainer.Wav, 1_000),
+                AndroidDownloadItem("song:two", AudioContainer.Wav, 1_000),
+            ))
+            AndroidServerIdentity.validate(id) { DomainError.Protocol.ServerIdentityChanged }
+            assertEquals(AndroidDownloadRunOutcome.NotRunnable, controller.runTask(tasks.started.single().first))
+            controller.scheduleNext()
+            assertEquals(1, tasks.started.size)
+            assertEquals(listOf(AndroidDownloadState.Queued, AndroidDownloadState.Queued),
+                controller.statuses.value.values.map { it.state })
+
+            AndroidServerIdentity.accept(context, id, ServerIdentityPolicy.identity("navidrome", "original"))
+            withTimeout(5_000) { while (tasks.started.size < 2) delay(10) }
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(tasks.started.last().first))
+            controller.scheduleNext()
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(tasks.started.last().first))
+            assertEquals(setOf("song:one", "song:two"), controller.downloadedRawIds())
         }
     }
 

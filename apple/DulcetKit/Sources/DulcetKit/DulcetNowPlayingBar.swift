@@ -12,6 +12,7 @@ import SwiftUI
 struct DulcetNowPlayingBar: View {
 #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 #endif
     private var wideCompact: Bool {
 #if os(iOS)
@@ -65,6 +66,10 @@ struct DulcetNowPlayingBar: View {
         }
         .onChange(of: store.snapshot.nowPlaying?.current.artwork.remoteReference, initial: true) { _, reference in
             warmPlayerSizeArtwork(reference)
+        }
+        .onChange(of: defersExtraArtwork) { _, _ in
+            warmNearbyArtwork(nearbyArtworkReferences)
+            warmPlayerSizeArtwork(store.snapshot.nowPlaying?.current.artwork.remoteReference)
         }
         .onDisappear {
             warmNearbyArtwork([])
@@ -377,19 +382,24 @@ struct DulcetNowPlayingBar: View {
         return references
     }
 
+    private var defersExtraArtwork: Bool {
+        store.librarySession?.isMeteredNetwork == true && scenePhase != .active
+    }
+
     private func warmPlayerSizeArtwork(_ reference: DulcetArtworkReference?) {
         playerSizeArtworkLoad?.cancel()
         playerSizeArtworkLoad = nil
-        guard let reference, store.accountConnected,
+        guard !defersExtraArtwork, let reference, store.accountConnected,
               store.cachedArtwork(reference, sizeBucket: .pixels1024, allowingOtherSizes: false) == nil else { return }
         playerSizeArtworkLoad = store.loadArtwork(reference, sizeBucket: .pixels1024) { _ in }
     }
 
     private func warmNearbyArtwork(_ references: [DulcetArtworkReference]) {
-        for reference in nearbyArtworkLoads.keys.filter({ !references.contains($0) }) {
+        let wanted = defersExtraArtwork ? [] : references
+        for reference in nearbyArtworkLoads.keys.filter({ !wanted.contains($0) }) {
             nearbyArtworkLoads.removeValue(forKey: reference)?.cancel()
         }
-        for reference in references where nearbyArtworkLoads[reference] == nil {
+        for reference in wanted where nearbyArtworkLoads[reference] == nil {
             if store.cachedArtwork(reference, sizeBucket: .pixels256) == nil {
                 nearbyArtworkLoads[reference] = store.loadArtwork(reference, sizeBucket: .pixels256) { _ in }
             }
@@ -794,6 +804,7 @@ struct DulcetMacStandingPlayerBar: ViewModifier {
                 let column = store.pageColumn
                 ZStack {
                     if isShown {
+                        DulcetMacClicksBesideBar()
                         DulcetMacPlayerBar(store: store) { store.selectDestination(.nowPlaying) }
                             .modifier(DulcetGlassCapsule())
                             .frame(maxWidth: DulcetMetrics.macPlayerBarMaxWidth)
@@ -806,6 +817,28 @@ struct DulcetMacStandingPlayerBar: ViewModifier {
                 .offset(x: column.minX - origin.x, y: column.maxY - Self.height - origin.y)
                 .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: isShown)
             }
+        }
+    }
+}
+
+/// Hands clicks beside the bar to the page's rows, which show there. A Mac scroll view gives none to what stands in
+/// the room it keeps for the bar.
+private struct DulcetMacClicksBesideBar: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Strip() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class Strip: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let window, let root = window.contentView?.superview, let superview else { return nil }
+            let click = superview.convert(point, to: nil)
+            let strip = convert(bounds, to: nil)
+            guard strip.contains(click) else { return nil }
+            // What stands just above the strip belongs to the page that shows; closed pages are kept in the window too.
+            let above = root.hitTest(NSPoint(x: click.x, y: strip.maxY + 1))
+            var list = above as? NSScrollView ?? above?.enclosingScrollView
+            while let found = list, !found.convert(found.bounds, to: nil).contains(click) { list = found.enclosingScrollView }
+            guard let rows = list?.documentView, let clip = rows.superview else { return nil }
+            return rows.hitTest(clip.convert(click, from: nil))
         }
     }
 }

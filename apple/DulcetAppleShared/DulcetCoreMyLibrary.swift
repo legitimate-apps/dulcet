@@ -35,7 +35,14 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
         return DulcetCoreMyLibraryCancellation(listener: listener) { subscription.close() }
     }
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort) { myLibraryCoreSubscription?.setSort(sort: sort.rawValue) }
-    func refreshMyLibrary() { myLibraryClient?.refresh { _ in } }
+    func refreshMyLibrary() { refreshMyLibrary { _ in } }
+    func refreshMyLibrary(completion: @escaping @MainActor (Bool) -> Void) {
+        guard let myLibraryClient else { return completion(false) }
+        _ = myLibraryClient.refresh { result in
+            let succeeded = result.outcome != "failed" && result.outcome != "unsettled"
+            MainActor.assumeIsolated { completion(succeeded) }
+        }
+    }
     func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership {
         myLibraryMembership(target, albumRawID: nil)
     }

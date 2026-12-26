@@ -1928,6 +1928,17 @@ private final class DeferredCrossfadeSeekPlayer: AVQueuePlayer, @unchecked Senda
         return super.addPeriodicTimeObserver(forInterval: interval, queue: queue, using: block)
     }
 
+    /// Far from the song change nothing samples the time; the start of the fade is then the observer a seek has to fence.
+    nonisolated override func addBoundaryTimeObserver(
+        forTimes times: [NSValue], queue: DispatchQueue?, using block: @escaping @Sendable () -> Void
+    ) -> Any {
+        seekLock.withLock {
+            latestCallback = { _ in block() }
+            callbackQueue = queue
+        }
+        return super.addBoundaryTimeObserver(forTimes: times, queue: queue, using: block)
+    }
+
     nonisolated func deliverOriginalTimestamp(_ seconds: Double) -> Bool {
         let (queue, callback) = seekLock.withLock { (callbackQueue, originalCallback) }
         guard let queue, let callback else { return false }
@@ -4195,6 +4206,22 @@ struct AVPlayerEngineTests {
         engine.withdrawPausedSelection(for: next.attemptID)
         _ = await engine.probeQueueLivenessForTesting()
         #expect(controls.clearCount == clears + 1 && audioSession.deactivationCount == 1, "giving up lets go of both")
+
+        let activations = audioSession.activationCount
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(audioSession.activationCount == activations, "a passive retry cannot take the audio")
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true) {
+            Issue.record("The person's retry was refused")
+        }
+        try await waitUntil("Try Again did not hold the wait", engine: engine) { silence.isPlaying }
+        #expect(audioSession.activationCount == activations + 1)
+        #expect(controls.publications.last?.isPlaying == true)
+        engine.setWaitingSelectionPlaying(false)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(controls.publications.last?.isPlaying == false && !silence.isPlaying)
+        #expect(clock.fireScheduledDeadline())
+        #expect(audioSession.deactivationCount == 2 && controls.clearCount == clears + 1)
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
@@ -4420,6 +4447,22 @@ struct AVPlayerEngineTests {
             try #require(await execute(engine, .play(commandID: .init("explicit-resume"))) ==
                 .accepted(commandID: .init("explicit-resume")))
             #expect(player.playRequestCount == 2)
+        }
+    }
+
+    @Test
+    func losingOutputBeforeTheFirstItemReachesTheOwner() async throws {
+        let audioSession = RecordingAudioSession()
+        let engine = DulcetAVPlayerEngine(
+            player: AVQueuePlayer(), clock: ManualAVPlayerEngineClock(), usesAVFoundationMediaStack: false,
+            audioSession: audioSession, systemMediaControls: RecordingSystemMediaControls()
+        )
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        try await confirmation("lost output") { lost in
+            engine.setOutputLostWithoutItemHandler { lost() }
+            audioSession.publish(.routeChanged(old: .builtIn, new: .bluetooth, becomingNoisy: false))
+            audioSession.publish(.routeChanged(old: .bluetooth, new: .builtIn, becomingNoisy: true))
+            try await requireEngineQueueDrain(engine)
         }
     }
 
@@ -7246,12 +7289,18 @@ private final class DelayedFLACRead: DulcetPlaybackResourceLoading, @unchecked S
     try writeVariableFLAC(url)
     var data = try Data(contentsOf: url)
     let end = data.count
+    // The first frame begins behind the last metadata block; from there every frame's checksum comes out at zero.
+    var start = 4, last = false
+    while !last {
+        last = data[start] & 128 != 0
+        start += 4 + Int(data[start+1]) << 16 + Int(data[start+2]) << 8 + Int(data[start+3])
+    }
     data += Data(count: 262144)
     data += Data("APETAGEX".utf8) + Data(count: 4) + Data([32, 0, 4, 0]) + Data(count: 16)
     data += Data("TAG".utf8) + Data(count: 125)
-    #expect(PaddedFLAC.audioEnd(Array(data), from: 42) == end)
+    #expect(PaddedFLAC.audioEnd(Array(data), from: start) == end)
     let tailBytes = Array(data.suffix(160))
-    #expect(PaddedFLAC.audioEnd(Array(data.prefix(end+32)), from: 42,
+    #expect(PaddedFLAC.audioEnd(Array(data.prefix(end+32)), from: start,
                                 footer: tailBytes, length: data.count) == end)
     let index = try #require(FLACIndex(Array(data), length: data.count))
     let length = 42 + index.pitch * index.frames

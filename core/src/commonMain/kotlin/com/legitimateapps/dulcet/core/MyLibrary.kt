@@ -693,6 +693,9 @@ internal class MyLibrary(
             }
         }
         reader.myLibraryFailedAgain = { if (lastError?.automaticRetryFloorMillis() != null) refresh() }
+        reader.onNetworkUnconstrained {
+            if (reader.online && refreshedThisSession) reader.scope.launch { guardedSuspend { readArtistPictures() } }
+        }
         reader.addVisibleSurface {
             // Revalidate an offered library, or retry detection a shell requested but which never
             // obtained an answer (offline or failed). An account not asked for, or known to lack
@@ -848,7 +851,7 @@ internal class MyLibrary(
             lastError = (outcome as? MyLibraryRefreshOutcome.Failed)?.error
             refreshedThisSession = refreshedThisSession || outcome !is MyLibraryRefreshOutcome.Failed
             changedSoon()
-            lastError?.automaticRetryFloorMillis()?.let(reader::readFailedForNow)
+            reader.myLibraryRetry.update(lastError?.automaticRetryFloorMillis(), lastError)
             if (outcome !is MyLibraryRefreshOutcome.Failed) reader.scope.launch { guardedSuspend { readArtistPictures() } }
             outcome
         }
@@ -861,7 +864,7 @@ internal class MyLibrary(
      * no picture. One `getArtists` answers for all of them, and each is asked for once.
      */
     private suspend fun readArtistPictures() {
-        if (!reader.online || availability() != MyLibraryAvailability.Available) return
+        if (!reader.online || reader.networkConstrained || availability() != MyLibraryAvailability.Available) return
         soon?.join()
         val missing = (lastBuilt?.second ?: snapshot(MyLibrarySort.RecentlyAdded)).artists.filter { it.record.artworkKey == null }
             .mapTo(mutableSetOf()) { it.record.rawId }.apply { removeAll(picturesAskedFor) }
@@ -1017,10 +1020,19 @@ internal class MyLibrary(
             playlistSet = probe.playlistSet
         }
         if (playlistsMoved) playlistsChanged()
+        val onlyRemovedSong = localSongRemovalOnly
+        localSongRemovalOnly = false
         if (state?.complete == true && state.libraryClock != null && probe.libraryClock == state.libraryClock &&
             libraryClockNamesSongs(state.libraryClock, store::songIds)
         ) {
             return MyLibraryRefreshOutcome.Unchanged
+        }
+        if (onlyRemovedSong && state?.complete == true && state.libraryClock != null &&
+            libraryClockCoversAlbumSongs(state.libraryClock) == libraryClockCoversAlbumSongs(probe.libraryClock) &&
+            matchesProbe(probe)
+        ) {
+            store.applyAdditions(emptyMap(), probe.issueSeq, probe.libraryClock, reader.cache.now(), probe.showsEverything)
+            return MyLibraryRefreshOutcome.Incremental(0)
         }
         if (state?.complete == true && state.libraryClock != null && written &&
             libraryClockCoversAlbumSongs(state.libraryClock) == libraryClockCoversAlbumSongs(probe.libraryClock)
@@ -1028,6 +1040,15 @@ internal class MyLibrary(
             additions(state.libraryClock)?.let { return it }
         }
         return full()
+    }
+
+    /** After taking out one song locally, the probe's totals and songSet can prove nothing else changed. */
+    private fun matchesProbe(probe: MyLibraryPage): Boolean {
+        if (probe.songSet == null) return false
+        if (store.memberIds(CacheItemKind.Artist).size != probe.artistCount) return false
+        if (store.memberIds(CacheItemKind.Album).size != probe.albumCount) return false
+        val songs = store.songIds()
+        return songs.size == probe.songCount && librarySongSet(songs) == probe.songSet
     }
 
     /** A `since` read of additions, accepted only when the totals prove nothing was removed; else null. */
@@ -1139,6 +1160,7 @@ internal class MyLibrary(
     private var writingLibraryPage = false
 
     private var songsToRead = false
+    private var localSongRemovalOnly = false
     private var readScheduled = false
 
     /**
@@ -1148,7 +1170,10 @@ internal class MyLibrary(
      */
     private fun readAfterWrite(saved: MutationOutcome.Saved) {
         if (!store.albumSongs()) return
-        if (saved.target.kind != LibraryEntityKind.Artist) songsToRead = true
+        if (saved.target.kind != LibraryEntityKind.Artist) {
+            localSongRemovalOnly = !songsToRead && saved.target.kind == LibraryEntityKind.Track && saved.value == 0
+            songsToRead = true
+        }
         if (!songsToRead || guarded(true) { outbox.first { it.field == MutationField.InLibrary && it.failures == 0 } != null }) return
         songsToRead = false
         readSoon()
@@ -1228,6 +1253,7 @@ internal class MyLibrary(
 
     internal fun preferencesChanged() {
         reader.checkConfined()
+        publishedOnline = reader.online
         changedSoon()
     }
 

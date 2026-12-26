@@ -319,6 +319,33 @@ struct DulcetSystemScrollChrome: ViewModifier {
     }
 }
 
+#if !os(tvOS)
+private struct DulcetPageStatus<Status: View>: ViewModifier {
+    let keepsRoom: Bool
+    let status: Status
+#if os(macOS)
+    /// The rows of a scroll view take no clicks in the room it ends with (OBSERVED on macOS 26 and 27, for content
+    /// margins as well), so there is none while there is nothing to say.
+    @State private var isShown = false
+#else
+    private let isShown = true
+#endif
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) { if keepsRoom, isShown { DulcetPageStatusRoom() } }
+            .overlay(alignment: .bottom) {
+#if os(macOS)
+                // The stack is there without a status too, and says so when one goes.
+                ZStack { status }.onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { isShown = $0 }
+#else
+                status
+#endif
+            }
+    }
+}
+#endif
+
 /// The room a page ends with for the status that floats at its foot.
 private struct DulcetPageStatusRoom: View {
     @ScaledMetric(relativeTo: .subheadline) private var height = DulcetSpacing.xxl
@@ -393,8 +420,7 @@ extension View {
 #if os(tvOS)
         modifier(DulcetTVPageStatus(status: status()))
 #else
-        safeAreaInset(edge: .bottom, spacing: 0) { if keepsRoom { DulcetPageStatusRoom() } }
-            .overlay(alignment: .bottom, content: status)
+        modifier(DulcetPageStatus(keepsRoom: keepsRoom, status: status()))
 #endif
     }
 }

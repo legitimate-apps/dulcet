@@ -53,9 +53,10 @@ internal object OnDeviceMedia {
         val kept = mutableListOf<KeptDownload>()
         for (row in rows) {
             if (!stateIsPlayable(row.state)) continue
+            val ownership = retentions[row.raw_id to row.transcode_profile]
+            if (ownership?.isDeferredRemoval == true) continue
             if (!fileIsPlayable(fileSystem, root, row.file_relative_path, row.expected_byte_length)) continue
             local += row.raw_id
-            val ownership = retentions[row.raw_id to row.transcode_profile]
             if (isKept(ownership?.explicit_download, ownership?.automatic_download, ownership != null)) {
                 downloaded += row.raw_id
                 val automatic = ownership != null && ownership.explicit_download == 0L
@@ -74,8 +75,10 @@ internal object OnDeviceMedia {
         among: Set<String>,
     ): Set<String> {
         if (among.isEmpty()) return emptySet()
+        val removed = database.deferredRemovals()
         return database.downloadsQueries.selectDownloadsForServer(serverId).executeAsList().filter {
             it.raw_id in among && stateIsPlayable(it.state) &&
+                (removed.isEmpty() || DownloadIdentity(serverId, it.raw_id, it.transcode_profile) !in removed) &&
                 fileIsPlayable(fileSystem, root, it.file_relative_path, it.expected_byte_length)
         }.mapTo(mutableSetOf()) { it.raw_id }
     }

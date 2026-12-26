@@ -417,6 +417,7 @@ internal fun DomainError.readerErrorKind(): String = when (this) {
     DomainError.Protocol.ServerIdentityChanged -> "serverIdentityChanged"
     is DomainError.Protocol -> "protocol"
     is DomainError.Server.Busy -> "serverBusy"
+    is DomainError.Server.HttpStatus -> if (gatewayCannotReachServer) "unreachable" else "server"
     is DomainError.Server -> if (isNotFound()) "notFound" else "server"
     is DomainError.Playback -> "playback"
     is DomainError.Input -> "input"

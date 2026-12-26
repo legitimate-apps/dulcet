@@ -3,6 +3,9 @@ package com.legitimateapps.dulcet
 import android.database.sqlite.SQLiteDatabase
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.search.conformance.HostCredentialCipher
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Test
@@ -33,6 +36,8 @@ class FirstConnectionEnrollmentTest {
         assertNull(credentials.load())
         val request = AccountConnectionRequest("https://localhost:9/music", "listener", "synthetic", false)
         val identity = ServerIdentityPolicy.identity("dulcet", "first-sign-in-fixture")
+        val observed = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
         var calls = 0
         var observedEpoch: String? = null
         var observedSaved: StoredAccount? = null
@@ -49,13 +54,16 @@ class FirstConnectionEnrollmentTest {
                         while (rows.moveToNext()) { observedRows++; observedEpoch = rows.getString(0) }
                     }
                 }
+                observed.complete(Unit)
+                try { awaitCancellation() } finally { stopped.complete(Unit) }
             }
         }
-        val result = connectAndSaveAccount(request, { AccountConnectionResult.Connected(ConnectedAccount(
+        val result = withTimeout(5_000) { connectAndSaveAccount(request, { AccountConnectionResult.Connected(ConnectedAccount(
             request.serverUrl, false, "1.16.1", true, "dulcet", "fixture",
             CapabilitySet(mapOf("dulcetRoutes" to setOf(1)), UserPermissions(true, true, false, false, false), false), emptyList(),
-            request.username, identity)) }, store)
+            request.username, identity)) }, store) }
         assertIs<AccountConnectOutcome.Connected>(result)
+        withTimeout(5_000) { observed.await() }
         assertEquals(1, calls, "The actual sign-in composition reaches automatic enrollment without a media controller")
         val saved = assertNotNull(credentials.load())
         assertEquals(saved, observedSaved)
@@ -65,5 +73,7 @@ class FirstConnectionEnrollmentTest {
         val epoch = assertNotNull(observedEpoch)
         assertTrue(epoch.contains(saved.serverUrl))
         assertTrue(epoch.contains(saved.username))
+        credentials.remove(saved.id)
+        withTimeout(5_000) { stopped.await() }
     }
 }

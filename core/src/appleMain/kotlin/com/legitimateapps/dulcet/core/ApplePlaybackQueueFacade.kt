@@ -201,6 +201,7 @@ public class ApplePlaybackQueueSnapshotDto internal constructor(
     public val autoplayEnabled: Boolean = false,
     /** AutoPlay is on and neither repeat nor shuffle is: Up Next shows its AutoPlay section. */
     public val autoplayActive: Boolean = false,
+    public val awaitingAutoplay: Boolean = false,
     /** `endOfTrack`, `endOfQueue`, or null when no sleep timer waits for the music. */
     public val stopPoint: String? = null,
     /** The overlap at the current entry's end, in milliseconds; zero is a gapless boundary. */
@@ -288,13 +289,17 @@ public class ApplePlaybackQueueClient private constructor(
     compositionResult: ApplePlaybackQueueCompositionResult,
     deliveryDispatcher: CoroutineDispatcher,
     private val identityDatabaseName: String? = null,
+    private val reopenDatabaseName: String? = null,
+    private val reopenDownloadRootPath: String? = null,
 ) {
-    private val databaseStore: DulcetDatabaseStore?
-    private val database: com.legitimateapps.dulcet.database.DulcetDatabase?
-    private val controller: PlaybackQueueController?
-    private val resumePositions: ResumePositionStore?
-    private val availability = compositionResult.composition?.availability
-    private val initializationErrorKind: String?
+    private var databaseStore: DulcetDatabaseStore?
+    private var database: com.legitimateapps.dulcet.database.DulcetDatabase?
+    private var controller: PlaybackQueueController?
+    private var resumePositions: ResumePositionStore?
+    private var availability = compositionResult.composition?.availability
+    private var initializationErrorKind: String?
+    private var closed = false
+    private var lastWaitsForServer = false
     private val pendingEffects = ArrayDeque<PlaybackCoreEffect>()
     private val deliveryScope = CoroutineScope(SupervisorJob() + deliveryDispatcher)
     private val deliveryEvents = Channel<ApplePlaybackDeliveryEvent>(Channel.UNLIMITED)
@@ -318,12 +323,16 @@ public class ApplePlaybackQueueClient private constructor(
         openApplePlaybackQueue(databaseName, downloadRootPath = null),
         Dispatchers.Main,
         databaseName,
+        reopenDatabaseName = databaseName,
+        reopenDownloadRootPath = null,
     )
 
     public constructor(databaseName: String, downloadRootPath: String?) : this(
         openApplePlaybackQueue(databaseName, downloadRootPath),
         Dispatchers.Main,
         databaseName,
+        reopenDatabaseName = databaseName,
+        reopenDownloadRootPath = downloadRootPath,
     )
 
     internal constructor(controller: PlaybackQueueController) : this(
@@ -360,13 +369,15 @@ public class ApplePlaybackQueueClient private constructor(
     /** Exact queued metadata from this account's local seen-cache. No download index or
      * network read is needed to name the last selected track at launch. */
     public fun cachedQueueTracks(account: PlaybackEndpointAccount): List<AppleLibraryReaderItem> = try {
+        ensureOpen()
         val snapshot = controller?.snapshot()
         val cache = snapshot?.let { accountCache(account) }
         if (snapshot == null || cache == null) emptyList() else {
-            snapshot.entries.distinctBy { it.itemId }.mapNotNull { entry ->
-                if (entry.itemId.providerInstanceId != account.providerInstanceId) null else
-                    cache.track(entry.itemId.rawId)?.takeUnless { it.row.gone || it.metadataMissing }
-                        ?.toItem(null, LibraryPlayability.Streamable)?.toApple(account.providerInstanceId)
+            val ids = snapshot.entries.mapNotNull { entry ->
+                entry.itemId.rawId.takeIf { entry.itemId.providerInstanceId == account.providerInstanceId }
+            }.distinct()
+            cache.queueTracks(ids).map {
+                it.toItem(null, LibraryPlayability.Streamable).toApple(account.providerInstanceId)
             }
         }
     } catch (_: Throwable) { emptyList() }
@@ -387,14 +398,31 @@ public class ApplePlaybackQueueClient private constructor(
             account.providerInstanceId, account.normalizedBaseUrl, account.username))
     }
 
+    private var lastNetworkAvailable: Boolean = true
+
     /** Network reachability changes queue eligibility without changing or deleting queue entries. */
     public fun setNetworkAvailable(available: Boolean) {
+        ensureOpen()
+        val wasOffline = !lastNetworkAvailable || availability?.online == false
+        lastNetworkAvailable = available
         // A reachable/foreground report revalidates the connection even without a prior outage.
         if (available) delivery?.sender?.invalidateCapabilities()
         // Each report re-reads what is on this phone at the next question, so a queue that goes
         // offline judges its entries by the files here now.
         if (availability?.online != available) localMediaChanged()
         availability?.online = available
+        if (available && wasOffline) drainPendingPlays(clearTransportBackoff = true)
+    }
+
+    /** Sends waiting plays once through this client's serialized delivery loop. */
+    public fun drainPendingPlays(clearTransportBackoff: Boolean = false) {
+        val active = delivery ?: return
+        val retry = active.retry ?: return
+        active.sender?.invalidateCapabilities()
+        deliveryScope.launch {
+            if (clearTransportBackoff) active.worker?.clearTransportBackoff()
+            retry.drainNow()
+        }
     }
 
     /**
@@ -402,11 +430,14 @@ public class ApplePlaybackQueueClient private constructor(
      * moves on to its next song, which the shell holds until the server answers, instead of ending.
      */
     public fun setWaitsForServer(waits: Boolean) {
+        lastWaitsForServer = waits
+        ensureOpen()
         controller?.waitsForServer = waits
     }
 
     /** A download finished, was removed or was evicted: the offline queue asks the files again. */
     public fun localMediaChanged() {
+        ensureOpen()
         availability?.onDevice?.invalidate()
         controller?.deviceSongsChanged()
     }
@@ -414,6 +445,7 @@ public class ApplePlaybackQueueClient private constructor(
     public fun configureDelivery(
         account: PlaybackEndpointAccount,
     ): ApplePlaybackDeliveryConfigurationOutcomeDto {
+        ensureOpen()
         val database = database
             ?: return ApplePlaybackDeliveryConfigurationOutcomeDto(false, "persistence")
         return try {
@@ -421,15 +453,26 @@ public class ApplePlaybackQueueClient private constructor(
             val authorization = identityDatabaseName?.let {
                 AppleLibraryReaderIdentityAuthorization.capture(it, account.providerInstanceId)
             } ?: AppleLibraryReaderIdentityAuthorization()
+            val identityClockOrigin = TimeSource.Monotonic.markNow()
+            val identityCache = PlayIdentityCache(
+                check = {
+                    val error = ServerIdentityGate(database, account.providerInstanceId,
+                        AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
+                    if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
+                    error
+                },
+                clock = OutboxMonotonicClock { identityClockOrigin.elapsedNow() },
+            )
             installDelivery(
                 serverId = ServerId(account.providerInstanceId),
                 sender = ScrobbleEndpointSender(account, authorization::currentToken),
                 outbox = PersistentScrobbleOutbox(database, ApplePlaybackWallClock),
                 validateServerIdentity = {
-                    val error = ServerIdentityGate(database, account.providerInstanceId,
-                        AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
-                    if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
-                    if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
+                    if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged
+                    else {
+                        val error = identityCache.validate()
+                        if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
+                    }
                 },
             )
             ApplePlaybackDeliveryConfigurationOutcomeDto(true, null)
@@ -446,6 +489,7 @@ public class ApplePlaybackQueueClient private constructor(
      * outbox until [configureDelivery] installs network delivery. Ephemeral now-playing is dropped.
      */
     public fun configureOfflineDelivery(): ApplePlaybackDeliveryConfigurationOutcomeDto {
+        ensureOpen()
         val database = database
             ?: return ApplePlaybackDeliveryConfigurationOutcomeDto(false, "persistence")
         return try {
@@ -620,9 +664,11 @@ public class ApplePlaybackQueueClient private constructor(
 
     /** Goes on with the list this queue was started from; of the songs already heard the last [keptHeard] stay. */
     public fun goOn(insertion: ApplePlaybackQueueInsertionDto, keptHeard: Int): ApplePlaybackQueueTransitionDto = runClosed {
+        val providerInstanceId = insertion.items.firstOrNull()?.providerInstanceId
+        val sourceId = providerInstanceId?.let { server -> insertion.sourceRawId?.let { ProviderItemId(server, it) } }
         controllerOrThrow().goOn(
             insertion.items.map(ApplePlaybackQueueItemDto::toQueueItem),
-            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(), null, insertion.sourceDisplayName),
+            QueueSourceContext(insertion.sourceKind.toQueueSourceKind(), sourceId, insertion.sourceDisplayName),
             keptHeard,
         )
     }
@@ -633,6 +679,7 @@ public class ApplePlaybackQueueClient private constructor(
 
     /** The AutoPlay request to answer now, handed out once; null when the queue wants none. */
     public fun takeAutoplayRequest(): ApplePlaybackAutoplayRequestDto? = try {
+        ensureOpen()
         controllerOrThrow().takeAutoplayRequest()?.let { request ->
             ApplePlaybackAutoplayRequestDto(
                 key = request.key,
@@ -651,6 +698,7 @@ public class ApplePlaybackQueueClient private constructor(
      * the server left the request unanswered (§14.8). Null when nothing was added and the request waits.
      */
     public fun answerAutoplayFromDevice(serverDidNotAnswer: Boolean): ApplePlaybackQueueTransitionDto? {
+        ensureOpen()
         val availability = availability ?: return null
         if (availability.online && !serverDidNotAnswer) return null
         val answer = try {
@@ -750,8 +798,20 @@ public class ApplePlaybackQueueClient private constructor(
     public fun moveEntry(queueEntryId: String, toIndex: Int): ApplePlaybackQueueTransitionDto =
         runClosed { controllerOrThrow().move(QueueEntryId(queueEntryId), toIndex) }
 
+    public fun moveEntries(queueEntryIds: List<String>, beforeEntryId: String?): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().moveAll(queueEntryIds.mapTo(mutableSetOf(), ::QueueEntryId), beforeEntryId?.let(::QueueEntryId))
+    }
+
+    public fun arrangeUpcoming(queueEntryIds: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().arrangeUpcoming(queueEntryIds.map(::QueueEntryId))
+    }
+
     public fun removeEntry(queueEntryId: String): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().remove(QueueEntryId(queueEntryId))
+    }
+
+    public fun removeEntries(queueEntryIds: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().removeAll(queueEntryIds.mapTo(mutableSetOf(), ::QueueEntryId))
     }
 
     public fun clearUpcoming(): ApplePlaybackQueueTransitionDto = runClosed {
@@ -774,6 +834,15 @@ public class ApplePlaybackQueueClient private constructor(
      */
     public fun startCurrent(): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().startCurrent()
+    }
+
+    public fun selectedResumePositionMilliseconds(): Long = try {
+        ensureOpen()
+        val snapshot = controllerOrThrow().snapshot()
+        val selected = snapshot.currentIndex?.let { snapshot.entries.getOrNull(it) }
+        selected?.let { resumePositions?.restore(it.itemId)?.inWholeMilliseconds } ?: 0L
+    } catch (_: Throwable) {
+        0L
     }
 
     /**
@@ -900,6 +969,7 @@ public class ApplePlaybackQueueClient private constructor(
 
     /** `none`, `seek`, `move` or `replay`; media facts alone do not establish a live attempt. */
     public fun previousAction(playbackSessionId: String, pendingPositionMilliseconds: Long): String = try {
+        ensureOpen()
         if (initializationErrorKind != null) "none" else when (
             controllerOrThrow().previousAction(
                 PlaybackSessionId(playbackSessionId),
@@ -919,6 +989,7 @@ public class ApplePlaybackQueueClient private constructor(
         playbackSessionId: String,
         requiresSeekable: Boolean,
     ): Boolean = try {
+        ensureOpen()
         initializationErrorKind == null &&
             controllerOrThrow().acceptsCommand(
                 PlaybackSessionId(playbackSessionId),
@@ -1207,6 +1278,7 @@ public class ApplePlaybackQueueClient private constructor(
     }
 
     public fun close() {
+        closed = true
         try {
             deliveryReportObserver = null
             deliveryEvents.close()
@@ -1220,9 +1292,27 @@ public class ApplePlaybackQueueClient private constructor(
         }
     }
 
+    /** Reopens the database once files become readable after a locked pre-unlock launch. */
+    private fun ensureOpen() {
+        if (closed || initializationErrorKind != "persistence") return
+        val name = reopenDatabaseName ?: return
+        val opened = openApplePlaybackQueue(name, reopenDownloadRootPath)
+        val composition = opened.composition ?: return
+        if (opened.errorKind != null) return
+        databaseStore = composition.databaseStore
+        database = composition.database
+        controller = composition.controller
+        resumePositions = composition.resumePositions
+        availability = composition.availability
+        availability?.online = lastNetworkAvailable
+        controller?.waitsForServer = lastWaitsForServer
+        initializationErrorKind = null
+    }
+
     private fun runClosed(
         operation: () -> PlaybackQueueTransition,
     ): ApplePlaybackQueueTransitionDto {
+        ensureOpen()
         val initializationFailure = initializationErrorKind
         if (initializationFailure != null) {
             return ApplePlaybackQueueTransitionDto(null, null, initializationFailure)
@@ -1611,6 +1701,7 @@ private fun PlaybackQueueSnapshot.toAppleDto(entries: EntryDtos) = ApplePlayback
     canSkipPastCurrent = canSkipPastCurrent,
     autoplayEnabled = autoplayEnabled,
     autoplayActive = autoplayActive,
+    awaitingAutoplay = awaitingAutoplay,
     stopPoint = when (stopPoint) {
         null -> null
         PlaybackStopPoint.EndOfCurrentEntry -> "endOfTrack"

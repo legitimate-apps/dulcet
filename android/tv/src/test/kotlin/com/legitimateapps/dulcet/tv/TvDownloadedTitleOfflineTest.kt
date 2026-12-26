@@ -55,7 +55,7 @@ class TvDownloadedTitleOfflineTest {
         override fun setShuffle(enabled: Boolean) = controller.setShuffle(enabled)
         override fun cycleRepeatMode() = controller.cycleRepeatMode()
         override fun seek(positionMilliseconds: Long) = controller.seek(positionMilliseconds)
-        override fun jumpTo(queueEntryId: String) = controller.jumpTo(queueEntryId)
+        override fun jumpTo(queueEntryId: String) { controller.jumpTo(queueEntryId) }
         override fun moveEntry(queueEntryId: String, toIndex: Int) = controller.moveEntry(queueEntryId, toIndex)
         override fun removeEntry(queueEntryId: String) = controller.removeEntry(queueEntryId)
         override fun clearUpcoming() = controller.clearUpcoming()

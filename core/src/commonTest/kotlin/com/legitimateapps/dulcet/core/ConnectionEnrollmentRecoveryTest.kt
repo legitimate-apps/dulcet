@@ -4,6 +4,50 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class ConnectionEnrollmentRecoveryTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun refusedDirectoriesKeepTheSavedRoutesAndRetryTheSameAddress() = runTest {
+        fixture { f ->
+            assertIs<ConnectionEnrollmentResult.Enrolled>(f.service.enroll(f.request()))
+            f.service.remove(f.anchor, "remote")
+            val saved = f.service.snapshot(f.anchor)
+            f.clearReceipts()
+            val times = mutableListOf<Long>()
+            val statuses = listOf(429, 503, 500, 200).iterator()
+            f.response = { response ->
+                times += testScheduler.currentTime
+                response.copy(statusCode = statuses.next(), headers = response.headers.copy(retryAfter = "9"))
+            }
+            val failed = assertIs<ConnectionEnrollmentResult.Failed>(f.service.enroll(f.request()))
+            assertEquals(DomainError.Server.HttpStatus(503), failed.error)
+            assertEquals(saved, f.service.snapshot(f.anchor))
+            val refreshed = assertIs<ConnectionEnrollmentResult.Enrolled>(f.service.enroll(f.request()))
+            assertTrue(refreshed.snapshot.routes.single { it.id == "remote" }.removed)
+            assertEquals(List(4) { f.home }, f.fetched)
+            assertEquals(listOf(0L, 9_000L, 9_000L, 18_000L), times)
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun busyDiscoveryPreservesOnlyAnUnchangedVerifiedAddress() = runTest {
+        fixture { f ->
+            f.now = { testScheduler.currentTime }
+            val first = assertIs<ConnectionEnrollmentResult.Enrolled>(f.service.enroll(f.request())).snapshot
+            kotlinx.coroutines.delay(1_000)
+            f.failedProbes += f.remote
+            for (status in listOf(429, 502, 503, 504)) {
+                f.probeFailure = assertIs<DomainError.Server.Busy>(discoveryFailure(status, "9"))
+                val saved = assertIs<ConnectionEnrollmentResult.Enrolled>(f.service.enroll(f.request())).snapshot
+                assertTrue(saved.routes.single { it.id == "remote" }.verifiedAtEnrollment)
+                assertEquals(first.checks["remote"], saved.checks["remote"])
+            }
+            val changed = f.remote.replace("remote.", "other.")
+            f.failedProbes += changed
+            f.directoryBody = { _, body -> body.replace(f.remote, changed).replace("\"revision\":1", "\"revision\":2") }
+            val saved = assertIs<ConnectionEnrollmentResult.Enrolled>(f.service.enroll(f.request())).snapshot
+            assertFalse(saved.routes.single { it.id == "remote" }.verifiedAtEnrollment)
+        }
+    }
+
     @Test fun freshAcceptedAccountInitializesANonceBeforeItsFirstDirectoryWithoutPreseededMedia() = runTest {
         fixture(fresh = true) { f ->
             assertNull(f.epoch())
@@ -361,6 +405,7 @@ class ConnectionEnrollmentRecoveryTest {
         val authenticated = mutableListOf<String>()
         val fetched = mutableListOf<String>()
         val events = mutableListOf<String>()
+        var response: (AuthenticatedEndpointResponse) -> AuthenticatedEndpointResponse = { it }
         var afterFetch: (() -> Unit)? = null
         var directoryBody: (String, String) -> String = { _, body -> body }
         val failedProbes = mutableSetOf<String>()
@@ -379,7 +424,8 @@ class ConnectionEnrollmentRecoveryTest {
         fun clearReceipts() { authenticated.clear(); fetched.clear(); events.clear() }
         fun request(url: String = anchor.normalizedBaseUrl, explicit: Boolean = false) = ConnectionEnrollmentRequest(anchor,
             AccountConnectionRequest(url, anchor.username, "synthetic", false), explicit)
-        val service = ConnectionEnrollmentService(store.database, connect = { request ->
+        var now: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+        val service = ConnectionEnrollmentService(store.database, nowEpochMilliseconds = { now() }, connect = { request ->
             authenticated += request.serverUrl; events += "auth:${request.serverUrl}"
             if (request.serverUrl == remote && cancelledPhase == SourcePhase.Connect) throw kotlinx.coroutines.CancellationException("fixture")
             connectFailures[request.serverUrl]?.let { return@ConnectionEnrollmentService AccountConnectionResult.Failed(it) }
@@ -398,7 +444,7 @@ class ConnectionEnrollmentRecoveryTest {
             val body = """{"subsonic-response":{"status":"ok","version":"1.16.1","dulcetConnections":{"version":1,"revision":1,"instanceId":"lineage","principal":{"id":"user:1","username":"listener"},"routes":[{"id":"home","baseUrl":"$home","role":"private","priority":10},{"id":"remote","baseUrl":"$remote","role":"public","priority":20}],"legacyOwnershipAnchors":["http://legacy.example.test/music"],"authAliases":[]}}}""".encodeToByteArray()
             AuthenticatedEndpointResponse(200, directoryBody(request.serverUrl, body.decodeToString()).encodeToByteArray(), "<redacted>", AuthenticatedEndpointResponseHeaders("application/json", null, null, null, null),
                 RequestTrace.observed("getDulcetConnections", "POST", "<redacted>", AuthenticationLocation.FormBody,
-                    emptySet(), emptySet(), emptySet(), "1.16.1", "fixture"))
+                    emptySet(), emptySet(), emptySet(), "1.16.1", "fixture")).let(response)
         })
     }
 }

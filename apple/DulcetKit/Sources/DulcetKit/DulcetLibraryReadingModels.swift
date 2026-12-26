@@ -643,13 +643,34 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     }
 }
 
+extension [DulcetReaderItem] {
+    /// The playable tracks of these rows, and the tapped row's place among them.
+    func playableStarting(at index: Int) -> (tracks: [DulcetTrack], startIndex: Int?) {
+        var tracks: [DulcetTrack] = []
+        var start: Int?
+        for (offset, item) in enumerated() {
+            guard let track = item.playableTrack, track.availability == .playable else { continue }
+            if offset == index { start = tracks.count }
+            tracks.append(track)
+        }
+        return (tracks, start)
+    }
+}
+
 extension [DulcetTrack] {
     /// What a tap in Songs queues: the tapped song with those around it in list order, up to 100
     /// before it and 499 after (spec §14.1). Songs may hold 10,000, and every change to a queue
     /// that long is written whole.
     func songsRun(around track: DulcetTrack) -> [DulcetTrack] {
         guard let index = firstIndex(where: { $0.id == track.id }) else { return self }
-        return Array(self[Swift.max(0, index - 100) ..< Swift.min(count, index + 500)])
+        return songsRun(aroundIndex: index).tracks
+    }
+
+    func songsRun(aroundIndex index: Int) -> (tracks: [DulcetTrack], startIndex: Int) {
+        guard indices.contains(index) else { return (self, 0) }
+        let lower = Swift.max(0, index - 100)
+        let upper = Swift.min(count, index + 500)
+        return (Array(self[lower ..< upper]), index - lower)
     }
 }
 

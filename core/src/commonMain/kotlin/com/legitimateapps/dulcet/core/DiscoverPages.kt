@@ -29,6 +29,7 @@ internal class DiscoverPages(
     private val online: () -> Boolean,
     private val active: () -> Boolean = {true},
     private val backoff: DiscoverBackoff = DiscoverBackoff({Clock.System.now().toEpochMilliseconds()}),
+    private val constrained: () -> Boolean = {false},
 ) {
     private var closed=false
     private val operations=mutableSetOf<PageOperation<*>>()
@@ -73,7 +74,7 @@ internal class DiscoverPages(
     fun needsHomeRefresh(page: DiscoverShelfPage?, nowMillis: Long): Boolean =
         page == null || page.age.stale || page.refreshError != null ||
             nowMillis - page.age.receivedAtMillis >= HOME_SNAPSHOT_MAX_AGE_MILLIS ||
-            homeArtwork(page).any { !store.hasRead("artwork:$it") } ||
+            (!constrained() && homeArtwork(page).any { !store.hasRead("artwork:$it") }) ||
             page.items.any { it.artworkId == null && it.kind == "artist" && it.target != null }
 
     private fun shelfKey(id: String, cursor: String?, limit: Int) = "shelf:${id.length}:$id:${cursor?.let { "${it.length}:$it" } ?: "null"}:$limit"
@@ -124,7 +125,7 @@ internal class DiscoverPages(
      * happened to scroll into view.
      */
     fun prefetchArtwork(artworkIds: List<String>) {
-        if(closed || !active()) return
+        if(closed || !active() || constrained()) return
         val wanted=artworkIds.distinct().filter {store.read("artwork:$it")==null}
         if(wanted.isEmpty()) return
         prefetches.removeAll {it.isCompleted}
@@ -135,7 +136,7 @@ internal class DiscoverPages(
                 if(missing.isEmpty()) return@launch
                 delay(wait)
                 for(id in missing) {
-                    if(closed || !active() || !online()) return@launch
+                    if(closed || !active() || !online() || constrained()) return@launch
                     val done=CompletableDeferred<Unit>()
                     artwork(id,emptyList()) {done.complete(Unit)}
                     done.await()

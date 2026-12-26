@@ -271,7 +271,6 @@ class JoinDoor internal constructor(private val home: JoinHome, private val allo
 
 /** What a new device's QR holds: where to reach it at home and a secret for one use. Never a server. */
 data class JoinTicket(val kind: JoinKind, val port: Int, val addresses: List<String>, val secret: JoinSecret) {
-    /** No web address: a phone's own camera would open a page with the secret in it. Dulcet's own scanner reads it. */
     val text: String
         get() {
             var b = byteArrayOf(kind.ordinal.toByte(), (port shr 8).toByte(), port.toByte()) + secret.bytes
@@ -286,10 +285,14 @@ data class JoinTicket(val kind: JoinKind, val port: Int, val addresses: List<Str
     override fun toString() = "JoinTicket(REDACTED)"
 
     companion object {
-        private const val START = "dulcet-join:q1."
+        /**
+         * A web address, so that the phone's own camera reads it and opens Dulcet. What stands behind "#" never leaves the phone, and
+         * without Dulcet a page says what to do.
+         */
+        private const val START = "https://getdulcet.com/join/#q1."
 
-        /** The same behind a web address, which newer versions show so that the phone's own camera can read it. */
-        private const val WEB_START = "https://getdulcet.com/join/#q1."
+        /** The first version with these squares showed them like this. */
+        private const val OLDER_START = "dulcet-join:q1."
 
         /** Dulcet's, though maybe from a newer version than this one. */
         fun isOurs(text: String): Boolean = text.startsWith("dulcet-join:") || text.startsWith("https://getdulcet.com/join/")
@@ -297,7 +300,7 @@ data class JoinTicket(val kind: JoinKind, val port: Int, val addresses: List<Str
         private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
         fun parse(text: String): JoinTicket? {
-            val start = listOf(START, WEB_START).find(text::startsWith) ?: return null
+            val start = listOf(START, OLDER_START).find(text::startsWith) ?: return null
             if (text.length >= 200) return null
             val b = decode(text.removePrefix(start)) ?: return null
             if (b.size < 19) return null

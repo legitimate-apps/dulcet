@@ -239,12 +239,6 @@
     {
       "file": "core/src/androidMain/kotlin/com/legitimateapps/dulcet/core/AndroidPlaybackController.kt",
       "kind": "transport_snapshot",
-      "type": "PlaybackWireClient",
-      "source": "account"
-    },
-    {
-      "file": "core/src/androidMain/kotlin/com/legitimateapps/dulcet/core/AndroidPlaybackController.kt",
-      "kind": "transport_snapshot",
       "type": "AuthenticatedEndpointCredentials",
       "source": "account.normalizedBaseUrl"
     },
@@ -319,6 +313,12 @@
       "kind": "ownership",
       "type": "CacheBinding",
       "source": "account.normalizedBaseUrl"
+    },
+    {
+      "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/AppleDownloadFacade.kt",
+      "kind": "equality",
+      "type": "sameEndpoint",
+      "source": "base, routeBaseUrl"
     },
     {
       "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/AppleLibraryReaderFacade.kt",
@@ -491,16 +491,15 @@
       "reason": "Both helpers use the disposable fixture URL as a fixed ownership anchor, not a selected transport route. Each entry calls requireFixture, creates a fresh createLibrarySyncControlDatabase, and closes its sessions/transports/database in finally. requireFixture accepts only the HTTP loopback proxy and its /navidrome alias. Production Discover clients instead inherit the account LibraryReaderSession and key DiscoverStore by reader.cache.serverId."
     },
     {
-      "date": "2026-11-03",
+      "date": "2026-12-25",
       "file": "core/src/androidMain/kotlin/com/legitimateapps/dulcet/core/AndroidPlaybackController.kt",
       "type": "PlaybackWireClient",
       "source": "account",
-      "occurrences": 2,
+      "occurrences": 1,
       "callsites": [
-        "wire: injected PlaybackEndpointTransport branch",
-        "wire: production transport fallback"
+        "wire: one constructor around the retry transport"
       ],
-      "reason": "Both constructors receive the same frozen PlaybackEndpointAccount. The optional test boundary substitutes only external HTTP I/O so the actual capability and offset resolver remains exercised; it cannot replace the account with a selected route. Cache binding, media ownership and namespace purging do not use this transport snapshot."
+      "reason": "The two branches became one constructor. It receives the same frozen PlaybackEndpointAccount, and the injected and the production transport are built from that account too. retryWireTransport asks the same transport a second time after a change of network and holds no account of its own."
     }
   ]
 }
