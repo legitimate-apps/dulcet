@@ -270,7 +270,10 @@ extension DulcetPresentationStore {
             var following: [DulcetTrack] = []
             var first: DulcetTrack?
             for song in songs {
-                guard song.providerInstanceId == session?.account?.providerInstanceID else { continue }
+                guard song.providerInstanceId == session?.account?.providerInstanceID else {
+                    if first == nil, startsWithFirst { break }
+                    continue
+                }
                 let found = DulcetSongLookup()
                 let item = await found.item { lookup.lookupLibrarySong(song, completion: $0) }
                 guard !Task.isCancelled, let self, let session, session === librarySession, generation == session.readerGeneration,
