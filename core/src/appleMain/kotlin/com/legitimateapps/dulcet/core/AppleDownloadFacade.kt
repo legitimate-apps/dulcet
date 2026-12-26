@@ -584,14 +584,9 @@ public class AppleDownloadClient(
         requestedNotBefore = maxOf(requestedNotBefore, requested)
     }
 
-    // A local HTTP name must be resolved and pinned afresh for real traffic. When we cannot
-    // delegate that to the system, the end of a delayed lookup alone wakes the signed-in path.
+    /** Asked without a sign-in: a server that answers again wakes the app, and the signed-in question follows. */
     public val serverCheckAddress: String
-        get() {
-            val base = selectedDownloadRoute ?: account.normalizedBaseUrl
-            return if (base.startsWith("https://")) "${base.trimEnd('/')}/.well-known/dulcet"
-            else "https://wake.invalid/"
-        }
+        get() = "${(selectedDownloadRoute ?: account.normalizedBaseUrl).trimEnd('/')}/.well-known/dulcet"
 
     public fun checkServerNow() {
         if (!songsFail) probeNotBefore = 0
