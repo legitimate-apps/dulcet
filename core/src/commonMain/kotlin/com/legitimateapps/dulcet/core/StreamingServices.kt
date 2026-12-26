@@ -30,6 +30,8 @@ public data class StreamingServicesPage(
     public val more: List<String> = emptyList(),
     /** How each service is shown; empty on a server that leaves that to the app. */
     public val about: List<StreamingServiceKind> = emptyList(),
+    public val person: String? = null,
+    public val personName: String? = null,
 )
 
 /** A streaming service as the server describes it, so that one this app has never heard of can be connected too. */
@@ -91,6 +93,9 @@ public data class StreamingStep(
     public val progress: String? = null,
     public val error: String? = null,
     public val fields: List<StreamingField> = emptyList(),
+    public val shortUrl: String? = null,
+    public val person: String? = null,
+    public val personName: String? = null,
 ) {
     /** Never writes out the token or the address of the page. */
     override fun toString(): String = "StreamingStep($service, $type)"

@@ -1,17 +1,19 @@
 package com.legitimateapps.dulcet.tv
 
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,7 +37,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -56,7 +57,6 @@ import com.legitimateapps.dulcet.core.StreamingFind
 import com.legitimateapps.dulcet.join.JoinArrival
 import com.legitimateapps.dulcet.join.JoinHelping
 import com.legitimateapps.dulcet.join.JoinKind
-import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.JoinNewDevice
 import com.legitimateapps.dulcet.join.JoinSquare
 import com.legitimateapps.dulcet.join.NewDeviceHere
@@ -68,14 +68,17 @@ import com.legitimateapps.dulcet.join.joinKind
 import com.legitimateapps.dulcet.join.lines
 import com.legitimateapps.dulcet.join.needsSignIn
 import com.legitimateapps.dulcet.join.serverInstance
+import com.legitimateapps.dulcet.join.servicesLink
 import com.legitimateapps.dulcet.join.title
 import com.legitimateapps.dulcet.join.words
+import com.legitimateapps.dulcet.library.StreamingProblem
 import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.serviceNames
+import com.legitimateapps.dulcet.ui.streamingServiceName
 import kotlinx.coroutines.delay
 
 /** Three and three, read out one by one. */
@@ -151,47 +154,86 @@ internal fun TvServiceCovers(account: SearchAccount?, songs: List<StreamingFind>
     }
 }
 
-/** The phone handles sign-in. The square identifies only the server both devices already know. */
 @Composable
 internal fun TvConnectService(account: SearchAccount, services: StreamingServicesSession, songs: List<StreamingFind>, leave: () -> Unit) {
-    val context = LocalContext.current
-    var link by remember(account) { mutableStateOf<String?>(null) }
-    LaunchedEffect(account) {
-        val instance = serverInstance(context, account.providerInstanceId) ?: return@LaunchedEffect
-        link = "${context.getString(R.string.phone_link_scheme)}://services/#s=$instance".takeIf { JoinLink.read(it) == JoinLink.Services(instance) }
-    }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(services) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                services.refreshed()
-                delay(4_000)
-            }
-        }
-    }
     val state by services.state.collectAsStateWithLifecycle()
+    var phone by remember(services) { mutableStateOf(false) }
+    var last by remember(services) { mutableStateOf<String?>(null) }
+    val scroll = rememberScrollState()
+    val step = state.step
+    val address = step?.shortUrl
+    val service = state.connecting
+    val problem = state.problem
+    val retry = last?.takeIf { it.isNotEmpty() }
+    val back = {
+        if (phone || services.state.value.connecting != null || services.state.value.problem != null) {
+            services.cancel()
+            phone = false
+        } else leave()
+    }
+    DisposableEffect(services) { onDispose { services.cancel() } }
     LaunchedEffect(state.connections) { if (state.connections.any { it.working }) leave() }
-    Dialog(onDismissRequest = leave, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         KeepScreenOn()
-        val focus = remember { FocusRequester() }
-        FocusWhenWindowFocused(focus)
         Surface(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxSize().focusRequester(focus).focusable().testTag("tv.services.square")
-                .padding(horizontal = TV_PAGE_GUTTER, vertical = TV_SAFE_VERTICAL),
-                horizontalArrangement = Arrangement.spacedBy(TvSpacing.xxl), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).tvInkColumn(), verticalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
-                    TvServiceCovers(account, songs, TV_SERVICES_COVER)
-                    Text(stringResource(R.string.tv_streaming_stations), Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    serviceNames(state.available, 3)?.let {
-                        Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.fillMaxSize().testTag("tv.services.square").padding(horizontal = TV_PAGE_GUTTER, vertical = TV_SAFE_VERTICAL),
+                contentAlignment = Alignment.Center) {
+                when {
+                    phone -> {
+                        val context = LocalContext.current
+                        val lifecycle = LocalLifecycleOwner.current.lifecycle
+                        var server by remember(account) { mutableStateOf<String?>(null) }
+                        LaunchedEffect(account) { server = serverInstance(context, account.providerInstanceId) }
+                        LaunchedEffect(services, lifecycle) {
+                            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                                while (true) { services.refreshed(); delay(4_000) }
+                            }
+                        }
+                        val link = server?.let { servicesLink(stringResource(R.string.phone_link_scheme), it, state.person, state.personName) }
+                        TvServiceSquare(account, songs, link, title = null, phone = true) {
+                            serviceNames(state.available, 3)?.let {
+                                Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     }
-                }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
-                    link?.let { JoinSquare(it, TV_SERVICES_SQUARE, spoken = stringResource(R.string.tv_streaming_square)) }
-                    Text(stringResource(R.string.tv_streaming_with_phone), style = MaterialTheme.typography.titleLarge)
-                    Text(stringResource(R.string.tv_streaming_on_phone), style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    problem != null && retry != null -> {
+                        val focus = remember { FocusRequester() }
+                        FocusWhenWindowFocused(focus)
+                        Column(Modifier.widthIn(max = TV_JOIN_TEXT), verticalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
+                            TvServiceTitle(account, retry, state.kinds[retry])
+                            Text(when (problem) {
+                                StreamingProblem.Unreachable -> stringResource(SharedR.string.library_server_unreachable)
+                                is StreamingProblem.Refused -> problem.reason ?: stringResource(R.string.tv_services_failed)
+                            }, style = MaterialTheme.typography.bodyLarge)
+                            OutlinedButton({ services.connect(retry) }, Modifier.focusRequester(focus)) {
+                                Text(stringResource(SharedR.string.devices_try_again))
+                            }
+                        }
+                    }
+                    service == null -> {
+                        LaunchedEffect(services) { services.opened() }
+                        TvServiceChoices(account, state, songs, scroll, last, onPhone = { last = ""; phone = true }) {
+                            last = it
+                            services.connect(it)
+                        }
+                    }
+                    step?.type == "open" && !address.isNullOrBlank() -> {
+                        val kind = state.kinds[service]
+                        val title = (step.personName ?: state.personName)?.let {
+                            stringResource(R.string.tv_services_for, kind?.name ?: streamingServiceName(service), it)
+                        }
+                        TvServiceSquare(account, songs, address, title, step.code) { TvServiceTitle(account, service, kind) }
+                    }
+                    // Only the phone app can return the cookies of a sign-in page.
+                    step?.type == "open" || (step?.type == "form" && step.url != null && step.fields.any { it.cookie != null }) -> {
+                        LaunchedEffect(step) { phone = true; services.cancel() }
+                    }
+                    step?.type == "form" -> key(step) { TvServiceForm(services, step, state.sending, state.kinds[service]?.name ?: streamingServiceName(service)) }
+                    else -> Column(Modifier.widthIn(max = TV_JOIN_TEXT), verticalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
+                        TvServiceTitle(account, service, state.kinds[service])
+                        (step?.progress ?: step?.text ?: step?.title)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                        TvLoadingProgress("tv.services.wait")
+                    }
                 }
             }
         }

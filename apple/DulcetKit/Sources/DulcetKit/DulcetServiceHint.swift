@@ -9,6 +9,7 @@ import SwiftUI
     private(set) var isShown = false
     /// Streaming Services over the player, with its own way back to it.
     var isConnecting = false
+    var otherPerson: String?
 
     @ObservationIgnored private weak var store: DulcetPresentationStore?
     @ObservationIgnored var notes: UserDefaults = .standard
@@ -155,13 +156,25 @@ import SwiftUI
 }
 
 /// `dulcet://services/#s=…`, the square on a television: it opens Streaming Services on a phone that is signed in to the same server.
-/// It names that server and carries nothing else, no account and no address.
+/// Newer servers also identify the person. Only the id decides, since two people can have the same name.
 enum DulcetServicesLink {
     /// The development app on the phone has a scheme of its own, and a television has none to go by.
     private static let scheme = Bundle.main.bundleIdentifier?.contains(".dev") == true ? "dulcet-dev" : "dulcet"
 
     @MainActor static func text(for store: DulcetPresentationStore) -> String {
-        scheme + "://services/" + (server(of: store).map { "#s=" + $0 } ?? "")
+        let page = scheme + "://services/"
+        guard let server = server(of: store) else { return page }
+        let base = page + "#s=" + server
+        guard let services = store.librarySession?.streamingServices,
+              let person = services.person, !person.isEmpty else { return base }
+        let bound = base + "&person=" + encode(person)
+        guard let name = services.personName, !name.isEmpty else { return bound }
+        let named = bound + "&personName=" + encode(name)
+        return named.utf8.count <= 600 ? named : bound
+    }
+
+    private static func encode(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_."))) ?? ""
     }
 
     /// The instance the server says it is, out of its identity, `["dulcet","…"]`.
@@ -169,7 +182,7 @@ enum DulcetServicesLink {
         guard case let .connected(account) = store.snapshot.accountConnection,
               let parts = try? JSONDecoder().decode([String].self, from: Data(account.serverIdentity.utf8)), parts.count == 2,
               !parts[1].isEmpty else { return nil }
-        return parts[1].addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_.")))
+        return encode(parts[1])
     }
 }
 
@@ -185,7 +198,7 @@ struct DulcetServicesLinkOpener: ViewModifier {
 
     func body(content: Content) -> some View {
         content.task(id: Turn(link: link, connection: link == nil ? nil : store.snapshot.accountConnection)) {
-            guard case let .services(server) = link else { return }
+            guard case let .services(server, person, name) = link else { return }
             switch store.snapshot.accountConnection {
             case .saved, .connecting:
                 guard (try? await Task.sleep(for: .seconds(10))) != nil else { return }
@@ -193,6 +206,14 @@ struct DulcetServicesLinkOpener: ViewModifier {
                 guard let server, server == DulcetServicesLink.server(of: store), let services = store.librarySession?.streamingServices else { break }
                 await services.refresh()
                 guard !Task.isCancelled else { return }
+                guard store.librarySession?.streamingServices === services else { return }
+                if person != nil, services.person == nil { break }
+                if let person, person != services.person {
+                    link = nil
+                    closeAccount()
+                    store.serviceHint.otherPerson = name ?? person
+                    return
+                }
                 guard services.isOffered else { break }
                 link = nil
                 closeAccount()
@@ -300,6 +321,13 @@ private struct DulcetServiceHintSheet: ViewModifier {
                     .environment(\.dulcetCloseAccount) { hint.isConnecting = false }
 #endif
             }
+        }
+        .alert("This TV is signed in as \(hint.otherPerson ?? "")", isPresented: Binding(
+            get: { isActive && hint.otherPerson != nil }, set: { if !$0 { hint.otherPerson = nil } }
+        )) {
+            Button(DulcetStrings.close, role: .cancel) {}
+        } message: {
+            Text("Sign in as \(hint.otherPerson ?? "") on this phone, or connect on the TV.")
         }
 #endif
     }

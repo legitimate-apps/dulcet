@@ -1,9 +1,10 @@
-#if os(iOS) || os(macOS)
+#if os(iOS) || os(macOS) || os(tvOS)
 import SwiftUI
 #if os(iOS)
 import SafariServices
 #endif
 
+#if !os(tvOS)
 /// Account > Streaming Services: what Radio plays new songs from.
 struct DulcetStreamingServicesPage: View {
     @Bindable var services: DulcetStreamingServices
@@ -165,6 +166,7 @@ struct DulcetStreamingServicesPage: View {
         }
     }
 }
+#endif
 
 struct DulcetStreamingServiceIcon: View {
     let service: String
@@ -179,6 +181,9 @@ struct DulcetStreamingServiceIcon: View {
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32 // design-token: allow the size of an app icon in Settings
 
     var body: some View {
+#if os(tvOS)
+        let size = DulcetMetrics.rowArtworkSize
+#endif
         RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
             .fill(color)
             .frame(width: size, height: size)
@@ -224,6 +229,7 @@ struct DulcetStreamingServiceIcon: View {
         }
     }
 }
+#if !os(tvOS)
 
 private extension DulcetStreamingStep.Field {
     var isExtra: Bool { isAdvanced && !isRequired && error == nil }
@@ -401,5 +407,6 @@ private struct DulcetWebPage: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
     func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
+#endif
 #endif
 #endif
