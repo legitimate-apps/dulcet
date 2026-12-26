@@ -65,7 +65,8 @@ internal class SystemMediaLibrary(
     private val listed = mutableMapOf<String, Listed>()
     private val openParents = LinkedHashSet<String>()
     private var accountId: String? = null
-    private var lastSearch: Pair<String, List<MediaItem>>? = null
+    private class SearchResult(val items: List<MediaItem> = emptyList(), val error: SessionError? = null)
+    private val searches = mutableMapOf<Pair<MediaSession.ControllerInfo, String>, SearchResult>()
     private var session: MediaLibrarySession? = null
     private var reconnectWatch: AutoCloseable? = null
     private var watchedReader: AndroidLibraryReader? = null
@@ -81,7 +82,6 @@ internal class SystemMediaLibrary(
     }
 
     fun notifyNetworkChanged(available: Boolean, changed: Boolean) {
-        lastSearch = null
         if (!available) lastReachable = false
         if (changed) notifyOpenLists()
         if (songWaits()) stopReconnectLoop()
@@ -234,6 +234,7 @@ internal class SystemMediaLibrary(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String,
         page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture(params) {
+        awaitPlayback()
         trackParent(parentId)
         if (parentId == ROOT) {
             if (saved() == null) return@libraryFuture errorResult(signInError(), params)
@@ -400,6 +401,7 @@ internal class SystemMediaLibrary(
     override fun onGetItem(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String,
     ): ListenableFuture<LibraryResult<MediaItem>> = libraryFuture(null) {
+        awaitPlayback()
         if (mediaId in BUILT_IN || mediaId in SHUFFLE_IDS) return@libraryFuture LibraryResult.ofItem(builtInItem(mediaId), null)
         stations[mediaId]?.let { s ->
             return@libraryFuture LibraryResult.ofItem(itemRow(mediaId, s.title, browsable = false,
@@ -416,22 +418,38 @@ internal class SystemMediaLibrary(
         }
     }
 
+    override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+        searches.keys.removeAll { it.first == controller }
+    }
+
+    private suspend fun search(query: String): SearchResult = try {
+        awaitPlayback()
+        val reader = reader() ?: throw CarError(signInError())
+        SearchResult(searchItems(reader, query))
+    } catch (error: Exception) {
+        currentCoroutineContext().ensureActive()
+        SearchResult(error = classifyError(error))
+    }
+
     override fun onSearch(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<Void>> = libraryFuture(params) {
-        val reader = reader() ?: return@libraryFuture errorResult(signInError(), params)
-        val results = searchItems(reader, query)
-        lastSearch = query to results
-        session.notifySearchResultChanged(browser, query, results.size, params)
-        LibraryResult.ofVoid(params)
+        val result = search(query)
+        if (this.session === session) {
+            // Legacy browsers ignore this future and fetch the result only after notification.
+            searches[browser to query] = result
+            session.notifySearchResultChanged(browser, query, result.items.size, params)
+        }
+        result.error?.let { errorResult<Void>(it, params) } ?: LibraryResult.ofVoid(params)
     }
 
     override fun onGetSearchResult(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String,
         page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture(params) {
-        val reader = reader() ?: return@libraryFuture errorResult(signInError(), params)
-        val all = lastSearch?.takeIf { it.first == query }?.second ?: searchItems(reader, query).also { lastSearch = query to it }
+        val result = searches[browser to query] ?: search(query)
+        result.error?.let { return@libraryFuture errorResult(it, params) }
+        val all = result.items
         LibraryResult.ofItemList(if (page >= 0 && pageSize > 0) all.drop(page * pageSize).take(pageSize) else all, params)
     }
 
@@ -689,7 +707,7 @@ internal class SystemMediaLibrary(
     private fun reader(): AndroidLibraryReader? {
         val account = saved() ?: return null
         if (accountId != account.id) {
-            issued.clear(); pages.clear(); stations.clear(); listed.clear(); lastSearch = null
+            issued.clear(); pages.clear(); stations.clear(); listed.clear(); searches.clear()
             stopReconnectLoop(); reconnectWatch?.close(); reconnectWatch = null; watchedReader = null
             lastReachable = null; accountId = account.id
         }
@@ -934,7 +952,6 @@ internal class SystemMediaLibrary(
         val future = SettableFuture.create<LibraryResult<T>>()
         val job = scope.launch {
             try {
-                awaitPlayback()
                 future.set(block())
             }
             catch (timeout: TimeoutCancellationException) { future.set(errorResult(classifyError(timeout), params)) }
