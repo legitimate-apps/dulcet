@@ -225,6 +225,7 @@ public class AndroidLibraryReader internal constructor(
             compose(readerScope, reportedForeground).also { made ->
                 built = made
                 account?.let { current ->
+                    made.session.reader.downloadChecks = AndroidServerIdentity.downloadChecks(current.providerInstanceId)
                     made.session.reader.downloadUsername = current.username
                     made.session.reader.downloadAccessChanged = { allowed ->
                         AndroidDownloadController.downloadAccessChanged(current.providerInstanceId, allowed)

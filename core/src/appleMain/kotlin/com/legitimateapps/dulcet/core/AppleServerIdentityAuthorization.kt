@@ -9,7 +9,8 @@ internal class AppleLibraryReaderIdentityAuthorization private constructor(
     private val state: AtomicReference<State>,
     private val generation: Long,
 ) {
-    internal data class State(val generation: Long, val rejected: Boolean)
+    internal data class State(val generation: Long, val rejected: Boolean, val downloads: DownloadChecks = DownloadChecks())
+    val downloadChecks = state.load().downloads
     constructor() : this(AtomicReference(State(0L, false)), 0L)
     fun currentToken(): Long? = state.load().let { if (!it.rejected && it.generation == generation) generation else null }
     fun reject(): Boolean {

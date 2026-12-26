@@ -311,6 +311,7 @@ public class AndroidDownloadController internal constructor(
     private val verificationRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     /** Database-thread confined; server-away hold and consecutive failures not charged to a song. */
     private var serverAwayUntil: Long? = null
+    private var checkedDownloads = false
     private var unreachableAttempts: Int = 0
     private val unreachableDeferredIds = mutableSetOf<String>()
     public val allowDownloadsOnCurrentNetwork: Boolean get() = allowMobileData || !networkMetered
@@ -894,6 +895,14 @@ public class AndroidDownloadController internal constructor(
     public suspend fun awaitTasksStopped(timeoutMilliseconds: Long): Boolean =
         withTimeoutOrNull(timeoutMilliseconds) { runningTasks.first { it == 0 } } != null
 
+    private fun rememberDownloadAccess(server: String, allowed: Boolean) {
+        DownloadAccess(store.database.libraryDepthQueries, server).remember(allowed)
+        downloadAccessChanged(server, allowed)
+    }
+
+    private fun isDulcetServer(): Boolean =
+        ServerIdentityPolicy.isDulcetServer(ServerIdentityStore(store.database).read(account.providerInstanceId))
+
     private suspend fun runTaskCounted(downloadId: String): AndroidDownloadRunOutcome {
         if (closed || AndroidServerIdentity.isRejected(account.providerInstanceId) || !awaitReconciled()) return AndroidDownloadRunOutcome.NotRunnable
         val id = DownloadId(downloadId)
@@ -932,8 +941,23 @@ public class AndroidDownloadController internal constructor(
                 publish()
                 return AndroidDownloadRunOutcome.WillRetry
             }
-            // The waits start short again only with a whole song: this one may break off before its first byte.
-            whileBound { serverAwayUntil = null }
+            val server = startedWith.providerInstanceId
+            val epoch = AndroidServerIdentity.authorizationEpoch(server)
+            withContext(database) {
+                ensureServerNotRejected(epoch)
+                if (closed || !engine.isMediaBindingCurrent()) return@withContext
+                AndroidServerIdentity.downloadChecks(server).check(force = !checkedDownloads || serverAwayUntil != null,
+                    remember = { rememberDownloadAccess(server, it) }) {
+                    val role = requests?.askDownloadRole(startedWith.username)
+                    role.takeIf { !closed && account == startedWith && engine.isMediaBindingCurrent() &&
+                        epoch == AndroidServerIdentity.authorizationEpoch(server) }
+                }
+                ensureServerNotRejected(epoch)
+                checkedDownloads = true
+                // The waits start short again only with a whole song.
+                serverAwayUntil = null
+            }
+            if (!canDownload.value) return pauseForWiFi(id, publishNow = true)
         }
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
         ensureServerNotRejected(authorization)
@@ -964,8 +988,17 @@ public class AndroidDownloadController internal constructor(
                     is DownloadPromotionResult.Rejected -> {
                         // A rejected body is never kept: it is not the file, and a retry starts over.
                         temporary.delete()
-                        engine.recordFailure(id, promoted.error, wall())
-                        AndroidDownloadRunOutcome.WillRetry
+                        if (promoted.error == DomainError.Auth.Forbidden && isDulcetServer()) {
+                            val server = account.providerInstanceId
+                            rememberDownloadAccess(server, false)
+                            AndroidServerIdentity.downloadChecks(server).answered(false)
+                            engine.clearResumeData(id)
+                            engine.yieldDownload(id, wall())
+                            AndroidDownloadRunOutcome.PausedForWiFi
+                        } else {
+                            engine.recordFailure(id, promoted.error, wall())
+                            AndroidDownloadRunOutcome.WillRetry
+                        }
                     }
                     DownloadPromotionResult.MissingTemporaryFile -> {
                         engine.recordFailure(id, DomainError.Transport.Unreachable, wall())
@@ -1345,7 +1378,7 @@ public class AndroidDownloadController internal constructor(
             is PlaybackResolutionResult.Resolved -> resolved.plan
         }
         val isTranscoded = resolvedPlan.isTranscoded()
-        val plan = resolvedPlan.asDownload()
+        val plan = resolvedPlan.asDownload(withContext(database) { isDulcetServer() })
         val effectiveQuality = if (isTranscoded) activeQuality else DownloadQuality.Original
         val supportsByteRanges = if (!isTranscoded) true else discoverMp3RangesSupported(wireClient)
         withContext(database) {

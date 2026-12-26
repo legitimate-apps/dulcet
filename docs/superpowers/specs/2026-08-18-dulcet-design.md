@@ -3584,6 +3584,12 @@ and reconciliation against a changed server item. The platform owns the **execut
   at the next harness launch. Unattended relaunch in the sandboxed distribution app remains
   **ASSUMED**, rather than ruled out by this proof. Detail and sources:
   `docs/download-background-blockers.md`.
+- **Download permission.** At connection, then on return or reconnect at most once an hour, read
+  `getUser`. Check again when restarting the queue after a server wait or a background launch.
+  Only an explicit `downloadRole` changes the saved answer. A denial pauses the queue and leaves
+  saved songs playable. Only on Dulcet Server, downloads over `stream` include `dulcetDownload=true`
+  and require the same permission as `download`. Error 50 on that request also pauses the queue.
+  Playback omits the parameter.
 - **Atomic promotion:** bytes land in a temp file and the file is validated with the §12.4 validator
   table. When the server supplied `PlaybackContentLength.Exact`, its byte count is also required
   before the file is atomically renamed and the row marked complete. An estimated length is never an

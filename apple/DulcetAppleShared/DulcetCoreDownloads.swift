@@ -1361,6 +1361,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                             continuation.resume(returning: plan.map { ($0.url, $0.hostHeader, $0.authorization, $0.routeBaseUrl, $0.routeGeneration) })
                         }
                     }
+                if generation == mixGeneration, !client.canDownload {
+                    downloadAccessChanged(false, for: account.providerInstanceID)
+                    return
+                }
                 guard canFill, generation == mixGeneration,
                       DulcetMixDownload.shouldFetch(enabled: downloadsAtmos, marked: row.marked == 1,
                         advertised: prepared != nil, stored: files.fileExists(atPath: destination.path),
@@ -1392,6 +1396,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
                     let result = client.validateMix(path: temporary.path, contentType: http.mimeType,
                                                     length: http.expectedContentLength)
+                    if result == "forbidden" { rememberDownloadAccess(false); return }
                     let size = try files.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber
                     let action = DulcetMixResponse.action(status: http.statusCode, validation: result,
                         declared: http.value(forHTTPHeaderField: "Content-Length"), bytes: size?.int64Value ?? 0,
@@ -1704,6 +1709,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 identityValidationWaiters = []
                 if error == "serverIdentityChanged" {
                     rejectServerIdentity()
+                } else if !client.canDownload, let account {
+                    downloadAccessChanged(false, for: account.providerInstanceID)
                 } else if let error {
                     validatingRemoteAccess = false
                     remoteEligible = false
@@ -1724,7 +1731,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     }
                 }
                 for waiter in waiters where generation == reconciliationGeneration {
-                    waiter(error == nil && !identityRejected)
+                    waiter(error == nil && canDownload && !identityRejected)
                 }
             }
         }
@@ -2355,7 +2362,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                 continue
                             }
                             let wifiOnly = !automaticDownloadsOnCellular && !overrides.contains(identifier)
-                            if !taskMatchesNetworkPolicy(task, wifiOnly: wifiOnly) {
+                            let needsMarker = client?.isDulcetServer == true && task.originalRequest?.url?.marksDownload != true
+                            if needsMarker || !taskMatchesNetworkPolicy(task, wifiOnly: wifiOnly) {
                                 requeueForNetworkPolicy(task, identifier: identifier)
                             } else if task.state == .suspended {
                                 if allowAutomaticDownloadsOnCurrentNetwork || !wifiOnly || canStageWiFiOnlyTasks {
@@ -2399,6 +2407,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             return
         }
         if outcome.errorKind == "serverIdentityChanged" { rejectServerIdentity(); return }
+        if outcome.errorKind == "forbidden", client?.canDownload == false, let account {
+            downloadAccessChanged(false, for: account.providerInstanceID)
+            return
+        }
         if outcome.errorKind == "authentication" { authenticationFailureHandler?() }
         // Preparation can have started before a restored receipt registered its validator.
         // Retain its result until the receipts commit, then reread the durable row in startTask.
@@ -2682,6 +2694,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             // It keeps the network limits of the request it was cut from, which the setting may have changed since.
             let candidate = session.downloadTask(withResumeData: data)
             if let address = request.url?.downloadAddressWithoutQuery,
+               candidate.originalRequest?.url?.marksDownload == request.url?.marksDownload,
                candidate.originalRequest?.url?.downloadAddressWithoutQuery == address,
                candidate.currentRequest?.url?.downloadAddressWithoutQuery == address,
                taskMatchesNetworkPolicy(candidate, wifiOnly: wifiOnly) {
@@ -3224,6 +3237,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             try? FileManager.default.removeItem(at: targetURL)
         }
         removeSecuredMetadata(secured)
+        if outcome.errorKind == "forbidden", !client.canDownload {
+            downloadAccessChanged(false, for: account.providerInstanceID)
+        }
         #if DEBUG
         probePromotion(downloadIdentifier: downloadIdentifier, rawID: rawID, state: outcome.state)
         #endif
@@ -3860,6 +3876,11 @@ private struct DownloadTaskStamp {
 }
 
 private extension URL {
+    var marksDownload: Bool {
+        URLComponents(url: self, resolvingAgainstBaseURL: false)?.queryItems?.contains(
+            URLQueryItem(name: "dulcetDownload", value: "true")) == true
+    }
+
     /// Keeps scheme, host, port and path only so sign-in parameters never leave memory.
     var downloadAddressWithoutQuery: String? {
         guard var components = URLComponents(url: self, resolvingAgainstBaseURL: false),

@@ -44,7 +44,8 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
 
     /** The song's file, for a caller who may have it at the moment the path is read. */
     fun media(id: String, call: Call): Media? = ctx.db.read {
-        if (!ctx.access.canReadCatalog(call.user.id, "track", id) || call.method == "download" && !ctx.access.download(call.user.id)) return@read null
+        if (call.isDownload && !ctx.access.download(call.user.id)) throw SubsonicError.notAuthorized()
+        if (!ctx.access.canReadCatalog(call.user.id, "track", id)) return@read null
         single("SELECT id, path, suffix, content_type, bitrate, codec, channels, sample_rate, bit_depth, duration FROM track WHERE id = ?", id) {
             Media(
                 it.string("id"), ctx.config.musicFolder.resolve(it.string("path")), it.string("suffix"), it.string("content_type"),

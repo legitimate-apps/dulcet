@@ -17,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
 import kotlinx.coroutines.sync.Mutex
@@ -207,41 +208,35 @@ internal class LibraryReader(
     }
 
     internal var downloadUsername: String? = null
+    internal var downloadChecks = DownloadChecks()
     private val downloadAccess by lazy { DownloadAccess(cache.depthQueries, cache.serverId) }
-    internal var canDownload: Boolean = true
-        private set
+    internal val canDownload: Boolean get() = downloadChecks.allowed.value ?: downloadAccess.allowed()
+    private var downloadObserver: Job? = null
     internal var downloadAccessChanged: ((Boolean) -> Unit)? = null
         set(value) {
             field = value
-            if (downloadUsername != null) {
-                canDownload = downloadAccess.allowed()
-                value?.invoke(canDownload)
+            downloadObserver?.cancel()
+            if (downloadUsername == null || value == null) return
+            downloadObserver = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                downloadChecks.allowed.collect { value(it ?: downloadAccess.allowed()) }
             }
         }
     private var downloadCheck: Job? = null
-    private var lastDownloadCheck: ComparableTimeMark? = null
 
     private fun refreshDownloadAccess() {
         val username = downloadUsername ?: return
-        if (downloadCheck?.isActive == true || (lastDownloadCheck?.elapsedNow() ?: Duration.INFINITE) < 1.hours) return
-        lastDownloadCheck = config.monotonic.markNow()
+        if (downloadCheck?.isActive == true || !downloadChecks.due) return
         downloadCheck = scope.launch {
-            val allowed = try {
-                val response = send("getUser", mapOf("username" to username)).response
+            downloadChecks.check(config.monotonic, remember = downloadAccess::remember) {
+                val response = try {
+                    send("getUser", mapOf("username" to username)).response
+                } catch (_: LibraryRequestFailure) {
+                    return@check null
+                }
+                currentCoroutineContext().ensureActive()
+                if (!online || identityIsRejected) return@check null
                 downloadRole(response.statusCode, response.body)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: ReaderSendRefused) {
-                return@launch
-            } catch (_: LibraryRequestFailure) {
-                // No answer changes nothing.
-                return@launch
             }
-            currentCoroutineContext().ensureActive()
-            if (!online || identityIsRejected) return@launch
-            canDownload = allowed ?: return@launch
-            downloadAccess.remember(canDownload)
-            downloadAccessChanged?.invoke(canDownload)
         }
     }
 
@@ -2996,6 +2991,50 @@ private const val BUSY_MAX_DOUBLINGS = 16
 
 /** The longest a silent line is given, once the server has answered for it more than once. */
 private const val SILENCE_MAX_MILLIS = 24_000L
+
+/** The reader and the queue share a check. A refusal from a transfer supersedes a check still on the wire. */
+internal class DownloadChecks {
+    private val checking = Mutex()
+    private val lastCheck = MutableStateFlow<ComparableTimeMark?>(null)
+    val allowed = MutableStateFlow<Boolean?>(null)
+    val due: Boolean get() = (lastCheck.value?.elapsedNow() ?: Duration.INFINITE) >= 1.hours
+
+    fun answered(answer: Boolean) {
+        lastCheck.value = TimeSource.Monotonic.markNow()
+        allowed.value = answer
+    }
+
+    suspend fun check(
+        clock: TimeSource.WithComparableMarks = TimeSource.Monotonic,
+        force: Boolean = false,
+        remember: (Boolean) -> Unit,
+        ask: suspend () -> Boolean?,
+    ) {
+        val previous = lastCheck.value
+        checking.withLock {
+            if (previous !== lastCheck.value || !force && !due) return
+            val started = clock.markNow()
+            val answer = try {
+                ask()
+            } finally {
+                lastCheck.compareAndSet(previous, started)
+            }
+            currentCoroutineContext().ensureActive()
+            if (answer == null || lastCheck.value !== started) return
+            remember(answer)
+            allowed.value = answer
+        }
+    }
+}
+
+internal suspend fun AuthenticatedEndpointClient.askDownloadRole(username: String): Boolean? = try {
+    val response = request("getUser", mapOf("username" to username))
+    downloadRole(response.statusCode, response.body.decodeToString())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
+}
 
 /** The reader and background transfers open separate connections, sometimes in either order. */
 internal class DownloadAccess(

@@ -385,12 +385,15 @@ public class AppleDownloadClient(
     private var reconciled = false
     private var closed = false
     private var initializationFailed = false
-    public val canDownload: Boolean
-        get() = database?.let { DownloadAccess(it.database.libraryDepthQueries, account.providerInstanceId).allowed() } ?: true
+    private val downloadAccess get() = database?.let { DownloadAccess(it.database.libraryDepthQueries, account.providerInstanceId) }
+    public val canDownload: Boolean get() = identityAuthorization.downloadChecks.allowed.value ?: downloadAccess?.allowed() ?: true
 
     public fun rememberDownloadAccess(allowed: Boolean) {
-        database?.let { DownloadAccess(it.database.libraryDepthQueries, account.providerInstanceId).remember(allowed) }
+        downloadAccess?.remember(allowed)
+        identityAuthorization.downloadChecks.answered(allowed)
     }
+
+    public val isDulcetServer: Boolean get() = ServerIdentityPolicy.isDulcetServer(acceptedServerIdentity.orEmpty())
 
     private var bindingPurgedDownloadIds = emptySet<DownloadId>()
     // My Library's planner: reads only, on its own connection, on its own serial lane, so a
@@ -469,7 +472,7 @@ public class AppleDownloadClient(
     public fun canStartDownload(downloadIdentifier: String): Boolean = try {
         val policy = requireNotNull(engine)
         val row = policy.record(DownloadId(downloadIdentifier))
-        row != null && row.identity.serverId == account.providerInstanceId &&
+        canDownload && row != null && row.identity.serverId == account.providerInstanceId &&
             row.state == DownloadState.Downloading && !policy.isCacheOnly(row.identity)
     } catch (_: Throwable) { false }
 
@@ -650,7 +653,20 @@ public class AppleDownloadClient(
         currentCoroutineContext().ensureActive()
         if (error == DomainError.Protocol.ServerIdentityChanged) identityRejected = true
         // A probe suspended before a newer rejection cannot reopen the old client.
-        val resolved = if (identityRejected) DomainError.Protocol.ServerIdentityChanged else error
+        if (error == null && !identityRejected && validator == null && isMediaBindingCurrent()) {
+            identityAuthorization.downloadChecks.check(force = verifiedIdentityConnection != connection,
+                remember = { downloadAccess?.remember(it) }) {
+                val role = requestClient?.askDownloadRole(account.username)
+                role.takeIf { !identityRejected && isMediaBindingCurrent() }
+            }
+        }
+        val resolved = when {
+            identityRejected -> DomainError.Protocol.ServerIdentityChanged
+            error != null -> error
+            !isMediaBindingCurrent() -> DomainError.Transport.Cancelled
+            !canDownload -> DomainError.Auth.Forbidden
+            else -> null
+        }
         if (resolved != null && resolved != DomainError.Protocol.ServerIdentityChanged && !resolved.isDownloadRefusal()) {
             lastDelivery = null
             waitForServer(resolved, songs = false)
@@ -667,7 +683,9 @@ public class AppleDownloadClient(
         val current = currentIdentityConnection()
         val remaining = serverNotBefore - clock()
         if (remaining > 0) return DomainError.Server.Busy(remaining.milliseconds)
-        if (verifiedIdentityConnection == current && current.authorizationToken != null) return null
+        if (!canDownload) return DomainError.Auth.Forbidden
+        if (verifiedIdentityConnection == current && current.authorizationToken != null &&
+            !identityAuthorization.downloadChecks.due) return null
         return validateServerIdentity()
     }
 
@@ -1096,7 +1114,16 @@ public class AppleDownloadClient(
                 val unusable = error == DomainError.Protocol.MalformedEnvelope ||
                     error is DomainError.Protocol.UnexpectedContentType && error.actual == ObservedPlaybackContentType.Other &&
                     !contentType.orEmpty().startsWith("audio/", ignoreCase = true)
-                if (unusable && !anotherSongArrived(downloadId)) unavailable(error) else notKept(error)
+                when {
+                    error == DomainError.Auth.Forbidden && isDulcetServer -> {
+                        rememberDownloadAccess(false)
+                        policy.clearResumeData(downloadId)
+                        policy.yieldDownload(downloadId, wallClockMilliseconds)
+                        AppleDownloadPromotionOutcomeDto("queued", -1, "forbidden")
+                    }
+                    unusable && !anotherSongArrived(downloadId) -> unavailable(error)
+                    else -> notKept(error)
+                }
             }
             DownloadPromotionResult.MissingTemporaryFile ->
                 notKept(DomainError.Transport.Unreachable, "missingTemporaryFile")
@@ -1412,7 +1439,7 @@ public class AppleDownloadClient(
         get() = ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)
 
     public fun canDispatchDownload(prepared: ApplePreparedDownloadDto): Boolean =
-        ConnectionRequestAuthorization.canStartDownload(account.normalizedBaseUrl, account.username,
+        canDownload && ConnectionRequestAuthorization.canStartDownload(account.normalizedBaseUrl, account.username,
             prepared.routeBaseUrl, prepared.routeGeneration.takeIf { it >= 0 }, prepared.routeAttemptGeneration)
 
     public fun isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Long): Boolean =
@@ -1487,7 +1514,11 @@ public class AppleDownloadClient(
                 if (advertised != true || validateServerIdentity() != null) null else {
                     requireReconciled()
                     val request = requireNotNull(requestClient).prepareGetRequest(
-                        "stream", mapOf("id" to rawId, "rendition" to "atmos"))
+                        "stream", buildMap {
+                            put("id", rawId)
+                            put("rendition", "atmos")
+                            if (isDulcetServer) put("dulcetDownload", "true")
+                        })
                     requireReconciled()
                     if (identityRejected) null else ApplePreparedDownloadDto(
                         "", rawId, request.url, request.hostHeader, "", request.routeBaseUrl,
@@ -1509,7 +1540,11 @@ public class AppleDownloadClient(
             contentType, length.takeIf { it >= 0 }?.let { PlaybackContentLength.Exact(it) }).result
         when (result) {
             is PlaybackStreamValidationResult.Audio -> "audio"
-            is PlaybackStreamValidationResult.Failure -> if (result.envelopeCode == 70) "missing" else "invalid"
+            is PlaybackStreamValidationResult.Failure -> when {
+                result.envelopeCode == 70 -> "missing"
+                result.envelopeCode == 50 && isDulcetServer -> "forbidden"
+                else -> "invalid"
+            }
         }
     } catch (_: Throwable) { "invalid" }
 
@@ -2020,7 +2055,7 @@ public class AppleDownloadClient(
         }
         val resolvedPlan = (resolution as PlaybackResolutionResult.Resolved).plan
         val isTranscoded = resolvedPlan.isTranscoded()
-        val plan = resolvedPlan.asDownload()
+        val plan = resolvedPlan.asDownload(isDulcetServer)
         val effectiveQuality = if (isTranscoded) activeQuality else DownloadQuality.Original
         val supportsByteRanges = if (!isTranscoded) {
             true
@@ -2065,7 +2100,7 @@ public class AppleDownloadClient(
 
     private fun preparationFailed(row: DownloadRecord, error: DomainError, now: Long): AppleDownloadPreparationOutcomeDto {
         val policy = requireNotNull(engine)
-        if (error == DomainError.Protocol.ServerIdentityChanged || serverNotBefore > clock()) {
+        if (error == DomainError.Protocol.ServerIdentityChanged || !canDownload || serverNotBefore > clock()) {
             policy.yieldDownload(row.downloadId, now)
             return AppleDownloadPreparationOutcomeDto(null, "queued", error.appleDownloadKind(),
                 serverNotBefore.takeIf { it > 0 }, failedRawId = row.identity.rawId)

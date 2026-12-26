@@ -97,6 +97,22 @@ class AppleDownloadFacadeCacheTest {
     }
 
     @Test
+    fun aDulcetDownloadRefusalPausesTheQueueWithoutLosingTheSong() = fixtureWithName { client, name ->
+        assertTrue(AppleMediaBindingClient.acceptServerIdentity(name, "provider:cache-bridge", ServerIdentityPolicy.identity("Dulcet")))
+        assertTrue(client.enqueueOriginalDownload("song", AudioContainer.Wav, 1, 1, 1, true))
+        val id = client.meteredDownloadIdentifiers().single()
+        val file = assertNotNull(client.fileTarget(id).temporaryFilePath).toPath()
+        FileSystem.SYSTEM.createDirectories(assertNotNull(file.parent))
+        val body = """{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}"""
+        FileSystem.SYSTEM.write(file) { writeUtf8(body) }
+        assertEquals("queued", client.finishDownload(id, 200, "application/json", body.length.toLong(), -1, 2).state)
+        assertFalse(client.canDownload)
+        assertEquals(0L, client.retryAttemptCount("song"))
+        client.rememberDownloadAccess(true)
+        assertTrue(client.nextDownloadWork() < Long.MAX_VALUE)
+    }
+
+    @Test
     fun repeatedServerErrorsBelongToTheSongWhenAnotherSongArrives() = fixture { client ->
         var now = 1_000L
         client.clock = { now }

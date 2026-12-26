@@ -898,6 +898,14 @@ internal fun RemotePlaybackWirePlan.asOriginalFileDownload(): RemotePlaybackWire
     require(path == PlaybackDeliveryPath.Legacy && endpoint == "stream" && !isTranscoded()) {
         "a download is the original file over legacy stream"
     }
+    return asDownload()
+}
+
+/** Only Dulcet Server distinguishes a saved stream from one played now. */
+internal fun RemotePlaybackWirePlan.asDownload(dulcetServer: Boolean = false): RemotePlaybackWirePlan {
+    require(path == PlaybackDeliveryPath.Legacy && endpoint == "stream") {
+        "a download uses legacy stream"
+    }
     return RemotePlaybackWirePlan(
         playbackSessionId = playbackSessionId,
         attemptId = attemptId,
@@ -908,21 +916,12 @@ internal fun RemotePlaybackWirePlan.asOriginalFileDownload(): RemotePlaybackWire
         transcode = transcode,
         contentLength = contentLength,
         endpoint = endpoint,
-        parameters = LinkedHashMap(parameters).apply { put("format", ORIGINAL_FILE_FORMAT) },
+        parameters = LinkedHashMap(parameters).apply {
+            if (!isTranscoded()) put("format", ORIGINAL_FILE_FORMAT)
+            if (dulcetServer) put("dulcetDownload", "true")
+        },
         resolutionRequest = resolutionRequest,
     )
-}
-
-/**
- * The plan a download sends (spec §14.5): `stream` with `format=raw` when the original file was
- * chosen, or the capped legacy `stream` request (`format=mp3&maxBitRate=<cap>`) when download
- * quality caps a song above its bitrate.
- */
-internal fun RemotePlaybackWirePlan.asDownload(): RemotePlaybackWirePlan {
-    require(path == PlaybackDeliveryPath.Legacy && endpoint == "stream") {
-        "a download uses legacy stream"
-    }
-    return if (isTranscoded()) this else asOriginalFileDownload()
 }
 
 /** The Subsonic API's `format` value that disables transcoding (API 1.9.0). */
