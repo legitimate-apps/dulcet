@@ -283,12 +283,15 @@ internal class OfflineLibraryReconcilePlanner(private val database: DulcetDataba
         )
     }
 
-    /** The rows behind the download states of a server's songs; null when the stored binding is not [mediaBindingEpoch]. */
-    fun downloads(serverId: String, mediaBindingEpoch: String?): DownloadsRead? = database.transactionWithResult {
+    fun <T> readBound(serverId: String, mediaBindingEpoch: String?, read: (DulcetDatabase) -> T): T? = database.transactionWithResult {
         val stored = database.libraryDepthQueries.selectEntry(serverId, MEDIA_BINDING_CATEGORY, MEDIA_BINDING_KEY)
             .executeAsOneOrNull()
-        if (!sameMediaBindingEpoch(mediaBindingEpoch, stored)) null
-        else DownloadsRead(
+        if (sameMediaBindingEpoch(mediaBindingEpoch, stored)) read(database) else null
+    }
+
+    /** The rows behind the download states of a server's songs; null when the stored binding is not [mediaBindingEpoch]. */
+    fun downloads(serverId: String, mediaBindingEpoch: String?): DownloadsRead? = readBound(serverId, mediaBindingEpoch) {
+        DownloadsRead(
             readDownloadRecords(database, serverId).groupBy { it.identity.rawId },
             database.offlineLibraryQueries.selectServerRetentions(serverId).executeAsList()
                 .filter { it.explicit_download == 0L && it.automatic_download == 0L }

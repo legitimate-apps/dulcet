@@ -655,6 +655,15 @@ public final class DulcetPresentationStore {
         return dismissedPlaybackFailure == (snapshot.playbackFailure ?? .undescribed).identity
     }
     public var downloadsEnabled: Bool { source.downloadsEnabled }
+    var offersOfflineStorage: Bool { downloadsEnabled && source is any DulcetOfflineLibraryControlling }
+    var downloadsLackSpace: Bool {
+        _ = downloadStateRevision
+        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true
+    }
+    var downloadsLibraryAdditions: Bool {
+        _ = downloadStateRevision
+        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.downloadsLibraryAdditions == true
+    }
     public var offlineLibraryStorage: DulcetOfflineLibraryStorage? {
         let revision = downloadStateRevision
         guard downloadsEnabled, let source = source as? any DulcetOfflineLibraryControlling else { return nil }

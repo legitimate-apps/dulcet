@@ -203,7 +203,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private var hasActiveFramingVerifications: Bool {
         pendingFramingValidations > 0 || !framingVerificationSessions.isEmpty
-            || (!pendingFramingDownloads.isEmpty && (validatingRemoteAccess || !reconciled))
+            || (!pendingFramingDownloads.isEmpty && (validatingRemoteAccess || awaitingInitialMembership || !reconciled))
     }
 
     private var isAppActive: Bool {
@@ -218,6 +218,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             cancelMixes()
             cancelDownloadedAssetsSync()
             cancelRemoteValidation()
+            awaitingInitialMembership = false
+            storedFilesVerificationInFlight = false
+            storedFilesVerifiedAt = nil
             myLibraryPlan?.cancel()
             myLibraryPlan = nil
             myLibraryPlanAgain = false
@@ -225,6 +228,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
     // My Library's reconcile, decided off the main thread (requestMyLibraryReconcile).
+    private var awaitingInitialMembership = false
     private var myLibraryPlan: (any AppleDownloadOperation)?
     private var myLibraryPlanAgain = false
     private var automaticDownloadDetails: AppleOfflineLibraryHydrationDto?
@@ -788,7 +792,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pendingMissingNoticeRawIDs.remove(track.id.rawID)
         stoppedNoticeRawIDs.remove(track.id.rawID)
         probe("download-requested item=\(track.id.rawID)")
-        guard reconciled else {
+        guard reconciled, !awaitingInitialMembership else {
             if let index = pendingTracks.firstIndex(where: { $0.track.id == track.id }) {
                 if downloadNow { pendingTracks[index].downloadNow = true }
             } else {
@@ -883,34 +887,37 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let exactByteLength: Int64?
     }
 
-    /// Checks that each complete download's file is still there at its recorded size. The core
-    /// lists the files on the main actor (a database read); the size checks run off it; the core
-    /// then re-checks and repairs only the files that failed. At most one check per client per
-    /// `storedFilesVerificationInterval`, and never two at once.
+    /// List files on the planner lane and check their sizes off the main actor. The core
+    /// re-checks and repairs only the files that failed.
     func verifyStoredFiles() {
         guard reconciled, account != nil, let client, !storedFilesVerificationInFlight else { return }
         let clientID = ObjectIdentifier(client)
         let now = ContinuousClock.now
         if let last = storedFilesVerifiedAt, last.client == clientID,
            last.at.duration(to: now) < Self.storedFilesVerificationInterval { return }
-        let listed = client.storedFileChecks()
-        guard listed.errorKind == nil,
-              listed.downloadIdentifiers.count == listed.paths.count,
-              listed.paths.count == listed.exactByteLengths.count else { return }
-        let checks = listed.downloadIdentifiers.indices.map { index in
-            let length = listed.exactByteLengths[index].int64Value
-            return StoredFileCheck(
-                downloadIdentifier: listed.downloadIdentifiers[index],
-                path: listed.paths[index],
-                exactByteLength: length < 0 ? nil : length
-            )
-        }
-        storedFilesVerifiedAt = (clientID, now)
         storedFilesVerificationInFlight = true
         let generation = reconciliationGeneration
-        Task.detached(priority: .utility) { [weak self] in
-            let failing = Self.storedFilesFailingMetadata(checks)
-            await self?.finishStoredFilesVerification(failing: failing, clientID: clientID, generation: generation)
+        Task { @MainActor [weak self] in
+            let checks: [StoredFileCheck]? = await withCheckedContinuation { continuation in
+                _ = client.readStoredFileChecks { @Sendable rows in
+                    continuation.resume(returning: rows?.map {
+                        StoredFileCheck(downloadIdentifier: $0.downloadId.value, path: $0.path,
+                                        exactByteLength: $0.exactByteLength?.int64Value)
+                    })
+                }
+            }
+            guard let self, generation == reconciliationGeneration, self.client === client, reconciled else { return }
+            guard let checks else {
+                storedFilesVerificationInFlight = false
+                return
+            }
+            storedFilesVerifiedAt = (clientID, now)
+            let failing = await Task.detached(priority: .utility) {
+                Self.storedFilesFailingMetadata(checks)
+            }.value
+            guard generation == reconciliationGeneration, self.client === client, reconciled else { return }
+            storedFilesVerificationInFlight = false
+            finishStoredFilesVerification(failing: failing)
         }
     }
 
@@ -926,10 +933,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
-    private func finishStoredFilesVerification(failing: [String], clientID: ObjectIdentifier, generation: Int) {
-        storedFilesVerificationInFlight = false
-        guard !failing.isEmpty, reconciled, generation == reconciliationGeneration,
-              let account, let client, ObjectIdentifier(client) == clientID else { return }
+    private func finishStoredFilesVerification(failing: [String]) {
+        guard !failing.isEmpty, let account, let client else { return }
         let outcome = client.verifyStoredFiles(
             wallClockMilliseconds: Date().downloadWallClockMilliseconds,
             downloadIdentifiers: failing
@@ -1121,6 +1126,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         waiters.forEach { $0() }
     }
 
+    private var streamingCacheBudgetBytes: Int64 {
+        if reconciled, let settings = client?.offlineLibrarySettings() { return settings.cacheBudgetBytes }
+        return DulcetOfflineLibraryStorage().cacheBudgetBytes
+    }
+
+    var downloadsLackSpace: Bool { reconciled && hold == .deviceFull }
+    var downloadsLibraryAdditions: Bool {
+        reconciled && hold != .accountLimit && client?.offlineLibrarySettings()?.automaticDownloadsEnabled == true
+    }
+
     var offlineLibraryStorage: DulcetOfflineLibraryStorage {
         guard reconciled,
               let value = client?.offlineLibraryStorage(allowAutomaticDownloads: allowAutomaticDownloadsOnCurrentNetwork),
@@ -1304,7 +1319,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // Keep the latest intent after a persistence/binding failure. A later same-binding
         // reconciliation or setting action retries it without starting automatic work first.
         #if DEBUG
-        NSLog("Dulcet offline setting flush=\(enabled) outcome=\(outcome.errorKind ?? "none") persisted=\(client.offlineLibraryStorage().automaticDownloadsEnabled)")
+        NSLog("Dulcet offline setting flush=\(enabled) outcome=\(outcome.errorKind ?? "none") persisted=\(client.offlineLibrarySettings()?.automaticDownloadsEnabled == true)")
         #endif
         guard outcome.errorKind == nil else { return false }
         pendingAutomaticDownloadsEnabled = nil
@@ -1410,6 +1425,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 // arrivals used to be what retried a stalled preparation; a plan with nothing to
                 // change keeps that nudge. Preparing runs off the main thread.
                 if plan.needsReconcile { self.reconcileMyLibrary() } else { self.scheduleNextDownload() }
+                if self.awaitingInitialMembership {
+                    self.awaitingInitialMembership = false
+                    self.resumeAfterInitialMembership()
+                }
                 // A plan that could not read (no binding held yet, no settings row) says nothing
                 // about the warm-up; ask the policy directly, as before plans existed.
                 let details = plan.hydration
@@ -1580,7 +1599,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let generation = reconciliationGeneration
         protectedPlayback[token] = track.id.rawID
         updatePlaybackProtection()
-        let cachesRemote = cacheRemoteResponses && track.streamed == nil && offlineLibraryStorage.cacheBudgetBytes > 0
+        let cachesRemote = cacheRemoteResponses && track.streamed == nil && streamingCacheBudgetBytes > 0
         return DulcetCachingPlaybackResource(source: resource, cachesRemoteResponses: cachesRemote, observe: { [weak self] request, data, information in
             Task { @MainActor [weak self] in
                 guard let self, cacheRemoteResponses, generation == reconciliationGeneration else { return }
@@ -1797,10 +1816,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let generation = reconciliationGeneration
         assetsSyncTask = Task { @MainActor [weak self] in
             defer {
-                self?.assetsSyncTask = nil
-                if self?.assetsSyncPending == true {
-                    self?.assetsSyncPending = false
-                    self?.scheduleDownloadedAssetsSync()
+                if !Task.isCancelled {
+                    self?.assetsSyncTask = nil
+                    if self?.assetsSyncPending == true {
+                        self?.assetsSyncPending = false
+                        self?.scheduleDownloadedAssetsSync()
+                    }
                 }
             }
             guard let self, generation == reconciliationGeneration,
@@ -1808,16 +1829,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                   let account = self.account,
                   let client = self.client,
                   let sync = self.syncDownloadedAssets else { return }
-            let targets = client.protectedDownloadedAssets().map {
-                DulcetDownloadedAssetTarget(
-                    rawID: $0.rawId,
-                    artist: $0.artist,
-                    title: $0.title,
-                    artworkKey: $0.artworkKey,
-                    trackArtworkKey: $0.trackArtworkKey
-                )
+            let targets: [DulcetDownloadedAssetTarget] = await withCheckedContinuation { continuation in
+                _ = client.readProtectedDownloadedAssets { @Sendable assets in
+                    continuation.resume(returning: (assets ?? []).map {
+                        DulcetDownloadedAssetTarget(rawID: $0.rawId, artist: $0.artist, title: $0.title,
+                                                    artworkKey: $0.artworkKey, trackArtworkKey: $0.trackArtworkKey)
+                    })
+                }
             }
-            guard !targets.isEmpty else { return }
+            guard !Task.isCancelled, generation == reconciliationGeneration, self.client === client,
+                  reconciled, remoteEligible, !identityRejected, allowAutomaticDownloadsOnCurrentNetwork,
+                  !targets.isEmpty else { return }
             await sync(account, targets)
         }
     }
@@ -2017,6 +2039,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             notifyDownloadStateChanged()
             return
         }
+        // Settle ownership before a restored task can resume or a queued request can replace it.
+        awaitingInitialMembership = true
         refreshArtworkBudget()
         // Remove orphaned secured deliveries before new membership can enqueue work.
         processSecuredDownloads()
@@ -2025,12 +2049,15 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         for end in ends where end.task.downloadIdentifier.map(settled.contains) == false {
             finishInterruptedTask(task: end.task, error: end.error)
         }
-        reconcileMyLibrary()
+        requestMyLibraryReconcile()
         probe("reconciled outstanding=\(identifiers.isEmpty ? "none" : identifiers.joined(separator: ",")) cancelled=\(cancel.count)")
         notifyDownloadStateChanged()
         if !newlyMissingOnReconcile.isEmpty {
             pendingMissingNoticeRawIDs.formUnion(newlyMissingOnReconcile)
         }
+    }
+
+    private func resumeAfterInitialMembership() {
         let queued = pendingTracks
         pendingTracks = []
         queued.forEach { requestDownload($0.track, downloadNow: $0.downloadNow) }
@@ -2050,7 +2077,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func beginRemoteValidation() {
-        guard reconciled, networkReachable, !identityRejected, !validatingRemoteAccess else { return }
+        guard reconciled, !awaitingInitialMembership, networkReachable, !identityRejected, !validatingRemoteAccess else { return }
         validatingRemoteAccess = true
         validateRemoteAccess { [weak self] valid in
             guard let self else { return }

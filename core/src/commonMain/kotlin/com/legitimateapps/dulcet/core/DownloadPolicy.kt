@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.core
 
 import com.legitimateapps.dulcet.database.DulcetDatabase
 import okio.Buffer
+import okio.FileMetadata
 import okio.FileSystem
 import okio.IOException
 import okio.Path
@@ -415,13 +416,14 @@ internal class DownloadPolicyEngine(
         val missingFileRawIds = mutableSetOf<String>()
 
         rows.forEach { row ->
-            if (!files.destinationExists(row)) files.deleteMix(row)
+            val destination = files.destinationMetadata(row)
+            if (destination == null) files.deleteMix(row)
             val currentCredentialGeneration = currentCredentialGenerations[row.identity.serverId]
             // A file recorded complete was validated before it got its name. At its recorded length
             // it stands, as in [verifyStoredFiles]: this runs before a library of thousands of files
             // can be used, on Apple on the main thread, and playback validates what it opens.
             val stands = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
-                row.exactByteLength != null && files.destinationExists(row) && files.destinationMatchesMetadata(row)
+                row.exactByteLength != null && destination != null && files.destinationMatchesMetadata(row, destination)
             if (
                 currentCredentialGeneration != null &&
                 currentCredentialGeneration != row.credentialGeneration
@@ -439,7 +441,7 @@ internal class DownloadPolicyEngine(
                 return@forEach
             }
 
-            if (files.destinationExists(row)) {
+            if (destination != null) {
                 if (stands) {
                     recovered += row.downloadId
                 } else if (recoverDestination(row)) {
@@ -1310,6 +1312,17 @@ internal class DownloadPolicyEngine(
         return store.forServer(serverId)
     }
 
+    internal fun retainedRecordsForItems(serverId: String, rawIds: Set<String>): List<DownloadRecord> {
+        requireReconciled()
+        return database.transactionWithResult {
+            requireMediaBinding(serverId)
+            rawIds.chunked(500).flatMap { ids ->
+                database.downloadsQueries.selectRetainedDownloadsForItems(serverId, ids, mapper = ::downloadRecord)
+                    .executeAsList()
+            }
+        }
+    }
+
     fun recordsForItem(serverId: String, rawId: String): List<DownloadRecord> {
         requireReconciled()
         requireMediaBinding(serverId)
@@ -1346,9 +1359,7 @@ internal class DownloadPolicyEngine(
     fun storedFileChecks(serverId: String): List<StoredFileCheck> {
         requireReconciled()
         requireMediaBinding(serverId)
-        return store.forServer(serverId)
-            .filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
-            .map { StoredFileCheck(it.downloadId, files.destinationPath(it).toString(), it.exactByteLength) }
+        return files.storedFileChecks(store.forServer(serverId))
     }
 
     /**
@@ -1509,8 +1520,18 @@ internal class DownloadFileStore(
 
     fun destinationExists(row: DownloadRecord): Boolean = fileSystem.exists(destinationPath(row))
 
-    fun destinationMatchesMetadata(row: DownloadRecord): Boolean {
-        val metadata = fileSystem.metadataOrNull(destinationPath(row)) ?: return false
+    fun storedFileChecks(rows: List<DownloadRecord>): List<StoredFileCheck> = rows.mapNotNull {
+        if (it.state == DownloadState.Complete || it.state == DownloadState.Stale) {
+            StoredFileCheck(it.downloadId, destinationPath(it).toString(), it.exactByteLength)
+        } else null
+    }
+
+    fun destinationMetadata(row: DownloadRecord): FileMetadata? = fileSystem.metadataOrNull(destinationPath(row))
+
+    fun destinationMatchesMetadata(row: DownloadRecord): Boolean =
+        destinationMetadata(row)?.let { destinationMatchesMetadata(row, it) } ?: false
+
+    fun destinationMatchesMetadata(row: DownloadRecord, metadata: FileMetadata): Boolean {
         if (!metadata.isRegularFile) return false
         val size = metadata.size ?: return false
         if (size <= 0L) return false

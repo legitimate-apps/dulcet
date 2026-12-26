@@ -46,14 +46,6 @@ public class AppleStoredFilesVerificationOutcomeDto internal constructor(
     public val errorKind: String?,
 )
 
-/** Stored files to check by size; parallel lists, `exactByteLengths` -1 where none was recorded. */
-public class AppleStoredFileChecksDto internal constructor(
-    public val downloadIdentifiers: List<String>,
-    public val paths: List<String>,
-    public val exactByteLengths: List<Long>,
-    public val errorKind: String?,
-)
-
 /** Result of removing explicit downloads through the core offline ownership path. */
 public class AppleDownloadRemovalOutcomeDto internal constructor(
     public val taskIdentifiersToCancel: List<String>,
@@ -594,19 +586,12 @@ public class AppleDownloadClient(
         AppleDownloadReconciliationOutcomeDto(emptyList(), emptyList(), emptyList(), "persistence")
     }
 
-    /** The files to check off the main thread, by their size only ([verifyStoredFiles] repairs). */
-    public fun storedFileChecks(): AppleStoredFileChecksDto = try {
-        requireReconciled()
-        val checks = requireNotNull(engine).storedFileChecks(account.providerInstanceId)
-        AppleStoredFileChecksDto(
-            downloadIdentifiers = checks.map { it.downloadId.value },
-            paths = checks.map { it.path },
-            exactByteLengths = checks.map { it.exactByteLength ?: -1L },
-            errorKind = null,
-        )
-    } catch (_: Throwable) {
-        AppleStoredFileChecksDto(emptyList(), emptyList(), emptyList(), "persistence")
-    }
+    /** Completion runs on the planner lane. Only [verifyStoredFiles] can repair a failed check. */
+    public fun readStoredFileChecks(completion: (List<StoredFileCheck>?) -> Unit): AppleDownloadOperation =
+        readOnPlanner(completion) { database, serverId ->
+            val files = DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM)
+            files.storedFileChecks(readDownloadRecords(database, serverId))
+        }
 
     /** Re-checks the listed files (those a platform's size check failed) and repairs any that still fail. */
     public fun verifyStoredFiles(
@@ -717,14 +702,14 @@ public class AppleDownloadClient(
         )
     }
 
-    private fun isPendingDownload(row: DownloadRecord): Boolean =
+    private fun isPendingDownload(row: DownloadRecord, retained: Boolean): Boolean =
         row.state in setOf(DownloadState.Queued, DownloadState.Interrupted, DownloadState.Downloading) &&
-            !requireNotNull(engine).isRetryExhausted(row) && !requireNotNull(engine).isCacheOnly(row.identity)
+            !row.isRetryExhausted && (retained || !requireNotNull(engine).isCacheOnly(row.identity))
 
-    private fun waitingForWiFiPredicate(allowUnrestrictedDownloads: Boolean): (DownloadRecord) -> Boolean {
+    private fun waitingForWiFiPredicate(allowUnrestrictedDownloads: Boolean, retained: Boolean = false): (DownloadRecord) -> Boolean {
         if (allowUnrestrictedDownloads) return { false }
         val overrides = meteredDownloadIdentifiers().toHashSet()
-        return { row -> row.downloadId.value !in overrides && isPendingDownload(row) }
+        return { row -> row.downloadId.value !in overrides && isPendingDownload(row, retained) }
     }
 
     public fun startPrepareOriginalDownload(
@@ -1364,6 +1349,11 @@ public class AppleDownloadClient(
             policy.missingAutomaticDownloadPlaylistIds(account.providerInstanceId))
     } catch (_: Throwable) { AppleOfflineLibraryHydrationDto(false, emptyList(), emptyList(), emptyList()) }
 
+    public fun offlineLibrarySettings(): OfflineLibrarySettings? = try {
+        requireReconciled()
+        requireNotNull(offline).settings(account.providerInstanceId)
+    } catch (_: Throwable) { null }
+
     public fun offlineLibraryStorage(): AppleOfflineLibraryStorageDto =
         offlineLibraryStorage(allowAutomaticDownloads = true)
 
@@ -1380,12 +1370,9 @@ public class AppleDownloadClient(
             stats.automaticOnlyCount, stats.automaticOnlyBytes)
     } catch (_: Throwable) { AppleOfflineLibraryStorageDto(false, 0, 0, 0, 0, 0, 0, "persistence") }
 
-    public fun protectedDownloadedAssets(): List<AppleDownloadedTrackAssetDto> = try {
-        requireReconciled()
-        requireNotNull(offline).protectedDownloadedAssets(account.providerInstanceId).map {
-            AppleDownloadedTrackAssetDto(it.rawId, it.artist, it.title, it.artworkKey, it.trackArtworkKey)
-        }
-    } catch (_: Throwable) { emptyList() }
+    /** Completion runs on the planner lane so the Swift values are built there too. */
+    public fun readProtectedDownloadedAssets(completion: (List<DownloadedTrackAssetTarget>?) -> Unit): AppleDownloadOperation =
+        readOnPlanner(completion, ::readProtectedDownloadAssets)
 
     public fun downloadedAsset(rawId: String): AppleDownloadedTrackAssetDto? = try {
         requireReconciled()
@@ -1447,6 +1434,24 @@ public class AppleDownloadClient(
         }
     }
 
+    private fun <T> readOnPlanner(completion: (T?) -> Unit, read: (DulcetDatabase, String) -> T): AppleDownloadOperation {
+        val serverId = account.providerInstanceId
+        val held = if (reconciled && !closed && !initializationFailed) engine?.heldMediaBinding(serverId) else null
+        var answered = false
+        // Whoever waits for the answer gets one, also when the account is closed first.
+        return AppleDownloadOperationImpl(scope, onCancel = { if (!answered) completion(null) }) {
+            withContext(plannerLane) {
+                val result = if (held == null) null else try {
+                    openPlanner()?.readBound(serverId, held.epoch) { read(it, serverId) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) { null }
+                answered = true
+                try { completion(result) } catch (_: Throwable) { }
+            }
+        }
+    }
+
     /** Planner lane only. */
     private fun openPlanner(): OfflineLibraryReconcilePlanner? {
         if (plannerClosed) return null
@@ -1472,7 +1477,7 @@ public class AppleDownloadClient(
         val summary = requireNotNull(offline).playlistDownloadSummary(
             account.providerInstanceId,
             playlistId,
-            waitingForWiFiPredicate(allowAutomaticDownloads),
+            waitingForWiFiPredicate(allowAutomaticDownloads, retained = true),
         )
         ApplePlaylistDownloadDto(summary.wanted, summary.automatic, summary.songCount, summary.downloadedCount,
             summary.pendingCount, summary.songsKnown, null, summary.waitingForWiFiCount)
@@ -1929,11 +1934,13 @@ private fun cloneDownloadFileOnApple(source: Path, destination: Path): Boolean =
 
 private class AppleDownloadOperationImpl(
     scope: CoroutineScope,
+    onCancel: () -> Unit = {},
     block: suspend () -> Unit,
 ) : AppleDownloadOperation {
     private val job: Job = scope.launch(start = CoroutineStart.LAZY) { block() }
 
     init {
+        job.invokeOnCompletion { if (it is CancellationException) onCancel() }
         scope.launch { job.start() }
     }
 
