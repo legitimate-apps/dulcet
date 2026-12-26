@@ -240,6 +240,17 @@ import Testing
         #expect(link.queue.state.turn == 2 && player.listenRows?.current == "C")
     }
 
+    @MainActor @Test func aCompletedListArrivesStoppedEvenIfThePlayerStillWantsSound() {
+        let player = Player(rows: .init(rows: [.init(id: "a", track: track("A"))], current: "a", session: "1", plays: true))
+        let host = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        host.startWithOwnQueue()
+        #expect(host.songEnded(at: 200))
+        let late = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let guest = DulcetListenLink(me: Self.b, player: late, token: "t", providerInstanceID: "p") { _ in [] }
+        guest.receive(host.stateForNewcomers)
+        #expect(late.listenRows?.current == "a" && late.listenRows?.plays == false && late.starts == 0)
+    }
+
     @MainActor @Test func aShortOrBrokenCopyDoesNotEndTheGroupsSong() {
         let rows = ["A", "B"].map { DulcetListenRows.Row(id: $0, track: track($0)) }
         let player = Player(rows: .init(rows: rows, current: "A", session: "1", plays: true))

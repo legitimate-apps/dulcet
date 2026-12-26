@@ -92,6 +92,7 @@ public enum DulcetListenChange: Equatable, Sendable {
     case move([String], before: String?)
     case shuffle([String], enabled: Bool)
     case clearUpcoming
+    case finish(turn: Int)
     /// Skip, Previous, a tapped song or a song's own end. It names the turn it leaves, so two
     /// people who skip the same song at once skip one song. `playing` is whether music sounds then,
     /// `ended` that the song before it came to its own end, as it is about to on every device.
@@ -117,6 +118,7 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
     fileprivate(set) var listID: String?
     public fileprivate(set) var original: [String]?
     public fileprivate(set) var playing = true
+    fileprivate(set) var finished = false
     /// This turn followed the one before it by itself.
     public fileprivate(set) var ended = false
     /// The number of each listener's newest change this queue contains.
@@ -150,6 +152,7 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             turn += 1
             listID = current
             original = shuffled ? new.map(\.id) : nil
+            finished = false
             playing = plays
             ended = false
         case let .add(new, anchor):
@@ -160,6 +163,10 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             // The song that is playing leaves by a skip, never by being removed under everyone.
             let requested = Set(ids)
             entries.removeAll { requested.contains($0.id) && $0.id != current }
+        case let .finish(expected):
+            guard turn == expected, upcoming.isEmpty else { return }
+            finished = true
+            playing = false
         case .clearUpcoming:
             entries = Array(entries.dropLast(upcoming.count))
         case let .shuffle(ids, enabled):
@@ -181,6 +188,7 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             guard turn == leaving, entries.contains(where: { $0.id == to }) else { return }
             current = to
             turn += 1
+            finished = false
             playing = plays
             ended = byItself
         }

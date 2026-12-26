@@ -162,7 +162,7 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     /// What someone who joins now needs: whether music sounds at this moment, not when the song began.
     var stateForNewcomers: DulcetListenState {
-        waiting == nil ? queue.state.sounding(player?.listenRows?.plays ?? queue.state.playing) : queue.state
+        !queue.state.finished && waiting == nil ? queue.state.sounding(player?.listenRows?.plays ?? queue.state.playing) : queue.state
     }
 
     func songFailed() {
@@ -181,7 +181,10 @@ public enum DulcetListenWait: Equatable, Sendable {
             songFailed()
             return false
         }
-        guard let next = queue.state.upcoming.first else { return true }
+        guard let next = queue.state.upcoming.first else {
+            if let state = queue.perform(.finish(turn: queue.state.turn)) { onSend?(state) }
+            return true
+        }
         advance(to: next, plays: true, ended: true)
         return false
     }
@@ -375,7 +378,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         shownTurn = state.turn
         guard needsJump || rows?.rows.map(\.id) != here.map(\.id) || rows?.shuffled != (state.original != nil),
               let index = here.firstIndex(where: { $0.id == current }) else { return }
-        player.listenShow(here, at: index, original: state.original, start: needsJump, plays: state.playing)
+        player.listenShow(here, at: index, original: state.original, start: needsJump && !state.finished, plays: state.playing)
     }
 
     /// Finds every song on this device's server: at once when the server is the same, otherwise by
