@@ -379,6 +379,7 @@ internal fun PhoneApp(
         CompositionLocalProvider(LocalCanDownload provides rememberCanDownload(account.providerInstanceId),
             LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
             LocalCreateStation provides createStation,
+            LocalShareCount provides rememberShareCount(library),
             LocalDiscoverItem provides openDiscoverItem,
             LocalPlayingPage provides playingPage(playbackState, playback)) {
         when {

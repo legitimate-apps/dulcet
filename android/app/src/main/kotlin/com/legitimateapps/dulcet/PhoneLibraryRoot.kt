@@ -516,6 +516,8 @@ internal fun PinnedRow(account: SearchAccount, actions: PhoneActions, item: Andr
             }),
         )
         androidx.compose.material3.DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            ShareSongItem("library.pinned.item.$index", item.collectionToShare(),
+                (item as? AndroidLibraryItem.Album)?.artworkKey ?: (item as? AndroidLibraryItem.Playlist)?.artworkKey) { menuOpen = false }
             PhoneMenuItem(
                 text = { Text(stringResource(SharedR.string.library_unpin)) },
                 leadingIcon = { Icon(LibraryRowIcons.PushPin, null) },

@@ -235,6 +235,8 @@ public sealed interface AndroidLibraryItem {
         /** May put it in the Server Library, or take it out if it is there. */
         val mayPublish: Boolean = false,
         val mayDelete: Boolean = false,
+        /** Includes the maker. */
+        val people: Int = 0,
     ) : AndroidLibraryItem
 
     public data class Genre(override val rawId: String) : AndroidLibraryItem
@@ -574,7 +576,7 @@ internal fun LibraryItem.toAndroid(): AndroidLibraryItem = when (this) {
         rawId, name, songCount, durationMilliseconds, owner, artworkKey,
         comment = comment, isPublic = isPublic, editable = editable, pendingChanges = pendingChanges, local = local, smart = smart,
         ownerName = ownerName, own = own, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
-        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete,
+        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete, people = people ?: 0,
     )
     is LibraryItem.Genre -> AndroidLibraryItem.Genre(rawId)
 }

@@ -1987,6 +1987,15 @@ struct DulcetAlbumDetailView: View {
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetDetailNavigationTitle(album.title, visible: titleAboveViewport, showsArtworkUnderBar: true)
+#if !os(tvOS)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                DulcetPageMoreMenu(identifier: "dulcet.album.more") { DulcetShareMenuItem(album: album) }
+                    .dulcetSongShareHost()
+                    .dulcetToolbarMenuTint()
+            }
+        }
+#endif
 #if os(iOS)
         .toolbarTitleDisplayMode(.inline)
 #endif
@@ -2433,7 +2442,7 @@ struct DulcetTrackMenuItems: View {
             menu: true
         )
 #if !os(tvOS)
-        DulcetShareSongMenuItem(track: track)
+        DulcetShareMenuItem(link: DulcetSongLink(track), artwork: track.artwork)
 #endif
         Divider()
         DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
@@ -2486,7 +2495,7 @@ struct DulcetTrackMenuItems: View {
             )
             DulcetAddTrackToPlaylistMenuItem(track: track)
 #if !os(tvOS)
-            DulcetShareSongMenuItem(track: track)
+            DulcetShareMenuItem(link: DulcetSongLink(track), artwork: track.artwork)
             // Further down it would be out of sight: the player's menu is longer than an iPhone shows.
             if nowPlaying { DulcetListenTogetherMenuItem(track: track) }
 #endif
@@ -2543,6 +2552,7 @@ private struct DulcetAlbumContextMenu: ViewModifier {
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
 #endif
                 .contextMenu { menuItems }
+                .dulcetSongShareHost()
         } else {
             content
         }
@@ -2565,6 +2575,9 @@ private struct DulcetAlbumContextMenu: ViewModifier {
         playbackMenuItems
 #endif
         Section {
+#if !os(tvOS)
+            DulcetShareMenuItem(album: album)
+#endif
             DulcetGoToArtistMenuItems(
                 credits: album.credits.filter { $0.role == .albumArtist }
             )

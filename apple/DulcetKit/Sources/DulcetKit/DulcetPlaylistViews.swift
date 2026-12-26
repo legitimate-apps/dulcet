@@ -625,6 +625,7 @@ private struct DulcetPlaylistPageContent: View {
         DulcetPageMoreMenu(identifier: "dulcet.playlist.more") {
             playlistMenuItems(item, hasSongs: !window.items.isEmpty)
         }
+        .dulcetSongShareHost()
         .dulcetToolbarMenuTint()
     }
 #endif

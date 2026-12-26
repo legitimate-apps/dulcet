@@ -2,7 +2,7 @@
 import LinkPresentation
 import SwiftUI
 
-/// One song on its way to the system's share sheet: the link, and what its preview shows. The app has all of it,
+/// Music on its way to the system's share sheet: the link, and what its preview shows. The app has all of it,
 /// so the system fetches nothing.
 struct DulcetSongShare: Identifiable {
     let id = UUID()
@@ -12,31 +12,96 @@ struct DulcetSongShare: Identifiable {
     /// The view the sheet points at on iPad and Mac. It also keeps the sheet in the window it was asked for in.
     let host: Namespace.ID
 
-    var previewTitle: String { DulcetStrings.songShareTitle(link.title, artists: link.artists) }
+    var previewTitle: String { DulcetStrings.songShareTitle(link.title, artists: link.owner.map { [$0] } ?? link.artists) }
 }
 
 extension DulcetPresentationStore {
     func share(_ track: DulcetTrack, from host: Namespace.ID) {
         guard let link = DulcetSongLink(track) else { return }
-        songShare = DulcetSongShare(link: link, cover: storedCover(of: track), host: host)
+        share(link, artwork: track.artwork, from: host)
     }
 
-    private func storedCover(of track: DulcetTrack) -> CGImage? {
-        guard let reference = track.artwork.remoteReference else { return nil }
+    func share(_ link: DulcetSongLink, artwork: DulcetArtwork, from host: Namespace.ID) {
+        let cover = storedCover(of: artwork)
+        // Search results have no song count. Read it only after Share is chosen.
+        if let id = link.collectionID, link.songCount == nil, let session = librarySession, session.reader != nil {
+            let query: DulcetLibraryQuery = link.kind == .album ? .album(rawID: id) : .playlist(rawID: id)
+            session.resolveTracks(of: query) { [weak self] _, window in
+                let count = window.header?.songCount ?? (window.itemsState == .present ? window.items.count : nil)
+                let full = DulcetSongLink(title: link.title, artists: link.artists, kind: link.kind, collectionID: id,
+                                          year: link.year, songCount: count, owner: link.owner, releaseGroupID: link.releaseGroupID)
+                self?.songShare = DulcetSongShare(link: full ?? link, cover: cover, host: host)
+            }
+        } else {
+            songShare = DulcetSongShare(link: link, cover: cover, host: host)
+        }
+    }
+
+    private func storedCover(of artwork: DulcetArtwork) -> CGImage? {
+        guard let reference = artwork.remoteReference else { return nil }
         bringStoredArtwork([(reference, .pixels512)], within: .milliseconds(150))
         return cachedArtwork(reference, sizeBucket: .pixels512).flatMap { DulcetStockAlbumImage.isStock($0) ? nil : $0 }
     }
 }
 
-struct DulcetShareSongMenuItem: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    @Environment(\.dulcetSongShareHost) private var host
-    let track: DulcetTrack
+struct DulcetShareCollectionMenuItem: View {
+    @Environment(DulcetSearchRest.self) private var rest: DulcetSearchRest?
+    let item: DulcetReaderItem
+    var complete: DulcetDiscoverDestination?
+    var count: Int?
+
+    private var link: DulcetSongLink? {
+        switch item.kind {
+        case .album:
+            let group: String?
+            if case let .album(id, _, _)? = complete { group = id }
+            else { group = rest?.items[item.id.rawID]?.target?.mbid }
+            return DulcetSongLink(title: item.displayTitle, artists: item.credits.map(\.name), kind: .album,
+                                  collectionID: item.id.rawID, year: item.displayReleaseYear,
+                                  songCount: item.songCount ?? count, releaseGroupID: group)
+        case .playlist where !item.local && (item.standing.inServerLibrary || item.standing.people > 1):
+            return DulcetSongLink(title: item.displayTitle, artists: [], kind: .playlist, collectionID: item.id.rawID,
+                                  songCount: item.songCount ?? count, owner: item.makerName)
+        default: return nil
+        }
+    }
 
     var body: some View {
-        if let host, DulcetSongLink(track) != nil {
-            Button(DulcetStrings.shareSong, systemImage: "square.and.arrow.up") { store.share(track, from: host) }
-                .accessibilityIdentifier("dulcet.track.share")
+        DulcetShareMenuItem(link: link, artwork: item.artwork)
+    }
+}
+
+struct DulcetShareMenuItem: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dulcetSongShareHost) private var host
+    let link: DulcetSongLink?
+    let artwork: DulcetArtwork
+
+    init(link: DulcetSongLink?, artwork: DulcetArtwork) {
+        self.link = link
+        self.artwork = artwork
+    }
+
+    init(album: DulcetAlbum) {
+        self.init(link: DulcetSongLink(title: album.title, artists: album.albumArtists, kind: .album,
+                                      collectionID: album.id.rawID, year: album.year, songCount: album.trackCount),
+                  artwork: album.artwork)
+    }
+
+    private var label: String {
+        switch link?.kind {
+        case .album: DulcetStrings.shareAlbum
+        case .playlist: DulcetStrings.sharePlaylist
+        default: DulcetStrings.shareSong
+        }
+    }
+
+    var body: some View {
+        if let host, let link {
+            Button(label, systemImage: "square.and.arrow.up") {
+                store.share(link, artwork: artwork, from: host)
+            }
+            .accessibilityIdentifier("dulcet.\(link.kind == .song ? "track" : link.kind.rawValue).share")
         }
     }
 }

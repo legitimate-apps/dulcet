@@ -277,6 +277,7 @@ struct DulcetLibraryArtistAlbumView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(album.item.displayTitle)
             .contextMenu { DulcetReaderItemMenuItems(item: album.item) }
+            .dulcetSongShareHost()
             VStack(alignment: .leading, spacing: 0) {
                 heading
                 Divider().padding(.top, DulcetSpacing.sm)
@@ -326,6 +327,7 @@ struct DulcetLibraryArtistAlbumView: View {
                              identifier: "dulcet.myLibrary.artist.album.more") {
                 DulcetReaderItemMenuItems(item: album.item)
             }
+            .dulcetSongShareHost()
         }
     }
 

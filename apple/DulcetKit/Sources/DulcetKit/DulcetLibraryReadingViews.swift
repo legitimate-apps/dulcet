@@ -1956,6 +1956,9 @@ extension View {
         onMenuOpenChange: ((Bool) -> Void)? = nil
     ) -> some View {
         modifier(DulcetReaderItemContextMenu(item: item, onMenuOpenChange: onMenuOpenChange))
+#if !os(tvOS)
+            .dulcetSongShareHost()
+#endif
     }
 }
 
@@ -2056,6 +2059,10 @@ struct DulcetReaderItemMenuItems: View {
     let item: DulcetReaderItem
     /// False on a playlist's own page and in the sidebar, whose menus carry their own Rename and Delete.
     var offersPlaylistChanges = true
+#if !os(tvOS)
+    var complete: DulcetDiscoverDestination?
+    var count: Int?
+#endif
     /// Known tracks when shown on an album's own detail page, for exact Download / Remove Download state.
     var albumTracks: [DulcetTrack]? = nil
     /// The page's list where it leaves songs out, as Downloaded's does: what Play and the queue take.
@@ -2131,6 +2138,12 @@ struct DulcetReaderItemMenuItems: View {
     /// and queue actions instead of dimming them (§16.14).
     private var offersPlayActions: Bool { item.trackListQuery != nil && !item.isUnavailableOffline }
 
+    @ViewBuilder private var share: some View {
+#if !os(tvOS)
+        DulcetShareCollectionMenuItem(item: item, complete: complete, count: count)
+#endif
+    }
+
     @ViewBuilder private var secondaryMenuItems: some View {
         if store.queueEditingEnabled, offersPlayActions {
             Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: true, songs: songs) }
@@ -2160,6 +2173,7 @@ struct DulcetReaderItemMenuItems: View {
         }
         DulcetPlaylistLibraryMenuItems(item: item)
         DulcetPlaylistDownloadMenuItem(item: item)
+        share
         if item.kind == .album, let artistID = item.artistID {
             Button(DulcetStrings.goToArtist, systemImage: "music.mic") { store.showReaderPage(.artist(artistID)) }
         }
@@ -2217,6 +2231,7 @@ struct DulcetReaderItemMenuItems: View {
             DulcetPlaylistDownloadMenuItem(item: item)
         }
         Section {
+            share
             if item.kind == .album, let artistID = item.artistID {
                 Button(DulcetStrings.goToArtist, systemImage: "music.mic") {
                     store.showReaderPage(.artist(artistID))
@@ -3621,11 +3636,12 @@ struct DulcetReaderTrackListPage: View {
             ToolbarItem(placement: .primaryAction) {
                 DulcetPageMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
                     DulcetReaderItemMenuItems(
-                        item: item,
+                        item: item, complete: complete, count: showCompleteAlbum == nil ? window?.total : nil,
                         albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil,
                         songs: showCompleteAlbum == nil ? nil : query
                     )
                 }
+                .dulcetSongShareHost()
                 .dulcetToolbarMenuTint()
             }
         }
