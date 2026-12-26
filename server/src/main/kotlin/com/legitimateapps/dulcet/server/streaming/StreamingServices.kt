@@ -352,9 +352,29 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     // ---- connecting ----------------------------------------------------------------------------
 
+    private data class Visit(val picture: String, val words: String, val expires: Long?) {
+        val ticket = secret(24)
+    }
+
     /** A connection being made. [relay] opens its pages on this server, for a browser that cannot reach Music Assistant. */
     private class Flow(val id: String, val userId: String, val service: String, val before: Set<String>, val repair: String?) {
         val relay = secret(24)
+        private var visit: Visit? = null
+
+        // Polls keep the address stable until somebody opens it or the service changes the step.
+        @Synchronized fun address(origin: String, next: Visit): String {
+            if (visit != next) visit = next
+            return "$origin$PATH/open/${visit!!.ticket}"
+        }
+
+        @Synchronized fun clearVisit() { visit = null }
+
+        @Synchronized fun take(ticket: String): Visit? {
+            val page = visit ?: return null
+            if (page.ticket != ticket || expired || over != null || finish != null || System.currentTimeMillis() >= (page.expires ?: Long.MAX_VALUE)) return null
+            visit = null
+            return page
+        }
         val began = System.currentTimeMillis()
         /** Forms without a question answered so far. */
         var skipped = 0
@@ -366,7 +386,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         /** How it ended, `done` or `failed`; kept for whoever asks once more. */
         @Volatile var over: JsonObject? = null
         val expired get() = System.currentTimeMillis() - began >= FLOW_MILLIS
-        @Synchronized fun end(result: JsonObject) = over ?: result.also { over = it }
+        @Synchronized fun end(result: JsonObject) = over ?: result.also { over = it; visit = null }
         @Volatile var lost = 0L
         @Volatile var finish: JsonObject? = null
         var checkingSince = 0L
@@ -660,13 +680,15 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     private suspend fun present(flow: Flow, step: JsonObject, origin: String): JsonObject {
         flow.over?.let { return it }
         flow.finish?.let { return confirm(flow, it) }
+        if (step.text("type") != "progress" || step.text("image").isNullOrBlank()) flow.clearVisit()
         val spotifyForm = step.text("step_id").takeIf { flow.service == SPOTIFY && step.text("type") == "form" }
         if (flow.spotifyForm != spotifyForm) flow.approval = null
         flow.spotifyForm = spotifyForm
         // Signed in to on the service's own page, whose cookies fill in the form.
         val isSignIn = BROWSER[flow.service]?.let { browser -> step["entries"].objects().any { it.text("key") in browser.cookies } } == true
         fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j("id" to flow.id, "service" to flow.service, "type" to type, "title" to ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn), "text" to ServiceWords.text(flow.service, step.text("step_id"), step.text("description"), isSignIn), *more).filterValues { it != JsonNull })
-        val until = (step["expires_at"] as? JsonPrimitive)?.doubleOrNull?.let { Instant.ofEpochMilli((it * 1000).toLong()).toString() }
+        val expires = (step["expires_at"] as? JsonPrimitive)?.doubleOrNull?.let { (it * 1000).toLong() }
+        val until = expires?.let { Instant.ofEpochMilli(it).toString() }
         return when (step.text("type")) {
             "form" -> {
                 val browser = BROWSER[flow.service]
@@ -718,7 +740,15 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     answer("open", "url" to "$origin$PATH/sign-in/${flow.relay}", "developerToken" to flow.developerToken, "until" to until)
                 } else answer("open", "url" to returning(url, "$origin$PATH/callback/${flow.relay}"), "code" to step.text("copy_text"), "until" to until)
             }
-            "progress" -> answer("wait", "progress" to ServiceWords.progress(step.text("step_id"), step.text("progress_text")), "image" to step.text("image"), "until" to until)
+            "progress" -> {
+                val progress = ServiceWords.progress(step.text("step_id"), step.text("progress_text"))
+                val image = step.text("image")?.takeIf { it.isNotBlank() }
+                    ?: return answer("wait", "progress" to progress, "until" to until)
+                if (image.length > MAX_PICTURE || !PICTURE.containsMatchIn(image) || image.endsWith(',')) return stop(flow, ServiceWords.interrupted)
+                val words = listOfNotNull(ServiceWords.help(step.text("title")), ServiceWords.help(step.text("description")), progress).distinct().joinToString(" ")
+                val url = flow.address(origin, Visit(image, words, expires))
+                answer("open", "url" to url, "until" to until)
+            }
             "finish" -> confirm(flow, step)
             else -> stop(flow, step.text("reason"), closed = step.text("type") == "abort")
         }
@@ -748,6 +778,19 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     /** The pages a browser meets on the way. Their address is known only to who began the connection. */
     internal fun install(route: Route) {
+        route.route("$PATH/open/{ticket}") { handle {
+            call.response.header("Cache-Control", "no-store")
+            call.response.header("Referrer-Policy", "no-referrer")
+            val ticket = call.parameters["ticket"].orEmpty()
+            val visit = if (call.request.httpMethod == HttpMethod.Get) flows.values.firstNotNullOfOrNull { it.take(ticket) } else null
+            if (visit == null) return@handle call.respondText("", status = HttpStatusCode.NotFound)
+            val nonce = secret(18)
+            call.response.header("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; sandbox")
+            call.response.header("X-Content-Type-Options", "nosniff")
+            call.respondText("""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+                <style nonce="$nonce">body{margin:10vh auto;width:min(90%,26rem);font:18px/1.45 system-ui;text-align:center;overflow-wrap:anywhere}img{width:100%;max-height:65vh;object-fit:contain}</style>
+                <img alt="" src="${Players.escape(visit.picture)}"><p>${Players.escape(visit.words)}</p>""", ContentType.Text.Html)
+        } }
         route.route("$PATH/sign-in/{relay}") { handle { page(call) { flow -> flow.developerToken?.let { SIGN_IN.replace("%TOKEN%", JsonPrimitive(it).toString()).replace("%CALLBACK%", "../callback/${flow.relay}").replace("%NAME%", name(flow)) } } } }
         route.route("$PATH/callback/{relay}") { handle { page(call) { flow ->
             // Whoever signed in may have been sent here by somebody else, so the page says whose Dulcet this is and asks.
@@ -827,6 +870,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private const val LOAD_MILLIS = 20_000L
         private const val LOST_MILLIS = 10_000L
         private const val LOGIN_MILLIS = 60 * 60_000L
+        private const val MAX_PICTURE = 512 * 1024
+        private val PICTURE = Regex("""^data:image/(?:png|jpeg|webp|svg\+xml)(?:;charset=utf-8)?(?:;base64)?,""", RegexOption.IGNORE_CASE)
         private const val MAX_BODY = 64 * 1024
         private val STATE = Regex("([?&]state=)([A-Za-z0-9_-]+)")
         private val APP_TOKEN = Regex("app_token\\s*=\\s*\"([A-Za-z0-9_.-]+)\"")
