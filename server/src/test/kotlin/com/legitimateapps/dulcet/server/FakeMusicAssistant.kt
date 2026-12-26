@@ -6,6 +6,7 @@ import com.legitimateapps.dulcet.server.streaming.text
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import java.net.InetSocketAddress
 import java.net.URI
@@ -25,6 +26,7 @@ internal class FakeMusicAssistant : AutoCloseable {
     val reloads = CopyOnWriteArrayList<String>()
     val clears = CopyOnWriteArrayList<String>()
     val plays = CopyOnWriteArrayList<String>()
+    @Volatile var setup: (String, JsonObject) -> Pair<Int, String>? = { _, _ -> null }
     @Volatile var owner = "member"
     @Volatile var provider: (String) -> String = { it }
     @Volatile var reads = 0
@@ -63,6 +65,7 @@ internal class FakeMusicAssistant : AutoCloseable {
     private fun command(call: HttpExchange) {
         val request = Json.parseToJsonElement(call.requestBody.reader().readText()).jsonObject
         val args = request.getValue("args").jsonObject
+        setup(request.text("command")!!, args)?.let { (status, body) -> return call.answer(body, status) }
         val queue = args.text("queue_id").orEmpty()
         call.answer(when (request.text("command")) {
             "auth/me" -> if (call.requestHeaders.getFirst("Authorization") == "Bearer listener") """{"user_id":"member"}""" else "{}"

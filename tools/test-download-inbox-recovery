@@ -84,6 +84,11 @@ struct Status { var state = "downloading" }
         ownsDownloadTask(downloadIdentifier: downloadIdentifier) && credentialGeneration == 3 &&
             routeBaseUrl == "https://home.example.test/music" && addressMatches
     }
+    func recordServerAway(downloadIdentifier: String, resumeData: Data?, routeBaseUrl: String?,
+                          receivedBytes: Int64, wallClockMilliseconds: Int64) -> Outcome {
+        if let resumeData { resumptions.append(resumeData) }
+        return Outcome(state: "queued")
+    }
     func recordResumeData(downloadIdentifier: String, data: Data, routeBaseUrl: String?,
                           receivedBytes: Int64, wallClockMilliseconds: Int64) -> Outcome {
         precondition(downloadIdentifier == "song" && receivedBytes == 42 && routeBaseUrl == "https://home.example.test/music")
@@ -333,6 +338,12 @@ struct Failure: Error, CustomStringConvertible { let description: String }
                     first.account = nil
                     let stamp = DownloadTaskStamp(downloadIdentifier: "song", credentialGeneration: 3,
                         serverIdentity: "server", routeBaseURL: "https://home.example.test/music", providerInstanceID: "account")
+                    for code in [-995, -996, -997, NSURLErrorTimedOut] {
+                        let end = Controller.TransferEnd(task: SessionTask(1, stamp.encoded),
+                            error: NSError(domain: NSURLErrorDomain, code: code),
+                            allowsResume: nil, base: nil, generation: nil, attempt: nil)
+                        try require(end.serverUnavailable, "the service failed, not the song")
+                    }
                     let bytes = Data([0, 255, 7])
                     let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost,
                         userInfo: [NSURLSessionDownloadTaskResumeData: bytes])
@@ -449,6 +460,8 @@ save_receipts = r'''
                     try require(first.secureEarlyEnds(), "receipt persistence failed")
 ''' if 'private func secureEarlyEnds() -> Bool' in source else ''
 harness = harness.replace('__SAVE_RECEIPTS__', save_receipts)
+if 'var serverUnavailable: Bool' not in source:
+    harness = harness[:harness.index('                    for code in [-995')] + harness[harness.index('                    let bytes = Data([0, 255, 7])'):]
 if retirement not in source:
     harness = harness[:harness.index('            try run("unreadable-receipt")')] + harness[harness.index('            try run("timeout-before-reconciliation")'):]
 if not timeout:

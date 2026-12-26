@@ -537,6 +537,9 @@ private fun SearchResultQueueMenu(
                     text = { Text(stringResource(SharedR.string.library_rating_menu)) },
                     leadingIcon = { Icon(DulcetIcons.StarBorder, null) },
                     onClick = { open = false; rating = true }, modifier = Modifier.testTag("search.queue.$index.rate"))
+                ShareSongItem("search.queue.$index",
+                    songToShare(song.title, song.artistNames, song.albumTitle, song.duration?.inWholeMilliseconds, song.id.rawId),
+                    song.artworkKey) { open = false }
                 song.albumRawId?.let { album -> PhoneMenuItem(
                     text = { Text(stringResource(R.string.library_go_to_album)) },
                     leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },

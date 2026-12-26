@@ -27,6 +27,48 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalForeignApi::class)
 class AppleDownloadFacadeCacheTest {
     @Test
+    fun aServerOutageHoldsEvenTheNextSongWithoutUsingAnyTries() = fixture { client ->
+        assertTrue(client.enqueueOriginalDownload("first", AudioContainer.Mp3, 1000, 1, 1, downloadNow = true))
+        val id = client.meteredDownloadIdentifiers().single()
+        assertTrue(client.enqueueOriginalDownload("second", AudioContainer.Mp3, 1000, 1, 1, downloadNow = false))
+        client.identityValidator = { DomainError.Protocol.NotASubsonicServer }
+        runBlocking { assertEquals(DomainError.Protocol.NotASubsonicServer, client.validateServerIdentity()) }
+        assertTrue(client.serverNotBefore > 0)
+        assertEquals(client.serverNotBefore, client.nextDownloadWork())
+        client.checkServerNow()
+        assertEquals(0L, client.nextDownloadWork())
+        for (status in listOf(500, 502, 503, 504, 429)) {
+            client.checkServerNow()
+            assertEquals("queued", client.finishDownload(id, status, "application/json", -1, -1, 2).state)
+            assertTrue(client.nextDownloadWork() > 0)
+        }
+        val wait = client.nextDownloadWork()
+        assertEquals(wait, client.recordServerAway(id, null, null, 0, 3).retryNotBeforeWallClock)
+        assertEquals(0L, client.retryAttemptCount("first"))
+        assertEquals(0L, client.retryAttemptCount("second"))
+    }
+
+    @Test
+    fun aServerReturnGivesOneRoundEvenWhenTheNextChecksAlsoSucceed() = fixture { client ->
+        assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Mp3, 1000, 1, 1, downloadNow = true))
+        val id = client.meteredDownloadIdentifiers().single()
+        fun exhaust() {
+            repeat(5) { client.finishDownload(id, 404, "application/json", -1, -1, 2) }
+            assertTrue(client.status("broken").retryExhausted)
+        }
+        exhaust()
+        client.identityValidator = { DomainError.Transport.Timeout }
+        runBlocking { assertEquals(DomainError.Transport.Timeout, client.validateServerIdentity()) }
+        client.checkServerNow()
+        client.identityValidator = { null }
+        runBlocking { assertNull(client.validateServerIdentity()) }
+        assertEquals(0L, client.retryAttemptCount("broken"))
+        exhaust()
+        runBlocking { assertNull(client.validateServerIdentity()) }
+        assertTrue(client.status("broken").retryExhausted)
+    }
+
+    @Test
     fun anEnrolledDownloadResumesFromItsLatestCut() = fixture { client ->
         val anchor = OwnershipAnchor("provider:cache-bridge", "https://music.invalid", "fixture", "fixture")
         val route = anchor.normalizedBaseUrl

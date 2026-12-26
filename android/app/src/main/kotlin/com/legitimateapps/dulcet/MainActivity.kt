@@ -118,6 +118,7 @@ class MainActivity : ComponentActivity() {
     /** Opened again from the recent apps, the link of back then counts for nothing. */
     private fun follow(intent: Intent) {
         if (intent.action != Intent.ACTION_VIEW || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        SongLink.read(intent.dataString)?.let { joining.song = it; return }
         JoinLink.read(intent.dataString)?.takeIf { joinWorks || it !is JoinLink.NewDevice }?.let { joining.link.value = it }
     }
 }

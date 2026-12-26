@@ -1408,6 +1408,19 @@ internal class DownloadPolicyEngine(
         return StoredFilesVerificationResult(missingDownloadIds, missingFileRawIds, removedCacheIds)
     }
 
+    internal fun retryStoppedDownloads(serverId: String, now: Long): List<DownloadId> =
+        database.transactionWithResult {
+            records(serverId).filter { it.isRetryExhausted && !isCacheOnly(it.identity) }.map { row ->
+                restartInterrupted(row, now)
+                row.downloadId
+            }
+        }
+
+    private fun restartInterrupted(row: DownloadRecord, now: Long) {
+        store.resetRetry(row, now)
+        store.markQueued(row.downloadId)
+    }
+
     /**
      * Clears retry backoff and re-queues an interrupted row when the person explicitly asks to
      * download or retry it, or repairs a complete/stale row whose backing file disappeared.
@@ -1433,8 +1446,7 @@ internal class DownloadPolicyEngine(
                 }
             }
             DownloadState.Interrupted -> {
-                store.resetRetry(row, wallClockMilliseconds)
-                store.markQueued(row.downloadId)
+                restartInterrupted(row, wallClockMilliseconds)
                 ownedRecord(row.downloadId)
             }
             else -> row
@@ -1985,6 +1997,11 @@ private fun String.toDownloadState(): DownloadState = when (this) {
 internal const val MAX_AUTOMATIC_RETRY_ATTEMPTS = 5L
 
 private val MAX_BUSY_RETRY_WAIT_MILLISECONDS = 5.minutes.inWholeMilliseconds
+
+internal fun serverRetryAt(now: Long, attempt: Int, error: DomainError): Long {
+    val requested = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds ?: 0L
+    return now.saturatingAdd(maxOf(retryBackoffMilliseconds(attempt.toLong()), requested))
+}
 
 private fun retryBackoffMilliseconds(attempt: Long): Long {
     require(attempt > 0)

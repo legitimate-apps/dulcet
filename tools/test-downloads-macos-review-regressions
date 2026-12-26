@@ -24,6 +24,9 @@ assert "makeIOSComposition" in production
 assert "DulcetiOSDownloadIntegrationTests" in project
 assert "DulcetCore.framework in Embed Frameworks" not in project
 assert "scheduleNextDownload" in controller
+assert "task.earliestBeginDate" in controller and "scheduleServerCheck(at: boundary)" in controller
+assert "task.taskIdentifier == serverCheck?.taskIdentifier" in controller
+assert "queuePrepareOperation != nil" in controller.split("private var hasPendingBackgroundWork: Bool {")[1].split("}")[0]
 assert "removeAccountData" in presentation
 
 resume_branch_start = controller.index("if rejectedResumeData {")

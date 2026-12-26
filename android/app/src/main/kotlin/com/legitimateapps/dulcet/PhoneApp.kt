@@ -183,7 +183,8 @@ internal fun PhoneApp(
     val showRequests by requests.show.collectAsState()
     LaunchedEffect(showRequests) { if (showRequests > 0) playerOpen = true }
     // Another device's code, read by the phone's own camera: Add a device is on the account's page.
-    val link = LocalJoining.current?.link?.collectAsState()?.value
+    val joining = LocalJoining.current
+    val link = joining?.link?.collectAsState()?.value
     LaunchedEffect(link) {
         if (link !is JoinLink.NewDevice) return@LaunchedEffect
         playerOpen = false
@@ -297,8 +298,20 @@ internal fun PhoneApp(
     }.takeIf { connected.isReading }
     val goTo: (String) -> Unit = { page -> playerOpen = false; if (routes.lastOrNull() != page) routes += page }
     val hint = rememberServiceHint(library.streamingServices, preferences, provider, playbackState, connected is LibraryConnectionState.Online, playback)
+    var sharedAlbum by rememberSaveable { mutableStateOf<String?>(null) }
+    var sharedTrack by rememberSaveable { mutableStateOf<String?>(null) }
+    joining?.song?.let { song ->
+        OpenSongLink(song, account, dependencies, library, close = { joining.song = null }) { album, track ->
+            joining.song = null
+            sharedAlbum = "album:$album"
+            sharedTrack = track
+            goTo("album:$album")
+        }
+    }
+    LaunchedEffect(routes.lastOrNull(), joining?.song) {
+        if (routes.lastOrNull() != sharedAlbum || joining?.song != null) sharedTrack = null
+    }
     // The square of a television: Streaming services when both are at the same server, and the account's page otherwise.
-    val joining = LocalJoining.current
     LaunchedEffect(link, hint) {
         val services = link as? JoinLink.Services ?: return@LaunchedEffect
         val here = serverInstance(context, provider)
@@ -404,7 +417,7 @@ internal fun PhoneApp(
                 PhoneAlbumLibrary(library, actions, playingRawId, myLibrarySession.takeIf { split }))
             route?.startsWith("album:") == true ->
                 AlbumScreen(account, library, route.removePrefix("album:"), playingRawId, actions,
-                    myLibrary = myLibrarySession.takeIf { split })
+                    myLibrary = myLibrarySession.takeIf { split }, revealTrack = sharedTrack.takeIf { route == sharedAlbum })
             route?.startsWith("downloadedAlbum:") == true ->
                 AlbumScreen(account, library, route.removePrefix("downloadedAlbum:"), playingRawId, actions,
                     myLibrary = myLibrarySession.takeIf { split }, downloadedOnly = true)

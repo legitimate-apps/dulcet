@@ -98,6 +98,7 @@ public protocol DulcetDownloadControlling: AnyObject {
     func configure(account: DulcetPlaybackAccount)
     /// Stops remote transfers and late promotions after a known server replacement, retaining local media.
     func rejectServerIdentity()
+    func serverAnswered()
     func serverAnswersAgain()
     /// Authenticated saved-credential continuity, committed before saving its canonical name.
     /// False means another provider/endpoint; a failed eligible adoption throws without purging.
@@ -162,6 +163,7 @@ public extension DulcetDownloadControlling {
     func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool { false }
     func refreshWaitingAlbums() {}
 
+    func serverAnswered() {}
     func serverAnswersAgain() {}
     func rejectServerIdentity() {}
     func setAuthenticationFailureHandler(_ handler: @escaping @MainActor () -> Void) {}

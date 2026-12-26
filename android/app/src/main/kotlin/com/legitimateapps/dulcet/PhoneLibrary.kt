@@ -4,6 +4,7 @@ import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import com.legitimateapps.dulcet.library.canBeQueued
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -664,9 +665,10 @@ internal fun ConnectionNotices(
 @Composable
 internal fun AlbumTrackRow(session: LibrarySession, current: AndroidLibraryPublication, position: Int, item: AndroidLibraryItem.Track, playingRawId: String?,
     actions: PhoneActions, downloads: Map<String, AndroidDownloadStatus>, requests: DownloadRequests, myLibrary: MyLibrarySession?,
-    onUnavailable: () -> Unit, onPlay: () -> Unit = {}) {
+    onUnavailable: () -> Unit, highlighted: Boolean = false, onPlay: () -> Unit = {}) {
     val album = current.header as? AndroidLibraryItem.Album
-    TrackRow(item, position + 1, item.rawId == playingRawId, Modifier.testTag("album.track.$position"),
+    val mark = if (highlighted) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small) else Modifier
+    TrackRow(item, position + 1, item.rawId == playingRawId, mark.testTag("album.track.$position"),
         albumArtist = album?.artistName,
         compactActions = true,
         onUnavailable = onUnavailable,
@@ -698,6 +700,7 @@ internal fun AlbumScreen(
     downloadRequests: DownloadRequests? = null,
     myLibrary: MyLibrarySession? = null,
     downloadedOnly: Boolean = false,
+    revealTrack: String? = null,
 ) {
     var showComplete by rememberSaveable(rawId, downloadedOnly) { mutableStateOf(false) }
     val onlyDownloaded = downloadedOnly && !showComplete
@@ -821,6 +824,12 @@ internal fun AlbumScreen(
         val current = publication ?: run { LinearProgressIndicator(Modifier.fillMaxWidth()); return@Column }
         val album = current.header as? AndroidLibraryItem.Album
         val tracks = current.items.filterIsInstance<AndroidLibraryItem.Track>()
+        if (revealTrack != null && current.itemsState == AndroidLibraryItemsState.Present) {
+            val index = current.items.indexOfFirst { it.rawId == revealTrack }
+            LaunchedEffect(revealTrack, index) {
+                if (index >= 0) list.scrollToItem(index + 1) // The album header is the first item.
+            }
+        }
         val anyPlayable = current.playableTracks(account.providerInstanceId).isNotEmpty()
         // A refresh that failed keeps the album on screen: the page says so, unless the connection's notice already has.
         val connection by session.connection.collectAsState()
@@ -919,7 +928,7 @@ internal fun AlbumScreen(
                     itemsIndexed(current.items, key = { position, item -> item.rawId + "#" + position }) { position, item ->
                         if (item is AndroidLibraryItem.Track) {
                             AlbumTrackRow(session, current, position, item, playingRawId, actions, downloads, requests, myLibrary,
-                                onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) }) { note = null }
+                                highlighted = item.rawId == revealTrack, onUnavailable = { note = resources.getString(SharedR.string.library_plays_on_reconnect) }) { note = null }
                         }
                     }
                     if (onlyDownloaded) item("show.complete") {
@@ -1435,7 +1444,7 @@ internal fun TrackRow(
         statusTag = (rowTag ?: "track") + if (rowStatus == RowStatus.Downloaded) ".downloaded" else ".playing",
         leading = artwork, number = track.trackNumber ?: number, rank = rank, modifier = modifier, playing = playing, unavailable = unavailable,
         trailing = if (onFavourite != null || onAddToPlaylist != null || download != null || queue != null || onRate != null || library != null || pin != null) ({
-            TrackMenu(rowTag, onAddToPlaylist, download, queue.takeIf { !unavailable }, onRate?.let { TrackRating(track.rating, it) }, library,
+            TrackMenu(track, rowTag, onAddToPlaylist, download, queue.takeIf { !unavailable }, onRate?.let { TrackRating(track.rating, it) }, library,
                 onFavourite = onFavourite, favorite = track.favourite == true, favoriteTag = favouriteTag, pin = pin,
                 onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist,
                 onStation = createStation?.let { create -> track.artistRawId?.takeIf { !unavailable }?.let { id -> { create(id, track.title.orEmpty(), track.toTrack(create.provider)) } } })
@@ -1543,7 +1552,7 @@ internal class TrackPin(val pinned: Boolean, val tag: String, val toggle: () -> 
 
 /** The row's context menu: what can be done to one song besides playing it. */
 @Composable
-private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: TrackDownload? = null, queue: TrackQueue? = null,
+private fun TrackMenu(track: AndroidLibraryItem.Track, tag: String?, onAddToPlaylist: (() -> Unit)?, download: TrackDownload? = null, queue: TrackQueue? = null,
                       rating: TrackRating? = null, library: TrackLibrary? = null,
                       onFavourite: (() -> Unit)? = null, favorite: Boolean = false, favoriteTag: String? = null, pin: TrackPin? = null,
                       onOpenAlbum: (() -> Unit)? = null, onOpenArtist: (() -> Unit)? = null, onStation: (() -> Unit)? = null) {
@@ -1591,6 +1600,9 @@ private fun TrackMenu(tag: String?, onAddToPlaylist: (() -> Unit)?, download: Tr
                 onClick = { open = false; rateOpen = true },
                 modifier = Modifier.testTag((tag ?: "track") + ".menu.rate"),
             )
+            ShareSongItem((tag ?: "track") + ".menu",
+                songToShare(track.title, listOfNotNull(track.artistName), track.albumTitle, track.durationMilliseconds, track.rawId),
+                track.artworkKey) { open = false }
             if (onOpenAlbum != null) PhoneMenuItem(
                 text = { Text(stringResource(R.string.library_go_to_album)) },
                 leadingIcon = { Icon(DulcetIcons.LibraryMusic, null) },

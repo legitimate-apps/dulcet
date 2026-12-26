@@ -122,6 +122,7 @@ internal class JoinViewModel(application: Application) : AndroidViewModel(applic
 
     /** What a link brought, until the page that wants it is there. */
     val link = MutableStateFlow<JoinLink?>(null)
+    var song by mutableStateOf<SongLink?>(null)
 
     val helping = HelpingHere(application, viewModelScope) { notice.value = it }
 

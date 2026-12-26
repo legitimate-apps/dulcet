@@ -36,6 +36,8 @@ public object DulcetIcons {
         "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z")
     public val Person: ImageVector = icon("Person",
         "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z")
+    public val Share: ImageVector = icon("Share",
+        "M18 2a3 3 0 1 1-1.98 5.25L8.94 11.2a3 3 0 0 1 0 1.6l7.08 3.95A3 3 0 1 1 15 19l.06-.5-7.18-4A3 3 0 1 1 7.88 9.5l7.18-4L15 5a3 3 0 0 1 3-3z")
     public val Search: ImageVector = icon("Search",
         "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z")
     public val Close: ImageVector = icon("Close",

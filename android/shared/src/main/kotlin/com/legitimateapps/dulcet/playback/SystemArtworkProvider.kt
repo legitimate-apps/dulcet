@@ -30,7 +30,7 @@ public class SystemArtworkProvider : ContentProvider() {
         val entry = resolveEntry(uri) ?: throw FileNotFoundException("Unknown artwork")
         val account = activeAccount(ctx, entry.accountId) ?: throw FileNotFoundException("Account unavailable")
         val file = when (entry) {
-            is Entry.Cover -> loadCover(ctx, account, entry.artworkKey)
+            is Entry.Cover -> loadCover(ctx, account, entry.artworkKey, entry.cachedOnly)
             is Entry.Station -> entry.station.artworkKey?.takeIf(String::isNotBlank)
                 ?.let { loadCover(ctx, account, it) } ?: stationTile(ctx, entry.station)
         } ?: throw FileNotFoundException("Artwork unavailable")
@@ -42,10 +42,10 @@ public class SystemArtworkProvider : ContentProvider() {
     override fun delete(u: Uri, s: String?, a: Array<out String>?): Int = 0
     override fun update(u: Uri, v: ContentValues?, s: String?, a: Array<out String>?): Int = 0
 
-    private fun loadCover(context: Context, account: PlaybackEndpointAccount, key: String): File? {
+    private fun loadCover(context: Context, account: PlaybackEndpointAccount, key: String, cachedOnly: Boolean = false): File? {
         val repo = repository(context, account)
         runBlocking(Dispatchers.IO) { repo.loadFile(key, ARTWORK_PIXELS, cachedOnly = true) }?.let { return it }
-        if (account.providerInstanceId in SavedAccountConnection.waitingForReconnect.value || !isNetworkAvailable(context)) return null
+        if (cachedOnly || account.providerInstanceId in SavedAccountConnection.waitingForReconnect.value || !isNetworkAvailable(context)) return null
         val deferred = startFetch(account, repo, key)
         val longWait = longWaitPermits.tryAcquire()
         return try {
@@ -71,11 +71,11 @@ public class SystemArtworkProvider : ContentProvider() {
 
     internal sealed interface Entry {
         val accountId: String
-        data class Cover(override val accountId: String, val artworkKey: String) : Entry
+        data class Cover(override val accountId: String, val artworkKey: String, val cachedOnly: Boolean = false) : Entry
         data class Station(override val accountId: String, val station: AndroidRadioStation) : Entry
     }
 
-    internal companion object {
+    public companion object {
         private const val ARTWORK_PIXELS = 512
         private const val STATION_PIXELS = 256
         private const val LONG_WAIT_MS = 10_000L
@@ -132,6 +132,10 @@ public class SystemArtworkProvider : ContentProvider() {
                 }
             }
         }
+
+        public fun previewUri(context: Context, accountId: String?, key: String?): Uri? =
+            if (accountId.isNullOrBlank() || key.isNullOrBlank()) null
+            else uri(context, "c", "preview\u0000$accountId\u0000$key", Entry.Cover(accountId, key, cachedOnly = true))
 
         internal fun coverUri(context: Context, accountId: String?, key: String?): Uri? =
             if (accountId.isNullOrBlank() || key.isNullOrBlank()) null

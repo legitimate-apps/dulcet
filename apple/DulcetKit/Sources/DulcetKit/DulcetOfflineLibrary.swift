@@ -49,6 +49,8 @@ public enum DulcetArtworkCacheIntent: Sendable, Equatable {
 @MainActor
 public protocol DulcetOfflineLibraryControlling: AnyObject {
     var offlineLibraryStorage: DulcetOfflineLibraryStorage { get }
+    var hasStoppedDownloads: Bool { get }
+    func retryStoppedDownloads()
     var downloadsLackSpace: Bool { get }
     var downloadsLibraryAdditions: Bool { get }
     func setAutomaticDownloadsEnabled(_ enabled: Bool)
@@ -59,6 +61,8 @@ public protocol DulcetOfflineLibraryControlling: AnyObject {
 }
 
 public extension DulcetOfflineLibraryControlling {
+    var hasStoppedDownloads: Bool { false }
+    func retryStoppedDownloads() {}
     var downloadsLackSpace: Bool { offlineLibraryStorage.lacksSpace }
     var downloadsLibraryAdditions: Bool { offlineLibraryStorage.bringsMore }
     func setDownloadAtmos(_ enabled: Bool) {}
@@ -220,6 +224,14 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
     }
     public func wakeTransportRetries(topologyChanged: Bool) {
         source.wakeTransportRetries(topologyChanged: topologyChanged)
+    }
+}
+
+struct DulcetDownloadButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: action)
     }
 }
 

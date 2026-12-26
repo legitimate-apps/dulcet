@@ -1095,7 +1095,7 @@ private fun QueueEntryRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (entry.track.service != null) request(entry.track, "player.upnext.$position.request")
                 if (upcoming) {
-                    UpNextEntryMenu("player.upnext.$position",
+                    UpNextEntryMenu("player.upnext.$position", entry.track,
                         onMoveUp = if (canMoveUp) { { answered(actions.moveEntry(id, position - 1)) } } else null,
                         onMoveDown = if (canMoveDown) { { answered(actions.moveEntry(id, position + 1)) } } else null,
                         onRemove = { answered(actions.removeEntry(id)) })
@@ -1177,13 +1177,14 @@ internal fun upNextMenuContainer(scheme: ColorScheme): Color =
     if (scheme.surface.luminance() < 0.5f) scheme.surfaceContainerHigh else scheme.surfaceContainer
 
 @Composable
-private fun UpNextEntryMenu(tag: String, onMoveUp: (() -> Unit)?, onMoveDown: (() -> Unit)?, onRemove: () -> Unit) {
+private fun UpNextEntryMenu(tag: String, track: AndroidTrack, onMoveUp: (() -> Unit)?, onMoveDown: (() -> Unit)?, onRemove: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.testTag("$tag.menu")) {
             Icon(DulcetIcons.MoreVert, stringResource(SharedR.string.queue_entry_options))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = upNextMenuContainer(MaterialTheme.colorScheme)) {
+            ShareSongItem("$tag.menu", track.songToShare(), track.artworkKey) { open = false }
             if (onMoveUp != null) PhoneMenuItem(
                 text = { Text(stringResource(SharedR.string.queue_move_up)) },
                 leadingIcon = { Icon(DulcetIcons.ArrowUp, null) },
@@ -1323,6 +1324,13 @@ private fun NowPlayingMoreSheet(
             PlayerSheetHeader(account, state.artworkKey, state.title, state.artist)
             if (library != null && track != null && track.service == null) {
                 NowPlayingRating(library, state)
+            }
+            track?.songToShare()?.let { song ->
+                val context = LocalContext.current
+                MorePlace(R.string.share_song, DulcetIcons.Share, "player.more.share") {
+                    dismiss()
+                    context.shareSong(song, account.providerInstanceId, state.artworkKey ?: track.artworkKey)
+                }
             }
             // A streaming service's song has no album or artist here to go to.
             if (places != null && track != null && track.service == null) {

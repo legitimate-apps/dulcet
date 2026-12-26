@@ -314,6 +314,7 @@ internal fun TvLibraryEntry(
     /** The account's My Library; the session's own unless a test seats one. */
     myLibrary: MyLibrarySession? = null,
     onSignInAgain: () -> Unit = {},
+    fromPlayer: ((TvNavigator) -> Unit)? = null,
     search: @Composable (TvNavigator, AndroidPlaybackController?) -> Unit,
 ) {
     val context = LocalContext.current
@@ -355,7 +356,7 @@ internal fun TvLibraryEntry(
         }
     }
     val navigator = remember(routes) {
-        TvNavigator(open = { route -> routes += route }, back = ::back, replace = { from, to ->
+        TvNavigator(open = { route -> if (routes.last() != route) routes += route }, back = ::back, replace = { from, to ->
             val index = routes.lastIndexOf(from)
             if (index >= 0) {
                 routes[index] = to
@@ -364,6 +365,7 @@ internal fun TvLibraryEntry(
         }, leave = { route -> if (routes.last() == route) back() },
             showRoot = { route -> show(routes, states, memory, route) })
     }
+    if (fromPlayer != null) LaunchedEffect(fromPlayer) { fromPlayer(navigator) }
     // Back walks down the routes, then from the search root to the library, the screen the app opens
     // on; from the library it leaves the app.
     BackHandler(enabled = routes.size > 1 || routes.single() != ROUTE_LISTEN_NOW) { navigator.back() }
@@ -411,6 +413,7 @@ internal fun TvLibraryEntry(
                         LocalTvNavigation provides navigation,
                         LocalTvSignInAgain provides onSignInAgain,
                         LocalTvCreateStation provides createStation,
+                        LocalTvRemoteMusic provides tvRemoteMusic(playbackState, session, account.providerInstanceId, plays),
                         LocalPlayingPage provides playingPage(playbackState, playback),
                     ) {
                         val playingRawId = playbackState.queue.getOrNull(playbackState.currentIndex ?: -1)?.track?.rawId
@@ -908,6 +911,8 @@ internal class TvFocusMemory {
  * focused on it. A screen's [claimDefault] element takes focus only when nothing is pending.
  */
 internal class TvRouteFocus {
+    // A lazy column drops the saved state of offscreen rows when the whole page leaves.
+    val shelves = mutableMapOf<String, Pair<Int, Int>>()
     var last: String? = null
         private set
     var pending: String? = null
@@ -965,7 +970,7 @@ internal fun Modifier.tvFocus(tag: String, default: Boolean = false, withRoute: 
         // root included.
         val claim = remember(tag, default) { default && route.claimDefault() && (withRoute || bar?.allowsDefault() != false) }
         if (restore || claim) LaunchedEffect(tag) {
-            if (runCatching { requester.requestFocus() }.isSuccess) route.restored()
+            if (runCatching { requester.requestFocus() }.getOrDefault(false)) route.restored()
         }
     }
     if (route != null) DisposableEffect(route, entry) {
@@ -1001,6 +1006,41 @@ internal fun Modifier.tvFocus(tag: String, default: Boolean = false, withRoute: 
 private fun pendingPosition(prefix: String): Int? =
     LocalTvRouteFocus.current?.pending?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.toIntOrNull()
 
+@Composable
+internal fun rememberTvShelf(prefix: String, first: String?, count: Int): LazyListState {
+    val route = LocalTvRouteFocus.current
+    val saved = route?.shelves?.get(prefix)
+    val state = rememberRailState(first, rememberLazyListState(saved?.first ?: 0, saved?.second ?: 0))
+    DisposableEffect(route, prefix, state) {
+        onDispose {
+            if (state.layoutInfo.totalItemsCount > 0) {
+                route?.shelves?.set(prefix, state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset)
+            }
+        }
+    }
+    state.restoreItem(pendingPosition(prefix)?.takeIf { it < count })
+    return state
+}
+
+@Composable
+internal fun LazyListState.restoreItem(index: Int?) {
+    if (index != null) LaunchedEffect(this, index) {
+        androidx.compose.runtime.withFrameNanos { }
+        if (layoutInfo.visibleItemsInfo.none { it.index == index }) scrollToItem(index)
+    }
+}
+
+@Composable
+internal fun rememberTvGrid(prefix: String, size: Int, header: Int = 1): LazyGridState {
+    val grid = rememberLazyGridState()
+    val returning = pendingPosition(prefix)?.takeIf { it < size }?.plus(header)
+    if (returning != null) LaunchedEffect(returning) {
+        androidx.compose.runtime.withFrameNanos { }
+        if (grid.layoutInfo.visibleItemsInfo.none { it.index == returning }) grid.scrollToItem(returning)
+    }
+    return grid
+}
+
 // ---- Home -----------------------------------------------------------------------------------------------
 
 @Composable
@@ -1024,10 +1064,9 @@ internal fun TvLibraryHome(account: SearchAccount, session: LibrarySession, play
     val pinned = !browse && (depth?.pinCount ?: 0) > 0
     val firstShelf = shelves.indexOfFirst { it?.items?.isNotEmpty() == true }
     val shelfFocus = remember { FocusRequester() }
-    val returning = LocalTvRouteFocus.current?.pending?.let { HOME_ROW.find(it) }?.groupValues?.get(1)?.toIntOrNull()
-    LaunchedEffect(returning, pinned) {
-        if (returning != null) list.scrollToItem(returning + if (pinned) 1 else 0)
-    }
+    val pending = LocalTvRouteFocus.current?.pending
+    val returning = rows.indices.firstOrNull { pending?.startsWith("library.home.$it.") == true }
+    list.restoreItem(if (pinned && pending?.startsWith("library.pinned.item.") == true) 0 else returning?.plus(if (pinned) 1 else 0))
     TvLibraryPageFrame(
         session, account, accountNotices = true,
         failedRead = if (failed >= 0) "library.home.$failed" to checkNotNull(shelves[failed]) else null,
@@ -1095,8 +1134,6 @@ internal fun TvHomeEntry(label: String, tag: String, icon: androidx.compose.ui.g
     )
 }
 
-private val HOME_ROW = Regex("library\\.home\\.(\\d+)\\.item\\.\\d+")
-
 @Composable
 private fun TvHomeRow(account: SearchAccount, index: Int, row: LibraryHomeRowSurface, session: LibrarySession,
                       playback: AndroidPlaybackController?, navigator: TvNavigator, tile: Int, entryFocus: FocusRequester?) {
@@ -1127,11 +1164,7 @@ private fun TvHomeRow(account: SearchAccount, index: Int, row: LibraryHomeRowSur
         }
         if (!current.tvReadFailed()) TvListStatus(current, "library.home.$index", session::retry)
         run {
-                val state = rememberRailState(current.items.firstOrNull()?.rawId)
-                val returning = pendingPosition("library.home.$index.item.")
-                LaunchedEffect(returning, current.items.size) {
-                    if (returning != null && returning < current.items.size) state.scrollToItem(returning)
-                }
+                val state = rememberTvShelf("library.home.$index.item.", current.items.firstOrNull()?.rawId, current.items.size)
                 LazyRow(
                     Modifier.tvBleed(TV_PANE_GAP, TV_PAGE_GUTTER).testTag("library.home.$index.items")
                         .then(if (entryFocus == null) Modifier else Modifier.focusRequester(entryFocus)),
@@ -1474,7 +1507,8 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
     // A page of playlists lists what is in one folder.
     val current = if (rows == null) publication else publication?.copy(items = rows.playlists)
     val folders = rows?.folders.orEmpty()
-    val grid = rememberLazyGridState()
+    val grid = rememberTvGrid("$tag.item.", current?.items?.size ?: 0,
+        header = 1 + folders.size + if (leadingCard == null) 0 else 1)
     // A different window (another order) is a different list: it starts at its top. The grid itself
     // stays, so the control that chose it keeps the remote.
     var opened by remember { mutableStateOf(surface) }
@@ -1486,12 +1520,6 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
     }
     var focusedCard by remember { mutableIntStateOf(-1) }
     ReportViewport(surface, grid, current) { focusedCard }
-    val returning = pendingPosition("$tag.item.")
-    LaunchedEffect(returning, current?.items?.size) {
-        val size = current?.items?.size ?: return@LaunchedEffect
-        // Grid index 0 is the header; items start at 1.
-        if (returning != null && returning < size) grid.scrollToItem(returning + folders.size + 1)
-    }
     val settledEmpty = current != null && current.items.isEmpty() && folders.isEmpty() &&
         current.itemsState == AndroidLibraryItemsState.Present &&
         current.freshness !is AndroidLibraryFreshness.Unavailable && current.freshness != AndroidLibraryFreshness.Loading
@@ -2028,8 +2056,15 @@ private fun TvFavouritesScreen(
     val title = resources.getString(R.string.tv_favorites)
     val empty = current != null && current.items.isEmpty() && current.itemsState == AndroidLibraryItemsState.Present &&
         current.freshness !is AndroidLibraryFreshness.Unavailable && current.freshness != AndroidLibraryFreshness.Loading
+    val list = rememberLazyListState()
+    list.restoreItem(when {
+        albums.isNotEmpty() && pendingPosition("library.favourites.album.") != null -> 2
+        artists.isNotEmpty() && pendingPosition("library.favourites.artist.") != null -> if (albums.isEmpty()) 2 else 4
+        else -> null
+    })
     LazyColumn(
         Modifier.fillMaxSize().testTag("library.favourites").semantics { this[LibraryObservation] = observation },
+        state = list,
         contentPadding = tvPagePadding(),
         verticalArrangement = Arrangement.spacedBy(TvSpacing.s),
     ) {
@@ -2057,7 +2092,9 @@ private fun TvFavouritesScreen(
         if (albums.isNotEmpty()) {
             item { TvFavouritesSectionHeading(stringResource(SharedR.string.library_favourites_albums), false) }
             item {
-                LazyRow(Modifier.tvBleed(56.dp, 56.dp), contentPadding = PaddingValues(horizontal = 56.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                LazyRow(Modifier.tvBleed(56.dp, 56.dp),
+                    state = rememberTvShelf("library.favourites.album.", albums.first().rawId, albums.size),
+                    contentPadding = PaddingValues(horizontal = 56.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     itemsIndexed(albums, key = { _, album -> album.rawId }) { position, album ->
                         TvContextCard(account, session, playback, album, "library.favourites.album.$position", default = position == 0) {
                             navigator.openAlbum(album.rawId)
@@ -2069,7 +2106,9 @@ private fun TvFavouritesScreen(
         if (artists.isNotEmpty()) {
             item { TvFavouritesSectionHeading(stringResource(SharedR.string.library_favourites_artists), albums.isNotEmpty()) }
             item {
-                LazyRow(Modifier.tvBleed(56.dp, 56.dp), contentPadding = PaddingValues(horizontal = 56.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                LazyRow(Modifier.tvBleed(56.dp, 56.dp),
+                    state = rememberTvShelf("library.favourites.artist.", artists.first().rawId, artists.size),
+                    contentPadding = PaddingValues(horizontal = 56.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     itemsIndexed(artists, key = { _, artist -> artist.rawId }) { position, artist ->
                         TvContextCard(account, session, playback, artist, "library.favourites.artist.$position",
                             default = albums.isEmpty() && position == 0) { navigator.openArtist(artist.rawId) }
@@ -2179,11 +2218,11 @@ private fun TvDetailActions(
     // Close enough that Pause, wider than Play, still leaves all four on one line beside an album.
     FlowRow(horizontalArrangement = Arrangement.spacedBy(TvSpacing.s), verticalArrangement = Arrangement.spacedBy(TvSpacing.s)) {
         if (playable) {
-            TvAction(stringResource(if (playing != null) R.string.tv_player_pause else R.string.tv_play), "$tag.play",
+            TvAction(stringResource(if (playing != null) R.string.tv_player_pause else R.string.tv_play), "$tag.play", playKey = true,
                 icon = if (playing != null) DulcetIcons.Pause else DulcetIcons.Play, default = true,
                 enabled = playEnabled || playing != null, primary = true, modifier = actionModifier.height(TV_CONTROL_HEIGHT),
                 onClick = playing?.pause ?: onPlay)
-            TvAction(stringResource(R.string.tv_shuffle), "$tag.shuffle", icon = DulcetIcons.Shuffle,
+            TvAction(stringResource(R.string.tv_shuffle), "$tag.shuffle", playKey = true, icon = DulcetIcons.Shuffle,
                 enabled = playEnabled, outlined = true, modifier = actionModifier.height(TV_CONTROL_HEIGHT), onClick = onShuffle)
         }
         if (onFavourite != null) {
@@ -2285,7 +2324,7 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
             onClick = if (unavailable) onUnavailable else onPlay,
             onLongClick = if (choices.isEmpty()) null else ({ menu = true }),
             modifier = Modifier.weight(1f).then(if (entry != null) Modifier.focusRequester(entry) else Modifier)
-                .tvFocus(rowTag, default).semantics {
+                .tvFocus(rowTag, default).tvPlayItem(null, track.rawId, title, if (unavailable) onUnavailable else onPlay).semantics {
                     if (unavailable) contentDescription = "$title, $detail"
                 },
             supporting = supporting,
@@ -2697,9 +2736,9 @@ private fun TvGenreScreen(
                     listSpacing = TvSpacing.s,
                     actions = if (playable) {
                         {
-                            TvAction(stringResource(R.string.tv_play), "genre.play", icon = DulcetIcons.Play,
+                            TvAction(stringResource(R.string.tv_play), "genre.play", playKey = true, icon = DulcetIcons.Play,
                                 default = true) { play(null, false) }
-                            TvAction(stringResource(R.string.tv_shuffle), "genre.shuffle", icon = DulcetIcons.Shuffle,
+                            TvAction(stringResource(R.string.tv_shuffle), "genre.shuffle", playKey = true, icon = DulcetIcons.Shuffle,
                                 outlined = true) { play(null, true) }
                         }
                     } else null,
@@ -2794,7 +2833,10 @@ private fun TvArtistScreen(
                 if (entries.isNotEmpty()) {
                     position += 1
                     val inside = entries.indexOfFirst { it.index == returning }
-                    if (inside >= 0) { grid.scrollToItem(position + inside); break }
+                    if (inside >= 0) {
+                        if (grid.layoutInfo.visibleItemsInfo.none { it.index == position + inside }) grid.scrollToItem(position + inside)
+                        break
+                    }
                     position += entries.size
                 }
             }
@@ -2918,12 +2960,19 @@ internal fun TvCard(account: SearchAccount, item: AndroidLibraryItem, tag: Strin
     val entity = tvItemArtworkEntity(item)
     val artwork = tvItemArtworkKey(item)
     val artist = item is AndroidLibraryItem.Artist
+    val remote = when (item) {
+        is AndroidLibraryItem.Album -> AndroidQueueSource.Album
+        is AndroidLibraryItem.Artist -> AndroidQueueSource.Artist
+        is AndroidLibraryItem.Playlist -> AndroidQueueSource.Playlist
+        else -> null
+    }
+    val play = if (item is AndroidLibraryItem.Genre) Modifier else Modifier.tvPlayItem(remote, item.rawId, item.displayTitle(), onClick)
     val shape = if (artist) CircleShape else RoundedCornerShape(TV_CARD_RADIUS)
     StandardCardContainer(
         modifier = if (width != null) Modifier.width(width.dp) else Modifier.fillMaxWidth(),
         imageCard = { interaction ->
             Card(onClick = onClick, onLongClick = onLongClick, interactionSource = interaction,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, default, entry = entry)
+                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, default, entry = entry).then(play)
                     .semantics { text = AnnotatedString(item.displayTitle()) },
                 shape = CardDefaults.shape(shape),
                 scale = CardDefaults.scale(focusedScale = TV_CARD_FOCUS_SCALE),
@@ -3066,6 +3115,7 @@ internal fun TvAction(
     enabled: Boolean = true,
     outlined: Boolean = false,
     primary: Boolean = false,
+    playKey: Boolean = false,
     entry: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -3074,7 +3124,8 @@ internal fun TvAction(
         if (icon != null) Icon(icon, null, Modifier.size(TV_CONTROL_ICON))
         Text(label, Modifier.padding(start = if (icon != null) TvSpacing.s else 0.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    val m = modifier.tvFocus(tag, default, entry = entry).semantics { description?.let { contentDescription = it } }
+    val m = modifier.tvFocus(tag, default, entry = entry)
+        .tvPlay(onClick.takeIf { enabled && playKey }).semantics { description?.let { contentDescription = it } }
     // tv-material's own indication: a quiet surface at rest, the inverse fill when focused, so the
     // focused control is the only bright one on the screen.
     if (outlined) OutlinedButton(onClick = onClick, enabled = enabled, modifier = m, content = content)

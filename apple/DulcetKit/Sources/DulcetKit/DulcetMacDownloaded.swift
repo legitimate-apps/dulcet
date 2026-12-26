@@ -14,7 +14,6 @@ struct DulcetMacDownloadedPage: View {
     var body: some View {
         DulcetReaderScreen(query: .downloaded) { songs in
             let playable = songs.window?.playableTracks ?? []
-            // Nothing here: the message alone, with nothing to shuffle, sort, find or choose between.
             let isEmpty = songs.window?.items.isEmpty == true
             VStack(spacing: 0) {
                 if !isEmpty {
@@ -26,6 +25,11 @@ struct DulcetMacDownloadedPage: View {
                     .fixedSize()
                     .padding(.vertical, DulcetSpacing.sm)
                     .accessibilityIdentifier("dulcet.downloaded.section")
+                }
+                if store.hasStoppedDownloads {
+                    DulcetDownloadButton(action: store.retryStoppedDownloads)
+                        .accessibilityIdentifier("dulcet.downloaded.retry")
+                        .padding(.vertical, DulcetSpacing.sm)
                 }
                 if lacksSpace, !isEmpty {
                     DulcetNotEnoughSpaceLine().padding(.vertical, DulcetSpacing.sm)

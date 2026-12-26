@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,7 +56,6 @@ import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.ui.DISCOVERY_PLACE
 import com.legitimateapps.dulcet.ui.discoveryOutline
 import com.legitimateapps.dulcet.ui.withDiscovery
-import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.core.StreamingFind
 import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
@@ -138,7 +138,15 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
     TvLibraryPageFrame(session, account) {
         val sections = page.sections?.let { withDiscovery(it, streaming) }
         val tile = tvShelfTile(session, account, readFailed = false)
-        LazyColumn(Modifier.fillMaxSize().testTag("radio.surface"), contentPadding = tvPagePadding()) {
+        val list = rememberLazyListState()
+        val pending = LocalTvRouteFocus.current?.pending
+        val section = sections?.indexOfFirst { pending?.startsWith("radio.${it.id}.") == true } ?: -1
+        if (!offline && sections != null && section >= 0) {
+            val line = if (sections[section].id == MORE_GENRES)
+                1 + (pending?.substringAfterLast('.')?.toIntOrNull() ?: 0) / TV_STATION_COLUMNS else 0
+            list.restoreItem(1 + section + line)
+        }
+        LazyColumn(Modifier.fillMaxSize().testTag("radio.surface"), state = list, contentPadding = tvPagePadding()) {
             item("title") {
                 Text(stringResource(SharedR.string.car_radio), Modifier.padding(bottom = TvSpacing.l), style = MaterialTheme.typography.displaySmall)
             }
@@ -181,7 +189,7 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
 private fun TvStationShelf(account: SearchAccount, section: AndroidRadioSection, tile: Int, first: Boolean, actions: (AndroidRadioStation) -> TvStationActions) {
     Column(Modifier.fillMaxWidth().testTag("radio.${section.id}").padding(bottom = TvSpacing.l)) {
         Text(section.title, style = MaterialTheme.typography.headlineSmall)
-        LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), state = rememberRailState(section.stations.firstOrNull()?.id), horizontalArrangement = Arrangement.spacedBy(TV_SHELF_GAP),
+        LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), state = rememberTvShelf("radio.${section.id}.", section.stations.firstOrNull()?.id, section.stations.size), horizontalArrangement = Arrangement.spacedBy(TV_SHELF_GAP),
             contentPadding = PaddingValues(start = TV_PAGE_GUTTER, top = TvSpacing.l, end = TV_PAGE_GUTTER, bottom = TvSpacing.l)) {
             // Keep the remote on Discovery when its first songs replace the dotted place.
             itemsIndexed(section.stations, key = { _, station -> if (station.id == DISCOVERY_PLACE) "discovery" else station.id }) { index, station ->
@@ -198,7 +206,7 @@ private fun Modifier.stationWords(station: AndroidRadioStation, actions: TvStati
         false -> stringResource(SharedR.string.radio_paused)
         null -> null
     }
-    return semantics {
+    return tvPlay(actions.press.takeIf { station.id != DISCOVERY_PLACE && actions.playing == null }).semantics {
         if (station.id != DISCOVERY_PLACE) contentDescription = station.queueTitle
         state?.let { stateDescription = it }
     }

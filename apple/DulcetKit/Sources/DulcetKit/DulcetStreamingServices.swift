@@ -200,7 +200,7 @@ public final class DulcetStreamingServices {
     /// Reads what is connected, for a page that only plays from it.
     func know() async { if !hasRead { take(await server.readStreamingServices()) } }
 
-    public func close() { watching?.cancel(); watching = nil; arriving?.cancel(); arriving = nil }
+    public func close() { cancel(); arriving?.cancel(); arriving = nil }
 
     func finds(_ station: String) async -> DulcetStationFinds? { await server.readStationFinds(station) }
     var notesKey: String { server.streamingNotesKey }
@@ -287,12 +287,14 @@ public final class DulcetStreamingServices {
     }
 
     public func cancel() {
-        let id = step?.id
+        let id = step?.id ?? authorizing
         end()
         if let id { Task { _ = await server.callStreamingStep(.cancel(id)) } }
     }
 
-    private func end() { watching?.cancel(); watching = nil; connecting = nil; step = nil; isSending = false }
+    @ObservationIgnored private var authorizing: String?
+
+    private func end() { authorizing = nil; watching?.cancel(); watching = nil; connecting = nil; step = nil; isSending = false }
 
     private func take(_ page: DulcetStreamingPage?) {
         guard let page else { return }
@@ -318,17 +320,25 @@ public final class DulcetStreamingServices {
         isSending = true
         watching = Task { [weak self, server] in
             var next = await server.callStreamingStep(call)
+            if case .connect = call, Task.isCancelled || self == nil {
+                if let id = next?.id, !id.isEmpty { _ = await server.callStreamingStep(.cancel(id)) }
+                return
+            }
             var missed = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 if let now = next { missed = 0; if await self.show(now) { return } } else {
                     missed += 1
                     // An answer lost on the way is no end; the first one is.
-                    guard self.step != nil, missed < 5 else { self.end(); self.problem = DulcetStrings.serverProblemUnreachable; return }
+                    guard self.step != nil, missed < 5 else { self.cancel(); self.problem = DulcetStrings.serverProblemUnreachable; return }
                 }
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, let id = self.step?.id else { return }
-                next = await server.callStreamingStep(.read(id))
+                guard let id = self.step?.id else { return }
+                // Keep the form intact while checking whether another device took over.
+                let editing = self.step?.kind == .form && !self.isSending
+                repeat {
+                    guard (try? await Task.sleep(for: .seconds(editing ? 6 : 2))) != nil else { return }
+                    next = await server.callStreamingStep(.read(id))
+                } while editing && next != nil && next?.kind != .failed && next?.kind != .done && !Task.isCancelled
             }
         }
     }
@@ -345,21 +355,21 @@ public final class DulcetStreamingServices {
             end()
             problem = now.error ?? DulcetStrings.serverProblemRefused
             return true
-        case .form:
-            step = now; isSending = false
-            return true
-        case .wait:
+        case .form, .wait:
             step = now; isSending = false
             return false
         case .open:
             guard isNew else { return false }
+            authorizing = now.id
             if let token = now.developerToken, let music = await appleMusic(token) {
                 guard !Task.isCancelled else { return true }
                 // The page of the service isn't opened; the next read says how it went.
                 _ = await server.callStreamingStep(.answer(now.id, [.init(key: "music-user-token", value: music)]))
+                guard !Task.isCancelled else { return true }
                 step = DulcetStreamingStep(id: now.id, service: now.service, kind: .wait, title: nil, text: nil, url: nil, code: nil, developerToken: nil, progress: nil, error: nil, fields: [])
                 return false
             }
+            guard !Task.isCancelled else { return true }
             step = now; isSending = false
             return false
         }
