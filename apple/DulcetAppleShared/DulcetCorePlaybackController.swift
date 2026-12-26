@@ -2541,6 +2541,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let nextTrack = catalog[DulcetProviderItemID(providerInstanceID: directive.providerInstanceId, rawID: directive.rawId)]
         if shouldAutoPlay {
             presentWaitingSelection(nextTrack, directive: directive, isRetry: isRetry)
+        } else if presentsPausedSelection && nextTrack == nil {
+            _ = presentPausedSelection(nil, directive: directive)
         } else if !presentsPausedSelection {
             engine.withdrawPausedSelection(for: nil)
         }
@@ -2575,13 +2577,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     if usesLookupDeadline && routePlaybackWanted {
                         guard staysAfterServerLoss(attemptID) else { return }
                     }
-                    if presentsPausedSelection && !routePlaybackWanted {
-                        _ = presentPausedSelection(nil, directive: directive)
-                    }
                     recordStartFailure(attemptId: attemptID, errorKind: "transport")
                     return
                 }
                 catalog[trackID] = track
+                if routePlaybackWanted { presentWaitingSelection(track, directive: directive, isRetry: false) }
                 Self.log.notice("queue metadata recovered for start")
                 startKnownTrack(track, directive: directive, shouldAutoPlay: routePlaybackWanted,
                     allowsUnavailableServerProbe: allowsUnavailableServerProbe,
@@ -2992,7 +2992,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             isPlaying: false,
             seekability: .unknown,
             remoteCapabilities: snapshot.awaitingAutoplay ? .init() : remoteCapabilities(snapshot, session: session),
-            artworkImageData: track?.artwork.remoteReference.flatMap { cachedSystemArtwork?($0) }
+            artworkImageData: track?.artwork.remoteReference.flatMap { firstPaintArtwork(for: $0) }
         )
     }
 

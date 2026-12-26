@@ -833,10 +833,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             preloaded?.plan.playbackSessionID == sessionID ||
             pendingPausedSelection?.state.sessionID == sessionID else { return }
         artworkBySession[sessionID] = imageData
-        if let current, current.plan.playbackSessionID == sessionID {
-            publishNowPlaying(current)
-        } else if pendingPausedSelection?.state.sessionID == sessionID {
+        if pendingPausedSelection?.state.sessionID == sessionID {
             publishPendingPausedSelection()
+        } else if let current, current.plan.playbackSessionID == sessionID {
+            publishNowPlaying(current)
         }
     }
 
@@ -2172,8 +2172,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             // The song before may have ended just now, and the player's own advance then takes this one along.
             if usesAVFoundationMediaStack { confirmTakeover(incoming) }
         }
-        // Like any skip that keeps playing: the system shows the new song at once, not at its Ready.
-        if !incoming.readyEmitted { publishNowPlaying(incoming) }
         return true
     }
 
@@ -2231,9 +2229,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         activeAudioSessionID = incoming.plan.playbackSessionID
         cancelAudioSessionGrace?()
         cancelAudioSessionGrace = nil
-        if incoming.readyEmitted || retainingTail {
-            publishNowPlaying(incoming)
-        }
+        // The new song owns the controls even if its decoder is still opening.
+        publishNowPlaying(incoming)
         updateStartupRecovery(incoming)
     }
 
