@@ -50,6 +50,17 @@ public class AppleLibraryPlaylistClient(private val reader: AppleLibraryReaderCl
         AppleLibraryPlaylistEditResult(created.record.appleKind(), created.localId, null)
     }
 
+    /** Creates a playlist holding an album's tracks in its order; `notCached`, and no playlist, when they can't be had. */
+    public fun createFromAlbum(
+        name: String,
+        albumRawId: String,
+        inServerLibrary: Boolean,
+        completion: (AppleLibraryPlaylistEditResult) -> Unit,
+    ): AppleLibraryReaderOperation = edit(completion) { session ->
+        val created = session.playlists.createFromAlbum(name, albumRawId, isPublic = true.takeIf { inServerLibrary })
+        AppleLibraryPlaylistEditResult(created.record.appleKind(), created.localId, null)
+    }
+
     /** Renames a playlist. A blank name is `invalid` and nothing is recorded. */
     public fun rename(
         playlistId: String,

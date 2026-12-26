@@ -433,7 +433,7 @@ internal fun PlaylistScreen(
                             val wanted = playlistDownload?.wanted == true
                             val waitingSpace = playlistDownload != null && wanted && lacksSpace && playlistDownload.pendingCount > 0 &&
                                 !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount)
-                            if (!wanted || waitingSpace) PhoneMenuItem(
+                            if (!wanted || waitingSpace || playlistDownload?.hasGivenUp == true) PhoneMenuItem(
                                 text = { Text(stringResource(SharedR.string.download_album)) },
                                 leadingIcon = { Icon(DulcetIcons.Download, null) },
                                 onClick = { menu = false; requests.setPlaylistDownload(rawId, true) },

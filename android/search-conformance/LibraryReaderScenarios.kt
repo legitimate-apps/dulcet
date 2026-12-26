@@ -885,9 +885,9 @@ class LibraryReaderScenarios<A : ComponentActivity>(
     /**
      * A song's heart in an album goes to the server as `star` for that song, the server holds it,
      * and the Favourites screen reads it back from the server (`getStarred2`) with its heart filled;
-     * taken off there, the server lets it go and the row stays, hollow, until the list is read again.
+     * taken off there, the song leaves the list at once and the server lets it go.
      */
-    fun aSongsHeartReachesTheServerAndTheFavouritesScreenReadsItBack(completeHomeRead: Boolean = false) {
+    fun aSongsHeartReachesTheServerAndTheFavouritesScreenReadsItBack() {
         ui.openLibrary()
         awaitHomeLive()
         val album = server.albumId(OPENED_ALBUM)
@@ -914,45 +914,23 @@ class LibraryReaderScenarios<A : ComponentActivity>(
         assertEquals(false, server.albumStarred(album), "and not the album's: the heart was the song's")
         assertEquals(true, selected("album.track.0.favourite"), "the saved heart stays filled")
 
-        // The list's membership comes only from the server's `getStarred2`: the song can appear in it
-        // only from a read made after the star. The home's own favourites row, re-opened on the way
-        // back, may be the read that brings it, which the screen then shows as it is (same list).
-        // Force the navigation race: the home row starts its post-star read, then closes before
-        // that read can answer. The completed-read control instead proves the shared list needs
-        // no second read when the home row has already fetched the changed membership.
-        if (!completeHomeRead) proxy.hold { it.endpoint == "getStarred2" }
         ui.backFromAlbum()
-        if (completeHomeRead) {
-            await("the home favourites read completed before navigation") {
-                last("home.3").let { it.freshness == AndroidLibraryFreshness.Live && songId in it.itemRawIds }
-            }
-            awaitQuiet()
-        } else {
-            await("the home favourites read held before navigation") {
-                readerRequests(mark).any { it.endpoint == "getStarred2" && !it.answered } &&
-                    frames("home.3").lastOrNull()?.freshness.let {
-                        it is AndroidLibraryFreshness.Cached && it.reason == AndroidLibraryCachedReason.Revalidating
-                    }
-            }
+        await("the home's favourites to hold the song") {
+            last("home.3").let { it.freshness == AndroidLibraryFreshness.Live && songId in it.itemRawIds }
         }
         openSection("library.view.favourites")
-        await("the favourites surface opened") { frames("favourites").isNotEmpty() }
-        proxy.release()
         await("the favourites live") { frames("favourites").lastOrNull()?.freshness == AndroidLibraryFreshness.Live }
         await("the song on the favourites screen") { exists("library.favourites.track.0") }
         awaitQuiet()
         val starredReads = readerRequests(mark).filter { it.endpoint == "getStarred2" }
-        assertEquals(if (completeHomeRead) 1 else 2, starredReads.size,
-            "a completed home read is shared; a cancelled home read must be replaced")
-        assertTrue(starredReads.isNotEmpty(), "the list was read from the server after the star: ${readerRequests(mark).map { it.endpoint }}")
+        assertEquals(1, starredReads.size, "the saved star reads the list once, for the home and the favourites screen alike")
         compose.onNodeWithTag("library.favourites.track.0").assertTextContains(title, substring = true)
         assertEquals(true, selected("library.favourites.track.0.favourite"))
 
         activate("library.favourites.track.0.favourite")
-        await("the heart emptied") { !selected("library.favourites.track.0.favourite") }
+        await("the song to leave the favourites") { !exists("library.favourites.track.0") }
         await("the removal saved") { saved() == 2 }
         assertEquals(false, server.songStarred(songId), "the server let it go")
-        assertTrue(exists("library.favourites.track.0"), "the row stays until the list is read again, so it can be put back")
         assertNoCredentialLeak()
         println("FAVOURITES OBSERVED $platform song-star-sent=1 server-starred=true getStarred2-after-star=${starredReads.size} " +
             "unstar-from-list=true cover-art=${coverArt()}")
@@ -960,7 +938,7 @@ class LibraryReaderScenarios<A : ComponentActivity>(
 
     /** Saved favourite changes are revalidated by the relaunch's automatic reconnect. */
     fun aSavedRelaunchAfterFavouriteChangesReconnectsAutomatically() {
-        aSongsHeartReachesTheServerAndTheFavouritesScreenReadsItBack(completeHomeRead = true)
+        aSongsHeartReachesTheServerAndTheFavouritesScreenReadsItBack()
         awaitQuiet()
         val activityType = compose.activity.javaClass
         compose.activityRule.scenario.close()

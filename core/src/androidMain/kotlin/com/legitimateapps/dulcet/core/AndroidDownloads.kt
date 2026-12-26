@@ -432,9 +432,8 @@ public class AndroidDownloadController internal constructor(
             enospcHoldUntil = null
             for (item in items) {
                 val identity = identity(item.rawId)
-                val priorState = engine.record(identity)?.state
                 store.database.transaction {
-                    engine.prepareManualRetryIfNeeded(identity, wall())
+                    startOverLocked(identity)
                     val enqueued = engine.enqueueRetained(DownloadRequest(
                         identity = identity,
                         expectedContainer = item.sourceContainer,
@@ -448,10 +447,6 @@ public class AndroidDownloadController internal constructor(
                     if (downloadNow) {
                         authorizeMeteredDownloadLocked(enqueued)
                         activeTransfers[enqueued.downloadId.value]?.allowMetered = true
-                    } else if (enqueued.state == DownloadState.Queued &&
-                        priorState in setOf(DownloadState.Interrupted, DownloadState.Complete, DownloadState.Stale)
-                    ) {
-                        clearMeteredOverrideLocked(enqueued.downloadId)
                     }
                 }
             }
@@ -582,6 +577,7 @@ public class AndroidDownloadController internal constructor(
         val result = whileBound {
             enospcHoldUntil = null
             offline.setPlaylistDownload(account.providerInstanceId, playlistId, wanted, wall())
+            if (wanted) offline.failedPlaylistDownloads(account.providerInstanceId, playlistId).forEach(::startOverLocked)
             val allowNew = wanted || AndroidLibraryReader.currentFor(account.providerInstanceId)?.automaticDownloadsMayStart == true
             offline.reconcileFromSeenCache(account.providerInstanceId, CREDENTIAL_GENERATION, wall(), allowNewDownloads = allowNew).also { changes ->
                 changes.queued.forEach { cache().pin(CacheItemKind.Track, it.identity.rawId, CachePinReason.Download) }
@@ -1699,6 +1695,15 @@ public class AndroidDownloadController internal constructor(
         // A second same-binding controller may be opened by a task while playback still owns
         // leases from the first. Neither policy may evict the other's resolving/prepared files.
         targets.forEach { it.offline.setProtectedIdentities(identities) }
+    }
+
+    /** Download was tapped for a song that was asked for before, alone or with its playlist. */
+    private fun startOverLocked(identity: DownloadIdentity) {
+        val priorState = engine.record(identity)?.state
+        val row = engine.prepareManualRetryIfNeeded(identity, wall()) ?: return
+        if (row.state == DownloadState.Queued &&
+            priorState in setOf(DownloadState.Interrupted, DownloadState.Complete, DownloadState.Stale)
+        ) clearMeteredOverrideLocked(row.downloadId)
     }
 
     private fun authorizeMeteredDownloadLocked(row: DownloadRecord) {

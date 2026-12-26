@@ -2589,7 +2589,7 @@ private fun TvPlaylistScreen(
         TvQueueMenu(
             "playlist.menu", playlist.name,
             buildList {
-                if (!wanted || (lacksSpace && playlistDownload.pendingCount > 0 &&
+                if (!wanted || playlistDownload.hasGivenUp || (lacksSpace && playlistDownload.pendingCount > 0 &&
                         !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount))) {
                     add(TvQueueChoice(resources.getString(SharedR.string.download_album),
                         "playlist.download") { requests.setPlaylistDownload(rawId, true) })
