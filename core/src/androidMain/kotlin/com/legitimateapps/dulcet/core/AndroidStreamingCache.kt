@@ -1,6 +1,10 @@
 package com.legitimateapps.dulcet.core
 
 import java.io.InputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** One playback resource's cache write; common policy validates complete coverage and bytes. */
 public interface AndroidStreamCacheWrite {
@@ -25,7 +29,7 @@ internal class AndroidCachingPlaybackResource(
     private var writer: AndroidStreamCacheWrite? = null
     private var total: Long? = null
     private var begun = false
-    private var terminal = false
+    private val terminal = AtomicBoolean()
     /** Bytes read and not yet given to [writer], which records every piece: the player reads a few hundred at a time. */
     private var gathered = ByteArray(0)
     private var gatheredCount = 0
@@ -49,7 +53,7 @@ internal class AndroidCachingPlaybackResource(
         }
         val createWriter = synchronized(lock) {
             if (!valid || (begun && total != fullLength)) abortLocked()
-            if (valid && !begun && !terminal) {
+            if (valid && !begun && !terminal.get()) {
                 // Reserve the one creation attempt before leaving the lock. Another range may
                 // retire this resource meanwhile, but cannot start a second writer.
                 begun = true; total = fullLength
@@ -62,9 +66,9 @@ internal class AndroidCachingPlaybackResource(
             val created = try { source?.beginStreamCacheWrite(plan, response.status,
                 response.headers.contentType, fullLength, position) } catch (_: Exception) { null }
             val installed = synchronized(lock) {
-                if (terminal) false else { writer = created; true }
+                if (terminal.get()) false else { writer = created; true }
             }
-            // Publication and close are ordered by the lock: exactly one owns this writer.
+            // The reader and deferred cleanup hand off the writer under the same lock.
             // A late writer cannot receive bytes or promote after the resource was retired.
             if (!installed) try { created?.abort() } catch (_: Exception) {}
         }
@@ -78,6 +82,7 @@ internal class AndroidCachingPlaybackResource(
                 val count = try { response.input.read(buffer, offset, length) }
                     catch (failure: Exception) { this@AndroidCachingPlaybackResource.close(); throw failure }
                 synchronized(lock) {
+                    if (terminal.get()) return@synchronized
                     if (count > 0) {
                         val resourceOffset = position + readBytes
                         readBytes += count
@@ -97,6 +102,7 @@ internal class AndroidCachingPlaybackResource(
         }
         return AndroidPlaybackResponse(response.status, response.headers, input, response.authorizeRead) {
             synchronized(lock) {
+                if (terminal.get()) return@synchronized abortLocked()
                 try { writeLocked() } catch (_: Exception) { abortLocked() }
                 // Legacy sequential sinks need no extra EOF read after an exact complete200.
                 if (response.status == 200 && bodyLength != null && readBytes == bodyLength) finishLocked()
@@ -128,20 +134,24 @@ internal class AndroidCachingPlaybackResource(
     }
 
     private fun finishLocked() {
-        if (terminal) return
+        if (terminal.get()) return
         try { writeLocked() } catch (_: Exception) { return abortLocked() }
-        if (terminal) return
-        terminal = true
+        if (!terminal.compareAndSet(false, true)) return
         val held = writer; writer = null
         try { held?.finish() } catch (_: Exception) { try { held?.abort() } catch (_: Exception) {} }
     }
     private fun abortLocked() {
-        terminal = true
+        terminal.set(true)
         gatheredCount = 0
         val held = writer; writer = null
         try { held?.abort() } catch (_: Exception) {}
     }
-    override fun close() { synchronized(lock) { if (!terminal) abortLocked() } }
+    override fun close() {
+        // A reader can hold the lock across a database call. Retire now, clean up after that read.
+        if (terminal.compareAndSet(false, true)) {
+            CoroutineScope(Dispatchers.IO).launch { synchronized(lock) { abortLocked() } }
+        }
+    }
 
     private companion object {
         /** A few seconds of music. */
