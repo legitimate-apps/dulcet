@@ -195,6 +195,9 @@ internal class AndroidPlaybackDataSourceFactory(
         private fun canResumeInPlace(): Boolean =
             allowByteResume && signatureValidated && streamEtag != null && streamTotalLength != null
 
+        private fun hasUnreadLocalBytes(): Boolean =
+            (resource as? AndroidPrefetchPlaybackResource)?.hasUnreadLocalBytes == true
+
         private fun nextRequestLength(maxRemaining: Long): Long = if (boundedOriginalRecovery) {
             if (maxRemaining >= 0) minOf(maxRemaining, RECOVERY_CHUNK) else RECOVERY_CHUNK
         } else maxRemaining
@@ -208,15 +211,16 @@ internal class AndroidPlaybackDataSourceFactory(
                 try {
                     while (!stateLock.withLock { stopped }) {
                         stateLock.withLock {
-                            while (held && !stopped) space.await()
+                            while (held && !hasUnreadLocalBytes() && !stopped) space.await()
                             if (stopped) return@submit
                         }
+                        val fromLocal = hasUnreadLocalBytes()
                         resp.authorizeRead()
                         val n = resp.input.read(buf, 0, buf.size)
                         if (n == 0) continue
                         val item: Any = if (n < 0) EOF else buf.copyOf(n)
                         val done = stateLock.withLock {
-                            while ((chunks.size >= 4 || held) && !stopped) space.await()
+                            while ((chunks.size >= 4 || (held && !fromLocal)) && !stopped) space.await()
                             if (stopped) return@submit
                             chunks.addLast(item); wakeSignal.signalAll(); n < 0
                         }
@@ -343,9 +347,9 @@ internal class AndroidPlaybackDataSourceFactory(
                 }
                 val activeReader = reader
                 if (activeReader == null) {
-                    if (held) {
+                    if (held && !hasUnreadLocalBytes()) {
                         stateLock.withLock {
-                            while (held && !aborted && !closed) {
+                            while (held && !hasUnreadLocalBytes() && !aborted && !closed) {
                                 try { wakeSignal.await() }
                                 catch (_: InterruptedException) { Thread.currentThread().interrupt(); throw AndroidPlaybackIOException(DomainError.Transport.Cancelled) }
                             }

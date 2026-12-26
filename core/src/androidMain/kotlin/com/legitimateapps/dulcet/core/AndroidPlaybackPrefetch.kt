@@ -68,6 +68,7 @@ internal class AndroidPrefetchPlaybackResource(
     private var authorizeRead: () -> Unit = {}
     private var routeTransportFailure: (() -> Unit)? = null
     private var totalLength: Long? = null; private var contiguousEnd = 0L; private var readerPosition = 0L
+    private var passedThrough = false
     private var etag: String? = null
     private var terminalError: AndroidPlaybackIOException? = null; private var retryDelayMs = 2_000L
     private var tempFile: File? = null; private var writerFile: RandomAccessFile? = null
@@ -77,6 +78,7 @@ internal class AndroidPrefetchPlaybackResource(
     val isComplete: Boolean get() = lock.withLock { eofReached }
     val contiguousBytes: Long get() = lock.withLock { contiguousEnd }
     val unreadContiguousBytes: Long get() = lock.withLock { (contiguousEnd - readerPosition).coerceAtLeast(0L) }
+    val hasUnreadLocalBytes: Boolean get() = lock.withLock { opened && !passedThrough && (contiguousEnd > readerPosition || eofReached) }
     override fun abortOpening() = upstream.abortOpening()
     fun setReadLimit(limitBytes: Long) { readLimitBytes = limitBytes; lock.withLock { changed.signalAll() } }
     fun markPromoted(limitBytes: Long) { promoted = true; readLimitBytes = limitBytes; lock.withLock { changed.signalAll() } }
@@ -242,6 +244,8 @@ internal class AndroidPrefetchPlaybackResource(
         lock.withLock {
             if (closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
             passthrough = !opened || (!eofReached && (position > contiguousEnd || (terminalError != null && (position == contiguousEnd || totalLength == null))))
+            if (passthrough && position > readerPosition) readerPosition = position
+            passedThrough = passthrough
             headers?.let { baseHeaders = it }; authCheck = authorizeRead; routeFailure = routeTransportFailure; total = totalLength
         }
         if (passthrough) return upstream.open(position, length, ifRange)

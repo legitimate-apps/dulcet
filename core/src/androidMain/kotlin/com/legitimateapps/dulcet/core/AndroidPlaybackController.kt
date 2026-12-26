@@ -316,6 +316,7 @@ public class AndroidPlaybackController internal constructor(
     private val speedEstimator = PlaybackSpeedEstimator()
     private val sourceRates = mutableMapOf<ProviderItemId, Int>()
     @Volatile private var serverMp3Ranges: Boolean? = null
+    @Volatile private var serverTranscodeOffset: Boolean? = null
     private var mp3RangesJob: Job? = null
     private var currentRead: QualityRead? = null
     private var preloadRead: QualityRead? = null
@@ -373,12 +374,14 @@ public class AndroidPlaybackController internal constructor(
 
     private fun discoverMp3Ranges() {
         if (closed || streamingQuality.currentQuality != StreamingQuality.Automatic ||
-            serverMp3Ranges != null || mp3RangesJob?.isActive == true || !contactOpen()) return
+            (serverMp3Ranges != null && serverTranscodeOffset != null) ||
+            mp3RangesJob?.isActive == true || !contactOpen()) return
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
         mp3RangesJob = scope.launch {
             val extensions = wire.readOpenSubsonicExtensionsOrNull()
             if (!closed && authorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) && extensions != null) {
                 serverMp3Ranges = 1 in extensions["dulcetMp3Ranges"].orEmpty()
+                serverTranscodeOffset = 1 in extensions["transcodeOffset"].orEmpty()
             }
         }
     }
@@ -542,18 +545,21 @@ public class AndroidPlaybackController internal constructor(
         if (fresh.size < PlaybackSpeedEstimator.MAX_WINDOWS ||
             !fresh.all { speedEstimator.isTooSlow(it.speedKbps, sourceKbps, read.quality) }) return
         val real = exo.asRealExoPlayer() ?: return
-        val durationMs = real.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: read.durationMs ?: return
+        val offsetMs = engine.mediaTimeOffsetMilliseconds
+        val durationMs = real.duration.takeIf { it != C.TIME_UNSET && it > 0L }?.let { it + offsetMs }
+            ?: read.durationMs ?: return
         val durationSec = durationMs / 1_000.0
         val speed = speedEstimator.steadySpeedKbps()
         if (speed <= 0) return
         val rate = if (read.quality == StreamingQuality.Original) sourceRates[read.itemId] ?: return
             else PlaybackSpeedEstimator.qualityKbps(read.quality)
         if (rate <= speed) return
-        val posSec = real.currentPosition.coerceAtLeast(0L) / 1_000.0
-        val bufferedSec = real.bufferedPosition.coerceAtLeast(real.currentPosition) / 1_000.0
+        val posSec = (real.currentPosition.coerceAtLeast(0L) + offsetMs) / 1_000.0
+        val bufferedSec = (real.bufferedPosition.coerceAtLeast(real.currentPosition) + offsetMs) / 1_000.0
         val prefetchAheadSec = activePrefetch?.unreadContiguousBytes?.takeIf { it > 0L }?.let { bytes ->
             bytes * 0.008 / rate
         } ?: 0.0
+        if (prefetchAheadSec > 1.0) return
         val untilSec = (bufferedSec + prefetchAheadSec).coerceAtMost(durationSec)
         val inHand = untilSec - posSec
         if (inHand <= 0.0 || (durationSec - untilSec) * (rate.toDouble() / speed - 1.0) <= inHand ||
@@ -634,7 +640,7 @@ public class AndroidPlaybackController internal constructor(
         val lighter = ahead?.read?.quality ?: measuredQuality(read.itemId, read.container, speedOverride = speedKbps)
         if (PlaybackSpeedEstimator.qualityKbps(lighter) >= PlaybackSpeedEstimator.qualityKbps(read.quality)) return false
         if (read.committed) {
-            if (serverMp3Ranges != true || hasSufficientLocalPrefetch(read) || !seekSettledAfterSeek()) return false
+            if (serverMp3Ranges != true || (!atHand && hasSufficientLocalPrefetch(read)) || !seekSettledAfterSeek()) return false
             val isBuffering = phase == PlaybackAttemptPhase.Buffering || exo.playbackState == Player.STATE_BUFFERING
             if (!isBuffering || !wantsPlay || (!serverAvailable && !atHand) ||
                 routeRecoveryStartedAt != null || heldRouteFailureAttempt != null) return false
@@ -1175,20 +1181,20 @@ public class AndroidPlaybackController internal constructor(
             }
             if (event is PlaybackEngineEvent.Buffering) {
                 val read = currentRead?.takeIf { it.attemptId == event.attemptId }
-                if (read != null && read.committed && seekBufferingAttempt != event.attemptId && !hasSufficientLocalPrefetch(read)) {
+                val lighterAtHand = lighterAhead?.plan != null && lighterAhead?.resource?.isReadyForSwap == true
+                if (read != null && read.committed && seekBufferingAttempt != event.attemptId &&
+                    (lighterAtHand || !hasSufficientLocalPrefetch(read)) && seekSettledAfterSeek()) {
                     // Discard an incomplete Automatic preload so the stalled playing song gets the whole link.
                     val preAttempt = preloadAttempt
                     if (preAttempt != null && preloadRead != null && prefetchResources[preAttempt]?.isComplete != true) {
                         preloadTriedBoundary = null
                         discardPreload(preAttempt)
                     }
-                    if (seekSettledAfterSeek()) {
-                        if (lighterAhead?.plan != null && lighterAhead?.resource?.isReadyForSwap == true) {
-                            if (continueLighter(read, speedEstimator.steadySpeedKbps())) return@setEventListener
-                        } else if (serverMp3Ranges == true && lighterAhead == null &&
-                            speedEstimator.freshWindows().isNotEmpty()) {
-                            if (continueLighter(read, speedEstimator.steadySpeedKbps())) return@setEventListener
-                        }
+                    if (lighterAtHand) {
+                        if (continueLighter(read, speedEstimator.steadySpeedKbps())) return@setEventListener
+                    } else if (serverMp3Ranges == true && lighterAhead == null &&
+                        speedEstimator.freshWindows().isNotEmpty()) {
+                        if (continueLighter(read, speedEstimator.steadySpeedKbps())) return@setEventListener
                     }
                 }
             }
@@ -1419,7 +1425,7 @@ public class AndroidPlaybackController internal constructor(
             if (closed) return@launch
             val returned = available && !networkAvailable
             if (!available || returned) invalidateMeasurements()
-            if (returned) goOnWithOriginal()
+            if (returned && lighterAhead?.resource?.isReadyForSwap != true) goOnWithOriginal()
             if (available) { sender.invalidateCapabilities(); preloadRetryAtMillis = 0L; preloadRetryAttempts = 0; preloadTriedBoundary = null }
             networkAvailable = available
             queue.deviceSongsChanged()
@@ -2723,7 +2729,9 @@ public class AndroidPlaybackController internal constructor(
             val automatic = streamingQuality.currentQuality == StreamingQuality.Automatic
             fun resolveOpeningQuality(container: AudioContainer?): StreamingQuality {
                 if (!automatic) return streamingQuality.currentQuality
-                if ((directive.resumePosition?.inWholeMilliseconds ?: 0L) > 0L && serverMp3Ranges != true) {
+                val canSeekTranscode = serverMp3Ranges == true ||
+                    (heldRouteFailureAttempt != null && serverTranscodeOffset == true)
+                if ((directive.resumePosition?.inWholeMilliseconds ?: 0L) > 0L && !canSeekTranscode) {
                     return StreamingQuality.Original
                 }
                 committedQuality?.takeIf { it.first == session }?.let { return it.second }
@@ -2813,6 +2821,16 @@ public class AndroidPlaybackController internal constructor(
                 val song = knownSong ?: loadSong(directive.itemId.rawId)
                 if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
                 if (!authorized()) return@launch
+                if (automatic && heldRouteFailureAttempt != null && (directive.resumePosition?.inWholeMilliseconds ?: 0L) > 0L &&
+                    serverMp3Ranges != true && serverTranscodeOffset == null && boundaries?.resolve == null) {
+                    wire.readOpenSubsonicExtensionsOrNull()?.let { extensions ->
+                        if (!closed && authorizesRemoteReply(authorization)) {
+                            serverMp3Ranges = 1 in extensions["dulcetMp3Ranges"].orEmpty()
+                            serverTranscodeOffset = 1 in extensions["transcodeOffset"].orEmpty()
+                        }
+                    }
+                    if (generation != requestGeneration || queue.snapshot().currentSession?.playbackSessionId != session || closed) return@launch
+                }
                 val resolvedQuality = resolveOpeningQuality(song.container)
                 if (resolvedQuality != requestedQuality) {
                     requestedQuality = resolvedQuality
@@ -3487,7 +3505,7 @@ public class AndroidPlaybackController internal constructor(
         scrobbleRequests = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(
             expected.normalizedBaseUrl, expected.username, expected.password, expected.allowLocalHttp), "playback.scrobble")
         sender.invalidateCapabilities()
-        serverMp3Ranges = null; mp3RangesJob?.cancel(); mp3RangesJob = null
+        serverMp3Ranges = null; serverTranscodeOffset = null; mp3RangesJob?.cancel(); mp3RangesJob = null
         discoverMp3Ranges()
         if (boundaries == null) artwork = AndroidArtworkRepository(playbackContext, expected)
         answerAutoplay()

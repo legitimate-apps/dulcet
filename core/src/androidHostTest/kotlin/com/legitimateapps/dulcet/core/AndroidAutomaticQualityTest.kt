@@ -85,6 +85,7 @@ class AndroidAutomaticQualityTest {
         ConnectionNetworkEvents.networkChanged()
         ControllableShadowAudioTrack.speedFactor.set(1)
         registerTestMp3Decoder()
+        registerTestFlacDecoder()
     }
 
     @After fun tearDown() {
@@ -616,6 +617,110 @@ class AndroidAutomaticQualityTest {
         } finally { hold128Gate.countDown() }
     }
 
+    /**
+     * Round 4 Point A: a gaplessly preloaded, incomplete FLAC with > 60 s in hand (ExoPlayer's
+     * ~50 s buffer plus > 10 s unread in the preload file) when the line drops to 100 kbit/s
+     * must drain its local file, change over to a lighter MP3, and keep playing without hanging.
+     */
+    @Test fun preloadedIncompleteFlacWithOverSixtySecondsInHandChangesOverAt100Kbps() {
+        val flacDurationSec = 180
+        val flacBody = syntheticFlac(durationSeconds = flacDurationSec)
+        val flacBitRateKbps = ((flacBody.size.toLong() * 8L) / (flacDurationSec * 1_000L)).toInt()
+        val mp3ByRate = mapOf(
+            256 to syntheticMp3(durationSeconds = flacDurationSec, bitrateKbps = 256),
+            128 to syntheticMp3(durationSeconds = flacDurationSec, bitrateKbps = 128),
+            96 to syntheticMp3(durationSeconds = flacDurationSec, bitrateKbps = 96),
+        )
+        // Preload ~80 s of the 180 s FLAC before throttling to 100 kbit/s: even after 3 slow
+        // windows arrive, ExoPlayer holds ~50 s and > 12 s sits unread in the incomplete file.
+        val preloadBeforeThrottleBytes = (80L * flacBitRateKbps * 125L)
+
+        ThrottledServer(
+            mp3ByRate = mp3ByRate,
+            durationSeconds = flacDurationSec,
+            durationById = mapOf("s1" to 15, "s2" to flacDurationSec),
+            flacById = mapOf("s2" to flacBody),
+            bitRateById = mapOf("s1" to 1411, "s2" to flacBitRateKbps),
+            sourceBitRateKbps = 1411,
+            advertisesMp3Ranges = true,
+            initialKbps = 0,
+        ).use { server ->
+            server.throttleAfterBytes("s2", maxBitRate = null, afterBytes = preloadBeforeThrottleBytes, thenKbps = 100)
+            Fixture(server.url).use { f ->
+                val c = f.controller
+                c.setAutoplay(false); c.setCrossfade(0)
+                c.setStreamingQuality(StreamingQualityPreference(StreamingQuality.Automatic, StreamingQuality.Automatic))
+                c.setNetworkCostClass(NetworkCostClass.Unmetered)
+                awaitUntil(5_000L) { server.extensionsFetched.get() > 0 }
+
+                val s1 = AndroidTrack(OWNER, "s1", "First Song", "Artist", "Album",
+                    durationMilliseconds = 15_000L, albumRawId = "alb-1")
+                val s2 = AndroidTrack(OWNER, "s2", "Preloaded FLAC", "Artist", "Album",
+                    durationMilliseconds = flacDurationSec * 1_000L, albumRawId = "alb-1")
+                c.playQueue(listOf(s1, s2), 0, AndroidQueueSource.Album, "Album", "alb-1")
+
+                // Wait until s2 has preloaded > 75 s (still incomplete) and the server dropped to 100 kbps.
+                // Check slightly below preloadBeforeThrottleBytes so buffered bytes in transit do not delay
+                // next() long enough for 3 slow preload windows to trigger reconsiderSuccessor().
+                awaitUntil(15_000L, {
+                    "phase=${c.state.value.phase} preloadBytes=${f.preloadContiguousBytes()} " +
+                        "preloadComplete=${f.isPreloadComplete()} kbps=${server.throttleKbps.get()}"
+                }) {
+                    c.state.value.phase == "Progressing" &&
+                        !f.isPreloadComplete() &&
+                        f.preloadContiguousBytes() >= preloadBeforeThrottleBytes - 262_144L &&
+                        server.throttleKbps.get() == 100
+                }
+
+                // Take over the preloaded incomplete FLAC.
+                c.next()
+                awaitUntil(10_000L, {
+                    "idx=${c.state.value.currentIndex} phase=${c.state.value.phase} pos=${c.state.value.positionMilliseconds}"
+                }) {
+                    c.state.value.currentIndex == 1 && c.state.value.phase == "Progressing"
+                }
+                val flacAttempt = assertNotNull(c.state.value.attemptId)
+                val flacSession = assertNotNull(c.state.value.playbackSessionId)
+
+                // Wait at 1x playback until all 3 fresh windows are ~100 kbit/s while > 60 s is in hand.
+                awaitUntil(20_000L, {
+                    "phase=${c.state.value.phase} pos=${c.state.value.positionMilliseconds} " +
+                        "buf=${f.exo().bufferedPosition} unread=${f.activePrefetchUnreadBytes()} " +
+                        "speed=${f.steadySpeedKbps()} windows=${f.freshWindowCount()}"
+                }) {
+                    f.allFreshWindowsAtMost(150.0)
+                }
+                val unreadBeforeSwapSec = f.activePrefetchUnreadBytes() * 0.008 / flacBitRateKbps
+                val inHandBeforeSwapSec =
+                    ((f.exo().bufferedPosition - f.exo().currentPosition).coerceAtLeast(0L) / 1_000.0) + unreadBeforeSwapSec
+                assertTrue(inHandBeforeSwapSec > 60.0, "Control: expected > 60 s in hand, got $inHandBeforeSwapSec s")
+                assertTrue(unreadBeforeSwapSec > 12.0, "Control: expected > 12 s unread in preload file, got $unreadBeforeSwapSec s")
+
+                // Speed up playback so the ~68 s in hand drains quickly; it must change over to a
+                // lighter MP3 and keep playing instead of hanging on Buffering.
+                ControllableShadowAudioTrack.speedFactor.set(4)
+                awaitUntil(35_000L, {
+                    "phase=${c.state.value.phase} pos=${c.state.value.positionMilliseconds} " +
+                        "buf=${f.exo().bufferedPosition} unread=${f.activePrefetchUnreadBytes()} " +
+                        "held=${f.isOriginalTransferHeld()} attempt=${c.state.value.attemptId} " +
+                        "err=${c.state.value.error} reqs=${server.streamRequests()}"
+                }) {
+                    c.state.value.attemptId != null &&
+                        c.state.value.attemptId != flacAttempt &&
+                        c.state.value.phase == "Progressing" &&
+                        c.state.value.positionMilliseconds >= 75_000L
+                }
+                assertEquals(flacSession, c.state.value.playbackSessionId, "Must stay in the same session across change-over")
+                assertEquals(1, c.state.value.currentIndex)
+                assertNull(c.state.value.error)
+                assertTrue(
+                    server.streamRequests().any { it.id == "s2" && it.maxBitRate == "96" },
+                    "100 kbit/s line should change over to 96 kbps MP3: ${server.streamRequests()}",
+                )
+            }
+        }
+    }
+
     private data class StreamReq(val id: String, val format: String?, val maxBitRate: String?, val range: String?)
 
     private class ThrottledServer(
@@ -625,6 +730,8 @@ class AndroidAutomaticQualityTest {
         private val advertisesMp3Ranges: Boolean,
         initialKbps: Int,
         private val durationById: Map<String, Int> = emptyMap(),
+        private val flacById: Map<String, ByteArray> = emptyMap(),
+        private val bitRateById: Map<String, Int> = emptyMap(),
     ) : AutoCloseable {
         private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         private val pool = Executors.newCachedThreadPool()
@@ -636,7 +743,9 @@ class AndroidAutomaticQualityTest {
         val refuseOnGetSongAfter = AtomicInteger(Int.MAX_VALUE)
         val failGetSongId = java.util.concurrent.atomic.AtomicReference<String?>(null)
         private data class StreamHold(val id: String, val maxBitRate: String?, val remaining: AtomicLong, val gate: CountDownLatch)
+        private data class ByteThrottle(val id: String, val maxBitRate: String?, val remaining: AtomicLong, val thenKbps: Int, val tripped: AtomicBoolean = AtomicBoolean(false))
         @Volatile private var streamHold: StreamHold? = null
+        @Volatile private var byteThrottle: ByteThrottle? = null
         @Volatile private var closed = false
         val url: String get() = "http://127.0.0.1:${server.localPort}"
 
@@ -646,6 +755,10 @@ class AndroidAutomaticQualityTest {
 
         fun clearStreamHold() {
             streamHold = null
+        }
+
+        fun throttleAfterBytes(id: String, maxBitRate: String?, afterBytes: Long, thenKbps: Int) {
+            byteThrottle = ByteThrottle(id, maxBitRate, AtomicLong(afterBytes), thenKbps)
         }
 
         init {
@@ -697,7 +810,9 @@ class AndroidAutomaticQualityTest {
                             return
                         }
                         val dur = durationById[id] ?: durationSeconds
-                        val json = """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"$id","title":"Automatic Song","artist":"Artist","album":"Album","duration":$dur,"bitRate":$sourceBitRateKbps,"suffix":"wav"}}}"""
+                        val suffix = if (id in flacById) "flac" else "wav"
+                        val bitRate = bitRateById[id] ?: sourceBitRateKbps
+                        val json = """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"$id","title":"Automatic Song","artist":"Artist","album":"Album","duration":$dur,"bitRate":$bitRate,"suffix":"$suffix"}}}"""
                         writeJson(out, json)
                     }
                     path.contains("/stream") -> {
@@ -712,8 +827,14 @@ class AndroidAutomaticQualityTest {
                         val rateInt = maxBitRate?.toIntOrNull()
                         val isMp3 = format == "mp3" && rateInt != null
                         val mp3Body = if (isMp3) mp3ByRate[rateInt] ?: mp3ByRate.values.first() else null
-                        val totalSize = mp3Body?.size?.toLong() ?: wavTotalLength
-                        val mime = if (isMp3) "audio/mpeg" else "audio/wav"
+                        val flacBody = if (!isMp3) flacById[id] else null
+                        val bodyBytes = mp3Body ?: flacBody
+                        val totalSize = bodyBytes?.size?.toLong() ?: wavTotalLength
+                        val mime = when {
+                            isMp3 -> "audio/mpeg"
+                            flacBody != null -> "audio/flac"
+                            else -> "audio/wav"
+                        }
                         val etag = if (isMp3) "\"etag-$id-$rateInt\"" else "\"etag-$id-orig\""
                         val canRange = !isMp3 || advertisesMp3Ranges
                         val range = if (canRange) parseRange(rangeHeader, totalSize) else null
@@ -735,7 +856,7 @@ class AndroidAutomaticQualityTest {
                         }
                         out.write(headerText.toByteArray())
                         out.flush()
-                        if (mp3Body != null) streamThrottled(out, id, maxBitRate, mp3Body, start.toInt(), len.toInt())
+                        if (bodyBytes != null) streamThrottled(out, id, maxBitRate, bodyBytes, start.toInt(), len.toInt())
                         else streamWavThrottled(out, id, maxBitRate, wavHeader, start, len)
                     }
                     else -> writeJson(out, """{"subsonic-response":{"status":"ok","version":"1.16.1"}}""")
@@ -743,7 +864,13 @@ class AndroidAutomaticQualityTest {
             }
         }
 
-        private fun waitIfHeld(id: String, maxBitRate: String?, bytesJustSent: Int): Boolean {
+        private fun noteBytesSent(id: String, maxBitRate: String?, bytesJustSent: Int): Boolean {
+            val trigger = byteThrottle
+            if (trigger != null && trigger.id == id && trigger.maxBitRate == maxBitRate) {
+                if (trigger.remaining.addAndGet(-bytesJustSent.toLong()) <= 0L && trigger.tripped.compareAndSet(false, true)) {
+                    throttleKbps.set(trigger.thenKbps)
+                }
+            }
             val hold = streamHold ?: return false
             if (hold.id != id || hold.maxBitRate != maxBitRate) return false
             if (hold.remaining.addAndGet(-bytesJustSent.toLong()) <= 0L) {
@@ -779,17 +906,17 @@ class AndroidAutomaticQualityTest {
                 }
                 try { out.write(chunk, 0, n); out.flush() } catch (_: Exception) { return }
                 sent += n
-                if (waitIfHeld(id, maxBitRate, n)) return
+                if (noteBytesSent(id, maxBitRate, n)) return
             }
         }
 
         private fun streamThrottled(out: java.io.OutputStream, id: String, maxBitRate: String?, body: ByteArray, start: Int, length: Int) {
             var sent = 0
-            val chunkSize = 4_096
             var nextDueNs = System.nanoTime()
             while (sent < length && !closed && !refuseConnections.get()) {
-                val n = minOf(chunkSize, length - sent)
                 val kbps = throttleKbps.get()
+                val chunkSize = if (kbps in 1..200) 512 else 4_096
+                val n = minOf(chunkSize, length - sent)
                 if (kbps > 0) {
                     val chunkNs = (n.toLong() * 8_000_000L) / kbps.toLong()
                     nextDueNs = maxOf(nextDueNs, System.nanoTime()) + chunkNs
@@ -804,7 +931,7 @@ class AndroidAutomaticQualityTest {
                     out.flush()
                 } catch (_: Exception) { return }
                 sent += n
-                if (waitIfHeld(id, maxBitRate, n)) return
+                if (noteBytesSent(id, maxBitRate, n)) return
             }
         }
 
@@ -894,6 +1021,44 @@ class AndroidAutomaticQualityTest {
         fun hasCurrentRead(): Boolean = AndroidPlaybackController::class.java.getDeclaredField("currentRead")
             .apply { isAccessible = true }.get(controller) != null
 
+        @Suppress("UNCHECKED_CAST")
+        fun preloadContiguousBytes(): Long {
+            val attempt = AndroidPlaybackController::class.java.getDeclaredField("preloadAttempt")
+                .apply { isAccessible = true }.get(controller) as AttemptId? ?: return 0L
+            val resources = AndroidPlaybackController::class.java.getDeclaredField("prefetchResources")
+                .apply { isAccessible = true }.get(controller) as Map<AttemptId, AndroidPrefetchPlaybackResource>
+            return resources[attempt]?.contiguousBytes ?: 0L
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun activePrefetchUnreadBytes(): Long {
+            val plan = AndroidPlaybackController::class.java.getDeclaredField("activePlan")
+                .apply { isAccessible = true }.get(controller) as PlaybackPlan? ?: return 0L
+            val attempt = plan.androidAttemptId ?: return 0L
+            val resources = AndroidPlaybackController::class.java.getDeclaredField("prefetchResources")
+                .apply { isAccessible = true }.get(controller) as Map<AttemptId, AndroidPrefetchPlaybackResource>
+            return resources[attempt]?.unreadContiguousBytes ?: 0L
+        }
+
+        fun steadySpeedKbps(): Int {
+            val estimator = AndroidPlaybackController::class.java.getDeclaredField("speedEstimator")
+                .apply { isAccessible = true }.get(controller) as PlaybackSpeedEstimator
+            return estimator.steadySpeedKbps()
+        }
+
+        fun freshWindowCount(): Int {
+            val estimator = AndroidPlaybackController::class.java.getDeclaredField("speedEstimator")
+                .apply { isAccessible = true }.get(controller) as PlaybackSpeedEstimator
+            return estimator.freshWindows().size
+        }
+
+        fun allFreshWindowsAtMost(maxKbps: Double): Boolean {
+            val estimator = AndroidPlaybackController::class.java.getDeclaredField("speedEstimator")
+                .apply { isAccessible = true }.get(controller) as PlaybackSpeedEstimator
+            val fresh = estimator.freshWindows()
+            return fresh.size >= PlaybackSpeedEstimator.MAX_WINDOWS && fresh.all { it.speedKbps <= maxKbps }
+        }
+
         override fun close() {
             controller.close(); store.close(); context.deleteDatabase(dbName)
             AndroidServerIdentity.requireValidation(OWNER)
@@ -967,6 +1132,102 @@ class AndroidAutomaticQualityTest {
                     }
                 }),
             )
+        }
+
+        fun registerTestFlacDecoder() {
+            val format = MediaFormat.createAudioFormat("audio/flac", 44_100, 1)
+            val caps = MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                .setMediaFormat(format)
+                .setIsEncoder(false)
+                .build()
+            val codecInfo = MediaCodecInfoBuilder.newBuilder()
+                .setName("OMX.test.flac.decoder")
+                .setIsEncoder(false)
+                .setIsSoftwareOnly(true)
+                .setCapabilities(caps)
+                .build()
+            ShadowMediaCodecList.addCodec(codecInfo)
+            val pcmFrame = ByteArray(4_096 * 2) // 4096 mono 16-bit PCM samples per FLAC frame
+            ShadowMediaCodec.addDecoder(
+                "OMX.test.flac.decoder",
+                ShadowMediaCodec.CodecConfig(16_384, 16_384, object : ShadowMediaCodec.CodecConfig.Codec {
+                    override fun process(input: ByteBuffer, output: ByteBuffer) {
+                        input.position(input.limit())
+                        val take = minOf(pcmFrame.size, output.remaining())
+                        output.put(pcmFrame, 0, take)
+                    }
+                }),
+            )
+        }
+
+        /** Valid 44.1 kHz 16-bit mono verbatim FLAC stream (~705 kbit/s) accepted by Media3 FlacExtractor. */
+        fun syntheticFlac(durationSeconds: Int): ByteArray {
+            val blockSize = 4_096
+            val sampleRate = 44_100
+            val frameCount = ((durationSeconds.toLong() * sampleRate) / blockSize).toInt().coerceAtLeast(1)
+            val totalSamples = frameCount.toLong() * blockSize
+            val out = ByteArrayOutputStream(frameCount * (blockSize * 2 + 12) + 64)
+            out.write(byteArrayOf('f'.code.toByte(), 'L'.code.toByte(), 'a'.code.toByte(), 'C'.code.toByte()))
+            // STREAMINFO block (last = 0x80, length = 34).
+            out.write(byteArrayOf(0x80.toByte(), 0x00, 0x00, 0x22))
+            val info = ByteBuffer.allocate(34).order(ByteOrder.BIG_ENDIAN)
+            info.putShort(blockSize.toShort()) // minBlockSize
+            info.putShort(blockSize.toShort()) // maxBlockSize
+            info.put(0); info.put(0); info.put(0) // minFrameSize (unknown)
+            info.put(0); info.put(0); info.put(0) // maxFrameSize (unknown)
+            val packed = (sampleRate.toLong() shl 44) or (0L shl 41) or (15L shl 36) or (totalSamples and 0xF_FFFF_FFFFL)
+            info.putLong(packed)
+            info.put(ByteArray(16)) // MD5 (unset)
+            out.write(info.array())
+
+            val silenceSubframe = ByteArray(1 + blockSize * 2).apply { this[0] = 0x02 } // verbatim, 0 wasted bits
+            val headerBuf = ByteArray(10)
+            for (i in 0 until frameCount) {
+                var hLen = 0
+                headerBuf[hLen++] = 0xFF.toByte()
+                headerBuf[hLen++] = 0xF8.toByte() // sync + fixed blocksize
+                headerBuf[hLen++] = 0xC9.toByte() // 4096 samples, 44.1 kHz
+                headerBuf[hLen++] = 0x08.toByte() // mono, 16-bit
+                when {
+                    i < 0x80 -> headerBuf[hLen++] = i.toByte()
+                    i < 0x800 -> {
+                        headerBuf[hLen++] = (0xC0 or (i ushr 6)).toByte()
+                        headerBuf[hLen++] = (0x80 or (i and 0x3F)).toByte()
+                    }
+                    else -> {
+                        headerBuf[hLen++] = (0xE0 or (i ushr 12)).toByte()
+                        headerBuf[hLen++] = (0x80 or ((i ushr 6) and 0x3F)).toByte()
+                        headerBuf[hLen++] = (0x80 or (i and 0x3F)).toByte()
+                    }
+                }
+                headerBuf[hLen++] = flacCrc8(headerBuf, hLen - 1)
+                val crc16 = flacCrc16(headerBuf, hLen, silenceSubframe)
+                out.write(headerBuf, 0, hLen)
+                out.write(silenceSubframe)
+                out.write((crc16 ushr 8) and 0xFF)
+                out.write(crc16 and 0xFF)
+            }
+            return out.toByteArray()
+        }
+
+        private fun flacCrc8(data: ByteArray, length: Int): Byte {
+            var crc = 0
+            for (i in 0 until length) {
+                crc = crc xor (data[i].toInt() and 0xFF)
+                repeat(8) { crc = if ((crc and 0x80) != 0) ((crc shl 1) xor 0x07) and 0xFF else (crc shl 1) and 0xFF }
+            }
+            return crc.toByte()
+        }
+
+        private fun flacCrc16(header: ByteArray, headerLen: Int, body: ByteArray): Int {
+            var crc = 0
+            fun feed(b: Byte) {
+                crc = crc xor ((b.toInt() and 0xFF) shl 8)
+                repeat(8) { crc = if ((crc and 0x8000) != 0) ((crc shl 1) xor 0x8005) and 0xFFFF else (crc shl 1) and 0xFFFF }
+            }
+            for (i in 0 until headerLen) feed(header[i])
+            for (b in body) feed(b)
+            return crc
         }
 
         fun syntheticWavHeader(seconds: Int, sampleRate: Int, channels: Int): ByteArray {
