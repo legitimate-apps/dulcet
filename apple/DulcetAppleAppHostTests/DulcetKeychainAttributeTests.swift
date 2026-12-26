@@ -52,6 +52,11 @@ final class DulcetKeychainAttributeTests: XCTestCase {
             reopened.trackRemovals(hasRows: { _ in !committed }, cleanFiles: { _, _ in true })
             XCTAssertEqual(try reopened.load(), committed ? (replace ? new : nil) : old)
             XCTAssertEqual(reopened.savedProviderInstanceIDs, committed ? (replace ? ["new"] : []) : ["old"])
+            if committed || replace {
+                let retired = committed ? "old" : "new"
+                XCTAssertThrowsError(try reopened.save(new, providerInstanceID: retired))
+                XCTAssertThrowsError(try reopened.stageReplacement(new, id: retired, serverIdentity: "", replacing: "other"))
+            }
         }
     }
 

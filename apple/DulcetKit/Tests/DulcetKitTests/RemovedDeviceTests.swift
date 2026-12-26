@@ -105,6 +105,21 @@ struct RemovedDeviceTests {
         #expect((try? credentials.load()) == nil)
     }
 
+    @Test func signingOutForgetsTheServerThatWasTriedAgain() async throws {
+        let request = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: "sam", password: "old", allowLocalHTTP: false)
+        let (store, credentials) = try launched(request)
+        store.selectSavedServer("here")
+        fail(.invalidCredentials)
+        store.removeAccount()
+        for _ in 0..<500 where store.snapshot.accountRemoval == .removing { await Task.yield() }
+        store.accountServerURL = saved.serverURL
+        store.accountUsername = saved.username
+        store.accountPassword = "new"
+        store.submitAccountConnection()
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: saved.username)))
+        #expect(credentials.providerInstanceID != nil && credentials.providerInstanceID != "here")
+    }
+
     /// Removed while the app is open: a page or the connection hears it first, and one look at the server says why.
     @Test(arguments: [DulcetAccountFailureKind.deviceRemoved, .invalidCredentials])
     func aRefusedPageTellsWhatHasToBeDone(_ answer: DulcetAccountFailureKind) throws {

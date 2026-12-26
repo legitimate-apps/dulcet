@@ -3811,6 +3811,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     private func finishAccountRemoval() {
+        addingServer = false
+        switchingToServerID = nil
         passwordFrom = nil
         endRemoval()
         providerInstanceID = nil
