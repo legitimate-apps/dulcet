@@ -558,7 +558,13 @@ public class AppleDownloadClient(
     public var serverNotBefore: Long = 0
         private set
 
-    private var unavailableAttempts = 0
+    public var unavailableAttempts: Int = 0
+        private set
+
+    public fun restoreServerWait(attempts: Int) {
+        unavailableAttempts = maxOf(unavailableAttempts, attempts.coerceIn(0, 9))
+    }
+
     private var identityUnavailable = false
 
     public fun checkServerNow() {
