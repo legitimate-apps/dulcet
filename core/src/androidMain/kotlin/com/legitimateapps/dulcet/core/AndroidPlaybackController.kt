@@ -2911,11 +2911,14 @@ public class AndroidPlaybackController internal constructor(
     }
 
     public suspend fun refreshSavedAccount(expected: PlaybackEndpointAccount): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
         val previous = account
-        if (closed || !withContext(AndroidPlaybackStorage.dispatcher) {
+        if (closed) return false
+        if (previous == expected) return installAccount(expected)
+        if (!withContext(AndroidPlaybackStorage.dispatcher) {
                 AndroidMediaBindingIdentity.sameAccount(store, previous, expected)
             }) return false
-        return !closed && account == previous && installAccount(expected)
+        return !closed && (account == expected || account == previous && installAccount(expected))
     }
 
     /** Refresh future requests without replacing the current item, prepared item or their resources. */
@@ -3055,7 +3058,11 @@ public class AndroidPlaybackController internal constructor(
                 }
             }
             if (Looper.myLooper() == Looper.getMainLooper()) prepare()
-            else runBlocking(Dispatchers.Main.immediate) { prepare() }
+            else runBlocking(Dispatchers.Main.immediate) {
+                instances.toList().forEach { controller ->
+                    if (!controller.refreshSavedAccount(account)) controller.close()
+                }
+            }
         }
         internal fun notifyServerAvailable(serverId: String, available: Boolean) {
             instances.filter { it.account.providerInstanceId == serverId }.forEach { controller ->

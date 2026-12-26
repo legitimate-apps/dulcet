@@ -257,7 +257,7 @@ class PlaybackService : MediaLibraryService() {
         val endpoint = PlaybackEndpointAccount(account.id, account.serverUrl, account.username, account.password, account.allowLocalHttp)
         playback?.let { existing ->
             if (existing.refreshSavedAccount(endpoint)) {
-                withContext(AndroidPlaybackStorage.dispatcher) {
+                withContext(Dispatchers.IO) {
                     AndroidDownloads.existingController(account.id)?.refreshAccount(endpoint)
                 }
                 if (!matches(account.id, record) || existing.isClosed) return null

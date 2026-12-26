@@ -22,7 +22,6 @@ import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.DownloadQuality
 import com.legitimateapps.dulcet.core.PlaybackEndpointAccount
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
@@ -35,28 +34,31 @@ import java.util.concurrent.TimeUnit
  * when the saved account changes or it was closed. An account being removed gets none.
  */
 public object AndroidDownloads {
-    private var current: AndroidDownloadController? = null
-    private var networkRegisteredFor: Context? = null
+    // Opening a store can call back to the main-thread player. Its availability checks
+    // must never wait for the factory while the factory waits for that callback.
+    private val factory = Any()
+    @Volatile private var current: AndroidDownloadController? = null
+    @Volatile private var networkRegisteredFor: Context? = null
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             val connectivity = networkRegisteredFor?.getSystemService(ConnectivityManager::class.java)
-            val controller = synchronized(this@AndroidDownloads) { current } ?: return
+            val controller = current ?: return
             controller.setNetworkMetered(isActiveNetworkMetered(connectivity))
             controller.notifyNetworkChanged()
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             val metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            synchronized(this@AndroidDownloads) { current }?.setNetworkMetered(metered)
+            current?.setNetworkMetered(metered)
         }
     }
 
     internal fun notifyAllowMobileDataChanged(enabled: Boolean) {
-        synchronized(this) { current }?.setAllowMobileData(enabled)
+        current?.setAllowMobileData(enabled)
     }
 
     internal fun notifyDownloadQualityChanged(quality: DownloadQuality) {
-        synchronized(this) { current }?.setDownloadQuality(quality)
+        current?.setDownloadQuality(quality)
     }
 
     private fun ensureNetworkMonitor(context: Context): Boolean {
@@ -77,7 +79,6 @@ public object AndroidDownloads {
     }
 
     /** Already-open account availability, without credentials, database work or controller creation. */
-    @Synchronized
     public fun existingController(serverId: String): AndroidDownloadController? =
         current?.takeIf { it.providerInstanceId == serverId && !it.isClosed }
 
@@ -86,42 +87,38 @@ public object AndroidDownloads {
     public fun controller(context: Context): AndroidDownloadController? =
         controller(context.applicationContext, AndroidAccountCredentialStore(context.applicationContext))
 
-    internal fun controller(context: Context, credentials: AccountCredentialStore): AndroidDownloadController? {
+    internal fun controller(context: Context, credentials: AccountCredentialStore): AndroidDownloadController? = synchronized(factory) {
         val activeId = try { credentials.activeAccountId() } catch (_: CredentialStoreException) { null }
         val account = try { credentials.load() } catch (_: CredentialStoreException) { null }
         // Validate raw saved state before constructing an endpoint or retiring either owner.
         if (account != null && !com.legitimateapps.dulcet.core.MediaBindingIdentity.isValidBinding(
                 account.id, account.serverUrl, account.username,
-            )) return null
+            )) return@synchronized null
         val endpoint = account?.let { PlaybackEndpointAccount(it.id, it.serverUrl, it.username, it.password, it.allowLocalHttp) }
-        // Acquire Main before the factory monitor. A download-first rebind synchronously releases
-        // playback there; Main must never wait for a monitor held by a caller waiting for Main.
-        return runBlocking(Dispatchers.Main.immediate) {
-            synchronized(this@AndroidDownloads) {
-                endpoint?.let(AndroidPlaybackController::prepareForMediaBinding)
-                current?.let { existing ->
-                    if (existing.providerInstanceId == activeId && endpoint != null &&
-                        existing.refreshAccount(endpoint)) return@synchronized existing
-                    existing.close()
-                    current = null
-                }
-                if (activeId == null || activeId in AccountRemovalJournal(context).pending()) return@synchronized null
-                // WorkManager initialises itself at process start through its startup provider; without it
-                // (a host test that never initialised it) no task could be started or found.
-                if (!WorkManager.isInitialized()) return@synchronized null
-                if (endpoint == null || endpoint.providerInstanceId != activeId) return@synchronized null
-                val settings = DownloadSettings.get(context)
-                val metered = ensureNetworkMonitor(context)
-                AndroidDownloadController(
-                    context,
-                    endpoint,
-                    WorkManagerDownloadTasks(context, endpoint.providerInstanceId),
-                    initialAllowMobileData = settings.allowMobileData.value,
-                    initialNetworkMetered = metered,
-                    initialDownloadQuality = settings.quality.value,
-                ).also { current = it }
-            }
+        if (activeId != null && com.legitimateapps.dulcet.core.AndroidAccountData.removalInProgress(activeId))
+            return@synchronized null
+        endpoint?.let(AndroidPlaybackController::prepareForMediaBinding)
+        current?.let { existing ->
+            if (existing.providerInstanceId == activeId && endpoint != null &&
+                existing.refreshAccount(endpoint)) return@synchronized existing
+            existing.close()
+            current = null
         }
+        if (activeId == null || activeId in AccountRemovalJournal(context).pending()) return@synchronized null
+        // WorkManager initialises itself at process start through its startup provider; without it
+        // (a host test that never initialised it) no task could be started or found.
+        if (!WorkManager.isInitialized()) return@synchronized null
+        if (endpoint == null || endpoint.providerInstanceId != activeId) return@synchronized null
+        val settings = DownloadSettings.get(context)
+        val metered = ensureNetworkMonitor(context)
+        AndroidDownloadController(
+            context,
+            endpoint,
+            WorkManagerDownloadTasks(context, endpoint.providerInstanceId),
+            initialAllowMobileData = settings.allowMobileData.value,
+            initialNetworkMetered = metered,
+            initialDownloadQuality = settings.quality.value,
+        ).also { current = it }
     }
 
     /**
@@ -131,14 +128,16 @@ public object AndroidDownloads {
      * a transfer blocked in a read stops when the read returns or times out).
      */
     public suspend fun releaseForSignOut(context: Context, serverId: String) {
-        val released = synchronized(this) {
-            val closed = current?.takeIf { it.providerInstanceId == serverId }?.also { it.close(); current = null }
-            if (current == null && networkRegisteredFor != null) {
-                val app = networkRegisteredFor
-                networkRegisteredFor = null
-                runCatching { app?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
+        val released = withContext(Dispatchers.IO) {
+            synchronized(factory) {
+                val closed = current?.takeIf { it.providerInstanceId == serverId }?.also { it.close(); current = null }
+                if (current == null && networkRegisteredFor != null) {
+                    val app = networkRegisteredFor
+                    networkRegisteredFor = null
+                    runCatching { app?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
+                }
+                closed
             }
-            closed
         }
         // WorkManager initialises itself at process start through its startup provider; only a host
         // test that never initialised it has no instance, and such a test enqueued nothing.
