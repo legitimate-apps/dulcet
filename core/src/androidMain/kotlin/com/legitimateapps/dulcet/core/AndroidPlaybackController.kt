@@ -998,6 +998,7 @@ public class AndroidPlaybackController internal constructor(
             if (selection == null || selection === before) return
             try {
                 ready.await()
+                storage?.awaitCommit()
             } finally {
                 if (!ready.isCompleted && selection === resolution && !closed) {
                     requestGeneration++
@@ -1497,14 +1498,22 @@ public class AndroidPlaybackController internal constructor(
             requestGeneration++; resolution?.cancel(); startJob?.cancel()
             dropHeldAdditions()
             capture(result.effects)
-            if (engine.takeOverGaplessPreload(takeOver)) {
-                sessionBridge?.refresh()
-                activePlan?.let(::loadArtwork)
-                publish()
-                fillQueueMetadata()
-                return
+            val generation = requestGeneration
+            scope.launch {
+                storage?.awaitCommit()
+                if (closed || generation != requestGeneration ||
+                    queue.snapshot().currentSession?.currentAttempt?.attemptId != takeOver) return@launch
+                // The engine can reach the boundary itself while the skip is being saved.
+                if (activePlan?.androidAttemptId == takeOver || wantsPlay && engine.takeOverGaplessPreload(takeOver)) {
+                    sessionBridge?.refresh()
+                    activePlan?.let(::loadArtwork)
+                    publish()
+                    fillQueueMetadata()
+                } else {
+                    transition(queue.replayCurrent(ServerId(account.providerInstanceId), shouldAutoPlay = wantsPlay),
+                        boundaryRecovery = wantsPlay)
+                }
             }
-            transition(queue.replayCurrent(ServerId(account.providerInstanceId), shouldAutoPlay = wantsPlay), boundaryRecovery = wantsPlay)
             return
         }
         routeRecoveryRestarts = null
