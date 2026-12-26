@@ -71,6 +71,7 @@ internal abstract class ReaderHandle(
         retryFirstListRead = false
         internalFailure = false
         deferredForCar = false
+        retry.answered()
     }
 
     /**

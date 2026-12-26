@@ -148,6 +148,18 @@ class ReaderReconnectRetryTest {
         assertEquals(2, env.server.count("getPlaylists"))
         runCurrent()
         assertEquals(3, env.server.count("getPlaylists"))
+
+        env.server.failWithError["getPlaylists"] = DomainError.Server.Busy(90.seconds)
+        list.refresh()
+        runCurrent()
+        env.server.failWithError.clear()
+        list.refresh()
+        runCurrent()
+        assertEquals(5, env.server.count("getPlaylists"))
+        env.server.base.lastScan = "2026-09-24T11:00:00Z"
+        reader.refreshEpoch()
+        runCurrent()
+        assertEquals(6, env.server.count("getPlaylists"), "an answer a person asked for ends the wait")
         reader.setForeground(false)
     }
 

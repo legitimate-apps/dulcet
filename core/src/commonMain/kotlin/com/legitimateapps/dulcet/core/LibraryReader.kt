@@ -1044,6 +1044,11 @@ internal class LibraryReader(
 
         val busy: DomainError.Server.Busy? get() = hold?.error
 
+        /** An answer ends the wait, also one that a person asked for before it was over. */
+        fun answered() {
+            list?.let { busyReads.remove(it) }
+        }
+
         var due: ComparableTimeMark? = null
             private set
         private var base = config.reconnectRetryInitialMillis
