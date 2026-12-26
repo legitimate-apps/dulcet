@@ -343,38 +343,31 @@ internal class PlaybackQueueController(
                 albumRawId = item.albumRawId,
             )
         }
-        queues.replaceQueue(
-            QueueState(
-                serverId = serverId,
-                entries = entries,
-                currentIndex = null,
-                repeatMode = repeatMode,
-                shuffleState = QueueShuffleState.Disabled,
-                station = request.station,
-            ),
-        )
-        queues.activate(serverId)
         val ordered = if (request.shuffle) {
-            val shuffled = queues.enableShuffle(serverId, shuffleRandom)
-            // Shuffle names no song, so one that can play now opens it rather than a probe.
-            val ready = shuffled.entries.indexOfFirst { canPlayItem(it.providerItemId) }
-            if (ready > 0) queues.move(serverId, shuffled.entries[ready].queueEntryId, 0) else shuffled
-        } else {
-            queues.load(serverId)
-        }
+            entries.toMutableList().apply {
+                shuffle(shuffleRandom)
+                // Shuffle names no song, so one that can play now opens it rather than a probe.
+                val ready = indexOfFirst { canPlayItem(it.providerItemId) }
+                if (ready > 0) add(0, removeAt(ready))
+            }
+        } else entries
         val currentIndex = when {
             request.shuffle -> 0
             allowUnavailable -> selectedOriginalIndex
             else -> request.items.take(selectedOriginalIndex).count { canPlayItem(it.itemId) }
         }
-        val selected = if (request.shuffle) {
-            ordered.entries[currentIndex]
-        } else {
-            entries[currentIndex]
-        }
-        val persisted = ordered.entries.indexOfFirst { it.queueEntryId == selected.queueEntryId }
-        check(persisted >= 0)
-        queues.setCurrentIndex(serverId, persisted)
+        val state = QueueState(
+            serverId = serverId,
+            entries = ordered,
+            currentIndex = currentIndex,
+            repeatMode = repeatMode,
+            shuffleState = if (request.shuffle) QueueShuffleState.Enabled else QueueShuffleState.Disabled,
+            station = request.station,
+        )
+        queues.replaceQueue(state, original = entries, activate = true)
+        // Shuffle used to start the saved entry, whose duration has millisecond precision.
+        val first = ordered[currentIndex]
+        val selected = if (request.shuffle) first.copy(duration = first.duration?.inWholeMilliseconds?.milliseconds) else first
         return beginSession(selected, replacingQueue = true, allowUnavailableCurrent = allowUnavailable)
     }
 

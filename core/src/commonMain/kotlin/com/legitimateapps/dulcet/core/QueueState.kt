@@ -219,26 +219,18 @@ internal class PersistentQueueStore(
         QueueTableWrites.record()
     }
 
-    fun replaceQueue(state: QueueState) {
-        require(state.shuffleState == QueueShuffleState.Disabled)
-        val stored = state.entries.mapIndexed { index, entry ->
-            StoredQueueEntry(entry, index.toLong(), index.toLong())
+    fun replaceQueue(state: QueueState, original: List<QueueEntry> = state.entries, activate: Boolean = false) {
+        require(original.size == state.entries.size)
+        val stored = original.mapIndexed { index, entry ->
+            StoredQueueEntry(entry, index.toLong(), state.order.positions.getValue(entry.queueEntryId).toLong())
         }
-        rewriteQueue(
-            serverId = state.serverId,
-            stored = stored,
-            currentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId,
-            repeatMode = state.repeatMode,
-            shuffleState = QueueShuffleState.Disabled,
-            replacesStation = true,
-            station = state.station,
-        )
+        writeQueue(state, stored, replacesStation = true, activate = activate)
     }
 
     /** The repeat mode to carry into the next queue: a station plays straight through without changing it. */
     fun repeatModeToCarry(serverId: ServerId): QueueRepeatMode =
         database.queueQueries.selectRepeatBeforeStation(serverId.value).executeAsOneOrNull()
-            ?.station_repeat_before?.let(::queueRepeatMode) ?: load(serverId).repeatMode
+            ?.let { queueRepeatMode(it.station_repeat_before ?: it.repeat_mode) } ?: QueueRepeatMode.Off
 
     /**
      * Adds a station's next page at the end and moves its place, together: a process that ends
@@ -605,6 +597,13 @@ internal class PersistentQueueStore(
             active.indexOfFirst { it.entry.queueEntryId == id }
                 .takeIf { it >= 0 }
         }
+        val state = QueueState(serverId, active.map(StoredQueueEntry::entry), currentIndex, repeatMode, shuffleState, station)
+        writeQueue(state, stored.sortedBy(StoredQueueEntry::originalPosition), replacesStation, activate = false)
+    }
+
+    private fun writeQueue(state: QueueState, stored: List<StoredQueueEntry>, replacesStation: Boolean, activate: Boolean) {
+        val serverId = state.serverId
+        val station = state.station
         write {
             database.transaction {
                 database.queueQueries.insertQueueStateIfMissing(serverId.value)
@@ -616,7 +615,7 @@ internal class PersistentQueueStore(
                     )
                 }
                 database.queueQueries.deleteQueueEntries(serverId.value)
-                stored.sortedBy(StoredQueueEntry::originalPosition).forEach { row ->
+                stored.forEach { row ->
                     insertEntry(
                         serverId,
                         row.entry,
@@ -624,15 +623,8 @@ internal class PersistentQueueStore(
                         row.playbackPosition,
                     )
                 }
-                updateState(
-                    QueueState(
-                        serverId = serverId,
-                        entries = active.map(StoredQueueEntry::entry),
-                        currentIndex = currentIndex,
-                        repeatMode = repeatMode,
-                        shuffleState = shuffleState,
-                    ),
-                )
+                updateState(state)
+                if (activate) database.queueQueries.activateQueue(serverId.value)
             }
         }
     }

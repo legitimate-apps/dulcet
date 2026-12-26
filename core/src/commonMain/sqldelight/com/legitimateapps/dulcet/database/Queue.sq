@@ -64,7 +64,7 @@ FROM queue_state
 WHERE server_id = ?;
 
 selectRepeatBeforeStation:
-SELECT station_repeat_before
+SELECT station_repeat_before, repeat_mode
 FROM queue_state
 WHERE server_id = ?;
 
