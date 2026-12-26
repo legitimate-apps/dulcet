@@ -229,6 +229,29 @@ import Testing
         #expect(link.queue.state.turn == 2 && player.listenRows?.current == "C")
     }
 
+#if os(iOS) || os(macOS)
+    @MainActor @Test(arguments: [false, true]) func leavingCancelsDiscoverPlayback(playlist: Bool) async throws {
+        let (store, answer, plays) = listeningReader()
+        let player = Player(rows: .init(rows: [], current: nil, plays: false))
+        store.listenTogether = DulcetListening(player: player) { nil }
+        store.listenTogether?.onParticipation?(true, false)
+        let ref = DulcetDiscoverLibraryRef(providerInstanceId: "provider-reader", type: "song", id: "chosen")
+        if playlist { store.playDiscoverSongs([ref], name: "List") } else { store.openDiscoverLibrary(ref) }
+        await Task.yield()
+        store.listenTogether?.onParticipation?(false, false)
+        for _ in 0..<100 {
+            if answer() {
+                await store.discoverSongsPlaying?.value
+                #expect(plays() == 0)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("No song lookup")
+    }
+
+#endif
+
     @MainActor @Test func aGuestStationContinuesFromItsLatestPageWhenTheGuestLeaves() {
         let rows = [DulcetListenRows.Row(id: "a", track: track("A"))]
         let player = Player(rows: .init(rows: rows, current: "a", plays: true))

@@ -257,26 +257,27 @@ extension DulcetPresentationStore {
     /// Plays the first of these songs as soon as it is found on the server, and lets the others follow.
     func playDiscoverSongs(_ songs: [DulcetDiscoverLibraryRef], name: String) {
         guard let session = librarySession, let lookup = session.reader as? any DulcetLibrarySongLookingUp, !songs.isEmpty else { return }
-        let generation = session.readerGeneration
+        let stillWanted = beginReaderPlay()
         discoverSongsPlaying?.cancel()
         discoverSongsPlaying = Task { [weak self, weak session] in
             var following: [DulcetTrack] = []
+            var wanted = stillWanted
             var first: DulcetTrack?
             for song in songs {
                 guard song.providerInstanceId == session?.account?.providerInstanceID else { continue }
                 let found = DulcetSongLookup()
                 let item = await found.item { lookup.lookupLibrarySong(song, completion: $0) }
-                guard !Task.isCancelled, let self, let session, session === librarySession, generation == session.readerGeneration else { return }
+                guard !Task.isCancelled, let self, wanted() else { return }
                 guard let item, !item.isUnavailableOffline, let track = item.playableTrack else { continue }
                 if first == nil {
                     first = track
                     playReaderTracks([track], sourceKind: .library, sourceID: nil, sourceName: name)
+                    wanted = currentQueueCheck()
                 } else {
                     following.append(track)
                 }
             }
             guard let self, let first else { session?.post(DulcetStrings.discoverLookupUnavailable); return }
-            // Something else was put on meanwhile.
             guard isNowPlaying(first), !following.isEmpty else { return }
             editQueue(.playLater(.init(tracks: following, sourceKind: .library, sourceID: nil, sourceDisplayName: name)))
         }

@@ -4150,6 +4150,18 @@ func wishlistMetadataUsesTheReaderStackAndReturnsToItsPendingList() throws {
 }
 
 
+@MainActor func listeningReader() -> (store: DulcetPresentationStore, answer: () -> Bool, plays: () -> Int) {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    return (DulcetPresentationStore(source: source), {
+        guard let reader = factory.made.first, !reader.songLookupCompletions.isEmpty else { return false }
+        reader.songLookupCompletions.removeFirst()(item("track", "chosen"))
+        return true
+    }, { source.queues.count })
+}
+
 @Test(arguments: [Int64?.none, Int64?.some(180_000)]) @MainActor
 func discoverSongPlaybackUsesAnExactScopedLookupWithoutATitleSearch(duration: Int64?) throws {
     let factory = RecordingReaderFactory()
