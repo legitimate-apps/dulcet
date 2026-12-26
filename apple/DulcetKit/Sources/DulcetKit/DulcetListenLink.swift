@@ -275,10 +275,11 @@ public struct DulcetListenRows: Equatable, Sendable {
         guard active, let player, let current = state.current else { return }
         resolve(state.entries)
         everShared.formUnion(state.entries.map(\.id))
-        guard shownList != state.list || shownTurn != state.turn || last == nil
+        let needsJump = shownTurn != state.turn || player.listenRows?.current.map(shared) != current || missing != nil
+        guard shownList != state.list || needsJump || last == nil
                 || known(state).map(\.id) != sharedOrder(state) || !takenOut(of: state).isEmpty else { return }
         if absent.contains(current) {
-            if shownTurn != state.turn || shownList != state.list { change { player.listenStepOut() } }
+            if needsJump || shownList != state.list { change { player.listenStepOut() } }
             missing = state.entries.first { $0.id == current }.map { entry in
                 Missing(title: entry.title, hasNext: state.upcoming.first.map { !absent.contains($0.id) } ?? false)
             }
@@ -308,7 +309,7 @@ public struct DulcetListenRows: Equatable, Sendable {
                 player.listenStart(here.compactMap { found[$0.id] }, at: index, plays: state.playing) { learn($0, here) }
             } else {
                 bringListTogether(state, here, player)
-                if shownTurn != state.turn, let id = local(current) { player.listenJump(to: id, plays: state.playing) }
+                if needsJump, let id = local(current) { player.listenJump(to: id, plays: state.playing) }
             }
         }
         missing = nil

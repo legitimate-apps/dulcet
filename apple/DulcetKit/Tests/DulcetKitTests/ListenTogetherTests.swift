@@ -193,6 +193,21 @@ import Testing
         #expect(player.listenRows?.current == "own" && player.listenRows?.plays == false)
     }
 
+    @MainActor @Test func competingJumpsPlayTheWinningEntryEvenOnTheSameTurn() {
+        let rows = ["A", "B", "C"].map { DulcetListenRows.Row(id: $0, track: track($0)) }
+        let player = Player(rows: .init(rows: rows, current: "A", session: "1", plays: true))
+        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        link.startWithOwnQueue()
+        var other = DulcetListenQueue(me: Self.b)
+        _ = other.receive(link.queue.state)
+        player.listenRows?.current = "B"
+        player.listenRows?.session = "2"
+        link.queueChanged()
+        #expect(link.queue.state.current == "B")
+        link.receive(other.perform(.go(leaving: 1, to: "C", playing: true, ended: false))!)
+        #expect(link.queue.state.turn == 2 && player.listenRows?.current == "C")
+    }
+
     @MainActor private final class Player: DulcetListenPlaying {
         var listenAccount = UUID()
         var listenProvider: String? { "p" }
