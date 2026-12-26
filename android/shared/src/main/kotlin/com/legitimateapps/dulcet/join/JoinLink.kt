@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.join
 
+import com.legitimateapps.dulcet.core.MediaBindingIdentity
 import java.io.UnsupportedEncodingException
 import java.net.InetAddress
 import java.net.URI
@@ -71,8 +72,10 @@ sealed interface JoinLink {
             return '.' !in host || listOf(".local", ".lan", ".home", ".home.arpa", ".internal").any(host::endsWith)
         }
 
-        fun isSame(one: String, other: String): Boolean = bare(one) == bare(other)
-
-        private fun bare(text: String) = text.removePrefix("https://").removePrefix("http://").removeSuffix("/").lowercase()
+        fun isSame(one: String, other: String): Boolean {
+            fun endpoint(address: String) = MediaBindingIdentity.canonicalServerUrl(
+                if ("://" in address) address else "http://$address")
+            return endpoint(one)?.let { it == endpoint(other) } ?: false
+        }
     }
 }
