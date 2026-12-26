@@ -1905,8 +1905,8 @@ default. The preference is:
   quality, the lighter one is dropped and the playing one goes on.
   Only a track-owned failure of the Automatic MP3 retries the original, once in the same
   listen at the saved position. Connection and account failures retain normal recovery.
-  A foreground 429 waits Retry-After, capped at ten seconds per wait within the transport
-  retry budget. Pause stops polling until Play. Skip, stop and sign-out cancel the wait. Record delivered format
+  A foreground read honours a busy server's `Retry-After` within the transport retry budget (§12.9).
+  Pause stops polling until Play. Skip, stop and sign-out cancel the wait. Record delivered format
   and range support before handing bytes to the decoder. The controller decides seekability
   for both the app and remote controls. Prefer downloads. An online
   original request excludes lighter cache entries. Cache only complete validated representations
@@ -2241,10 +2241,13 @@ Listing route and interruption events is not a policy. The normative policy:
   15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
   monotonic clock (never persisted; a try already under way can still run to the request timeout).
   Finding none of the server's addresses ready is such a loss too, and so is a gateway that could not reach
-  the server (502–504, 520–524, 530) unless its body is JSON or XML: the song keeps what it has. A returning network
-  or path/topology change wakes any waiting or in-flight read immediately so the same item
+  the server (502–504, 520–524, 530) unless its body is JSON or XML. A 503 with a usable `Retry-After`
+  counts as busy like a 429 (§16.14), even if the body is cut short, unless its envelope reports an
+  authentication error. Neither refusal counts against the address. A foreground read waits at least
+  the requested interval or returns `Server.Busy` if it would exceed the remaining transport budget.
+  A returning network or path/topology change wakes a connectivity retry immediately so the same item
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
-  meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
+  meanwhile the engine shows buffering once buffered audio runs out. Any other refusal, rejected
   redirect, validation failure, or TLS/certificate error (`NSURLError` server-certificate family
   and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcode without such
   a tag is never asked again, and a stream that has answered no read fails at once. A connection cut during the

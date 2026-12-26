@@ -1096,9 +1096,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 let read = UUID()
                 self.setTaskCompletion(taskIdentifier: task.taskIdentifier, prefetch: prefetch, abortWholeResponse: abortWhole, receive: progressive.map { buffer in
                     { @Sendable data, response in
-                        // A busy reply is never part of the audio representation, and of two reads side by side
-                        // only the one that goes on fills it.
-                        if (response as? HTTPURLResponse)?.statusCode != 429, isCurrent() { buffer.append(data, response: response, of: read) }
+                        if isCurrent() { buffer.append(data, response: response, of: read) }
                     }
                 }, bodySnapshot: progressive.map { buffer in
                     { @Sendable in buffer.snapshot() }
@@ -1127,7 +1125,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                             return
                         }
                     }
-                    if error is PlaybackTransfer.Interruption {
+                    let http = response as? HTTPURLResponse
+                    let unavailableWait = http?.statusCode == 503
+                        ? TimeInterval.parsedRetryAfter(http?.value(forHTTPHeaderField: "Retry-After"), now: Date()) : nil
+                    let semanticRefusal = unavailableWait != nil || http.map { [401, 403, 429].contains($0.statusCode) } == true
+                    if error is PlaybackTransfer.Interruption, !semanticRefusal {
                         if isCurrent() { progressive?.prepareForReplay() }
                         again()
                         return
@@ -1135,7 +1137,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     // A retagged file makes If-Range return 200 instead of 206. If the length
                     // matches, ask once without If-Range to adopt the new tag; if it changed, fail
                     // as a connection loss so route recovery reopens the song at its place.
-                    if abortWhole, let http = response as? HTTPURLResponse, Self.isWholeAudioFallback(http), let sentRangeIdentity {
+                    if abortWhole, let http, Self.isWholeAudioFallback(http), let sentRangeIdentity {
                         if let total = Self.resourceTotalLength(in: http), total != sentRangeIdentity.length {
                             completion(.failed(error: .transport, refreshReason: nil))
                         } else {
@@ -1156,24 +1158,22 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     // -1005, so the load stays the lost connection. Only a close-delimited body has
                     // no framing to check, and a real drop there still passes as the whole
                     // representation.
-                    let lostConnectionResponse = error.map { Self.isLostConnection($0) } == true
-                        ? response as? HTTPURLResponse : nil
+                    let lostConnectionResponse = error.map { Self.isLostConnection($0) } == true ? http : nil
                     let endedShort = lostConnectionResponse.map {
                         $0.statusCode == 200 && Self.resourceTotalLength(in: $0) != nil
                     } == true && !data.isEmpty
                     // Preserve the account-level refusal, including its Retry-After, for the
                     // validator even when the refused body is cut. It cannot fail over aliases.
-                    let semanticRefusal = (response as? HTTPURLResponse).map { [401, 403, 429].contains($0.statusCode) } == true
                     guard error == nil || endedShort || semanticRefusal else {
                         failTransport(Self.closedFailure(for: error), error)
                         return
                     }
-                    guard let http = response as? HTTPURLResponse else {
+                    guard let http else {
                         completion(.failed(error: .transport, refreshReason: nil))
                         return
                     }
                     // A gateway that could not reach the server is no word of the server's about the song.
-                    if Self.isGatewayWithoutServer(http) {
+                    if unavailableWait == nil, Self.isGatewayWithoutServer(http) {
                         failTransport(.transport, URLError(.cannotConnectToHost))
                         return
                     }
@@ -1193,11 +1193,6 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         ))
                         return
                     }
-                    if http.statusCode != 200, let progressive {
-                        self.lock.lock()
-                        if self.progressiveBuffer === progressive { self.progressiveBuffer = nil }
-                        self.lock.unlock()
-                    }
                     let body = data
                     let response = DulcetPlaybackHTTPResponse(
                         statusCode: http.statusCode,
@@ -1208,12 +1203,29 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         contentRange: http.value(forHTTPHeaderField: "Content-Range"),
                         body: body
                     )
-                    switch self.validator.validate(
+                    let validation = self.validator.validate(
                         response: response,
                         expectedContainer: self.expectedContainer,
                         requestedRange: request.range,
                         requiresAudioSignature: request.requiresAudioSignature
-                    ) {
+                    )
+                    if let unavailableWait {
+                        if case let .rejected(error, reason) = validation, error == .authentication || error == .forbidden {
+                            completion(.failed(error: error, refreshReason: reason))
+                        } else if let busy, !self.lock.withLock({ self.isPrefetch }) {
+                            busy(unavailableWait)
+                        } else {
+                            // Match the core's one-day ceiling when passing the wait on to a preload.
+                            completion(.failed(error: .serverBusy(retryAfter: min(86_400, unavailableWait)), refreshReason: nil))
+                        }
+                        return
+                    }
+                    if http.statusCode != 200, let progressive {
+                        self.lock.lock()
+                        if self.progressiveBuffer === progressive { self.progressiveBuffer = nil }
+                        self.lock.unlock()
+                    }
+                    switch validation {
                     case let .accepted(contentInformation):
                         if http.statusCode == 206, let took {
                             self.lock.withLock { self.transferObserver }?(.init(bytes: Int64(body.count),
@@ -1380,6 +1392,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     fileprivate func receive(_ response: URLResponse, taskIdentifier: Int) -> Bool {
         let now = monotonicNow()
         lock.lock()
+        // Keep a refusal's own body for envelope validation, separate from any audio already buffered.
+        if let http = response as? HTTPURLResponse, http.statusCode == 429 || http.statusCode == 503 {
+            transfersByTask[taskIdentifier]?.receive = nil
+            transfersByTask[taskIdentifier]?.bodySnapshot = nil
+        }
         transfersByTask[taskIdentifier]?.response = response
         transfersByTask[taskIdentifier]?.answeredAt = now
         let progress = transfersByTask[taskIdentifier]?.progress
@@ -1486,8 +1503,8 @@ struct PlaybackTransfer {
     typealias Completion = @Sendable (Data, URLResponse?, Error?, Took?) -> Void
     let completion: Completion
     let cancellation: @Sendable () -> Void
-    let receive: (@Sendable (Data, URLResponse?) -> Void)?
-    let bodySnapshot: (@Sendable () -> Data)?
+    var receive: (@Sendable (Data, URLResponse?) -> Void)?
+    var bodySnapshot: (@Sendable () -> Data)?
     let progress: (@Sendable (Bool) -> Void)?
     private let startedAt: ContinuousClock.Instant
     var answeredAt: ContinuousClock.Instant?
@@ -1994,7 +2011,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         let delay: TimeInterval
         if let requested {
             busyWithoutRetryAfter = 0
-            delay = min(10, requested)
+            delay = requested
         } else {
             let delays: [TimeInterval] = [1, 2, 4, 8, 15]
             delay = delays[min(busyWithoutRetryAfter, delays.count - 1)]
