@@ -162,6 +162,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let base: String?
         let generation: Int64?
         let attempt: Int64?
+        var receiptSaved = false
     }
     private var earlyEnds: [TransferEnd] = []
     private var routeReports: [String: Int] = [:]
@@ -2392,7 +2393,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     ) {
         guard let client else { return }
         guard !waitingForRouteReport(prepared.routeBaseUrl), remoteEligible, !identityRejected,
-              client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
+              client.canDispatchDownload(prepared: prepared) else {
             client.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
             scheduleNextDownload()
             return
@@ -2474,7 +2475,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         authorizedTaskGenerations[task.taskIdentifier] = reconciliationGeneration
         guard client.canStartDownload(downloadIdentifier: prepared.downloadIdentifier),
               !waitingForRouteReport(prepared.routeBaseUrl),
-              client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
+              client.canDispatchDownload(prepared: prepared) else {
             removedTaskIdentifiers.insert(task.taskIdentifier)
             client.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
             task.cancel()
@@ -2635,7 +2636,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func finishBackgroundEventsAfterFramingTimeout() {
-        secureEarlyEnds()
         guard !isAppActive, reconciled, hasActiveFramingVerifications else {
             completeBackgroundEvents()
             return
@@ -3213,15 +3213,20 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let savedAt: Int64
     }
 
-    private func secureEarlyEnds() {
-        guard !earlyEnds.isEmpty else { return }
+    private func secureEarlyEnds() -> Bool {
+        guard earlyEnds.contains(where: { !$0.receiptSaved }) else { return true }
         let inbox = downloadInboxURL
-        try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        } catch {
+            return false
+        }
         var options: Data.WritingOptions = .atomic
         #if os(iOS)
         options.insert(.completeFileProtectionUntilFirstUserAuthentication)
         #endif
-        for end in earlyEnds {
+        for index in earlyEnds.indices where !earlyEnds[index].receiptSaved {
+            let end = earlyEnds[index]
             guard let stamp = end.task.downloadTaskStamp, let generation = stamp.credentialGeneration,
                   let base = end.base ?? stamp.routeBaseURL,
                   let address = URL(string: base)?.downloadAddressWithoutQuery else { continue }
@@ -3233,8 +3238,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 savedAt: Date().downloadWallClockMilliseconds)
             // One atomic file keeps opaque credentials out of the delivery metadata and database.
             let file = inbox.appendingPathComponent(UUID().uuidString + ".interruption")
-            try? PropertyListEncoder().encode(receipt).write(to: file, options: options)
+            do {
+                try PropertyListEncoder().encode(receipt).write(to: file, options: options)
+                earlyEnds[index].receiptSaved = true
+            } catch {
+                continue
+            }
         }
+        return earlyEnds.allSatisfy(\.receiptSaved)
     }
 
     private func restoreInterruptions(interrupted: Set<String>) {
@@ -3479,8 +3490,19 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
             }
             guard backgroundEventsWaitTask == nil else { return }
             backgroundEventsWaitTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: Self.backgroundFramingWaitLimit)
+                let deadline = ContinuousClock.now.advanced(by: Self.backgroundFramingWaitLimit)
+                try? await Task.sleep(until: deadline - .seconds(2), clock: .continuous)
                 guard !Task.isCancelled, let self else { return }
+                if !self.secureEarlyEnds() {
+                    NSLog("Could not save all download interruptions")
+                    try? await Task.sleep(until: deadline - .seconds(1), clock: .continuous)
+                    guard !Task.isCancelled else { return }
+                    if !self.secureEarlyEnds() {
+                        NSLog("Download interruption retry failed")
+                    }
+                }
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                guard !Task.isCancelled else { return }
                 self.finishBackgroundEventsAfterFramingTimeout()
             }
         }
