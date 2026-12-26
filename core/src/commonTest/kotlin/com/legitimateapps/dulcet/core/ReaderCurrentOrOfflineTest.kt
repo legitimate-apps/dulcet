@@ -1414,7 +1414,26 @@ class ReaderCurrentOrOfflineTest {
     }
 
     @Test
-    fun rescanDoesNotMoveADownloadOntoATrackWhoseDurationDiffers() = sessionTest { env ->
+    fun rescanAcceptsTwoSecondsOfRoundingOnlyForAUniqueSameSizeFile() = sessionTest { env ->
+        val paths = rescan(
+            env,
+            before = (1..3).map { rescanTrack("old-$it", number = it, size = 4096) },
+            downloaded = listOf("old-1", "old-2", "old-3"),
+            after = listOf(
+                rescanTrack("rounded", number = 1, duration = 62_000, size = 4096),
+                rescanTrack("longer", number = 2, duration = 62_001, size = 4096),
+                rescanTrack("first", number = 3, duration = 59_000, size = 4096),
+                rescanTrack("second", number = 3, duration = 61_000, size = 4096),
+            ),
+            sourceSize = 4096,
+        )
+        assertEquals("old-1.file", paths["rounded"])
+        assertEquals("old-2.file", paths["old-2"])
+        assertEquals("old-3.file", paths["old-3"])
+    }
+
+    @Test
+    fun rescanRequiresExactDurationWithoutKnownSizes() = sessionTest { env ->
         val paths = rescan(
             env,
             before = listOf(rescanTrack("old-a", duration = 60_000)),

@@ -977,16 +977,9 @@ internal class BoundSeenCache internal constructor(
         val normalizedTitle: String,
         val discNumber: Long?,
         val trackNumber: Long?,
-        val durationMilliseconds: Long,
     )
 
-    /**
-     * When a server rescan regenerates track IDs within the same album, unambiguously 1-to-1
-     * re-associate complete/stale downloads from the gone track to its newly-appearing replacement
-     * so downloaded files remain playable without re-downloading. A match needs the same title,
-     * disc, track number and duration, no conflicting container, and no conflicting source size
-     * when both are known. Runs inside [writeAlbumDetail]'s transaction.
-     */
+    /** Match in both directions, including gone tracks that were never downloaded. */
     private fun reassociateRescannedDownloads(
         goneRawIds: List<String>,
         presentTracks: List<CacheTrackRecord>,
@@ -995,43 +988,33 @@ internal class BoundSeenCache internal constructor(
         if (goneRawIds.isEmpty() || presentTracks.isEmpty()) return
         val downloadsQueries = database.downloadsQueries
         val offlineQueries = database.offlineLibraryQueries
-
-        // Group ALL gone tracks (not only downloaded ones) by key so a duplicate gone track
-        // makes the key ambiguous instead of falsely looking 1-to-1.
-        val allGoneByKey = goneRawIds.mapNotNull { oldRawId ->
-            val track = queries.selectTrack(serverId, oldRawId).executeAsOneOrNull() ?: return@mapNotNull null
-            val normalizedTitle = track.normalized_title?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-            val duration = track.duration_milliseconds ?: return@mapNotNull null
-            RescanTrackKey(normalizedTitle, track.disc_number, track.track_number, duration) to track
-        }.groupBy({ it.first }, { it.second })
-        if (allGoneByKey.isEmpty()) return
-
-        val presentByKey = presentTracks.mapNotNull { track ->
-            val normalizedTitle = normalizeSearchText(track.title).takeIf(String::isNotBlank) ?: return@mapNotNull null
-            val duration = track.durationMilliseconds ?: return@mapNotNull null
-            RescanTrackKey(
-                normalizedTitle = normalizedTitle,
-                discNumber = track.discNumber?.toLong(),
-                trackNumber = track.trackNumber?.toLong(),
-                durationMilliseconds = duration,
-            ) to track
-        }.groupBy({ it.first }, { it.second })
-
-        allGoneByKey.forEach { (key, matchingGone) ->
-            if (matchingGone.size != 1) return@forEach
-            val matchingPresent = presentByKey[key] ?: return@forEach
-            if (matchingPresent.size != 1) return@forEach
-            val oldTrack = matchingGone.single()
-            val newTrack = matchingPresent.single()
+        val gone = goneRawIds.mapNotNull { queries.selectTrack(serverId, it).executeAsOneOrNull() }
+        val presentByKey = presentTracks.groupBy {
+            RescanTrackKey(normalizeSearchText(it.title), it.discNumber?.toLong(), it.trackNumber?.toLong())
+        }
+        val matches = gone.associateWith { old ->
+            val title = old.normalized_title?.takeIf(String::isNotBlank) ?: return@associateWith emptyList()
+            val duration = old.duration_milliseconds ?: return@associateWith emptyList()
+            val candidates = presentByKey[RescanTrackKey(title, old.disc_number, old.track_number)].orEmpty()
+            val size by lazy { offlineQueries.selectSourceSnapshot(serverId, old.raw_id).executeAsOneOrNull()?.size_bytes }
+            candidates.filter { track ->
+                val next = track.durationMilliseconds ?: return@filter false
+                val container = track.sourceContainer?.cacheWireName()
+                if (old.source_container != null && container != null && old.source_container != container) return@filter false
+                next == duration || (kotlin.math.abs(next - duration) <= 2_000 &&
+                    container != null && container == old.source_container &&
+                    track.sourceSizeBytes != null && track.sourceSizeBytes > 0 && track.sourceSizeBytes == size)
+            }
+        }
+        val counts = matches.values.flatten().groupingBy { it.rawId }.eachCount()
+        matches.forEach { (oldTrack, candidates) ->
+            val newTrack = candidates.singleOrNull() ?: return@forEach
+            if (counts[newTrack.rawId] != 1) return@forEach
             // Never steal a deleted track's download onto an already-present sibling track.
             if (newTrack.rawId in previouslyPresentIds) return@forEach
             val oldDownloads = downloadsQueries.selectDownloadsForItem(serverId, oldTrack.raw_id).executeAsList()
                 .filter { it.state == "complete" || it.state == "stale" }
             if (oldDownloads.isEmpty()) return@forEach
-            val oldContainer = oldTrack.source_container
-            val newContainer = newTrack.sourceContainer?.cacheWireName()
-            if (oldContainer != null && newContainer != null && oldContainer != newContainer) return@forEach
-
             var movedAny = false
             oldDownloads.forEach { dl ->
                 if (downloadsQueries.selectDownloadByIdentity(serverId, newTrack.rawId, dl.transcode_profile)
@@ -1043,6 +1026,7 @@ internal class BoundSeenCache internal constructor(
                 // a remaster) is not the downloaded one: leave it to download afresh.
                 val downloadedSize = dl.source_size_bytes
                 val newSize = newTrack.sourceSizeBytes
+                if (oldTrack.duration_milliseconds != newTrack.durationMilliseconds && downloadedSize == null) return@forEach
                 if (downloadedSize != null && newSize != null && downloadedSize != newSize) return@forEach
                 val retention = offlineQueries.selectRetention(serverId, oldTrack.raw_id, dl.transcode_profile)
                     .executeAsOneOrNull()
