@@ -152,12 +152,17 @@ class AndroidDownloadReliabilityTest {
         // Longer than one read, so there is something left to go on with.
         val audio = WAV_AUDIO + ByteArray(400_000) { (it % 253).toByte() }
         val halfWay = CountDownLatch(1)
+        val kept = java.util.concurrent.atomic.AtomicReference<File?>(null)
         WireServer { request ->
+            val partial = kept.get()
             if (request.headers["range"] != null) {
                 val from = request.headers.getValue("range").removePrefix("bytes=").removeSuffix("-").toInt()
                 WireReply(206, audio.copyOfRange(from, audio.size),
                     headers = mapOf("Content-Range" to "bytes $from-${audio.size - 1}/${audio.size}"))
             } else WireReply(200, audio, pauseAfter = STOP_AT, pause = {
+                // The song begins once the first bytes are kept, not merely sent.
+                val giveUp = System.nanoTime() + 20_000_000_000
+                while ((partial?.length() ?: 0L) < STOP_AT && System.nanoTime() < giveUp) Thread.sleep(5)
                 AndroidSongLine.set(player, true); halfWay.await(20, TimeUnit.SECONDS)
             })
         }.use { server ->
@@ -172,11 +177,12 @@ class AndroidDownloadReliabilityTest {
                         SERVER_ID, item.rawId, DownloadIdentity.ORIGINAL_PROFILE, 0, 1, 0, NOW)
                 } finally { store.close() }
                 val id = tasks.started.single().first
+                kept.set(File(controller.temporaryPathForTest(id)))
                 val first = async(Dispatchers.IO) { controller.runTask(id) }
                 withTimeout(20_000) { AndroidSongLine.isNeeded.first { it } }
                 halfWay.countDown()
                 assertEquals(AndroidDownloadRunOutcome.PausedForWiFi, withTimeout(20_000) { first.await() })
-                assertTrue(File(controller.temporaryPathForTest(id)).length() >= STOP_AT)
+                assertTrue(assertNotNull(kept.get()).length() >= STOP_AT)
                 controller.scheduleNext()
                 assertEquals(1, tasks.started.size)
 
