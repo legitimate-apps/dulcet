@@ -62,13 +62,14 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
             query("SELECT id,artist,played FROM service_song WHERE user_id=?", userId) { Triple(it.string("id"), it.string("artist"), it.longOrNull("played")) }
         }.groupBy { SongTitles.artist(it.second) }.mapValues { (_, songs) -> RadioSkips.artist(songs.mapNotNull { (id) -> skipped[id]?.at }, songs.count { it.third != null }, now) }
         return ctx.db.read {
-        query("SELECT s.id,s.artist,p.weight,s.played FROM service_pick p JOIN service_song s ON s.id=p.song_id WHERE p.user_id=? AND p.station=? AND p.retired IS NULL ORDER BY s.id", userId, station) {
+        query("SELECT s.id,s.artist,p.weight,s.played,s.uri FROM service_pick p JOIN service_song s ON s.id=p.song_id WHERE p.user_id=? AND p.station=? AND p.retired IS NULL ORDER BY s.id", userId, station) {
+            if (songs.quiet(userId, it.string("uri").substringBefore("://"))) return@query null
             val rested = it.longOrNull("played")?.let { at -> ((now - at).toDouble() / REST_MILLIS).coerceIn(0.0, 1.0).let { share -> share * share } } ?: 1.0
             val left = skipped[it.string("id")]?.let { one -> RadioSkips.new(one, now) } ?: 1.0
             val liked = against[SongTitles.artist(it.string("artist"))] ?: 1.0
             Pick(it.string("id"), it.string("artist"), it.double("weight") * rested * left * liked)
         }
-        }.filter { it.weight > 0 }
+        }.filterNotNull().filter { it.weight > 0 }
     }
 
     private val turn = kotlinx.coroutines.sync.Mutex()
@@ -253,8 +254,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val now = System.currentTimeMillis()
         val kept = ArrayList<Pair<String, Double>>()
         // Found before, and still where the person wants it from: at the service they put first, or found since they last changed them.
-        val preferred = services.of(userId).firstOrNull { it.working }?.instance
-        val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND cover IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") { it.string("source") to it.string("id") } }.toMap()
+        val preferred = services.of(userId).firstOrNull { it.working && !songs.quiet(userId, it.instance) }?.instance
+        val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND cover IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") {
+            if (songs.quiet(userId, it.string("uri").substringBefore("://"))) null else it.string("source") to it.string("id")
+        } }.filterNotNull().toMap()
         // The first ones are asked for a few at a time: somebody waits, and not every service has them.
         for (some in candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).chunked(if (first) FIRST_AT_ONCE else 1)) {
             songs.letPlay()
@@ -346,7 +349,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     /** The same recording at one of the services of [userId], asked in the order they are in. */
     /** [isMeant]: somebody chose this very song, so film music and Christmas are no reason to leave it out. */
     internal suspend fun resolve(userId: String, row: OpenSongRow, isMeant: Boolean = false): ServiceSong? {
-        val sources = services.of(userId).filter { it.working }
+        val sources = services.of(userId).filter { it.working && (isMeant || !songs.quiet(userId, it.instance)) }
         return if (isMeant) sources.firstAnswer { resolve(userId, row, it, true) } else sources.firstNotNullOfOrNull { quietly { resolve(userId, row, it, false) } }
     }
 

@@ -106,6 +106,24 @@ class ServiceSongsTest {
         assertTrue(assistant.reloads.isEmpty())
     }
 
+    @Test fun `connections fail independently and each song has its own retry`() = station {
+        val first = song("first")
+        val other = song("other", "tidal-b")
+        assistant.status = { 409 }
+        val busy = listOf(first, song("third"), other)
+        for (id in busy) assertEquals(HttpStatusCode.TooManyRequests, play(id).status)
+        for (id in busy) assertEquals(0, errorCode(id))
+        assistant.status = { 401 }
+        for (id in listOf(first, other)) assertEquals(0, errorCode(id))
+        assertFalse(ctx.serviceSongs.quiet(user, "tidal-b"))
+        assertEquals(0, errorCode(song("second")))
+        assertTrue(ctx.serviceSongs.quiet(user, "tidal-a"))
+        ctx.db.write {
+            for (id in listOf(first, other)) execute("INSERT INTO service_pick(user_id,song_id,weight,seen) VALUES(?,?,1,?)", user, id, System.currentTimeMillis())
+        }
+        assertEquals(listOf(other), ctx.serviceSongs.station(user, "discovery", "now", 1, 0, 2, { emptyList() }, { emptyList() }))
+    }
+
     @Test fun `two different songs refused at sign-in have their connection checked`() = station {
         assistant.status = { 401 }
         val first = song("first")
