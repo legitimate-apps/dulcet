@@ -664,6 +664,31 @@ class ReaderReconnectStepsTest {
         assertEquals(listOf("getScanStatus", "getMusicFolders"), env.server.endpoints().drop(mark).take(2))
     }
 
+    @Test
+    fun coveredCarListKeepsItsRowsAndReadsOnlyWhenVisibleAndStale() = sessionTest { env ->
+        val session = primed(env)
+        val rows = Recorder<LibraryPublication>(env.server)
+        val page = session.reader.open(LibraryQuery.Playlists, forCar = true, rows)
+        advanceUntilIdle()
+        val shown = rows.last
+        val mark = env.server.log.size
+        page.setCovered(true)
+        page.setCovered(false)
+        advanceUntilIdle()
+        page.setCovered(true)
+        session.setOnline(false)
+        env.clock.now += LibraryReaderConfig().revalidateWithinMillis + 1
+        session.reader.setOnline(true, newPath = true, onlyCar = true)
+        session.reader.reconnect(onlyCar = true)
+        advanceUntilIdle()
+        assertFalse("getPlaylists" in env.server.endpoints().drop(mark))
+        assertEquals(shown.items, rows.last.items)
+        page.setCovered(false)
+        advanceUntilIdle()
+        assertEquals(1, env.server.endpoints().drop(mark).count { it == "getPlaylists" })
+        page.close()
+    }
+
     /**
      * After a network change with the phone's screens not in front, pending writes still go out at
      * once and only car screens are re-read; phone pages are marked stale until the app returns to

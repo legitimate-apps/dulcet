@@ -650,7 +650,18 @@ internal class OfflineLibraryPolicy(
         }
         write.deferredRange = null
         return try {
-            write.file.write(offset, bytes, 0, bytes.size)
+            // The final whole response can overlap any number of earlier playback windows.
+            var cursor = offset
+            fun writeUntil(limit: Long) {
+                if (limit > cursor) write.file.write(cursor, bytes, (cursor - offset).toInt(), (limit - cursor).toInt())
+            }
+            for (held in write.coverage) {
+                if (held.start >= end) break
+                writeUntil(held.start)
+                cursor = maxOf(cursor, held.end)
+                if (cursor >= end) break
+            }
+            writeUntil(end)
             write.bytes = nextExtent
             write.coverage = coverage
             StreamCacheAppendResult.Written

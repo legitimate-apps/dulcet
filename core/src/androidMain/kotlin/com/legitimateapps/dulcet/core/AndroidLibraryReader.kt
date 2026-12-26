@@ -542,6 +542,8 @@ public class AndroidLibraryReader internal constructor(
                             artworkKey = record.artworkKey,
                             albumRawId = record.albumRawId,
                             artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
+                            trackGainDb = record.trackGainDb,
+                            trackPeak = record.trackPeak,
                         )
                     }
                 }
@@ -658,8 +660,7 @@ public class AndroidLibraryReader internal constructor(
     public fun downloadsChanged(rawIds: Set<String>) {
         if (rawIds.isEmpty()) return
         onReader {
-            composition?.session?.reader?.republishPendingChanges(rawIds)
-            myLibraries.toList().forEach { it.republishAll() }
+            composition?.session?.reader?.downloadsChanged(rawIds)
         }
     }
 
@@ -848,6 +849,8 @@ public class AndroidLibraryReader internal constructor(
         account?.providerInstanceId?.let(AndroidDownloadController::notifyMyLibraryChanged)
     }
 
+    private fun removingAccount(): Boolean = account?.providerInstanceId?.let(AndroidAccountData::removalInProgress) == true
+
     /**
      * One call that answers: returns at once, runs [work] on the reader's thread after every call made
      * before it — up to its first suspension before any later call, so an edit is recorded, and in
@@ -867,7 +870,7 @@ public class AndroidLibraryReader internal constructor(
         }
         onReader(onDropped = { finish(failed(AndroidOperationFailure.Closed)) }) {
             val session = try {
-                composed()?.session
+                if (removingAccount()) null else composed()?.session
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
@@ -909,7 +912,7 @@ public class AndroidLibraryReader internal constructor(
 
     /** My Library's add or remove (§29.9), as [change] does a favourite; [AndroidMyLibrary] is the entry point. */
     internal fun changeInLibrary(target: AndroidLibraryEntity, member: Boolean, albumRawId: String? = null): Boolean {
-        if (target.rawId.isBlank() || closed.get()) return false
+        if (target.rawId.isBlank() || closed.get() || removingAccount()) return false
         val ref = LibraryEntityRef(target.kind.toCore(), target.rawId)
         onReader {
             val library = composed()?.session?.myLibrary
@@ -933,7 +936,7 @@ public class AndroidLibraryReader internal constructor(
         field: MutationField,
         apply: (LibraryFavourites, LibraryEntityRef) -> Unit,
     ): Boolean {
-        if (target.rawId.isBlank() || closed.get()) return false
+        if (target.rawId.isBlank() || closed.get() || removingAccount()) return false
         val ref = LibraryEntityRef(target.kind.toCore(), target.rawId)
         onReader {
             val favourites = composed()?.session?.favourites
@@ -1170,7 +1173,7 @@ public class AndroidLibraryReaderAccount(
 /** A session and what closing it releases; the production one owns its database and transport. */
 internal class AndroidLibraryReaderComposition(
     val session: LibraryReaderSession,
-    val searchConfig: LibrarySearchConfig = LibrarySearchConfig(),
+    val searchConfig: LibrarySearchConfig = LibrarySearchConfig(searchLyrics = true),
     val release: () -> Unit = {},
 )
 
@@ -1308,6 +1311,11 @@ public class AndroidLibraryWindow internal constructor(
     /** Re-reads the visible pages whatever their age. */
     public fun refresh() {
         call { it.refresh() }
+    }
+
+    /** Moves an alphabetical catalog list to [letter] ("A".."Z" or "#"). */
+    public fun jumpToLetter(letter: String) {
+        call(publishFailure = false) { it.jumpToLetter(letter) }
     }
 
     /**

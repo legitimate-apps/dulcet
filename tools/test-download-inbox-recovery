@@ -201,6 +201,8 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     var identityRejected = false
     var remoteEligible = true
     var validatingDeliveries: Set<String> = []
+    var waitingDeliveries: Set<String> = []
+    func beginRemoteValidation() {}
     var securedDownloadValidationDelivery: (@MainActor (String, @escaping @MainActor () -> Void) -> Void)?
     var identityValidationSucceeds = true
     var identityValidations = 0
@@ -322,6 +324,7 @@ struct Failure: Error, CustomStringConvertible { let description: String }
                         userInfo: [NSURLSessionDownloadTaskResumeData: bytes])
                     first.earlyEnds = [.init(task: SessionTask(1, stamp.encoded), error: error,
                                              allowsResume: nil, base: nil, generation: nil, attempt: nil)]
+                    __SAVE_RECEIPTS__
                     first.finishBackgroundEventsAfterFramingTimeout()
                     try require(first.acknowledged, "the receipt must exist when the session is released")
                     let next = Controller(root)
@@ -422,6 +425,16 @@ struct Failure: Error, CustomStringConvertible { let description: String }
 ''').replace('__BODIES__', bodies).replace('__CONTROL__', '"' + args.control + '"' if args.control else 'nil').replace(
     '__HAS_FRAMING__', 'true' if '    private func cancelFramingVerifications(' in source else 'false').replace(
     '__HAS_REQUEUE__', 'true' if 'private func requeueRefusedSecuredDownload(' in source else 'false')
+save_receipts = r'''
+                    if mismatch == "none" {
+                        try Data().write(to: first.downloadInboxURL)
+                        try require(!first.secureEarlyEnds() && first.earlyEnds.count == 1,
+                                    "a blocked inbox must leave the interruption available to retry")
+                        try FileManager.default.removeItem(at: first.downloadInboxURL)
+                    }
+                    try require(first.secureEarlyEnds(), "receipt persistence failed")
+''' if 'private func secureEarlyEnds() -> Bool' in source else ''
+harness = harness.replace('__SAVE_RECEIPTS__', save_receipts)
 if not timeout:
     harness = harness.replace('    var earlyEnds: [TransferEnd] = []', '')
     harness = harness[:harness.index('            try run("timeout-before-reconciliation")')] + harness[harness.index('            try run("membership-cancellation-before-enumeration")'):]

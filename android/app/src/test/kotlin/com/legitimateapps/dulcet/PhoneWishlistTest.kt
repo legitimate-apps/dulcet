@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
 import com.legitimateapps.dulcet.search.conformance.FakeDiscoverWishlistSource
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.*
 import org.junit.Rule
 import org.junit.Test
@@ -136,7 +137,7 @@ class PhoneWishlistTest {
         compose.onNodeWithTag("wishlist.row.state.0",useUnmergedTree=true).assertTextContains("Not synced yet",substring=true)
         compose.onNodeWithTag("wishlist.row.pending.0",useUnmergedTree=true).assertDoesNotExist()
         compose.onNodeWithTag("wishlist.row.0").performClick()
-        compose.waitUntil(5_000) {compose.onAllNodesWithTag("wishlist.details.status",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
+        waitOnMain("wishlist details status", timeoutMillis = 5_000, compose = compose) { compose.onAllNodesWithTag("wishlist.details.status", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         assertEquals("Not synced yet",shown("wishlist.details.status"))
     }
     /** The rows no longer repeat their state, so a scrolled group keeps its header at the top of the list, over the rows. */
@@ -166,7 +167,7 @@ class PhoneWishlistTest {
         compose.setContent {MaterialTheme {error=MaterialTheme.colorScheme.error;PhoneWishlist(session,{},{})}}
         assertEquals(error,shownColor("wishlist.section.unavailable"))
         compose.onNodeWithTag("wishlist.row.0").performClick()
-        compose.waitUntil(5_000) {compose.onAllNodesWithTag("wishlist.details.status",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
+        waitOnMain("wishlist details status", timeoutMillis = 5_000, compose = compose) { compose.onAllNodesWithTag("wishlist.details.status", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(error,shownColor("wishlist.details.status"))
     }
     /** The sheet's artist is the line that stands out under the title; its status is plain metadata beside the dates. */
@@ -177,7 +178,7 @@ class PhoneWishlistTest {
         source.publish(source.state)
         compose.setContent {MaterialTheme {neutral=MaterialTheme.colorScheme.onSurfaceVariant;metadata=MaterialTheme.typography.bodyMedium;PhoneWishlist(session,{},{})}}
         compose.onNodeWithTag("wishlist.row.0").performClick()
-        compose.waitUntil(5_000) {compose.onAllNodesWithTag("wishlist.details.status",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
+        waitOnMain("wishlist details status", timeoutMillis = 5_000, compose = compose) { compose.onAllNodesWithTag("wishlist.details.status", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(neutral,shownColor("wishlist.details.status"))
         val results=mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
         compose.onNodeWithTag("wishlist.details.status",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!.invoke(results)

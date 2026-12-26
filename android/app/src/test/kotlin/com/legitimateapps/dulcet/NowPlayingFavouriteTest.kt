@@ -1,13 +1,11 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.AndroidQueueEntry
@@ -15,13 +13,14 @@ import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.core.PlaybackEndpointAccount
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.After
@@ -30,7 +29,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
 
@@ -56,13 +54,7 @@ class NowPlayingFavouriteTest {
         session.close()
         controller.close()
         // Waited for, so the next test's reader does not spend its first seconds waiting on this one.
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
@@ -75,12 +67,7 @@ class NowPlayingFavouriteTest {
         compose.onNodeWithTag("player.favourite").fetchSemanticsNode().config.getOrElse(SemanticsProperties.Selected) { false }
 
     private fun settle(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!done()) {
-            compose.waitForIdle()
-            check(System.nanoTime() < deadline) { "never: $what; requests=${server.all()}" }
-            Thread.sleep(10)
-        }
+        waitOnMain(what, compose = compose, detail = { "requests=${server.all()}" }, condition = done)
     }
 
     @Test fun theHeartFillsWithTheTapAndSendsStarForThePlayingTrack() {

@@ -6,6 +6,8 @@ import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidLibraryReaderAccount
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,7 +23,6 @@ import java.net.URI
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -43,8 +44,7 @@ class AccountSignOutGatewayTest {
 
     @After fun clean() {
         scope.cancel()
-        AndroidLibraryReader.closeCurrent()
-        shadowOf(Looper.getMainLooper()).idle()
+        closeLibraryReader()
         application.getSharedPreferences(AndroidAccountCredentialStore.PREFERENCES_NAME, 0).edit().clear().commit()
         application.getSharedPreferences(AccountRemovalJournal.PREFERENCES_NAME, 0).edit().clear().commit()
         application.deleteDatabase("dulcet.db")
@@ -64,17 +64,17 @@ class AccountSignOutGatewayTest {
         assertTrue(reader.setFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Album, ALBUM), true))
         var queued: Long? = -1
         reader.pendingChangeCount { queued = it }
-        settle { queued != -1L }
+        settle("pending change count") { queued != -1L }
         assertEquals(1L, queued, "control: the reader holds one queued change")
         assertTrue(server.stars().isEmpty(), "control: nothing was sent before the offer")
 
         signOut.request()
-        settle { signOut.state.value != SignOutState.Checking }
+        settle("sign-out offer") { signOut.state.value != SignOutState.Checking }
         assertEquals(SignOutState.Offer(PendingChanges(emptySet(), 1), afterSend = false, hidesAccount = false), signOut.state.value,
             "The production gateway must offer the reader's queued change")
 
         signOut.send()
-        settle { signOut.state.value == SignOutState.Idle || signOut.state.value is SignOutState.Offer }
+        settle("sign-out send completion") { signOut.state.value == SignOutState.Idle || signOut.state.value is SignOutState.Offer }
         assertEquals(listOf(ALBUM), server.stars(), "Send must deliver the change through the reader's reconnect")
         assertIs<SignOutState.Idle>(signOut.state.value, "With the change delivered, nothing is owed and the account is signed out")
         assertNull(store.load())
@@ -82,13 +82,8 @@ class AccountSignOutGatewayTest {
     }
 
     /** Runs the main looper, which the sign-out's coroutines and the reader's completions use, until [done]. */
-    private fun settle(done: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!done()) {
-            shadowOf(Looper.getMainLooper()).idle()
-            check(System.nanoTime() < deadline) { "never settled" }
-            Thread.sleep(10)
-        }
+    private fun settle(what: String, done: () -> Boolean) {
+        waitOnMain(what, timeoutMillis = 60_000, condition = done)
         shadowOf(Looper.getMainLooper()).idle()
     }
 

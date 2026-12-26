@@ -248,6 +248,15 @@ public final class DulcetPresentationStore {
     public func selectSavedServer(_ id: String) {
         (source as? any DulcetSavedServerManaging)?.selectSavedServer(id)
     }
+#if os(macOS)
+    /// The account page can stand in the main window and in Settings at once. Questions and pages come up where somebody last did something.
+    var accountInSettings = false
+#endif
+    public var plainHTTPOffer: String? {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.plainHTTPOffer
+    }
+    public func answerPlainHTTPOffer(connect: Bool) { (source as? any DulcetSavedServerManaging)?.answerPlainHTTPOffer(connect: connect) }
     public func confirmServerReplacement() { (source as? any DulcetSavedServerManaging)?.confirmServerReplacement() }
     public func sendChangesThenConfirmReplacement() { (source as? any DulcetSavedServerManaging)?.sendChangesThenConfirmReplacement() }
     public func cancelServerReplacement() { (source as? any DulcetSavedServerManaging)?.cancelServerReplacement() }
@@ -604,6 +613,10 @@ public final class DulcetPresentationStore {
     /// The sign-out offer on screen, if one is.
     public private(set) var signOutOffer: DulcetSignOutOffer?
     @ObservationIgnored private var signOutOfferSequence = 0
+    @ObservationIgnored private var signOutOwner: String?
+    private var signOutAccountID: String? {
+        (source as? any DulcetSavedServerManaging)?.signOutAccountID ?? librarySession?.account?.providerInstanceID
+    }
     /// The lock screen's heart, kept for the store's lifetime by the app that installs it.
     @ObservationIgnored public var likeCommandDriver: DulcetLikeCommandDriver?
 #if os(iOS) || os(macOS)
@@ -1009,7 +1022,13 @@ public final class DulcetPresentationStore {
     }
 
     public func removeAccount() {
-        guard let session = librarySession, session.reader != nil else {
+        if (source as? any DulcetSavedServerManaging)?.retryFailedReplacement() == true { return }
+        signOutOffer = nil
+        signOutOfferSequence += 1
+        let attempt = signOutOfferSequence
+        let owner = signOutAccountID
+        signOutOwner = owner
+        guard let session = librarySession, session.reader != nil, session.account?.providerInstanceID == owner else {
             let pending = (source as? any DulcetSavedServerManaging)?.pendingAccountChangeCount()
             if pending == 0 {
                 removeAccountNow()
@@ -1019,8 +1038,10 @@ public final class DulcetPresentationStore {
             return
         }
         // Changes that have not reached the server are offered first: signing out discards them.
+        let reader = session.readerGeneration
         session.pendingChangeCount { [weak self] pending in
-            guard let self else { return }
+            guard let self, self.signOutOfferSequence == attempt, self.signOutAccountID == owner,
+                  session.readerGeneration == reader, session.account?.providerInstanceID == owner else { return }
             if pending.count == 0 {
                 self.removeAccountNow()
             } else {
@@ -1029,32 +1050,54 @@ public final class DulcetPresentationStore {
         }
     }
 
-    private func removeAccountNow() {
-        // The names and ids of what it was playing go with it.
-        queueFeeder.stop()
-        source.send(.removeAccount)
+    private func removeAccountNow(discarding count: Int64? = 0) {
+        guard signOutOwner == signOutAccountID else { return }
+        guard let manager = source as? any DulcetSavedServerManaging else {
+            queueFeeder.stop()
+            source.send(.removeAccount)
+            return
+        }
+        manager.signOut(discarding: count) { [weak self] pending in
+            guard let self, self.signOutOwner == self.signOutAccountID else { return }
+            self.offerSignOut(pending: pending, phase: .asking(online: self.librarySession?.isOnline == true))
+        }
     }
 
     /// Keeps the account: the offer's default.
     public func dismissSignOutOffer() {
+        signOutOfferSequence += 1
         signOutOffer = nil
     }
 
     /// Signs out, discarding the unsent changes the offer counted.
     public func signOutDiscardingChanges() {
+        guard let offer = signOutOffer, offer.phase != .sending else { return }
         signOutOffer = nil
-        removeAccountNow()
+        removeAccountNow(discarding: offer.pendingCount)
+    }
+
+    /// Leaves the demo. A guest is asked nothing: what they changed there goes with the demo.
+    func leaveDemo() {
+        guard isDemoGuest else { return }
+        dismissSignOutOffer()
+        signOutOwner = signOutAccountID
+        removeAccountNow(discarding: nil)
     }
 
     /// Sends the unsent changes, then signs out once none are left. If the server cannot be
     /// reached the offer comes back saying so, and the account stays.
     public func sendChangesThenSignOut() {
-        guard let session = librarySession, let offer = signOutOffer else { return }
+        guard let session = librarySession, let offer = signOutOffer, offer.phase != .sending,
+              signOutOwner == signOutAccountID, session.account?.providerInstanceID == signOutOwner else { return }
         offerSignOut(pending: offer.pendingCount, phase: .sending)
+        let attempt = signOutOfferSequence
+        let reader = session.readerGeneration
         session.submitPendingChanges { [weak self] reached in
-            guard let self, self.signOutOffer?.phase == .sending else { return }
+            guard let self, self.signOutOffer?.id == attempt, self.signOutAccountID == self.signOutOwner,
+                  session.readerGeneration == reader, session.account?.providerInstanceID == self.signOutOwner else { return }
             session.pendingChangeCount { [weak self] pending in
-                guard let self, self.signOutOffer?.phase == .sending else { return }
+                guard let self, self.signOutOffer?.id == attempt, self.signOutAccountID == self.signOutOwner,
+                      session.readerGeneration == reader, session.account?.providerInstanceID == self.signOutOwner else { return }
                 if reached, pending.count == 0 {
                     self.signOutOffer = nil
                     self.removeAccountNow()
@@ -1685,6 +1728,8 @@ public final class DulcetPresentationStore {
     }
 
     private func receive(_ snapshot: DulcetSnapshot) {
+        if snapshot.accountRemoval == .removing, storedSnapshot.accountRemoval != .removing { queueFeeder.stop() }
+        if signOutOffer != nil, signOutOwner != signOutAccountID { dismissSignOutOffer() }
         if Self.isPlaybackTick(snapshot, after: storedSnapshot) {
             withMutation(keyPath: \.playbackElapsed) { storedSnapshot = snapshot }
             return

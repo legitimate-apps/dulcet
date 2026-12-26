@@ -25,6 +25,7 @@
 "action.reconnect" = "Reconnect";
 "action.tryAgain" = "Try Again";
 "action.signInAgain" = "Sign In Again";
+"action.learnMore" = "Learn More";
 "action.connectionSettings" = "Review Connection Settings";
 "action.certificateHelp" = "Open CA Installation Guide";
 "action.more" = "More";
@@ -196,6 +197,9 @@
 "account.savedServers.title" = "Servers";
 "account.savedServers.current" = "Current server";
 "account.savedServers.add" = "Add Server";
+"account.plainHTTP.title" = "Connect Without Encryption?";
+"account.plainHTTP.connect" = "Connect";
+"account.plainHTTP.body" = "%@ has no encrypted connection. Others on this network could listen in and get into your account. Connect only if this is your server at home.";
 "account.replace.confirm.title" = "Replace This Server’s Local Data?";
 "account.replace.confirm.action" = "Remove Downloads and Connect";
 "account.replace.confirm.body" = "Connecting will remove %@ downloads and rebuild this server’s library, queue and saved position. Other saved servers are kept.";
@@ -526,6 +530,9 @@
 "sidebar.new" = "New";
 "home.empty.title" = "Nothing Played Yet";
 "home.scanning.title" = "Your Server Is Adding Music";
+"filter.noFavorites" = "No Favorites";
+"filter.nothingDownloaded" = "Nothing Downloaded";
+"filter.showAll" = "Show All";
 "home.hearTheRest" = "Hear the Rest";
 "home.because" = "Because You Play";
 "home.becauseArtist" = "Because You Play %@";
@@ -805,6 +812,7 @@
 "reader.page.offline" = "You’re offline";
 "reader.page.signInRefused" = "Sign-in wasn’t accepted";
 "reader.page.deviceRemoved" = "This device was removed";
+"reader.page.differentServer" = "A different server answered";
 "reader.page.serverUnreachable" = "Can’t reach your server";
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";
 
@@ -968,6 +976,15 @@
 "smart.order.mostPopular" = "Most Popular";
 
 /* Letting another device in */
+"demo.try" = "Try with Demo Music";
+"demo.note" = "14 free albums. No server needed.";
+"demo.name" = "Demo Music";
+"demo.end" = "Connect Your Server";
+"demo.full" = "The demo is full right now. Try again later.";
+"demo.over" = "This demo has ended.";
+"demo.unreachable" = "Can’t reach the demo. Check your internet connection.";
+"demo.random" = "Explore";
+"demo.newest" = "New";
 "join.title" = "Sign In with Another Device";
 "join.note" = "If Dulcet is already signed in on another device, you only need a six-digit code.";
 "join.open" = "On the device that’s signed in, open Account in Dulcet and choose Add a Device.";
@@ -988,6 +1005,7 @@
 "join.panel.title" = "Already have Dulcet on another device?";
 "join.panel.body" = "Open Account there and choose Add a Device. Scan this, or type the code.";
 "join.panel.qr" = "Square code for Dulcet on your other device";
+"join.newCode" = "New Code";
 "join.continueThere" = "Continue on your other device";
 "join.tooManyTries" = "That wasn’t the code. Check that you chose the right device.";
 "join.yourOtherDevice" = "your other device";
@@ -1013,6 +1031,7 @@
 "join.add.another" = "Add Another Device";
 "join.add.notReached" = "Couldn’t reach it. Check that both devices are on the same Wi-Fi.";
 "join.add.unreadable" = "That code can’t be read here. Update Dulcet on both devices, then scan it again.";
+"join.add.signInFirst" = "To let a new device in, sign in on this %@ first. Then scan its code again.";
 "join.add.signInAgain" = "Your server no longer accepts this %@, so it can’t let anybody in. Sign in again on it first.";
 "join.add.serverNo" = "Your server didn’t let it in. Try again with a new code. If it happens again, sign in there with your password.";
 "join.add.notValid" = "That code isn’t valid any more. Use the one on the screen now.";
@@ -1052,6 +1071,10 @@
 "devices.letInBy" = "Let in by %1$@ on %2$@";
 "devices.letIn" = "Let in on %@";
 "devices.lastUsed" = "Last used %@";
+"devices.new.title" = "New Device: %@";
+"devices.new.keep" = "It’s Mine";
+"devices.new.body.by" = "%1$@ let it in on %2$@. It’s signed in as %3$@. If you don’t know it, remove it.";
+"devices.new.body" = "It was let in on %1$@ and is signed in as %2$@. If you don’t know it, remove it.";
 "devices.remove.question" = "Remove %@?";
 "action.getInfo" = "Get Info";
 "info.track" = "Track";

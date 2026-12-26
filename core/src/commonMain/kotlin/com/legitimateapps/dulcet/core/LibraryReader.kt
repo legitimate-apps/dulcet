@@ -23,7 +23,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -312,6 +311,7 @@ internal class LibraryReader(
     }
 
     private val probeNow = Channel<Unit>(Channel.CONFLATED)
+    private var probeRequested = false
     private var askedOnOpen: ComparableTimeMark? = null
 
     /** A page served from cache has no request of its own to notice the server is back. Many shelves open at once ask once. */
@@ -319,6 +319,7 @@ internal class LibraryReader(
         if (!online || !foreground || !serverUnreachable) return
         if (askedOnOpen?.let { it.elapsedNow() < 1.seconds } == true) return
         askedOnOpen = config.monotonic.markNow()
+        probeRequested = true
         probeNow.trySend(Unit)
     }
 
@@ -402,12 +403,11 @@ internal class LibraryReader(
         while (foreground && online && serverUnreachable) {
             val heard = ConnectionNetworkEvents.heardCount()
             val gen = ConnectionNetworkEvents.generation()
-            var left = wait
-            while (left > 0 && ConnectionNetworkEvents.heardCount() == heard && ConnectionNetworkEvents.generation() == gen) {
-                val step = minOf(left, SILENCE_STEP_MILLIS)
-                if (withTimeoutOrNull(step) { probeNow.receive() } != null) break
-                left -= step
+            ConnectionNetworkEvents.signals.await(wait, probeNow) {
+                probeRequested || ConnectionNetworkEvents.heardCount() != heard ||
+                    ConnectionNetworkEvents.generation() != gen
             }
+            probeRequested = false
             // The ping's own answer has cleared the flag by then. Other bytes, which can answer for it, clear nothing.
             launch { if (serverAnswersPing() == true) setServerUnreachable(false, republish = true) }
             wait = if (ConnectionNetworkEvents.generation() != gen) {
@@ -465,10 +465,10 @@ internal class LibraryReader(
                 null
             }
         }
-        var left = config.serverProbeTimeoutMillis
-        while (left > 0 && ping.isActive && ConnectionNetworkEvents.heardCount() == heard) {
-            withTimeoutOrNull(minOf(left, SILENCE_STEP_MILLIS)) { ping.join() }
-            left -= SILENCE_STEP_MILLIS
+        val finished = Channel<Unit>(Channel.CONFLATED)
+        ping.invokeOnCompletion { finished.trySend(Unit) }
+        ConnectionNetworkEvents.signals.await(config.serverProbeTimeoutMillis, finished) {
+            !ping.isActive || ConnectionNetworkEvents.heardCount() != heard
         }
         ping.cancel()
         if (!gateway && ConnectionNetworkEvents.heardCount() != heard) true else says
@@ -507,13 +507,9 @@ internal class LibraryReader(
     private fun watchSilence() {
         if (silence != null || !online || !foreground || serverUnreachable || serverProbe != null) return
         silence = scope.launch {
-            var quiet = 0L
-            var heard = ConnectionNetworkEvents.heardCount()
-            while (quiet < patienceMillis) {
-                delay(minOf(SILENCE_STEP_MILLIS, config.silentRequestMillis))
-                val now = ConnectionNetworkEvents.heardCount()
-                quiet = if (now == heard) quiet + SILENCE_STEP_MILLIS else 0
-                heard = now
+            while (true) {
+                val heard = ConnectionNetworkEvents.heardCount()
+                if (!ConnectionNetworkEvents.signals.await(patienceMillis) { ConnectionNetworkEvents.heardCount() != heard }) break
             }
             silence = null
             suspectServerUnreachable()
@@ -910,34 +906,24 @@ internal class LibraryReader(
                         revalidated.forEach(ReaderHandle::prepareForReconnect)
                     }
                     if (onlyCar) localCollectionsChanged?.invoke()
-                    // The screens this step revalidates, taken once: a screen opened while it runs was
-                    // not revalidated by it, however fresh its own read made it (§16.14 step 3).
                     if (!onlyCar || revalidated.isNotEmpty()) listenNow.invalidate()
                     // The server is there from this reading on. Whoever only needs to know that —
                     // playback, a song tapped while the app was still connecting — is told now, and
                     // not after every open shelf has been read again.
                     try { serverAnswered?.invoke() } catch (failure: Throwable) { uncaughtFailures += failure }
-                    val owedNow = owedListRereads.toSet()
-                    val readByStep3 = mutableSetOf<LibraryQuery>()
                     // Side by side, so one slow shelf no longer holds back the ones after it, and one
                     // request short of the bound, so the page a person opens now need not wait for them.
                     val lanes = Semaphore((config.serverConcurrency - 1).coerceAtLeast(1))
                     coroutineScope {
                         revalidated.forEach { handle ->
-                            val owed = handle.query.serverList in owedNow
-                            if (owed || handle.willReadOnReconnect()) readByStep3 += handle.query.serverList
                             launch {
-                                lanes.withPermit {
-                                    handle.revalidate(if (owed) RevalidateCause.Refresh else RevalidateCause.Reconnect)
-                                }
+                                lanes.withPermit { handle.revalidate(RevalidateCause.Reconnect) }
                             }
                         }
                     }
                     if (!onlyCar) {
                         revalidateSurfaces()
-                        makeOwedListRereads(readByStep3)
-                    } else {
-                        owedListRereads -= readByStep3
+                        for (query in owedListRereads.toList()) rereadList(query)
                     }
                     if (baseline.epochKey == null || baseline.epochKey != reading.epoch.key) recheckDownloadedAlbums()
                     completedSequence = CompletedSequence(reading.epoch.key)
@@ -1045,8 +1031,12 @@ internal class LibraryReader(
         val busy: DomainError.Server.Busy? get() = hold?.error
 
         /** An answer ends the wait, also one that a person asked for before it was over. */
-        fun answered() {
-            list?.let { busyReads.remove(it) }
+        fun answered(listKey: String?) {
+            val wait = busyReads.remove(list ?: return) ?: return
+            if (listKey == null) return
+            for (handle in visibleHandles()) {
+                if (handle is ListWindow && handle.query.serverList == list) handle.listAnswered(listKey, wait.error)
+            }
         }
 
         var due: ComparableTimeMark? = null
@@ -1068,7 +1058,9 @@ internal class LibraryReader(
                     val until = maxOf(due ?: next, held?.until ?: next, next)
                     due = until
                     if (list != null && error is DomainError.Server.Busy) {
-                        busyReads.entries.removeAll { it.key !in owedListRereads && it.value.until.hasPassedNow() }
+                        busyReads.entries.removeAll { (query, wait) ->
+                            wait.until.hasPassedNow() && query !in owedListRereads && handles.none { it.query.serverList == query }
+                        }
                         busyReads[list] = BusyRead(error, until)
                     }
                 }
@@ -1118,9 +1110,11 @@ internal class LibraryReader(
             }
             if (foreground && online && !serverUnreachable) {
                 for (query in owedListRereads.toList()) {
-                    if (busyReads[query]?.until?.hasPassedNow() != true) continue
-                    owedListRereads -= query
+                    val wait = busyReads[query] ?: continue
+                    if (!wait.until.hasPassedNow()) continue
                     rereadList(query)
+                    // An unsent read still belongs to the next reconnect, without another wake for this deadline.
+                    if (busyReads[query] === wait) busyReads.remove(query)
                 }
             }
             for (handle in visibleHandles()) {
@@ -1424,20 +1418,17 @@ internal class LibraryReader(
     internal var serverAnswersAgain: (() -> Unit)? = null
     internal var tracksMarkedGone: ((Set<String>) -> Unit)? = null
 
+    internal var downloadRevision = 0L
+        private set
+
     /** Recomputes local download playability without reading the server. */
-    fun downloadsChanged() {
+    fun downloadsChanged(rawIds: Set<String>? = null) {
         checkConfined()
+        downloadRevision += 1
         downloads.readingOnce {
-            visibleHandles().forEach { it.showDownloads() }
+            if (rawIds == null) visibleHandles().forEach { it.showDownloads() } else republishPendingChanges(rawIds)
             localCollectionsChanged?.invoke()
-        }
-        // Offline searches re-run entirely on the device. When the server is unreachable while
-        // still on a network path, republish open searches locally without triggering a new server
-        // read.
-        if (!online) {
-            revalidateSurfaces()
-        } else if (serverUnreachable) {
-            localPlayabilityChanged?.invoke()
+            if (online) localPlayabilityChanged?.invoke() else revalidateSurfaces()
         }
     }
 
@@ -1495,15 +1486,8 @@ internal class LibraryReader(
      * through a detached window that is never published.
      */
     internal suspend fun rereadList(query: LibraryQuery) {
-        // Offline, no window reads (§16.14) — and an outbox flush does run offline: a reconnect's own,
-        // before its epoch read, and one while the platform reports the server reachable and a
-        // reconnect has yet to succeed. The re-read is owed to the reconnect that brings the reader
-        // back; dropped, the playlist the flush just wrote stays unknown here, and an edit of it — the
-        // delete the person confirms of a playlist a lost create may have made — is refused as not
-        // cached.
-        // A detached window has no retry timer of its own. Keep the read here even if the page closes.
+        owedListRereads += query
         if (!online || busyReads[query]?.until?.hasPassedNow() == false) {
-            owedListRereads += query
             scheduleFailedReads()
             return
         }
@@ -1514,39 +1498,23 @@ internal class LibraryReader(
             return
         }
         ListWindow(this, query, ListRequestSpec.of(query)) { }.revalidate(RevalidateCause.Refresh)
-        // Gone offline while it read — reachable only from a flush that is not a reconnect's, since
-        // going offline cancels a reconnect outright: whether it was read is unknown, and the
-        // detached window that would owe it is discarded here. Owed, it costs at most one read more.
-        if (!online) owedListRereads += query
     }
 
-    /**
-     * One-response lists [rereadList] owes when the reader reconnects or the server's wait ends.
-     */
     private val owedListRereads = mutableSetOf<LibraryQuery>()
 
-    /**
-     * A successful reconnect's revalidation step makes every owed re-read — after the flush and the
-     * epoch read, as every read of a reconnect is (§16.14) — except of a list in [revalidated]: a
-     * screen showing it was revalidated by that step, and a one-response list always reads when
-     * revalidated, so it is not read twice. Skipped, it is skipped even when that screen's read
-     * failed, as an online [rereadList] through an open screen makes one attempt and no more. The
-     * set is never cleared ahead of the reads: each query is taken out as its re-read starts and put
-     * back if that read is cut off — the platform reporting the server unreachable cancels the
-     * reconnect mid-read — so the query then out and every later one stay owed. Taken out before
-     * rather than after, a read that returns with the reader offline stays owed too: [rereadList]
-     * owes it again itself.
-     */
-    private suspend fun makeOwedListRereads(revalidated: Set<LibraryQuery>) {
-        for (query in owedListRereads.toList()) {
-            owedListRereads -= query
-            if (query in revalidated) continue
-            try {
-                rereadList(query)
-            } catch (thrown: Throwable) {
-                owedListRereads += query
-                throw thrown
-            }
+    internal fun owesListReread(query: LibraryQuery): Boolean = query.serverList in owedListRereads
+
+    /** A busy or closed window can defer a read. Keep it owed until the request goes out. */
+    internal suspend fun sendWholeList(query: LibraryQuery, endpoint: String, parameters: Map<String, String>): SentResponse {
+        val list = query.serverList
+        var owed = false
+        try {
+            return send(endpoint, parameters) { owed = owedListRereads.remove(list) }.requireOk(endpoint, parameters)
+        } catch (cancelled: CancellationException) {
+            if (owed) owedListRereads += list
+            throw cancelled
+        } finally {
+            if (owed && !online) owedListRereads += list
         }
     }
 
@@ -1601,6 +1569,12 @@ internal class LibraryReader(
         handles += windows
         windows.forEach(ListWindow::start)
         return LibraryHomeHandle(windows)
+    }
+
+    internal fun show(handle: ReaderHandle) {
+        handles += handle
+        handle.start()
+        if (!foreground && reachable && !online && reconnectRetry == null) startReconnect(onlyCar = true)
     }
 
     internal fun closed(handle: ReaderHandle) {
@@ -1723,7 +1697,7 @@ internal class LibraryReader(
         val before = sessionEpoch?.let { ScanStatusReading(it.lastScan, it.scanning) }
         if (watched) startedWaiting()
         val response = try {
-            request().also { ConnectionNetworkEvents.heard() }
+            request().also { if (watched || !it.statusCode.isGatewayStatus) ConnectionNetworkEvents.heard() }
         } catch (cancelled: CancellationException) {
             currentCoroutineContext().ensureActive()
             if (outbox) throw cancelled
@@ -1738,12 +1712,13 @@ internal class LibraryReader(
             throw failure
         } catch (failure: Throwable) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
-            val error = failure.asReaderError()
+            // The local-HTTP policy refuses before any socket opens, and an address says who it is before a sign-in goes there, so
+            // nothing they stop was sent.
+            val neverSent = failure is LocalHttpPolicyFailure || failure is SavedAddressFailure || provesNeverConnected(failure)
+            val error = failure.asReaderError().let { if (neverSent && it == DomainError.Transport.Timeout) DomainError.Transport.Unreachable else it }
             if (!whileOffline && online && (error == DomainError.Transport.Unreachable || error == DomainError.Transport.Timeout)) {
                 suspectServerUnreachable()
             }
-            // The local-HTTP policy refuses before any socket opens, so nothing it stops was sent.
-            val neverSent = failure is LocalHttpPolicyFailure || provesNeverConnected(failure)
             throw LibraryRequestFailure(error, mayHaveArrived = error == DomainError.Transport.Unreachable && !neverSent)
         } finally {
             if (watched) stoppedWaiting()
@@ -1846,6 +1821,14 @@ internal class LibraryReader(
         if (left.isPositive()) return left
         busyUntil = null
         return null
+    }
+
+    internal suspend fun flushBeforeSignOut(): DomainError? {
+        checkConfined()
+        val failure = validateIdentity()
+        currentCoroutineContext().ensureActive()
+        if (failure == null) flushOutboxes()
+        return failure
     }
 
     private suspend fun flushOutboxes() {
@@ -2588,6 +2571,7 @@ internal sealed interface LibraryItem {
 // ---- Handles ------------------------------------------------------------------------------------------
 
 internal interface LibraryWindowHandle {
+    fun setCovered(value: Boolean)
     val query: LibraryQuery
 
     /**
@@ -2936,9 +2920,6 @@ internal val LIBRARY_BUSY_CAP: Duration = 5.minutes
 
 /** The doublings after which the floor is past [LIBRARY_BUSY_CAP] anyway; bounds the shift. */
 private const val BUSY_MAX_DOUBLINGS = 16
-
-/** How often a silent line is looked at for a sign of the server. */
-private const val SILENCE_STEP_MILLIS = 1_000L
 
 /** The longest a silent line is given, once the server has answered for it more than once. */
 private const val SILENCE_MAX_MILLIS = 24_000L

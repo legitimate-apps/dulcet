@@ -39,7 +39,20 @@ public struct DulcetRootView: View {
 
     private func open(_ url: URL?) {
         if let link = url.flatMap(DulcetSongLink.init(url:)) { songLink = link }
+#if os(macOS)
+        store.accountInSettings = !store.showsOnlySignIn
+#endif
+        guard let link = url.flatMap(DulcetJoinLink.init(url:)), store.joining?.open(link) == true else { return }
+#if os(iOS)
+        accountPresented = true
+#else
+        // Signed out, the form is the window.
+        if !store.showsOnlySignIn { openAccount(store) }
+#endif
     }
+#if os(macOS)
+    private let openAccount = DulcetAccountOpener()
+#endif
 #endif
     @State private var accountReturnDestination: DulcetSidebarDestination = .listenNow
 
@@ -119,6 +132,7 @@ public struct DulcetRootView: View {
         .modifier(DulcetMacPlaylistDialogs(store: store))
         .modifier(DulcetMacSongInfoSheet(store: store))
         .modifier(DulcetJoinNotice(model: store.joining))
+        .modifier(DulcetNewDeviceQuestion(store: store))
         .dulcetPlainWindowToolbar()
         .tint(.dulcetAccent)
         .dulcetUIProofMarkers()
@@ -133,6 +147,7 @@ public struct DulcetRootView: View {
         .environment(\.dulcetOpenAccount, { accountPresented = true })
         .onChange(of: accountPresented) { _, shows in if !shows { store.joining?.accountClosed() } }
         .modifier(DulcetJoinNotice(model: store.joining, shows: !accountPresented))
+        .modifier(DulcetNewDeviceQuestion(store: store, shows: !accountPresented && !playerTransition.isPresented && songLink == nil))
         .sheet(isPresented: $accountPresented) {
             NavigationStack {
                 DulcetAccountConnectionView(store: store)
@@ -208,7 +223,8 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
 #endif
             .dulcetAccountAlerts(store: store, isActive: showsAccountAlerts ?? showsLibraryPresentations)
             .dulcetPlaylistSheets(store: store, isActive: showsLibraryPresentations)
-            .onChange(of: store.librarySession?.readerGeneration) { _, _ in store.resetReaderNavigation() }
+            // The same account's pages read again by themselves when its reader is made anew; another account's are other pages.
+            .onChange(of: store.librarySession?.account?.providerInstanceID) { _, _ in store.resetReaderNavigation() }
             // Foreground is "not in the background": an inactive app -- another window in
             // front, a system sheet -- still shows its library and keeps it current (§16.14).
             .onAppear {
@@ -2037,8 +2053,8 @@ struct DulcetSidebarServerStatus: View {
                 .font(.caption)
                 .dulcetForeground(.secondaryTextOnThinMaterial)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        case .connectionFailed:
-            Label(DulcetStrings.connectionFailed, systemImage: "exclamationmark.circle")
+        case let .connectionFailed(failure):
+            Label(failure.isAnotherServer ? DulcetStrings.readerPageDifferentServer : DulcetStrings.connectionFailed, systemImage: "exclamationmark.circle")
                 .font(.caption)
                 .dulcetForeground(.primaryTextOnThinMaterial)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2117,7 +2133,12 @@ private struct DulcetStateSurface: View {
 
     var body: some View {
         if asksForServer {
-            DulcetEmptyLibraryView(onConnect: openAccount)
+#if os(tvOS)
+            let offersDemo = false
+#else
+            let offersDemo = shown == .listenNow
+#endif
+            DulcetEmptyLibraryView(offersDemo: offersDemo, onConnect: openAccount)
                 .dulcetNavigationTitle(shown.windowTitle, keepsTVNavigationBar: true)
         } else {
             surface

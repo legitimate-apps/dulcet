@@ -95,15 +95,13 @@ final class DulcetMacAccountConnectStatesAppTest: XCTestCase {
         _ = try await shipping.element(labelled: "Check the Server Address")
         print("DULCET MAC ACCOUNT STATE reached=error-input state=\(store.snapshot.state.rawValue)")
 
-        // 3. Security error: plain HTTP to the server without the local-HTTP consent.
+        // 3. Plain HTTP to the server without the local-HTTP consent: a question, and Cancel goes back to the form.
         enter(server.baseURL, password: server.password, allowLocalHTTP: false, into: store)
         try shipping.press(try await shipping.element(identifiedBy: "dulcet.account-connect.primary-action"), named: "Sign In")
-        try await waitUntil(timeout: .seconds(15), "security error: state=\(store.snapshot.state)") {
-            store.snapshot.state == .accountErrorSecurity
-        }
-        _ = try await shipping.element(labelled: "This Address Isn’t Encrypted")
+        try await waitUntil(timeout: .seconds(15), "question: state=\(store.snapshot.state)") { store.plainHTTPOffer != nil }
         XCTAssertNil(shipping.firstElement(labelled: "Check the Server Address"))
-        print("DULCET MAC ACCOUNT STATE reached=error-security state=\(store.snapshot.state.rawValue)")
+        store.answerPlainHTTPOffer(connect: false)
+        print("DULCET MAC ACCOUNT STATE reached=plain-http-question state=\(store.snapshot.state.rawValue)")
 
         // 4. Transport error: the system refuses the connection.
         enter(refusedURL, password: server.password, into: store)

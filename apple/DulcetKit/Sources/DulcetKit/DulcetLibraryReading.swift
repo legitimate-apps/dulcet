@@ -21,10 +21,12 @@ public protocol DulcetLibraryWindowSubscribing: AnyObject {
     func jumpToPositions(first: Int, last: Int)
     /// Indexes into the latest publication this subscription delivered.
     func setViewport(first: Int, last: Int)
+    func setCovered(_ covered: Bool)
     func close()
 }
 
 public extension DulcetLibraryWindowSubscribing {
+    func setCovered(_ covered: Bool) {}
     func jumpToLetter(_ letter: String) {}
     func jumpToPositions(first: Int, last: Int) {}
 }
@@ -173,7 +175,8 @@ public extension DulcetLibraryReading {
     func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
     func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
-        reconnect(completion: completion)
+        completion(.init(epochKnown: false, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: "internalFailure"))
+        return DulcetTaskCancellable(nil)
     }
 }
 
@@ -238,9 +241,9 @@ public final class DulcetTaskDelayScheduler: DulcetDelayScheduling {
 
 @MainActor
 private final class DulcetTaskCancellable: DulcetLibraryReaderCancellable {
-    private let task: Task<Void, Never>
-    init(_ task: Task<Void, Never>) { self.task = task }
-    func cancel() { task.cancel() }
+    private let task: Task<Void, Never>?
+    init(_ task: Task<Void, Never>?) { self.task = task }
+    func cancel() { task?.cancel() }
 }
 
 /// Optional capability of a data source: the library reader session its Library and Search
@@ -595,16 +598,17 @@ public final class DulcetLibrarySession {
             // Two readers over one namespace would write the same cache from two threads, so
             // the new one is made only once the old one's thread has stopped. Screens keep their
             // last rows meanwhile; nothing can be read or changed until it opens.
-            replaceReader(reader, with: OpenRequest(account: account, mode: requested), factory: factory)
+            replaceReader(reader, with: OpenRequest(account: account, mode: requested))
             return
         }
-        if awaitingOpen != nil {
+        if closesPending > 0 {
             // A close is still running: the newest request is the one made when it ends.
             awaitingOpen = OpenRequest(account: account, mode: requested)
             self.account = account
             mode = requested
             return
         }
+        awaitingOpen = nil
         makeAndOpen(account: account, mode: requested, factory: factory)
     }
 
@@ -616,18 +620,15 @@ public final class DulcetLibrarySession {
     /// Closes `reader` and, once its thread has stopped, makes the newest reader asked for
     /// meanwhile: `target`, or a later `open` that arrived during the close. A `close` in between
     /// makes none.
-    private func replaceReader(_ reader: any DulcetLibraryReading, with target: OpenRequest, factory: any DulcetLibraryReaderMaking) {
+    private func replaceReader(_ reader: any DulcetLibraryReading, with target: OpenRequest) {
         awaitingOpen = target
-        detachReader(reader) { [weak self] in
-            guard let self, let next = self.awaitingOpen else { return }
-            self.awaitingOpen = nil
-            self.makeAndOpen(account: next.account, mode: next.mode, factory: factory)
-        }
+        detachReader()
         // The session already speaks for the new account and mode, so the shells keep the
         // reader's surfaces through the swap rather than falling back to another path.
         self.reader = nil
         self.account = target.account
         mode = target.mode
+        closeDetachedReader(reader) {}
     }
 
     /// Retries a setup that failed (§16.18, the Apple paragraph): the failed reader is closed and a
@@ -635,10 +636,10 @@ public final class DulcetLibrarySession {
     /// open screen, the reachability and foreground reports, favourite outcomes and playlist
     /// editing are wired to it exactly as after a first setup.
     private func retrySetup() {
-        guard readerSetupFailed, let factory, let reader, let account else { return }
+        guard readerSetupFailed, let reader, let account else { return }
         reconnectTriggerCount += 1
         readerSetupFailed = false
-        replaceReader(reader, with: OpenRequest(account: account, mode: mode), factory: factory)
+        replaceReader(reader, with: OpenRequest(account: account, mode: mode))
     }
 
     private func makeAndOpen(
@@ -786,14 +787,18 @@ public final class DulcetLibrarySession {
         reader.setOnline(false)
     }
 
+    func discardStoredPages() {
+        pageFiles?.removeAll()
+    }
+
     /// Closes the reader. `completion` runs once its thread has stopped, which is when the
     /// account's rows may be deleted (§14.7 step 6).
-    public func close(completion: @escaping @MainActor () -> Void = {}) {
+    public func close(discardPages: Bool = true, completion: @escaping @MainActor () -> Void = {}) {
         // Closing is what comes before an account's rows are deleted.
 #if !os(tvOS)
         playerCover = nil
 #endif
-        pageFiles?.removeAll()
+        if discardPages { discardStoredPages() }
         // A reader waiting for the previous one to close is never made.
         awaitingOpen = nil
 #if !os(tvOS)
@@ -802,7 +807,7 @@ public final class DulcetLibrarySession {
         guard let reader else {
             account = nil
             mode = .none
-            if closesInFlight.isEmpty {
+            if closesPending == 0 {
                 completion()
             } else {
                 // The previous reader is still stopping; the rows may go only after it has.
@@ -810,7 +815,7 @@ public final class DulcetLibrarySession {
             }
             return
         }
-        detachReader(reader, completion: completion)
+        detachReader()
         self.reader = nil
         homePage = nil
         newPage = nil
@@ -834,9 +839,11 @@ public final class DulcetLibrarySession {
         for window in windows.allObjects {
             window.readerChanged()
         }
+        closeDetachedReader(reader, completion: completion)
     }
 
-    private func detachReader(_ reader: any DulcetLibraryReading, completion: @escaping @MainActor () -> Void) {
+    private func detachReader() {
+        closesPending += 1
         stopReachability()
         discoverSubscription?.cancel()
         discoverSubscription = nil
@@ -865,8 +872,10 @@ public final class DulcetLibrarySession {
         for window in windows.allObjects {
             window.dropSubscription()
         }
+    }
+
+    private func closeDetachedReader(_ reader: any DulcetLibraryReading, completion: @escaping @MainActor () -> Void) {
         closesInFlight.append(completion)
-        closesPending += 1
         reader.close { [weak self] in
             guard let self else {
                 completion()
@@ -877,6 +886,9 @@ public final class DulcetLibrarySession {
             let waiting = self.closesInFlight
             self.closesInFlight = []
             for waiter in waiting { waiter() }
+            guard self.closesPending == 0, let next = self.awaitingOpen else { return }
+            self.awaitingOpen = nil
+            self.open(account: next.account, mode: next.mode)
         }
     }
 
@@ -1007,7 +1019,7 @@ public final class DulcetLibrarySession {
                     "reachable again after \(Self.milliseconds(since: held.since)) ms unreachable; the reader stayed online")
             }
             let recovers = regained || (pathChanged && lastReachable == true)
-                || (returningFromBlip && (surfaceFailedDuringHeldLoss || recoveryRetry != nil
+                || (returningFromBlip && (surfaceFailedDuringHeldLoss || recoveryRetry != nil || serverIdentityRejected
                     || connectionFailure?.isTransportFailure == true))
             guard lastReachable != true || recovers else { return }
             lastReachable = true
@@ -1037,6 +1049,8 @@ public final class DulcetLibrarySession {
                     reconnect()
                 } else {
                     reader.setOnline(true)
+                    // Without encryption another network can have another server at the address, and this one the person's own again.
+                    if recovers, account?.normalizedServerURL.lowercased().hasPrefix("http://") == true { onServerIdentityChanged?() }
                 }
             }
             return
@@ -1662,15 +1676,14 @@ public final class DulcetLibrarySession {
         reader.pendingChangeCount(completion: completion)
     }
 
-    /// Sends what can be sent before signing out: a reconnect flushes the outboxes first. The
-    /// completion says whether the server was reached.
+    /// An outbox flush says nothing about the catalog epoch or the open screens.
     public func submitPendingChanges(completion: @escaping @MainActor (Bool) -> Void) {
         guard mode == .connected, let reader else {
             completion(false)
             return
         }
-        observeConnection(start: reader.submitPendingChanges) { connection in
-            completion(connection.epochKnown)
+        reader.submitPendingChanges { connection in
+            completion(connection.error == nil)
         }
     }
 
@@ -1772,6 +1785,7 @@ public struct DulcetListAnchorRequest: Sendable, Equatable {
 public final class DulcetLibraryWindowModel {
     public let query: DulcetLibraryQuery
     public let forCar: Bool
+    @ObservationIgnored private var coveredInCar = false
     public private(set) var window: DulcetLibraryWindow?
     /// Set by each publication that asks the list to move: to a letter, or to hold its place when
     /// rows arrive above what is on screen (§16.12's rebase).
@@ -1818,6 +1832,10 @@ public final class DulcetLibraryWindowModel {
         startWhereLeft(in: session)
 #endif
         subscribe()
+        if coveredInCar {
+            coveredInCar = false
+            subscription?.setCovered(false)
+        }
         showPlayed(session.playedAlbums)
     }
 
@@ -1852,6 +1870,13 @@ public final class DulcetLibraryWindowModel {
         showsLeftContent = true
     }
 #endif
+
+    public func coverInCar() {
+        guard forCar else { return }
+        coveredInCar = true
+        session?.unregister(self)
+        subscription?.setCovered(true)
+    }
 
     /// Closes the subscription and keeps the last publication.
     public func close() {
@@ -1942,7 +1967,7 @@ public final class DulcetLibraryWindowModel {
         // A list left at a letter is still stored from there on. A page opened again starts at the top,
         // which is being read; until then it is loading, not a list that begins at P.
         if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
-        if window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
+        if !coveredInCar, window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
             session?.noteWindowTransportFailure(self)
         } else if window.freshness.isRefusedSignIn {
             if self.window?.freshness.isRefusedSignIn != true { session?.onSignInRefused?() }

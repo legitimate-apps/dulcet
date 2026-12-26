@@ -165,6 +165,12 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
         return RecordingCancellable()
     }
 
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        events.append("submitPendingChanges")
+        connectCompletions.append(completion)
+        return RecordingCancellable()
+    }
+
     func rejectServerIdentity() { events.append("rejectIdentity"); setOnline(false) }
     func setOnline(_ reachable: Bool) { events.append("setOnline(\(reachable))") }
     func setForeground(_ foreground: Bool) { events.append("setForeground(\(foreground))") }
@@ -742,6 +748,28 @@ func reconnectingTheSameAccountKeepsItsReaderAndItsScreens() throws {
     #expect(reader.events.last(where: { $0.hasPrefix("setOnline") }) == "setOnline(true)", "an unreachable report waits out the grace")
     delays.advance(by: DulcetLibrarySession.defaultUnreachableGrace)
     #expect(reader.events.last == "setOnline(false)")
+}
+
+/// A stranger's server at the saved address, met on some other network: at home the saved sign-in is tried again by itself.
+@Test @MainActor
+func afterAnotherServerAnsweredTheNextNetworkIsAskedAgainWithoutEncryptionOnly() {
+    for (address, asked) in [("http://192.0.2.7:4533", 1), ("https://music.example.invalid", 0)] {
+        let reachability = ManualReachability()
+        let session = DulcetLibrarySession(factory: RecordingReaderFactory(), reachability: reachability)
+        var count = 0
+        session.onServerIdentityChanged = { count += 1 }
+        session.open(account: .init(providerInstanceID: "here", normalizedServerURL: address, username: "sam", password: "fixture",
+            allowLocalHTTP: true), mode: .connected)
+        reachability.report(reachable: true)
+        session.rejectServerIdentity()
+        reachability.report(reachable: true)
+        #expect(count == 0)
+        reachability.report(reachable: true, pathChanged: true)
+        #expect(count == asked)
+        reachability.report(reachable: false)
+        reachability.report(reachable: true)
+        #expect(count == asked * 2, "a short gap between two networks")
+    }
 }
 
 /// A connected session over a reader whose connect succeeded, with reachability and virtual time
@@ -2204,7 +2232,7 @@ func signingOutOffersTheChangesThatHaveNotReachedTheServer() throws {
 }
 
 @Test @MainActor
-func sendingChangesBeforeSigningOutReconnectsAndSignsOutOnlyWhenNoneAreLeft() throws {
+func sendingChangesBeforeSigningOutSignsOutOnlyWhenNoneAreLeft() throws {
     let factory = RecordingReaderFactory()
     let connector = ReaderTestConnector()
     let (store, _, _) = readerModeStore(
@@ -2220,7 +2248,7 @@ func sendingChangesBeforeSigningOutReconnectsAndSignsOutOnlyWhenNoneAreLeft() th
     store.removeAccount()
     store.sendChangesThenSignOut()
     #expect(store.signOutOffer?.phase == .sending)
-    #expect(reader.events.last == "reconnect")
+    #expect(reader.events.last == "submitPendingChanges")
 
     // The server could not be reached: the offer comes back, and the account stays.
     reader.answerConnections(DulcetReaderConnection(
@@ -4518,7 +4546,7 @@ func theIndicatorSeparatesADeviceWithNoNetworkFromAServerThatDoesNotAnswer() {
     #expect(choose(.connected, failure: .timeout) == unreachable)
     #expect(choose(.connected, serverReadFailed: true) == unreachable)
     #expect(choose(.connected, offline: true, serverReadFailed: true) == offline)
-    #expect(choose(.connected, offline: true, failure: .serverIdentityChanged)?.cause == .connectionFailed)
+    #expect(choose(.connected, offline: true, failure: .serverIdentityChanged)?.cause == .differentServer)
     #expect(DulcetReaderSearchScope.deviceOffline(nil).isConnectionFailure)
     #expect(DulcetReaderSearchScope.deviceServerFailed(.timeout, nil).isConnectionFailure)
     #expect(!DulcetReaderSearchScope.deviceWhileServerPending.isConnectionFailure)
@@ -5011,7 +5039,7 @@ func aSatisfiedPathHandoffMutesFailuresForFiveSecondsAndKeepsIdentityErrorsVisib
     #expect(!discover.showsRefreshStatus(isSettlingConnection: session.isSettlingConnection))
     #expect(discover.showsRefreshStatus(isSettlingConnection: false))
     session.rejectServerIdentity()
-    #expect(session.connectionIndicator()?.cause == .connectionFailed)
+    #expect(session.connectionIndicator()?.cause == .differentServer)
     delays.advance(by: .milliseconds(1))
     #expect(!session.isSettlingConnection)
 }
@@ -5189,6 +5217,25 @@ func anAnswerForAQueueThatIsGoneAddsNothing() async throws {
     rig.session.open(account: other, mode: .connected)
     await rig.queue(["a"], playing: 0)
     #expect(rig.added.isEmpty && !rig.feeder.isFed)
+}
+
+@Test @MainActor
+func myLibraryPlaysOnInTheOrderItWasStartedIn() async throws {
+    let name = "queue-feeder-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let first = try FeederRig()
+    first.feeder.remember(in: defaults)
+    first.feeder.begin(.myLibrary, named: "Songs", queued: ["a", "b"].compactMap { item("track", $0).playableTrack },
+                       endingAt: .init(passed: ["a", "b"]), inOrder: ["a", "b", "c", "d", "e"], in: first.session)
+    let again = try FeederRig()
+    again.feeder.remember(in: defaults)
+    // Another page sorts it by date and shows only favorites, and d has been taken out.
+    var library = DulcetMyLibrarySnapshot(availability: .available, songs: songs(["e"]))
+    library.allSongs = songs(["e", "new", "c", "b", "a"])
+    again.reader.libraryHandler?(library)
+    await again.queue(["a", "b"], playing: 0)
+    #expect(again.added == [["c", "e"]])
 }
 
 @Test @MainActor

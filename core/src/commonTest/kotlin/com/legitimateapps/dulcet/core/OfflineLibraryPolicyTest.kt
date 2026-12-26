@@ -295,6 +295,17 @@ class OfflineLibraryPolicyTest {
         assertNull(engine.record(request("evictable").identity))
     }
 
+    @Test fun whatIsOverTheBudgetLeavesTheCacheTooAndNothingDoesWhereThatIsNotEnough() = fixture { engine, policy ->
+        val song = AUDIO.size.toLong()
+        cache(policy, "first", 1)
+        cache(policy, "second", 2)
+        engine.enqueue(request("wanted", song))
+        assertIs<DownloadScheduleResult.DiskBudgetExceeded>(engine.schedule(context().copy(diskBudgetBytes = song - 1)))
+        assertEquals(song * 2, policy.stats("a").cacheBytes)
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(context().copy(diskBudgetBytes = song)))
+        assertEquals(0, policy.stats("a").cacheBytes)
+    }
+
     @Test fun aFullDeviceHoldsWhatLoadsByItselfAndLetsWhatWasAskedForGoFirst() = fixture { engine, policy ->
         fun free(automatic: Long, requested: Long) =
             engine.schedule(context().copy(diskBudgetBytes = 1_000, freeSpace = DownloadFreeSpace(automatic, requested)))

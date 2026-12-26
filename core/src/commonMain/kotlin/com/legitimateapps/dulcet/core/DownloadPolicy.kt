@@ -8,6 +8,8 @@ import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
 import kotlin.math.max
+import kotlin.time.Duration
+import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -487,7 +489,7 @@ internal class DownloadPolicyEngine(
 
     fun enqueue(request: DownloadRequest): DownloadRecord = enqueueRetained(request, explicit = true)
 
-    internal fun enqueueRetained(request: DownloadRequest, explicit: Boolean): DownloadRecord {
+    internal fun enqueueRetained(request: DownloadRequest, explicit: Boolean, preserveResume: Boolean = false): DownloadRecord {
         requireReconciled()
         requireMediaBinding(request.identity.serverId)
         store.byIdentity(request.identity)?.let {
@@ -506,7 +508,7 @@ internal class DownloadPolicyEngine(
                     r.explicit_download == 0L && r.automatic_download == 1L
                 } == true
                 markExplicitRetention(it)
-                if (wasAutomaticOnly) {
+                if (wasAutomaticOnly && !preserveResume) {
                     forgetResumeData(it.downloadId)
                 }
                 if (isRetryExhausted(it)) {
@@ -535,7 +537,10 @@ internal class DownloadPolicyEngine(
         }
     }
 
-    /** Supplements and originals can reclaim the same unprotected cache before waiting for space. */
+    /**
+     * Supplements and originals can reclaim the same unprotected cache before waiting for space. What is already over
+     * the budget has to go as well, and where the cache can't make up for all of it, it stays.
+     */
     internal fun reserveMediaSpace(
         serverId: String,
         budget: Long,
@@ -543,15 +548,14 @@ internal class DownloadPolicyEngine(
         rows: List<DownloadRecord> = records(serverId),
         onTheirWay: Long = 0,
     ): Boolean {
-        fun available(items: List<DownloadRecord>): Long {
-            val used = items.filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
-                .sumOf { it.fileSizeBytes + files.mixBytes(it) }
-            return (budget - used - onTheirWay).coerceAtLeast(0)
-        }
-        val remaining = available(rows)
-        if (reservation <= remaining) return true
-        cachePressureHandler?.invoke(serverId, reservation - remaining)
-        return reservation <= available(records(serverId))
+        fun held(items: List<DownloadRecord>): Long =
+            items.filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }.sumOf { it.fileSizeBytes + files.mixBytes(it) }
+        fun missing(items: List<DownloadRecord>): Long = reservation - (budget - held(items) - onTheirWay)
+        val missing = missing(rows)
+        if (missing <= 0) return true
+        if (held(rows.filter { isCacheOnly(it.identity) }) < missing) return false
+        cachePressureHandler?.invoke(serverId, missing)
+        return missing(records(serverId)) <= 0
     }
 
     fun schedule(context: DownloadSchedulingContext): DownloadScheduleResult = schedule(context, { true }, { false })
@@ -1244,15 +1248,20 @@ internal class DownloadPolicyEngine(
      * the two phases, the rows retain enough identity to retry the idempotent removal on relaunch;
      * deleting the rows first would orphan private media with no durable owner.
      */
-    fun removeAccountData(serverId: String) {
+    fun removeAccountData(serverId: String, timeout: Duration = Duration.INFINITE) {
+        // Never abandon a writer to race a reopened account. Stop between files or roll back
+        // the transaction; once it commits there is no timeout left to report.
+        val started = TimeSource.Monotonic.markNow()
         OwnershipBindingProbe.record("removeAccountData")
         require(serverId.isNotBlank())
         requireMediaBinding(serverId)
         val rows = store.forServer(serverId)
         rows.forEach { row ->
+            check(started.elapsedNow() < timeout)
             files.deleteTemporary(row)
             files.deleteDestination(row)
         }
+        check(started.elapsedNow() < timeout)
         val queries = database.serverDataQueries
         database.transaction {
             database.connectionsQueries.deleteRoutes(serverId)
@@ -1282,9 +1291,10 @@ internal class DownloadPolicyEngine(
             queries.deleteDeletionReconciliationsForServer(serverId)
             queries.deleteSyncGenerationsForServer(serverId)
             queries.deleteSeenCacheForServer(serverId)
+            check(queries.countRowsForServer(serverId).executeAsOne().sum == 0L)
+            check(started.elapsedNow() < timeout)
         }
         ConnectionRouteRegistry.forget(serverId)
-        check(queries.countRowsForServer(serverId).executeAsOne().sum == 0L)
     }
 
     /**

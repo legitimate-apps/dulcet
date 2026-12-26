@@ -72,7 +72,7 @@ final class DulcetJoining {
 
     private(set) var helpers: [Helper] = []
     private(set) var cards: [Card] = []
-    /// Six digits; nil after too many wrong tries, and on a phone.
+    /// Six digits; nil on a phone, and after too many wrong tries until `newCode`.
     private(set) var digits: String?
     /// What the QR says; nil until somebody could come in with it, so also away from home.
     private(set) var ticket: String?
@@ -91,6 +91,7 @@ final class DulcetJoining {
     @ObservationIgnored private let code = JoinScreen(.code)
     @ObservationIgnored private let qr = JoinScreen(.qr)
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var port: UInt16?
     @ObservationIgnored private var began = ContinuousClock.now
     @ObservationIgnored private var stopped = ContinuousClock.now
     /// One is in: from the right code until its sign-in is over, and for good once that worked.
@@ -167,10 +168,17 @@ final class DulcetJoining {
     /// The same digits and the same QR until one is used up or too old.
     private func refresh(_ port: UInt16) {
         guard showsCode, task?.isCancelled == false else { return }
+        self.port = port
         let at = JoinHome.addresses()
         isAway = at.isEmpty
         ticket = at.isEmpty || taken ? nil : qr.show().map { JoinTicket(kind: me.kind, port: port, addresses: at, secret: $0).text }
         digits = ticket == nil ? nil : code.show()?.digits
+    }
+
+    /// Somebody at this screen asked for one, after too many wrong tries.
+    func newCode() {
+        code.openedByPerson()
+        if let port { refresh(port) }
     }
 
     private func meet(_ connection: JoinConnection, _ port: UInt16) async {

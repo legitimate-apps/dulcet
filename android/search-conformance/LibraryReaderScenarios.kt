@@ -271,6 +271,8 @@ class LibraryReaderScenarios<A : ComponentActivity>(
         assertEquals(emptyList(), readerRequests(offlineMark).map { it.endpoint }, "a change made offline sends nothing")
         ui.backFromAlbum()
         await("the home rows to say offline") { HOME.all { last(it).freshness.isOfflineCached() } }
+        // A list read within the last minute isn't read again when the connection returns.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(2))
 
         val mark = proxy.log().size
         val reconnectsBefore = observed().reconnects
@@ -2068,11 +2070,13 @@ class LibraryReaderScenarios<A : ComponentActivity>(
     }
 
     private fun await(what: String, condition: () -> Boolean) {
-        try {
-            compose.waitUntil(WAIT_MILLIS) { runCatching(condition).getOrDefault(false) }
-        } catch (timeout: Throwable) {
-            throw AssertionError("Timed out waiting for $what; requests=${proxy.log().map { it.endpoint }}", timeout)
-        }
+        waitOnMain(
+            what,
+            timeoutMillis = WAIT_MILLIS,
+            compose = compose,
+            detail = { "requests=${proxy.log().map { it.endpoint }}" },
+            condition = condition,
+        )
     }
 
     private fun awaitHomeLive() = await("every home row live") {

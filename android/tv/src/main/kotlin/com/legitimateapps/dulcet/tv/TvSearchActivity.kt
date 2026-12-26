@@ -86,7 +86,10 @@ import com.legitimateapps.dulcet.search.SearchPresenter
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencyOwner
+import com.legitimateapps.dulcet.search.highlightedLyricLine
+import com.legitimateapps.dulcet.search.spokenSearchSubtitle
 import com.legitimateapps.dulcet.ui.DulcetIcons
+import com.legitimateapps.dulcet.ui.rememberTypedText
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
 class TvSearchActivity : ComponentActivity() {
@@ -118,7 +121,7 @@ class TvSearchActivity : ComponentActivity() {
                     if (current == null || adding || signingInAgain) {
                         val context = LocalContext.current
                         val connector = remember { AccountConnector() }
-                        TvConnectScreen(connector::connect, remember { AndroidAccountCredentialStore(context) },
+                        TvConnectScreen({ connector.connect(it, typed = true) }, remember { AndroidAccountCredentialStore(context) },
                             onCancelAdding = if (adding || signingInAgain) ({
                                 adding = false
                                 signingInAgain = false
@@ -245,6 +248,7 @@ internal fun TvSearchScreen(
             modifier = Modifier.fillMaxSize().padding(horizontal = TV_PAGE_GUTTER).padding(top = TV_PAGE_TOP),
             verticalArrangement = Arrangement.spacedBy(TvSpacing.s),
         ) {
+            val typed = rememberTypedText(state.query, presenter::updateQuery)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -255,8 +259,8 @@ internal fun TvSearchScreen(
                     .padding(TvSpacing.l),
             ) {
                 BasicTextField(
-                    value = state.query,
-                    onValueChange = presenter::updateQuery,
+                    value = typed.text,
+                    onValueChange = typed::type,
                     singleLine = true,
                     readOnly = !editing,
                     textStyle = MaterialTheme.typography.titleLarge.copy(
@@ -267,7 +271,7 @@ internal fun TvSearchScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(TvSpacing.l), verticalAlignment = Alignment.CenterVertically) {
                             Icon(DulcetIcons.Search, null)
                             Box(Modifier.weight(1f)) {
-                                if (state.query.isEmpty()) Text(stringResource(R.string.tv_search_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (typed.text.isEmpty()) Text(stringResource(R.string.tv_search_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 inner()
                             }
                         }
@@ -477,6 +481,8 @@ internal fun TvSearchScreen(
                                     }
                                 }
                             }) else null,
+                            lyricLine = row.lyricLine,
+                            query = state.answered.ifBlank { state.query },
                             onActivate = { presenter.commitQuery(); onActivate(result) },
                         )
                     }
@@ -500,16 +506,21 @@ internal fun TvSearchResult(
     queryFocusRequester: FocusRequester?,
     /** A collapsed group's first row exposes its See all control above it. */
     onMoveUp: (() -> Unit)? = null,
+    lyricLine: String? = null,
+    query: String = "",
     onActivate: () -> Unit,
 ) {
     var adding by remember { mutableStateOf(false) }
     if (addition != null) TvAddToUpNext(if (adding) addition else null, library = library) { adding = false }
     else if (library != null && adding) TvQueueMenu("search.library", result.title,
         listOf(library.choice(LocalContext.current.resources, "search.library.toggle")), stringResource(SharedR.string.queue_cancel)) { adding = false }
+    val supporting = listOfNotNull(stringResource(result.type.label()), note).joinToString(" · ")
     TvTrackRow(
         title = libraryResources().trackDisplayTitle(result.title),
         titleMaxLines = 2,
-        supporting = listOfNotNull(stringResource(result.type.label()), note).joinToString(" · "),
+        supporting = supporting,
+        lyricLine = lyricLine?.let { highlightedLyricLine(stringResource(SharedR.string.lyrics_title), it, query) },
+        spokenSupporting = lyricLine?.let { spokenSearchSubtitle(supporting, it) },
         onClick = onActivate,
         onLongClick = if (addition != null || library != null) ({ adding = true }) else null,
         trailing = if (library?.added == true) ({ Icon(DulcetIcons.Check, stringResource(SharedR.string.search_my_library)) }) else null,

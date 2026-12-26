@@ -124,7 +124,7 @@ struct DulcetAccountConnectionView: View {
 
     /// Nobody is signed in here, nothing is saved, and nothing is on its way.
     private var isSignedOut: Bool {
-        guard store.snapshot.accountRemoval == .idle else { return false }
+        guard store.snapshot.accountRemoval == .idle, !store.isDemoGuest else { return false }
         switch shownConnection { case .idle, .failed: return true; case .saved, .connecting, .connected: return false }
     }
 
@@ -162,6 +162,7 @@ struct DulcetAccountConnectionView: View {
             switch failure.kind {
             case .invalidCredentials, .deviceRemoved: DulcetStrings.signInAgain
             case .transportUnreachable, .transportTimeout: DulcetStrings.tryAgain
+            case .serverIdentityChanged: store.canTrySavedSignIn ? DulcetStrings.tryAgain : DulcetStrings.signIn
             default: DulcetStrings.signIn
             }
         case .saved: DulcetStrings.reconnect
@@ -375,7 +376,15 @@ struct DulcetAccountConnectionView: View {
         .onChange(of: focusedControl) { _, current in
             focusDidChange?(current)
         }
-        .modifier(DulcetAccountJoining(store: store, isSignedOut: isSignedOut) { moveFocus(to: .password) })
+        .modifier(DulcetAccountJoining(store: store, isSignedOut: isSignedOut) { moveFocus(to: store.accountUsername.isEmpty ? .username : .password) })
+        .alert(DulcetStrings.plainHTTPOfferTitle, isPresented: Binding(
+            // Both buttons answer; Escape and the remote's Back are Cancel.
+            get: { store.plainHTTPOffer != nil && asksHere }, set: { _ in }
+        ), presenting: store.plainHTTPOffer) { _ in
+            Button(DulcetStrings.plainHTTPOfferConnect) { store.answerPlainHTTPOffer(connect: true) }
+                .accessibilityIdentifier("dulcet.account.plain-http.connect")
+            Button(DulcetStrings.cancel, role: .cancel) { store.answerPlainHTTPOffer(connect: false) }
+        } message: { Text(DulcetStrings.plainHTTPOfferBody($0)) }
         .confirmationDialog(
             signOutConfirmationTitle,
             isPresented: $showingSignOutConfirmation,
@@ -890,7 +899,8 @@ struct DulcetAccountConnectionView: View {
         } else {
             VStack(spacing: 0) {
                 nativeAccountForm
-                if !store.snapshot.accountConnection.isConnected { macPrimaryActionBar }
+                if !store.snapshot.accountConnection.isConnected, !store.isDemoGuest { macPrimaryActionBar }
+                if isSignedOut { DulcetDemoButton(store: store, note: DulcetStrings.demoNote).padding(.bottom, DulcetSpacing.md) }
             }
         }
 #else
@@ -911,7 +921,8 @@ struct DulcetAccountConnectionView: View {
                         .accessibilityIdentifier("dulcet.account-connect.title")
                     VStack(spacing: 0) {
                         nativeAccountForm.scrollContentBackground(.hidden)
-                        macPrimaryActionBar
+                        if !store.isDemoGuest { macPrimaryActionBar }
+                        if isSignedOut { DulcetDemoButton(store: store, note: DulcetStrings.demoNote).padding(.top, DulcetSpacing.md) }
                     }
                 }
                 .frame(width: DulcetMetrics.macSignInWidth)
@@ -949,7 +960,14 @@ struct DulcetAccountConnectionView: View {
     }
 
 #if !os(tvOS)
-    private var canTrySavedSignIn: Bool { isRefused && store.canTrySavedSignIn }
+    private var canTrySavedSignIn: Bool { store.canTrySavedSignIn }
+
+    /// What somebody comes to read stands first, not under the fields.
+    private var topFailure: DulcetAccountFailurePresentation? {
+        guard case let .failed(failure) = store.snapshot.accountConnection,
+              failure.kind == .deviceRemoved || failure.kind == .serverIdentityChanged else { return nil }
+        return failure
+    }
 
     /// A failure's section sits under the fields and their notes, below the fold at the largest
     /// text sizes, while Sign In stays in the bar: without this a refused attempt showed nothing.
@@ -1018,9 +1036,15 @@ struct DulcetAccountConnectionView: View {
                 Section { accountRemovalFailure }
             } else if case let .connected(account) = store.snapshot.accountConnection {
                 Section {
-                    Label(account.serverName, systemImage: "server.rack")
+                    Label(store.isDemoGuest ? DulcetStrings.demoName : account.serverName, systemImage: store.isDemoGuest ? "music.note" : "server.rack")
                         .font(.headline)
                         .accessibilityIdentifier("dulcet.account-connect.title")
+                    if store.isDemoGuest {
+                        DulcetDemoEndButton(store: store)
+#if os(iOS)
+                            .dulcetForeground(.accentTextOnWindow)
+#endif
+                    } else {
                     if let user = account.canonicalUsername, !user.isEmpty {
                         // Selectable like the address under it: the system draws a selectable
                         // value a shade darker than a plain one, and these two sit together.
@@ -1028,6 +1052,7 @@ struct DulcetAccountConnectionView: View {
                     }
                     // The address the account connects to, without credentials or query.
                     connectedServerAddress(account.normalizedServerURL)
+                    }
                     Label {
                         Text(DulcetStrings.online)
                     } icon: {
@@ -1040,8 +1065,10 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityIdentifier("dulcet.account.connected")
                 }
                 .accessibilityHint(store.librarySession?.serverReportsNoEpoch == true ? DulcetStrings.readerNoEpoch : String())
-                connectionsFormSection
-                DulcetDeviceRows(store: store)
+                if !store.isDemoGuest {
+                    connectionsFormSection
+                    DulcetDeviceRows(store: store)
+                }
 #if !os(macOS)
                 // A Mac reaches these as its Settings window's own panes, never as links here.
                 Section {
@@ -1075,7 +1102,27 @@ struct DulcetAccountConnectionView: View {
 #endif
                 }
 #endif
-                savedServerSection
+                if !store.isDemoGuest { savedServerSection }
+            } else if store.isDemoGuest {
+                Section {
+                    Label(DulcetStrings.demoName, systemImage: "music.note").font(.headline).accessibilityIdentifier("dulcet.account-connect.title")
+                    Group {
+                        if isConnecting {
+                            HStack(spacing: DulcetSpacing.sm) {
+                                ProgressView().controlSize(.small).accessibilityHidden(true)
+                                Text(DulcetStrings.connecting).dulcetForeground(.secondaryTextOnWindow)
+                            }
+                            Button(DulcetStrings.cancel) { store.cancelAccountConnection(); store.emptyDemoFields() }
+                        } else {
+                            // A guest's name works for some months; then there is nothing to try again.
+                            if !isRefused { Button(DulcetStrings.tryAgain) { store.submitAccountConnection() }.keyboardShortcut(.defaultAction) }
+                            DulcetDemoEndButton(store: store)
+                        }
+                    }
+#if os(iOS)
+                    .dulcetForeground(.accentTextOnWindow)
+#endif
+                } footer: { if !isConnecting { Text(isRefused ? DulcetStrings.demoOver : DulcetStrings.demoUnreachable) } }
             } else {
                 if savedServerName != nil && !isConnecting {
                     Section {
@@ -1088,24 +1135,26 @@ struct DulcetAccountConnectionView: View {
                         .accessibilityIdentifier("dulcet.account.notConnected")
                     }
                 }
-                // Whoever was removed reads that first, not under the fields.
-                if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .deviceRemoved { failureSection(failure) }
+                if let topFailure { failureSection(topFailure) }
                 if fieldsComeFirst { connectionFormSection }
                 if isSignedOut { DulcetJoinRow(store: store) }
                 savedServerSection
                 connectionsFormSection
                 if !fieldsComeFirst { connectionFormSection }
                 if case let .failed(failure) = store.snapshot.accountConnection,
-                   failure.kind != .invalidServerURL && failure.kind != .invalidCredentials && failure.kind != .deviceRemoved {
+                   failure.kind != .invalidServerURL && failure.kind != .invalidCredentials && topFailure == nil {
                     failureSection(failure)
                 }
                 if isConnecting { ProgressView(DulcetStrings.connecting).id(Self.progressRowID) }
+#if os(iOS)
+                if isSignedOut { Section { DulcetDemoButton(store: store, fillsRow: true).dulcetForeground(.accentTextOnWindow) } footer: { Text(DulcetStrings.demoNote) } }
+#endif
             }
 #if os(iOS)
             // Outside the branches above: as one row in both, going on or offline leaves its page open.
             if store.snapshot.accountRemoval == .idle { supportRow }
 #endif
-            if store.snapshot.accountRemoval == .idle, store.canSignOut && !isConnecting {
+            if store.snapshot.accountRemoval == .idle, !store.isDemoGuest, store.canSignOut && !isConnecting {
                 Section {
                     signOutButton
                 }
@@ -1583,6 +1632,13 @@ struct DulcetAccountConnectionView: View {
         )
     }
 
+    private func submit() {
+#if os(macOS)
+        store.accountInSettings = isSettingsPane
+#endif
+        store.submitAccountConnection()
+    }
+
     private func performAccountPrimaryAction() {
         let actionTimestamp = ProcessInfo.processInfo.systemUptime
 
@@ -1601,9 +1657,17 @@ struct DulcetAccountConnectionView: View {
             store.cancelAccountConnection()
         } else {
             lastSubmissionTimestamp = actionTimestamp
-            store.submitAccountConnection()
+            submit()
             primaryActionCount &+= 1
         }
+    }
+
+    private var asksHere: Bool {
+#if os(macOS)
+        store.accountInSettings == isSettingsPane
+#else
+        true
+#endif
     }
 
     private var rapidRepeatSuppressionInterval: TimeInterval {
@@ -1620,7 +1684,7 @@ struct DulcetAccountConnectionView: View {
 
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 Button {
-                    store.submitAccountConnection()
+                    submit()
                 } label: {
                     Text(failure.kind == .invalidCredentials || failure.kind == .deviceRemoved ? DulcetStrings.signInAgain : DulcetStrings.tryAgain)
 #if os(macOS)

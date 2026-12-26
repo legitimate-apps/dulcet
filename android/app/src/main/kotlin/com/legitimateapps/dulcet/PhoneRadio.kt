@@ -58,6 +58,7 @@ import com.legitimateapps.dulcet.core.AndroidRadioSection
 import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
 import com.legitimateapps.dulcet.library.RadioSession
@@ -102,7 +103,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
     val starting by radio.starting.collectAsState()
     val connection by session.connection.collectAsState()
     val offline = connection is LibraryConnectionState.Offline || (connection as? LibraryConnectionState.Failed)?.readerOffline == true
-    val online = connection is LibraryConnectionState.Online
+    val online = connection.isReading
     LaunchedEffect(radio, online) { radio.refresh(online) }
     var pulled by remember { mutableStateOf(false) }
     LaunchedEffect(page.loading) { if (!page.loading) pulled = false }

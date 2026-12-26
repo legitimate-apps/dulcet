@@ -2465,6 +2465,8 @@ private fun DomainError.failureClass(): PlaylistFailureClass = when (this) {
     // Credentials refused — reached only as the ping's own failure, since the flush pings first:
     // every change is held for the person to sign in again.
     is DomainError.Auth -> PlaylistFailureClass.Held
+    // Somebody else's server stands at the address. Nothing was sent; it goes to the person's own when that answers again.
+    DomainError.Protocol.ServerIdentityChanged -> PlaylistFailureClass.Transport
     is DomainError.Protocol -> PlaylistFailureClass.ThisChange
     else -> PlaylistFailureClass.Transport
 }
@@ -2475,6 +2477,7 @@ private fun DomainError.failureClass(): PlaylistFailureClass = when (this) {
  */
 private fun LibraryRequestFailure.provesNotApplied(): Boolean = when (val error = error) {
     DomainError.Transport.Unreachable -> !mayHaveArrived
+    DomainError.Protocol.ServerIdentityChanged -> true
     is DomainError.Security -> true
     is DomainError.Auth -> true
     is DomainError.Server.HttpStatus -> error.provesNotApplied

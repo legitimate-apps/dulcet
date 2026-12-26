@@ -16,6 +16,29 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
     private let fixtureUsername = "dulcet-admin"
     private let fixturePassword = "dulcet-ci-canary-password"
 
+    func testEmptyDownloadQueueStaysQuietThroughRecovery() async throws {
+        let server = try ProductionPathLoopbackServer(audio: Data(), answersIdentity: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let database = "quiet-downloads-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: database, downloadRootURL: root,
+                                                      sessionConfiguration: .ephemeral)
+        defer {
+            controller.disconnect()
+            server.stop()
+            removeAdapterTestDatabase(database)
+            try? FileManager.default.removeItem(at: root)
+        }
+        controller.configure(account: DulcetPlaybackAccount(providerInstanceID: providerInstanceID,
+            normalizedServerURL: server.baseURL.absoluteString, username: fixtureUsername, password: fixturePassword,
+            allowLocalHTTP: true, credentialGeneration: 1))
+        try await waitUntil(timeout: .seconds(5), failureMessage: "membership never started") {
+            controller.myLibraryPlansStarted > 0
+        }
+        controller.serverAnswersAgain()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(server.requestPaths.isEmpty)
+    }
+
     func testChunkedStreamsRequireTheTerminatingChunkBeforeCachePromotion() async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
@@ -915,9 +938,10 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         try await waitUntil(timeout: .seconds(10), failureMessage: "automatic download did not enter waitingForWiFi") {
             controller.status(for: autoTrack.id) == .waitingForWiFi
         }
-        // Reconfigure while offline so remoteEligible is guaranteed false (as after a real LTE validation failure).
-        // Keep automatic contact off during the offline reconfigure so the synthetic automatic row isn't pruned by My Library sync.
+        // Open the account again while offline, so its check of the server fails (as after a real LTE validation failure).
+        // Keep automatic contact off so the synthetic automatic row isn't pruned by My Library sync.
         controller.setAutomaticDownloadContactPermitted(false)
+        controller.disconnect()
         controller.configure(account: account)
         try await waitUntil(timeout: .seconds(5), failureMessage: "offline validation did not hit server") {
             server.requestPaths.filter { $0.contains("ping") }.count >= 2 &&
@@ -972,9 +996,8 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
             removeAdapterTestDatabase(databaseName)
         }
         controller.configure(account: account)
-        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile during validation") {
-            controller.offlineLibraryStorage.cacheBudgetBytes > 0 &&
-                server.requestPaths.contains { $0.contains("ping") }
+        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile") {
+            controller.offlineLibraryStorage.cacheBudgetBytes > 0
         }
 
         let track = DulcetTrack(
@@ -992,6 +1015,9 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(controller.status(for: track.id), .queued,
             "A manual download queued while validation is pending must report .queued rather than vanishing")
 
+        try await waitUntil(timeout: .seconds(5), failureMessage: "queued download did not start validation") {
+            server.hasHeldIdentityAnswer
+        }
         // The path returning supersedes any validation from the previous path.
         controller.networkPathChanged(reachable: false, restricted: false)
         controller.networkPathChanged(reachable: true, restricted: false)
@@ -2329,17 +2355,17 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
             try? FileManager.default.removeItem(at: root)
             removeAdapterTestDatabase(databaseName)
         }
-        var reconciled = false
-        controller.setStateRefreshHandler { reconciled = true }
+        let trackID = DulcetProviderItemID(providerInstanceID: serverID, rawID: "refused-song")
         controller.networkPathChanged(reachable: false, restricted: false)
         controller.configure(account: playbackAccount)
-        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile") { reconciled }
+        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile") {
+            controller.status(for: trackID) == .queued
+        }
 
         // Place the row in downloading state as if an in-flight transfer had just delivered.
         XCTAssertEqual(sqlite3_open(databaseFile.path, &db), SQLITE_OK)
         XCTAssertEqual(sqlite3_exec(db, "UPDATE download SET state = 'downloading' WHERE download_id = '\(downloadID)'", nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
-        let trackID = DulcetProviderItemID(providerInstanceID: serverID, rawID: "refused-song")
         XCTAssertEqual(controller.status(for: trackID), .downloading)
 
         let task = session.downloadTask(with: URL(string: "https://other.example.invalid/music/rest/stream.view")!)

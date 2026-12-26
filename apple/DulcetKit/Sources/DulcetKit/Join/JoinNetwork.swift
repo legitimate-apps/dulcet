@@ -392,14 +392,15 @@ public struct JoinTicket: Equatable, Sendable, CustomStringConvertible, CustomDe
     }
     public var description: String { "JoinTicket(REDACTED)" }
     public var debugDescription: String { description }
-    static let start = "dulcet-join:q1."
-    /// The same behind a web address, which newer versions show so that the phone's own camera can read it.
-    static let webStart = "https://getdulcet.com/join/#q1."
+    /// A web address, so that the phone's own camera reads it and opens Dulcet. What stands behind "#" never leaves the phone, and
+    /// without Dulcet a page says what to do.
+    static let start = "https://getdulcet.com/join/#q1."
+    /// The first version with these squares showed them like this.
+    static let olderStart = "dulcet-join:q1."
     /// Dulcet's, though maybe from a newer version than this one.
     static func isOurs(_ text: String) -> Bool { text.hasPrefix("dulcet-join:") || text.hasPrefix("https://getdulcet.com/join/") }
     static let kinds: [JoinKind] = [.phone, .tablet, .tv, .computer]
 
-    /// No web address: a phone's own camera would open a page with the secret in it. Dulcet's own scanner reads it.
     public var text: String {
         var b = Data([UInt8(Self.kinds.firstIndex(of: kind)!), UInt8(port >> 8), UInt8(port & 255)]) + secret.bytes
         for address in addresses.prefix(3) {
@@ -408,7 +409,7 @@ public struct JoinTicket: Equatable, Sendable, CustomStringConvertible, CustomDe
         return Self.start + b.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
     public init?(_ text: String) {
-        guard let start = [Self.start, Self.webStart].first(where: text.hasPrefix), text.count < 200 else { return nil }
+        guard let start = [Self.start, Self.olderStart].first(where: text.hasPrefix), text.count < 200 else { return nil }
         var body = text.dropFirst(start.count).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         body += String(repeating: "=", count: (4 - body.count % 4) % 4)
         guard let data = Data(base64Encoded: body), data.count >= 19, Int(data[0]) < Self.kinds.count else { return nil }

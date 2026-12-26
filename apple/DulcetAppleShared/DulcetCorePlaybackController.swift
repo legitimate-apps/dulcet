@@ -545,7 +545,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         engine.stopForAccountChange()
         // The retired listener is deliberately fenced. Retire the core session synchronously
         // too, rather than leaving an old Progressing session behind the new delivery binding.
-        if let session {
+        // Only once: after a removal the same session would leave its place among the deleted rows.
+        if let session, account != nil {
             _ = queueClient.recordSkipped(attemptId: session.attemptId,
                 positionMilliseconds: max(0, session.positionMilliseconds), reason: "user")
         }
@@ -1415,6 +1416,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         resetAutoplayBackoff()
         serviceAutoplay()
+    }
+
+    func retirePlayDelivery(serverID: String) async {
+        await withCheckedContinuation { done in
+            queueClient.retirePlayDelivery(providerInstanceId: serverID) { done.resume() }
+        }
     }
 
     func drainPendingPlays() {
@@ -4699,12 +4706,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // the spinner they produced could never resolve.
         switch session.phase {
         case "Failed":
-            if heldRouteFailureAttempt == session.attemptId,
-               pausedRouteAttempt == session.attemptId || (routeRecoveryTask != nil && routePlaybackWanted) {
-                publishPreparing()
-            } else {
-                publishFailure()
-            }
+            let waitsForRoute = heldRouteFailureAttempt == session.attemptId &&
+                (pausedRouteAttempt == session.attemptId || (routeRecoveryTask != nil && routePlaybackWanted))
+            waitsForRoute ? publishPreparing() : publishFailure()
             return
         case "Created", "Preparing":
             publishPreparing()

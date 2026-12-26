@@ -40,8 +40,9 @@ internal abstract class ReaderHandle(
 ) : LibraryWindowHandle {
     protected val cache: BoundSeenCache get() = reader.cache
     private var sequence = 0
-    protected var closed = false
-        private set
+    private var retired = false
+    private var covered = false
+    protected val closed: Boolean get() = retired || covered
     private val jobs = mutableListOf<Job>()
 
     /**
@@ -67,11 +68,11 @@ internal abstract class ReaderHandle(
     // The first cache access can fail while the phone is locked. Give it one more try without polling a broken store.
     private var retryFirstListRead = this is ListWindow
 
-    protected fun readSucceeded() {
+    protected fun readSucceeded(listKey: String? = null) {
         retryFirstListRead = false
         internalFailure = false
         deferredForCar = false
-        retry.answered()
+        retry.answered(listKey)
     }
 
     /**
@@ -130,7 +131,7 @@ internal abstract class ReaderHandle(
 
     /** Revalidates under this window's lock; the reader's reconnect and epoch refresh call this. */
     suspend fun revalidate(cause: RevalidateCause) {
-        guarded { lock.withLock { revalidateAutomatically(cause) } }
+        whileVisible { lock.withLock { if (!closed) revalidateAutomatically(cause) } }
     }
 
     /** Even a forced reread after a write is automatic. Only refresh() goes straight through. */
@@ -209,7 +210,7 @@ internal abstract class ReaderHandle(
     internal val retry = reader.ReadRetry(query.serverList)
 
     /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
-    suspend fun readFailedAgain() = guarded {
+    suspend fun readFailedAgain() = whileVisible {
         lock.withLock {
             if (!closed && (reader.foreground || forCar) && retry.takeDue() && retryFloorMillis != null) {
                 readsFailedAgain = true
@@ -273,7 +274,7 @@ internal abstract class ReaderHandle(
     protected open fun readsOnReconnect(): Boolean = needsRevalidation()
 
     /** A screen whose stored state can't be read counts as read: the revalidation will run, and will say what failed. */
-    internal fun willReadOnReconnect(): Boolean = try {
+    private fun willReadOnReconnect(): Boolean = try {
         readOwed || readsOnReconnect()
     } catch (cancelled: CancellationException) {
         throw cancelled
@@ -348,6 +349,17 @@ internal abstract class ReaderHandle(
         }
     }
 
+    // Covering a page can cancel its part of a reconnect without cancelling the other pages.
+    private suspend fun whileVisible(block: suspend () -> Unit) {
+        if (closed) return
+        if (!forCar) return guarded(block)
+        coroutineScope {
+            val job = launch { guarded(block) }
+            jobs += job
+            job.invokeOnCompletion { jobs -= job }
+        }
+    }
+
     /** Converts anything a live operation throws into a publication that says the screen failed. */
     private suspend fun guarded(block: suspend () -> Unit) {
         try {
@@ -404,11 +416,22 @@ internal abstract class ReaderHandle(
         if (reader.online) launchRead { performRevalidate(RevalidateCause.Refresh) } else readOwed = true
     }
 
+    override fun setCovered(value: Boolean) {
+        reader.checkConfined()
+        if (!forCar || retired || covered == value) return
+        covered = value
+        if (covered) leaveScreen() else reader.show(this)
+    }
+
     override fun close() {
         reader.checkConfined()
-        if (closed) return
-        closed = true
-        jobs.toList().forEach { it.cancel() }
+        if (retired) return
+        retired = true
+        if (!covered) leaveScreen()
+    }
+
+    private fun leaveScreen() {
+        endReads()
         reader.lookAhead.windowClosed(this)
         reader.wholeAlbums.pageClosed(this)
         reader.closed(this)
@@ -1073,7 +1096,7 @@ internal class ListWindow(
     private val liveThisSession: Boolean get() = spec.listKey in reader.liveListReads
 
     override fun needsRevalidation(): Boolean {
-        if (query == LibraryQuery.ShuffleSongs || hasUnansweredRead) return true
+        if (query == LibraryQuery.ShuffleSongs || hasUnansweredRead || reader.owesListReread(query)) return true
         val epoch = reader.sessionEpoch ?: return true
         val state = cache.listState(spec.listKey) ?: return true
         return mustRebase(state, epoch) || !readRecently(state, epoch) || needsMoreForSongs(epoch)
@@ -1132,13 +1155,8 @@ internal class ListWindow(
      * The same rule as [readsOnReconnect], and the one [performRevalidate] applies once it has the
      * epoch.
      */
-    private fun readComing(cause: RevalidateCause): Boolean {
-        if (query == LibraryQuery.ShuffleSongs) return true
-        val epoch = reader.sessionEpoch ?: return true
-        val state = cache.listState(spec.listKey) ?: return true
-        return cause == RevalidateCause.Refresh || hasUnansweredRead || mustRebase(state, epoch) || !readRecently(state, epoch) ||
-            needsMoreForSongs(epoch)
-    }
+    private fun readComing(cause: RevalidateCause): Boolean =
+        cause == RevalidateCause.Refresh || needsRevalidation()
 
     private suspend fun listEpoch(): CatalogEpoch? = when (val reading = reader.ensureEpochReporting()) {
         is ReaderConnectionOutcome.Read -> reading.epoch
@@ -1270,7 +1288,7 @@ internal class ListWindow(
     private suspend fun readWhole(epoch: CatalogEpoch, spec: ListRequestSpec = this.spec) {
         val parameters = spec.parameters + listOfNotNull(spec.singlePageSize?.let { "size" to it.toString() })
         val sent = try {
-            reader.sendChecked(spec.endpoint, parameters)
+            reader.sendWholeList(query, spec.endpoint, parameters)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (thrown: Throwable) {
@@ -2000,9 +2018,18 @@ internal class ListWindow(
 
     private fun markLive(spec: ListRequestSpec = this.spec) {
         failure = null
-        readSucceeded()
         if (spec === this.spec) readAnew = false
         reader.liveListReads[spec.listKey] = cache.now()
+        readSucceeded(spec.listKey)
+    }
+
+    fun listAnswered(listKey: String, busy: DomainError.Server.Busy) {
+        if (closed || spec.listKey != listKey || failure !== busy) return
+        failure = null
+        readOwed = false
+        readAnew = false
+        retry.update(null)
+        emitSnapshot()
     }
 
     /** The order the last publication said its songs are in: a letter means a place in those rows. */

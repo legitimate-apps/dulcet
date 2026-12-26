@@ -91,7 +91,7 @@ struct DulcetListenNowView: View {
         DulcetShelfPagePart(page: page, slot: .cards, width: width) {
             DulcetListenNowHero(page: page, width: width, takesArrivalFocus: first == .cards)
         }
-        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) { DulcetHomeStart(page: page, width: width) }
+        DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home, beginsWithoutAll: true) { DulcetHomeStart(page: page, width: width) }
         ForEach(DulcetListenNowShelf.home) { shelf in
             DulcetListenNowShelfView(page: page, shelf: shelf, width: width,
                 takesArrivalFocus: first == .shelf(shelf),
@@ -205,8 +205,8 @@ private struct DulcetHomeStart: View {
                 }
                 .embeddedInScrollingPage()
             }
-            shelf(random, .random, title: DulcetStrings.homeRandom, all: .listenNowShelf(.random))
-            shelf(newest, .newest, title: DulcetStrings.newOnServer, all: .serverSection(.recent))
+            shelf(random, .random, title: store.isDemoGuest ? DulcetStrings.demoRandom : DulcetStrings.homeRandom, all: .listenNowShelf(.random))
+            shelf(newest, .newest, title: store.isDemoGuest ? DulcetStrings.demoNewest : DulcetStrings.newOnServer, all: .serverSection(.recent))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear(perform: open)
@@ -248,6 +248,8 @@ private struct DulcetHomeStart: View {
 struct DulcetShelfPageState<Empty: View>: View {
     let page: DulcetShelfPageModel
     let shelves: [DulcetListenNowShelf]
+    /// `empty` has music of its own to ask for, so one shelf the server failed at doesn't speak for the page.
+    var beginsWithoutAll = false
     @ViewBuilder let empty: () -> Empty
 
     /// On iPhone and iPad the page has no status at its top that goes on saying why it is empty.
@@ -264,7 +266,7 @@ struct DulcetShelfPageState<Empty: View>: View {
         if page.layout.isComplete, page.layout.shown.isEmpty, !answers.contains(.shown), !answers.contains(.waiting) {
             if let reason = answers.lazy.compactMap({ answer -> DulcetReaderUnavailableReason? in
                 if case let .unavailable(reason) = answer { reason } else { nil }
-            }).first {
+            }).first(where: { $0.isConnectionFailure || !beginsWithoutAll }) {
                 // The account's own status at the top of the page speaks for a connection failure.
                 if saysConnection || !reason.isConnectionFailure { DulcetReaderUnavailableView(reason: reason, subject: .list) }
             } else {

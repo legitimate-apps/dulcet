@@ -373,16 +373,16 @@ enum DulcetAppleProduction {
                 let count = AppleMediaBindingClient.shared.pendingChangeCount(databaseName: databaseName, providerInstanceId: id)
                 return count >= 0 ? count : nil
             },
-            removeSavedAccountData: { id in
+            removeSavedAccountData: { id, beginDeletion in
                 #if os(macOS) || os(iOS)
                 if let downloads = downloads as? DulcetCoreDownloadController {
-                    return await downloads.removeSavedAccountData(providerInstanceID: id)
+                    return await downloads.removeSavedAccountData(providerInstanceID: id, beginDeletion: beginDeletion)
                 }
                 #endif
                 let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("Dulcet/Downloads", isDirectory: true)
                 return AppleMediaBindingClient.shared.removeAccountData(databaseName: databaseName,
-                    downloadRootPath: root.path, providerInstanceId: id)
+                    downloadRootPath: root.path, providerInstanceId: id, timeoutMillis: beginDeletion())
             },
             prepareSavedServerRoutes: { id in
                 connections.restoreSavedServerIfNeeded(id)
@@ -1017,13 +1017,30 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
         _ request: DulcetAccountConnectRequest,
         completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
     ) -> any DulcetAccountConnectOperation {
+        connect(request, savedIdentity: "", typed: true, completion: completion)
+    }
+
+    func connectAgain(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
+        connect(request, savedIdentity: savedIdentity, typed: false, completion: completion)
+    }
+
+    private func connect(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        typed: Bool,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
         let coreRequest = AccountConnectionRequest(
             serverUrl: request.serverURL,
             username: request.username,
             password: request.password,
             allowLocalHttp: request.allowLocalHTTP
         )
-        let operation = client.startConnect(request: coreRequest) { outcome in
+        let operation = client.startConnect(request: coreRequest, savedIdentity: savedIdentity, typed: typed) { outcome in
             if let account = outcome.account {
                 completion(.connected(DulcetConnectedAccountSummary(
                     serverName: DulcetServerDisplayName.name(
@@ -1081,7 +1098,8 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
             title: presentation.title, message: presentation.message,
             recovery: presentation.recovery, targetHost: presentation.targetHost,
             automaticRetryFloor: outcome.automaticRetryFloorMilliseconds >= 0
-                ? .milliseconds(outcome.automaticRetryFloorMilliseconds) : nil
+                ? .milliseconds(outcome.automaticRetryFloorMilliseconds) : nil,
+            plainHTTPAddress: outcome.plainHttpAddress
         )
     }
 }
@@ -1613,6 +1631,7 @@ private final class DulcetCoreWindowSubscription: DulcetLibraryWindowSubscribing
     func jumpToPositions(first: Int, last: Int) {
         subscription.jumpToPositions(first: Int32(clamping: first), last: Int32(clamping: last))
     }
+    func setCovered(_ covered: Bool) { subscription.setCovered(value: covered) }
     func setViewport(first: Int, last: Int) {
         subscription.setViewport(first: Int32(clamping: first), last: Int32(clamping: last))
     }

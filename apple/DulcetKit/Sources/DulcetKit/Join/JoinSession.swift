@@ -72,7 +72,7 @@ public struct JoinSecret: Equatable, Sendable, CustomStringConvertible, CustomDe
 public final class JoinScreen: @unchecked Sendable {
     public static let lifetime: Int64 = 300_000, triesPerCode = 3, triesInAll = 10
     private let by: JoinExchange.Secret, now: @Sendable () -> Int64, fresh: @Sendable () -> JoinSecret, lock = NSLock()
-    private var secret: JoinSecret?, until: Int64 = 0, wrong = 0, wrongInAll = 0
+    private var secret: JoinSecret?, until: Int64 = 0, wrong = 0, wrongInAll = 0, typing = 0
 
     public convenience init(_ by: JoinExchange.Secret) {
         // Goes on while the device sleeps, and nobody can set it.
@@ -82,7 +82,7 @@ public final class JoinScreen: @unchecked Sendable {
     }
     init(_ by: JoinExchange.Secret, now: @escaping @Sendable () -> Int64, fresh: @escaping @Sendable () -> JoinSecret) { self.by = by; self.now = now; self.fresh = fresh }
 
-    private var good: Bool { now() < until && (by == .qr || (wrong < Self.triesPerCode && wrongInAll < Self.triesInAll)) }
+    private var good: Bool { now() < until + (by == .code && typing > 0 ? Self.lifetime : 0) && (by == .qr || (wrong < Self.triesPerCode && wrongInAll < Self.triesInAll)) }
     /// What the screen shows now, a new one when the old is used up. Nil: too many wrong tries, quiet until `openedByPerson`.
     public func show() -> JoinSecret? {
         lock.lock(); defer { lock.unlock() }
@@ -96,6 +96,9 @@ public final class JoinScreen: @unchecked Sendable {
     public func discard() { lock.lock(); secret = nil; lock.unlock() }
     /// Only from a press on this device, or its page coming up: the count of wrong tries starts again.
     public func openedByPerson() { lock.lock(); wrongInAll = 0; lock.unlock() }
+    /// Somebody was asked to type this code, and has done so or gone. It doesn't change under their fingers: it stays good for
+    /// five more minutes at most.
+    func typing(_ begins: Bool) { lock.lock(); typing += begins ? 1 : -1; lock.unlock() }
     /// One try. Counted before it is checked; nothing is checked for a secret that isn't on the screen any more. A right one
     /// uses the secret up before anybody hears of it.
     func attempt<T>(_ tried: JoinSecret, _ check: () -> T?) -> T? {
@@ -238,9 +241,15 @@ public actor JoinSession {
             let side = try side(secret)
             channel.reached(.asked)
             try await send(Message(t: "code", share: side.share.joinHex))
-            let m = try await receive(Patience.person)
-            guard m.t == "try", let share = m.share.flatMap({ Data(joinHex: $0) }), let tag = m.tag.flatMap({ Data(joinHex: $0) }) else { throw fail(.notUnderstood) }
+            screen.typing(true)
+            let m: Message
+            do { m = try await receive(Patience.person) } catch { screen.typing(false); throw error }
+            guard m.t == "try", let share = m.share.flatMap({ Data(joinHex: $0) }), let tag = m.tag.flatMap({ Data(joinHex: $0) }) else {
+                screen.typing(false)
+                throw fail(.notUnderstood)
+            }
             let right = screen.attempt(secret) { (try? side.finish(peerShare: share)).flatMap { r in (try? r.confirm(peerTag: tag)).map { (r.tag, $0) } } }
+            screen.typing(false)
             if let (tag, proven) = right {
                 channel.reached(.proven)
                 try await send(Message(t: "ok", tag: tag.joinHex))
