@@ -105,6 +105,9 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     val further get() = more.keys.toList()
     private fun kind(service: String) = ServiceKind.ALL[service] ?: more[service]
 
+    private fun serviceName(service: String) = kind(service)?.name ?: ServiceKind.name(service)
+    private fun problem(flow: Flow, said: String?) = ServiceWords.problem(flow.service, said, serviceName(flow.service))
+
     /** Asks Music Assistant who has what. What it says of a person stands until it is asked again. */
     internal suspend fun look() = looking.withLock {
         // It may have been replaced while this server ran on.
@@ -573,7 +576,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 if (flow.repair != null) {
                     if (source.instance != flow.repair) return@withTimeoutOrNull false
                 } else if (source.instance in flow.before) return@withTimeoutOrNull false
-                flow.failure = ServiceWords.reconnect(flow.service)
+                flow.failure = ServiceWords.reconnect(serviceName(flow.service))
                 source.working && ask(flow.userId, "providers").objects().any { it.text("instance_id") == instance && it.text("available") == "true" }
             } catch (error: MusicAssistantFailure) {
                 flow.failure = ServiceWords.failure(error)
@@ -669,7 +672,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     fun cancel(userId: String, id: String) { stop(flow(userId, id), "aborted") }
 
     private fun stop(flow: Flow, reason: String?, closed: Boolean = false) =
-        stop(flow, ServiceWords.problem(flow.service, reason) ?: ServiceWords.interrupted, closed)
+        stop(flow, problem(flow, reason) ?: ServiceWords.interrupted, closed)
 
     private fun stop(flow: Flow, problem: ServiceWords.Problem, closed: Boolean = false): JsonObject {
         val failed = j("id" to flow.id, "service" to flow.service, "type" to "failed", "reason" to problem.reason, "error" to problem.message)
@@ -710,7 +713,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         // Signed in to on the service's own page, whose cookies fill in the form.
         val isSignIn = BROWSER[flow.service]?.let { browser -> step["entries"].objects().any { it.text("key") in browser.cookies } } == true
         val text = ServiceWords.text(flow.service, step.text("step_id"), step.text("description"), isSignIn)
-        val title = ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn, kind(flow.service)?.name ?: ServiceKind.name(flow.service))
+        val title = ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn, serviceName(flow.service))
         fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j(
             "id" to flow.id, "service" to flow.service, "type" to type, "title" to title, "text" to text, *more,
         ).filterValues { it != JsonNull })
@@ -721,8 +724,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 val browser = BROWSER[flow.service]
                 val fields = step["entries"].objects().filter { it.text("key") !in OURS[flow.service].orEmpty() }
                 val errors = step["errors"] as? JsonObject ?: JsonObject(emptyMap())
-                val problem = ServiceWords.problem(flow.service, errors.text("base"))
-                fun form(fields: List<JsonObject>, url: String? = null) = answer("form", "error" to problem?.message, "reason" to problem?.reason, "url" to url, "fields" to fields)
+                val baseError = problem(flow, errors.text("base"))
+                fun form(fields: List<JsonObject>, url: String? = null) = answer("form", "error" to baseError?.message, "reason" to baseError?.reason, "url" to url, "fields" to fields)
                 if (spotifyForm in PLAYER_FORMS) {
                     val field = fields.firstOrNull { it.text("key") == PLAYER }
                     if (spotifyForm == PLAYER && (field?.text("value") ?: field?.text("default_value")) == "librespot") {
@@ -751,10 +754,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 val url = browser?.page?.takeIf { isSignIn }
                 form(fields.map { field ->
                     val type = field.text("type")
+                    val spotifyKey = flow.service == SPOTIFY && field.text("key") == SPOTIFY_KEY
                     JsonObject(j(
                         "key" to field.text("key"), "type" to if (field["options"].objects().isNotEmpty()) "choice" else when (type) { "secure_string" -> "secret"; "boolean" -> "switch"; in NOTES -> "note"; else -> "text" },
-                        "cookie" to browser?.cookies?.get(field.text("key")), "whole" to (true.takeIf { flow.service == YOUTUBE && isSignIn }), "label" to ServiceWords.label(field.text("key"), field.text("label")), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Open Spotify's Page".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to required(field), "advanced" to advanced(field),
-                        "value" to value(field), "error" to ServiceWords.problem(flow.service, field.text("key")?.let(errors::text))?.message,
+                        "cookie" to browser?.cookies?.get(field.text("key")), "whole" to (true.takeIf { flow.service == YOUTUBE && isSignIn }), "label" to ServiceWords.label(flow.service, field.text("key"), field.text("label")), "help" to ServiceWords.help(field.text("description")), "link" to (if (spotifyKey) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Open Spotify's Page".takeIf { spotifyKey }, "required" to required(field), "advanced" to advanced(field),
+                        "value" to value(field), "error" to problem(flow, field.text("key")?.let(errors::text))?.message,
                         "options" to field["options"].objects().map { j("value" to it.text("value"), "title" to (it.text("title") ?: it.text("value"))) },
                     ).filterValues { it != JsonNull })
                 }, url)
@@ -771,7 +775,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 answer("open", "url" to target, "shortUrl" to short, "code" to step.text("copy_text"), "developerToken" to flow.developerToken, "until" to until)
             }
             "progress" -> {
-                val progress = ServiceWords.progress(step.text("step_id"), step.text("progress_text"))
+                val progress = ServiceWords.progress(flow.service, step.text("step_id"), step.text("progress_text"))
                 val image = step.text("image")?.takeIf { it.isNotBlank() }
                     ?: return answer("wait", "progress" to progress, "until" to until)
                 if (image.length > MAX_PICTURE || !PICTURE.containsMatchIn(image) || image.endsWith(',')) return stop(flow, ServiceWords.interrupted)
@@ -833,7 +837,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             // Whoever signed in may have been sent here by somebody else, so the page says whose Dulcet this is and asks.
             if (call.request.httpMethod != HttpMethod.Post) {
                 val back = call.request.queryParameters.entries().mapNotNull { (name, all) -> all.firstOrNull()?.let { name to it } }.toMap()
-                if ("code" in back || "error" !in back) return@page CONFIRM.replace("%SERVICE%", Players.escape(kind(flow.service)?.name ?: ServiceKind.name(flow.service))).replace("%FIELDS%", back.entries.joinToString("") { (name, value) -> "<input type=hidden name=\"${Players.escape(name)}\" value=\"${Players.escape(value)}\">" }).replace("%NAME%", name(flow))
+                if ("code" in back || "error" !in back) return@page CONFIRM.replace("%SERVICE%", Players.escape(serviceName(flow.service))).replace("%FIELDS%", back.entries.joinToString("") { (name, value) -> "<input type=hidden name=\"${Players.escape(name)}\" value=\"${Players.escape(value)}\">" }).replace("%NAME%", name(flow))
                 hand(flow, back)
                 return@page DONE
             }
