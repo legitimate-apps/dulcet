@@ -62,6 +62,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     func pickedQueue()
     func pickedEntry()
     func queueChanged()
+    func moved(_ ids: [String])
     func songFailed()
     func songEnded(at seconds: Double)
     /// The name of a song's audio on every device; nil for one that is only this device's.
@@ -145,7 +146,13 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     // MARK: From here to the others
 
-    var needsQueue: Bool { queue.state.turn == 0 }
+    var needsQueue: Bool { active && queue.state.turn == 0 }
+
+    func askIfNeeded(_ ask: () -> Void) -> Bool {
+        guard needsQueue else { return false }
+        ask()
+        return true
+    }
 
     func startWithOwnQueue() {
         guard active else { return }
@@ -272,9 +279,17 @@ public enum DulcetListenWait: Equatable, Sendable {
         }
         flush()
         if let first = added.first { onOwnChange?(next ? .playsNext(first.track.title) : .added(first.track.title)) }
+    }
 
-        let kept = rows.rows.map(\.id).filter(thenIDs.contains)
-        if kept != before.rows.map(\.id).filter(nowIDs.contains) { perform(.arrange(rows.rows.map { shared($0.id) })) }
+    func moved(_ ids: [String]) {
+        guard active, !applying, let rows = player?.listenRows else { return }
+        last = rows
+        let lifted = Set(ids)
+        guard let end = rows.rows.lastIndex(where: { lifted.contains($0.id) }) else { return }
+        let before = rows.rows[(end + 1)...].first.map { shared($0.id) }
+        let revision = queue.state.revision
+        perform(.move(ids.map(shared), before: before))
+        if queue.state.revision != revision { onSend?(queue.state) }
     }
 
     /// Sends the next part of a queue longer than one message holds.
@@ -302,8 +317,12 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     func receive(_ state: DulcetListenState) {
         guard active else { return }
-        if let reply = queue.receive(state) { onSend?(reply) }
+        let reply = queue.receive(state)
+        let revision = queue.state.revision
         show()
+        // The owner of a long list may be following someone else's skip.
+        if waiting == nil, shownList == queue.state.list, let rows = player?.listenRows { refill(rows) }
+        if reply != nil || revision != queue.state.revision { onSend?(queue.state) }
     }
 
     /// Brings this device's queue to the shared one.

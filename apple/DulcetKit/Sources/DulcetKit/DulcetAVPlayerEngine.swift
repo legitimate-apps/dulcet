@@ -1852,12 +1852,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         guard isActive(context), !context.endEmitted else { return }
         context.endEmitted = true
         context.cancelStartupRecovery()
-        emit(
-            .endedNaturally(
-                attemptID: context.plan.attemptID,
-                finalPosition: finiteSeconds(context.item.duration) ?? context.lastSampledPosition
-            )
-        )
+        // An item may run out before its declared duration. The group needs the point reached here.
+        let reached = max(context.lastSampledPosition, finiteSeconds(context.item.currentTime()) ?? 0)
+        let end = finiteSeconds(context.item.duration) ?? context.lastSampledPosition
+        emit(.endedNaturally(attemptID: context.plan.attemptID, finalPosition: group == nil ? end : reached))
         updateSystemTransport(for: context, isPlaying: false)
         if current === context, let incoming = preloaded, incoming.loadingMix != nil,
            !incoming.failureEmitted, !incoming.waitingForRefresh {

@@ -3168,7 +3168,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         ))
     }
 
-    private func cancelLibraryPlayReads() {
+    func cancelLibraryPlayReads() {
         libraryPlayGeneration += 1
         libraryPlayActive = false
         libraryPlayUnread = []

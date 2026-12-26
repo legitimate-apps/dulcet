@@ -87,8 +87,8 @@ public enum DulcetListenChange: Equatable, Sendable {
     /// Adds after the named song, or at the end when it is nil or gone.
     case add([DulcetListenEntry], after: String?)
     case remove([String])
-    /// The order of the named songs. Songs it does not name keep their places after the one before them.
-    case arrange([String])
+    /// A drag names only what was lifted and the gap where it landed.
+    case move([String], before: String?)
     /// Skip, Previous, a tapped song or a song's own end. It names the turn it leaves, so two
     /// people who skip the same song at once skip one song. `playing` is whether music sounds then,
     /// `ended` that the song before it came to its own end, as it is about to on every device.
@@ -155,8 +155,14 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             // The song that is playing leaves by a skip, never by being removed under everyone.
             let removed = Set(ids)
             entries.removeAll { $0.id != current && removed.contains($0.id) }
-        case let .arrange(ids):
-            arrange(ids)
+        case let .move(ids, anchor):
+            let upcomingIDs = Set(upcoming.map(\.id))
+            let lifted = Set(ids).intersection(upcomingIDs)
+            guard !lifted.isEmpty else { return }
+            let moved = entries.filter { lifted.contains($0.id) }
+            entries.removeAll { lifted.contains($0.id) }
+            let gap = anchor.flatMap { id in upcoming.firstIndex { $0.id == id } }
+            entries.insert(contentsOf: moved, at: gap ?? entries.endIndex)
         case let .go(leaving, to, plays, byItself):
             guard turn == leaving, entries.contains(where: { $0.id == to }) else { return }
             current = to
@@ -169,15 +175,6 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
 
     private func position(after id: String?) -> Int? {
         id.flatMap { id in entries.firstIndex { $0.id == id } }.map { $0 + 1 }
-    }
-
-    /// Puts the named songs, in their order, into the places those songs hold now.
-    private mutating func arrange(_ ids: [String]) {
-        let known = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var seen: Set<String> = []
-        let wanted = ids.filter { known[$0] != nil && seen.insert($0).inserted }
-        let places = entries.indices.filter { seen.contains(entries[$0].id) }
-        for (place, id) in zip(places, wanted) { entries[place] = known[id]! }
     }
 
     private mutating func trim() {
@@ -211,6 +208,7 @@ public struct DulcetListenQueue: Sendable {
         next.apply(change)
         guard next != state else { return nil }
         count += 1
+        if case .replace = change { mine.removeAll() }
         mine.append((count, change))
         mine = Array(mine.suffix(Self.remembered))
         return publish(next, containing: count)
@@ -220,6 +218,7 @@ public struct DulcetListenQueue: Sendable {
     /// of a change of this listener's, so that two songs added at the same moment both stay.
     public mutating func receive(_ other: DulcetListenState) -> DulcetListenState? {
         guard other.format == DulcetListenState.currentFormat, other.isNewer(than: state) else { return nil }
+        if other.list != state.list { mine.removeAll() }
         state = other
         let known = other.applied[me.uuidString] ?? 0
         var next = other

@@ -219,10 +219,18 @@ internal class PlaybackQueueController(
             temporary.activate(own.serverId)
         }
         playback.currentSession?.let { session ->
-            session.currentAttempt.position?.let { resumePositions.save(session.itemId, it) }
+            val attempt = session.currentAttempt
+            if (session.terminalOutcomes.none { it.attemptId == attempt.attemptId }) {
+                attempt.position?.let { resumePositions.save(session.itemId, it) }
+            }
         }
         queues = temporary
-        return changeQueueStore(keepPlaying = hosts)
+        return try {
+            changeQueueStore(keepPlaying = hosts)
+        } catch (failure: Throwable) {
+            queues = ownQueues
+            throw failure
+        }
     }
 
     fun endSharing(): PlaybackQueueTransition {

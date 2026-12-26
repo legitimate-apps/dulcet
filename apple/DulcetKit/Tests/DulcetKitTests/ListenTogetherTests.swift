@@ -161,12 +161,12 @@ import Testing
         let player = Player(rows: .init(rows: [.init(id: "own", track: track("Mine"))], current: "own", session: "1", plays: true))
         let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
         link.onSend = { _ in Issue.record("Shared the private queue") }
-        for _ in 0..<20 {
-            link.queueChanged()
-            #expect(link.needsQueue)
-        }
+        _ = link.begin(hosts: false) { _ in }
+        var questions = 0
+        for _ in 0..<20 { _ = link.askIfNeeded { questions += 1 } }
         link.receive(started([song("Together")], [Self.b])[0].state)
-        #expect(!link.needsQueue)
+        _ = link.askIfNeeded { questions += 1 }
+        #expect(questions == 20 && !link.needsQueue)
     }
 
     @MainActor @Test func aLinkCannotFollowAChangedAccountEvenOnTheSameServer() {
@@ -176,7 +176,7 @@ import Testing
         player.listenRows = .init(rows: [.init(id: "other", track: track("Private"))], current: "other", session: "2", plays: false)
         link.startWithOwnQueue()
         link.receive(started([song("Together")], [Self.b])[0].state)
-        #expect(link.needsQueue)
+        #expect(link.queue.state.turn == 0 && !link.needsQueue)
         #expect(player.listenRows?.current == "other")
     }
 
@@ -253,6 +253,16 @@ import Testing
             #expect(other.state.entries.first?.id == String(max(0, index - 20)))
             #expect(other.state.entries.last?.id == String(index + 150))
         }
+    }
+
+    @Test func simultaneousMovesKeepBothPairsInTheirChosenOrder() {
+        let songs = ["Playing", "A", "B", "C", "D"].map { song($0) }
+        var queues = started(songs, [Self.a, Self.b])
+        let first = queues[0].perform(.move([songs[2].id], before: songs[1].id))!
+        let second = queues[1].perform(.move([songs[4].id], before: songs[3].id))!
+        settle(&queues, [(Self.a, first), (Self.b, second)], seed: 3)
+        #expect(queues[0].state == queues[1].state)
+        #expect(queues[0].state.upcoming.map(\.title) == ["B", "A", "D", "C"])
     }
 
     @MainActor private final class Player: DulcetListenPlaying {

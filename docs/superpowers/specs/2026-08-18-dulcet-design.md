@@ -3021,16 +3021,17 @@ no audio passes between them.
 
 - **Clock.** `AVPlayerPlaybackCoordinator` keeps the players at the same place. Each device reads a song from its own
   address, so an item is named by its shared queue entry and the turn it is played in, never by its URL.
-- **Queue.** `GroupSessionMessenger` carries the whole shared queue with a revision, not single edits, so a message that
-  is late or lost is made good by the next. Who joins asks for the queue once a second until it arrives: a state sent
-  the moment somebody appears can come before their device listens, and is then lost without an error.
-- **Songs.** On the same server a song is its id; the server is named only by a token made new for each session. On
-  another server it is looked for by title, artist, album and length. A device without the song steps out until the next
-  one, and the others don't wait for it.
-- **Anyone may change it.** Pause, play, jump, skip, add, remove and reorder reach everyone. Skipping the same song at
-  the same moment skips one.
-- **Afterwards.** Whoever was invited gets their own queue back, paused. Whoever invited keeps what plays. AutoPlay and
-  crossfade rest during a session.
+- **Queue.** Only the inviter offers their queue. Guests keep asking once a second until a queue arrives or they
+  pick music themselves. `GroupSessionMessenger` carries the same format 1 snapshot, up to 20 entries behind and
+  150 ahead. A distant choice sends a new window. Older versions read the result as an ordinary queue.
+- **Choices.** Next and Previous follow the shared order. Concurrent skips leave a turn once. Every player follows
+  the winning entry even on a tied turn. A pending move replays just the lifted entries before their destination.
+- **Songs.** A session token identifies the same server. Elsewhere match title, artist, album and length. A missing,
+  failed or short copy sits out until a playable song. A finish within a second of the expected end follows the shared successor. Group status,
+  the reason for waiting and Leave are available even with no local player item.
+- **Afterwards.** Shared playback uses an in-memory queue bound to this account. List feeding, station paging,
+  AutoPlay and crossfade rest. Leaving, switching accounts, session end or relaunch returns everyone to their own
+  saved queue paused at its place, including shuffle, repeat, manual additions and the station cursor.
 - **Not in it.** Apple TV and Android.
 
 ---

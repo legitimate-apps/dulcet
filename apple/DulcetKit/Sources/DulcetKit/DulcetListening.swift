@@ -37,8 +37,8 @@ struct DulcetListenQuestion: Codable, Sendable {}
 
 /// Listening to the same queue at the same moment with people in a Messages conversation or a call.
 @MainActor @Observable public final class DulcetListening {
-    /// A session is on. Alone in it until someone accepts.
     @ObservationIgnored var onParticipation: ((Bool) -> Void)?
+    /// A session is on. Alone in it until someone accepts.
     public private(set) var isOn = false {
         didSet { onParticipation?(isOn) }
     }
@@ -184,13 +184,14 @@ struct DulcetListenQuestion: Codable, Sendable {}
             },
             Task { [weak link] in
                 try? await Task.sleep(for: .milliseconds(300))
-                while !Task.isCancelled, link?.needsQueue == true {
-                    messenger.send(DulcetListenQuestion(), to: .all) { @Sendable _ in }
+                while !Task.isCancelled {
+                    guard link?.askIfNeeded({
+                        messenger.send(DulcetListenQuestion(), to: .all) { @Sendable _ in }
+                    }) == true else { return }
                     try? await Task.sleep(for: .seconds(1))
                 }
             },
         ]
-        // First the shared names, which the coordinator asks for as soon as it is connected.
         // Used once per player, on the engine's queue.
         nonisolated(unsafe) let joined = session
         guard link.begin(hosts: hosts, connect: { $0.coordinateWithSession(joined) }) else { return leave() }

@@ -656,8 +656,12 @@ public final class DulcetPresentationStore {
     @ObservationIgnored public var listenTogether: DulcetListening? {
         didSet {
             listenTogether?.onParticipation = { [weak self] together in
-                self?.queueFeeder.suspended = together
-                if !together { self?.feedQueue() }
+                guard let self else { return }
+                queueFeeder.suspended = together
+                // A Play still reading its list belongs to the queue on which it was asked.
+                notePlaybackChoice()
+                (source as? DulcetAccountDataSource)?.cancelLibraryPlayReads()
+                if !together { feedQueue() }
             }
         }
     }

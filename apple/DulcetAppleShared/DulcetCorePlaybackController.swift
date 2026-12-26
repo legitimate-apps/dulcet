@@ -501,7 +501,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// Must finish in the caller's MainActor turn, before the download adapter opens a new
     /// binding. Cancelled callbacks may still arrive; their generation cannot prepare old media.
     private func invalidatePlaybackForMediaBindingChange() {
-        listenLink?.accountEnding()
+        if let listenLink {
+            endingListenAccount = true
+            listenLink.accountEnding()
+            endingListenAccount = false
+        }
         listenAccount = UUID()
         resetRouteRecovery()
         automaticRecoveryEpisodesByEntry = [:]
@@ -2108,6 +2112,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard applyQueueIntent(intent) else { return false }
         switch intent {
         case .jump, .goOn: break
+        case let .move(id, _): listenLink?.moved([id.rawValue])
+        case let .moveEntries(ids, _): listenLink?.moved(ids.map(\.rawValue))
         default: listenLink?.queueChanged()
         }
         return true
@@ -2231,6 +2237,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     // MARK: Listening together
 
     private(set) var listenAccount = UUID()
+    private var endingListenAccount = false
     var listenProvider: String? { presentationAccount?.providerInstanceID }
     private weak var listenLink: (any DulcetListenObserving)?
     /// A call or lost headphones silenced this device alone. The others' next song must not sound here.
@@ -2307,6 +2314,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         queueGeneration += 1
         let own = queueClient.endSharing()
         guard own.errorKind == nil else { return publishFailure() }
+        // An account switch would immediately stop the restored attempt before it could seek.
+        if endingListenAccount { return emitPresentation(.unavailable) }
         applyListeningPreference()
         let restored = queueClient.restoreCurrentPaused()
         if let directive = restored.startDirective {
@@ -3166,7 +3175,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if case let .endedNaturally(attempt, position) = event, current.phase == "Stopped" {
                 let seconds = Double(absoluteMediaMilliseconds(position, attemptID: attempt)) / 1_000
                 publish(transition)
-                listenLink.songEnded(at: seconds)
+                if current.durationMilliseconds > 0, seconds + 1 < Double(current.durationMilliseconds) / 1_000 {
+                    listenLink.songFailed()
+                } else {
+                    listenLink.songEnded(at: seconds)
+                }
                 return
             }
             if recoveryError != nil, !recovering, current.phase == Self.failedPhase { listenLink.songFailed() }
