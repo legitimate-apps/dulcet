@@ -210,11 +210,11 @@ class Scanner(
         val inParts = importing || rehearsedChanges > 0 && due.size > rehearsedChanges
         val changed = if (inParts) {
             val most = if (importing) part else (rehearsedChanges / 2).coerceAtLeast(1)
-            // A song that moved is recognized when its old and its new place are seen at once.
+            // Changed paths can exchange recordings. See them together, along with possible moves.
             val gone = removed.mapTo(HashSet()) { existing.getValue(it).size }
-            val (moved, others) = due.filter { it.relative !in tried }.partition { it.size in gone }
-            partial = others.isNotEmpty() && moved.size + others.size > most
-            if (partial) moved + others.take(endOfPart(others, (most - moved.size).coerceAtLeast(0))) else moved + others
+            val (together, arrivals) = due.filter { it.relative !in tried }.partition { it.relative in existing || it.size in gone }
+            partial = arrivals.isNotEmpty() && together.size + arrivals.size > most
+            if (partial) together + arrivals.take(endOfPart(arrivals, (most - together.size).coerceAtLeast(0))) else together + arrivals
         } else due
         if (inParts) changed.mapTo(tried) { it.relative }
         val taken = changed.mapTo(HashSet()) { it.relative }
