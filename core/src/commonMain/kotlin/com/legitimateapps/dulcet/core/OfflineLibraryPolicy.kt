@@ -3,6 +3,16 @@ package com.legitimateapps.dulcet.core
 import com.legitimateapps.dulcet.database.DulcetDatabase
 import okio.FileHandle
 
+// An unowned file needs no download ordering. Reserve one rank until playback releases it or the app restarts.
+internal const val REMOVE_AFTER_PLAYBACK = Long.MIN_VALUE
+
+internal val com.legitimateapps.dulcet.database.Offline_media_retention.isDeferredRemoval: Boolean
+    get() = explicit_download == 0L && automatic_download == 0L && added_rank == REMOVE_AFTER_PLAYBACK
+
+internal fun DulcetDatabase.deferredRemovals(): Set<DownloadIdentity> =
+    offlineLibraryQueries.selectDeferredRemovals(REMOVE_AFTER_PLAYBACK).executeAsList()
+        .mapTo(mutableSetOf()) { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) }
+
 public data class OfflineLibrarySettings(val automaticDownloadsEnabled: Boolean, val cacheBudgetBytes: Long)
 public data class AutomaticDownloadMember(val request: DownloadRequest, val addedAtWallClock: Long)
 public data class OfflineLibraryReconciliation(val queued: List<DownloadRecord>, val removed: List<DownloadRecord>)
@@ -85,7 +95,6 @@ internal class OfflineLibraryPolicy(
     private val queries get() = database.offlineLibraryQueries
     private val writes = mutableMapOf<String, CacheWrite>()
     private var protected = emptySet<DownloadIdentity>()
-    private val pendingExplicitRemovals = mutableSetOf<DownloadIdentity>()
     private val artworkUsage = mutableMapOf<String, ArtworkUsage>()
     private val ownershipRevision = mutableMapOf<String, Long>()
     private val accountsRetainingStreamArtwork = mutableSetOf<String>()
@@ -180,12 +189,12 @@ internal class OfflineLibraryPolicy(
         var downloaded = 0
         var pending = 0
         var waitingForWiFi = 0
-        songs.forEach { rawId ->
-            val rows = engine.recordsForItem(serverId, rawId).filterNot { isCache(it.identity) }
+        val retained = engine.retainedRecordsForItems(serverId, songs).groupBy { it.identity.rawId }
+        retained.values.forEach { rows ->
             when {
                 rows.any {
                     (it.state == DownloadState.Complete || it.state == DownloadState.Stale) &&
-                        engine.destinationMatchesMetadata(it.downloadId)
+                        engine.files.destinationMatchesMetadata(it)
                 } -> downloaded++
                 rows.any {
                     (it.state == DownloadState.Queued || it.state == DownloadState.Downloading || it.state == DownloadState.Interrupted) &&
@@ -349,21 +358,6 @@ internal class OfflineLibraryPolicy(
         )
     }
 
-    /** Retained complete/stale downloads whose full-size cover and lyrics should be kept offline. */
-    fun protectedDownloadedAssets(serverId: String): List<DownloadedTrackAssetTarget> {
-        require(serverId.isNotBlank())
-        engine.requireMediaBinding(serverId)
-        val seen = mutableSetOf<String>()
-        val targets = mutableListOf<DownloadedTrackAssetTarget>()
-        engine.records(serverId)
-            .asSequence()
-            .filter { (it.state == DownloadState.Complete || it.state == DownloadState.Stale) && !isCache(it.identity) }
-            .forEach { row ->
-                if (seen.add(row.identity.rawId)) targets += downloadedAsset(serverId, row.identity.rawId)
-            }
-        return targets
-    }
-
     /** What belongs to one song: its cover, and what its lyrics are asked for by. */
     fun downloadedAsset(serverId: String, rawId: String): DownloadedTrackAssetTarget {
         val track = database.seenCacheQueries.selectTrack(serverId, rawId).executeAsOneOrNull()
@@ -462,14 +456,12 @@ internal class OfflineLibraryPolicy(
                             identity.transcodeProfile,
                             0,
                             0,
-                            old?.added_rank ?: 0,
+                            REMOVE_AFTER_PLAYBACK,
                             old?.last_access_wall ?: row.updatedAtWallClock,
                         )
-                        pendingExplicitRemovals += identity
                         deferredProtected += rawId
                     }
                     else -> {
-                        pendingExplicitRemovals -= identity
                         engine.releaseExplicitDownload(identity)?.let(removed::add)
                     }
                 }
@@ -486,7 +478,7 @@ internal class OfflineLibraryPolicy(
         (releasedServers + (identities - protected).map { it.serverId }).forEach(::artworkOwnersChanged)
         protected = identities.toSet()
         released.forEach { id ->
-            if (pendingExplicitRemovals.remove(id) && isCache(id)) {
+            if (engine.retention(id)?.isDeferredRemoval == true) {
                 engine.remove(id, forceDeleteUnpinnedLyrics = true)
             }
         }
@@ -525,6 +517,7 @@ internal class OfflineLibraryPolicy(
         for (row in retainedRows + matchingCacheRows + fallbackCacheRows) {
             if (row.state != DownloadState.Complete && row.state != DownloadState.Stale) continue
             val result = engine.offlinePlaybackPlan(row.identity)
+            if (result is OfflinePlaybackPlanResult.NotDownloaded) continue
             if (result is OfflinePlaybackPlanResult.Available && engine.verifyOffline(result.plan) == OfflinePlaybackVerification.Valid) {
                 markCacheAccess(row.identity, wallClockMilliseconds)
                 return result
@@ -829,6 +822,29 @@ internal fun carryPlaylistDownloadIntent(database: DulcetDatabase, serverId: Str
         .firstOrNull { it.category == PLAYLIST_DOWNLOAD_CATEGORY && it.raw_id == localId } ?: return
     queries.deleteEntry(serverId, PLAYLIST_DOWNLOAD_CATEGORY, localId)
     if (kept) queries.putEntry(serverId, PLAYLIST_DOWNLOAD_CATEGORY, serverPlaylistId, intent.value_, intent.issue_seq)
+}
+
+internal fun readProtectedDownloadAssets(database: DulcetDatabase, serverId: String): List<DownloadedTrackAssetTarget> {
+    val rows = database.offlineLibraryQueries.selectProtectedDownloadAssets(serverId).executeAsList().distinctBy { it.raw_id }
+    fun firstArtists(kind: String, role: String, ids: List<String>): Map<String, String> = buildMap {
+        ids.chunked(500).forEach { batch ->
+            database.seenCacheQueries.selectCreditsForSearch(serverId, kind, batch).executeAsList().forEach {
+                if (it.role == role && it.owner_raw_id !in this) put(it.owner_raw_id, it.name)
+            }
+        }
+    }
+    val tracks = firstArtists("track", "track_artist", rows.map { it.raw_id })
+    val albumIds = rows.filter { it.raw_id !in tracks }.mapNotNull { it.album_raw_id }.distinct()
+    val albums = firstArtists("album", "album_artist", albumIds)
+    return rows.map { row ->
+        DownloadedTrackAssetTarget(
+            rawId = row.raw_id,
+            artist = tracks[row.raw_id] ?: row.album_raw_id?.let(albums::get),
+            title = row.title,
+            artworkKey = row.album_key ?: row.track_key,
+            trackArtworkKey = row.track_key?.takeIf { it != row.album_key },
+        )
+    }
 }
 
 /**

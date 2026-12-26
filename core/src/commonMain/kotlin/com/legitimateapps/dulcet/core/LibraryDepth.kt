@@ -222,7 +222,12 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
 }
 
 /** Local collections and optional artist recommendations; never a whole-library mirror. */
-internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, listener: (LibraryPublication) -> Unit) : ReaderHandle(reader, query, listener) {
+internal class LibraryDepthWindow(
+    reader: LibraryReader,
+    query: LibraryQuery,
+    listener: (LibraryPublication) -> Unit,
+    forCar: Boolean = false,
+) : ReaderHandle(reader, query, listener, forCar) {
     private val topSongsHeld = (query as? LibraryQuery.ArtistTopSongs)?.let { reader.topSongsRead[it.rawId] }
     private var serverTopSongs: List<String>? = topSongsHeld?.first
     private var readAt: Long? = topSongsHeld?.second
@@ -235,6 +240,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
         val current = query
         if (current !is LibraryQuery.ArtistTopSongs || !reader.online) { emitSnapshot(); return }
         attempted = true
+        readOwed = false
         try {
             live {
                 // getTopSongs names the artist, so the name must be known. An artist page opened from an
@@ -255,11 +261,12 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                 readAt = cache.now()
                 serverTopSongs?.let { reader.topSongsRead[current.rawId] = it to cache.now() } ?: reader.topSongsRead.remove(current.rawId)
                 failure = null
-                internalFailure = false
+                readSucceeded()
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (thrown: Throwable) { readFailed(thrown) }
         answered = true
+        revalidationPending = false
         emitSnapshot()
     }
     override fun snapshot(): LibraryPublication {

@@ -80,7 +80,7 @@ struct DulcetPlayerFavouriteButton: View {
 
     var body: some View {
         if let session = store.librarySession {
-            let on = session.isFavourite(target.id, published: published)
+            let on = session.isFavourite(target, published: published)
             let state = session.favouriteState(target)
             Button {
                 let accepted = session.toggleFavourite(target, published: published)

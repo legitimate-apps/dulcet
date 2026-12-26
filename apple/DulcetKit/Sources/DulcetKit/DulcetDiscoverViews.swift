@@ -69,6 +69,7 @@ struct DulcetDiscoverDetailView: View {
     @State private var model: DulcetDiscoverModel
     @State private var detail: DulcetDiscoverDetailModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(DulcetPresentationStore.self) private var presentationStore: DulcetPresentationStore?
     @State private var pageWidth: CGFloat = 0
     @State private var titleAboveViewport = false
@@ -177,9 +178,14 @@ struct DulcetDiscoverDetailView: View {
             // One question for all of them, as the page opens. The songs it finds turn black.
             if let item, let service, !lacking.isEmpty { service.askAgain(lacking); await service.find(lacking, on: item, tracks: songCount) }
         }
-        .task(id: isWaiting) {
-            // What was asked for can arrive while the page is open.
-            while isWaiting, (try? await Task.sleep(for: .seconds(30))) != nil { model.reader.refreshWishlist(.init()) }
+        .task(id: isWaiting && scenePhase == .active) {
+            guard isWaiting && scenePhase == .active else { return }
+            model.reader.openWishlist()
+            defer { model.reader.closeWishlist() }
+            // What was asked for can arrive while the page is open and the app is in front.
+            while isWaiting && scenePhase == .active, (try? await Task.sleep(for: .seconds(30))) != nil {
+                model.reader.refreshWishlist(.init())
+            }
         }
         .onChange(of: arrivals) { old, new in if !new.subtracting(old).isEmpty { detail.load(destination) } }
         .onAppear {

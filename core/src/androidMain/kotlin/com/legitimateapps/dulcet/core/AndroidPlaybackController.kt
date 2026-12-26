@@ -584,8 +584,8 @@ public class AndroidPlaybackController internal constructor(
             if (event is PlaybackEngineEvent.FailedBeforeStart) failure = event.error
             if (event is PlaybackEngineEvent.FailedAfterPartial) failure = event.error
             val failedAttempt = when (event) {
-                is PlaybackEngineEvent.FailedBeforeStart -> event.attemptId.takeIf { event.error == DomainError.Transport.Unreachable }
-                is PlaybackEngineEvent.FailedAfterPartial -> event.attemptId.takeIf { event.error == DomainError.Transport.Unreachable }
+                is PlaybackEngineEvent.FailedBeforeStart -> event.attemptId.takeIf { event.error == DomainError.Transport.Unreachable || event.error.isGatewayFailure }
+                is PlaybackEngineEvent.FailedAfterPartial -> event.attemptId.takeIf { event.error == DomainError.Transport.Unreachable || event.error.isGatewayFailure }
                 else -> null
             }
             if (failedAttempt != null && failedAttempt == queue.snapshot().currentSession?.currentAttempt?.attemptId) serverAvailable = false
@@ -941,6 +941,12 @@ public class AndroidPlaybackController internal constructor(
                     var resolved: Song? = null
                     while (resolved == null) {
                         try { resolved = loadSong(chosen.rawId) }
+                        catch (failure: AndroidPlaybackIOException) {
+                            if (!failure.error.isGatewayFailure) throw failure
+                            // Keep the selection. The normal start can use a local copy and owns further retries.
+                            delay(LIBRARY_BUSY_FLOOR)
+                            break
+                        }
                         catch (cancelled: CancellationException) {
                             coroutineContext.ensureActive()
                             if (!awaitRawContact()) throw cancelled
@@ -1129,7 +1135,8 @@ public class AndroidPlaybackController internal constructor(
     /** Restarts the current song once it has played a few seconds, as a music player's back button does. */
     public fun skipToPrevious() {
         if (!live()) return
-        if (activePlan != null && exo.currentPosition > RESTART_THRESHOLD_MILLISECONDS &&
+        if (activePlan != null &&
+            exo.currentPosition + engine.mediaTimeOffsetMilliseconds > RESTART_THRESHOLD_MILLISECONDS &&
             engine.seekability == PlaybackSeekability.Seekable) seek(0) else previous()
     }
 
@@ -1545,6 +1552,8 @@ public class AndroidPlaybackController internal constructor(
         val response = boundaries?.loadSong?.invoke(rawId) ?: requests.request("getSong", mapOf("id" to rawId))
         if (!authorizesRemoteReply(authorization)) throw CancellationException("metadata authorization retired")
         val envelope = parseLibraryEnvelope(response.body.decodeToString())
+        if (response.statusCode.isGatewayStatus && envelope == null)
+            throw AndroidPlaybackIOException(DomainError.Server.HttpStatus(response.statusCode))
         if (response.statusCode in 200..299 && envelope != null && envelope.status == "failed") {
             // The server's own answer names whose failure it is: code 70 is a song it no longer
             // has, which is the track's (spec §12.12); an unknown code is not guessed at.
@@ -1776,7 +1785,7 @@ public class AndroidPlaybackController internal constructor(
                 return true
             }
             suspend fun tryOfflineCacheFallback(error: DomainError): Boolean {
-                if (allowLowerQuality || error !is DomainError.Transport || error == DomainError.Transport.Cancelled) return false
+                if (allowLowerQuality || (error !is DomainError.Transport && !error.isGatewayFailure) || error == DomainError.Transport.Cancelled) return false
                 val fallback = localPlans?.let { source ->
                     try { withContext(NonCancellable) { source.acquireLocalPlan(directive.itemId.rawId, requestedQuality, true) } }
                     catch (cancelled: CancellationException) { throw cancelled }
@@ -1868,7 +1877,7 @@ public class AndroidPlaybackController internal constructor(
         failure = error
         if (generation == requestGeneration && !closed &&
             queue.snapshot().currentSession?.currentAttempt?.attemptId == directive.attemptId) {
-            if (error == DomainError.Transport.Unreachable) serverAvailable = false
+            if (error == DomainError.Transport.Unreachable || error.isGatewayFailure) serverAvailable = false
             val recoveringRoute = canRecoverRoute(directive.attemptId, error)
             val unavailableOffset = heldRouteFailureAttempt != null && error is DomainError.CapabilityUnsupported
             val transition = queue.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(directive.attemptId, error),
@@ -1888,8 +1897,9 @@ public class AndroidPlaybackController internal constructor(
     }
 
     private fun canRecoverRoute(attempt: AttemptId, error: DomainError): Boolean =
-        !closed && ownsActiveQueue() && error.isRouteTransportFailure() && contactOpen() &&
-            ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username) &&
+        !closed && ownsActiveQueue() && contactOpen() &&
+            (error.isGatewayFailure || (error.isRouteTransportFailure() &&
+                ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username))) &&
             queue.snapshot().currentSession?.currentAttempt?.attemptId == attempt &&
             (routeRecoveryStartedAt?.let { SystemClock.elapsedRealtime() - it < 60_000 } ?: true)
 
@@ -1910,7 +1920,7 @@ public class AndroidPlaybackController internal constructor(
         val began = routeRecoveryStartedAt ?: now.also { routeRecoveryStartedAt = it }
         val elapsed = (now - began).coerceAtLeast(0).milliseconds
         val decision = PlaybackRetryPolicy.decide(
-            if (error is DomainError.Security.TlsUntrusted) DomainError.Transport.Unreachable else error,
+            if (error is DomainError.Security.TlsUntrusted || error.isGatewayFailure) DomainError.Transport.Unreachable else error,
             routeRecoveryBackoffMillis.milliseconds, kotlin.time.Duration.ZERO, elapsed)
         if (decision !is PlaybackRetryDecision.RetryAfter) { wantsPlay = false; publish(); return }
         routeRecoveryBackoffMillis = (routeRecoveryBackoffMillis * 2).coerceAtMost(60_000)
@@ -2195,7 +2205,7 @@ public class AndroidPlaybackController internal constructor(
                         is PlaybackResolutionResult.Resolved -> result.plan
                         is PlaybackResolutionResult.Failed -> {
                             notePreloadResolutionFailure(result.error, song.container == null || streamingQuality.currentQuality.maxBitRateKbps != null)
-                            if (result.error is DomainError.Transport) schedulePreloadRetry(directive.itemId.rawId)
+                            if (result.error is DomainError.Transport || result.error.isGatewayFailure) schedulePreloadRetry(directive.itemId.rawId)
                             discardPreload(directive.attemptId); return@launch
                         }
                     }
@@ -2222,7 +2232,7 @@ public class AndroidPlaybackController internal constructor(
                         timerHandler.post {
                             if (!closed && preloadAttempt == directive.attemptId) {
                                 notePreloadFailure(plan, error)
-                                if (error is DomainError.Transport) schedulePreloadRetry(directive.itemId.rawId)
+                                if (error is DomainError.Transport || error.isGatewayFailure) schedulePreloadRetry(directive.itemId.rawId)
                                 discardPreload(directive.attemptId)
                             }
                         }
@@ -2232,7 +2242,7 @@ public class AndroidPlaybackController internal constructor(
                     if (closed || preloadAttempt != directive.attemptId) return@launch
                     if (openingError != null) {
                         notePreloadFailure(plan, openingError)
-                        if (openingError is DomainError.Transport) schedulePreloadRetry(directive.itemId.rawId)
+                        if (openingError is DomainError.Transport || openingError.isGatewayFailure) schedulePreloadRetry(directive.itemId.rawId)
                         discardPreload(directive.attemptId); return@launch
                     }
                 }

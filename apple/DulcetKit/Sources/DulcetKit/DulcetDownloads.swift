@@ -341,14 +341,18 @@ public enum DulcetMixResponse: Equatable, Sendable {
 }
 
 extension TimeInterval {
-    static func retryDelay(_ header: String?, now: Date, fallback: TimeInterval) -> TimeInterval {
-        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines) else { return fallback }
+    static func parsedRetryAfter(_ header: String?, now: Date) -> TimeInterval? {
+        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
         if let seconds = UInt64(value) { return max(1, TimeInterval(seconds)) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
-        guard let date = formatter.date(from: value) else { return fallback }
+        guard let date = formatter.date(from: value) else { return nil }
         return max(1, date.timeIntervalSince(now))
+    }
+
+    static func retryDelay(_ header: String?, now: Date, fallback: TimeInterval) -> TimeInterval {
+        parsedRetryAfter(header, now: now) ?? fallback
     }
 }

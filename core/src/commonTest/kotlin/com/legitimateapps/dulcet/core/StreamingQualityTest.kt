@@ -13,6 +13,9 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** Spec §12.5: one streaming-quality preference, two encodings, never two settings. */
 class StreamingQualityTest {
@@ -232,6 +235,65 @@ class StreamingQualityTest {
         ).plan
         assertTrue(explicit.getEndpoints.isEmpty())
         assertEquals("128", hinted.parameters["maxBitRate"])
+    }
+
+    @Test
+    fun playIdentityReusesPositiveAnswerAndKnownBitRateSkipsGetSong() = runTest {
+        var now = Duration.ZERO
+        var connection = 1L
+        var checks = 0
+        var nextError: DomainError? = null
+        val cache = PlayIdentityCache(
+            check = { checks += 1; nextError },
+            connections = { connection },
+            clock = OutboxMonotonicClock { now },
+        )
+
+        assertNull(cache.validate())
+        now += 29.minutes + 59.seconds
+        assertNull(cache.validate())
+        assertEquals(1, checks, "same connection within 30 minutes reuses positive answer")
+
+        now += 1.seconds
+        assertNull(cache.validate())
+        assertEquals(2, checks, "30-minute limit re-checks identity")
+
+        connection += 1
+        assertNull(cache.validate())
+        assertEquals(3, checks, "connection change invalidates cached identity")
+
+        connection += 1
+        nextError = DomainError.Transport.Unreachable
+        assertEquals(DomainError.Transport.Unreachable, cache.validate())
+        nextError = null
+        assertNull(cache.validate())
+        assertEquals(5, checks, "negative answer is never kept")
+
+        val albumJson = """{"subsonic-response":{"status":"ok","album":{"id":"alb-1","name":"Album","song":[{"id":"$MEDIA_ID","title":"Song","suffix":"mp3","bitRate":128}]}}}"""
+        val (_, tracks) = parseReaderAlbum(albumJson, "alb-1")
+        val rates = KnownSourceBitRates()
+        rates.rememberAll(PROVIDER_ID, tracks.mapNotNull { t -> t.sourceBitRateKbps?.let { t.rawId to it } })
+
+        val knownTransport = QualityRecordingTransport()
+        val mp3 = legacyRequest().copy(sourceContainer = AudioContainer.Mp3)
+        val fits = assertIs<PlaybackResolutionResult.Resolved>(
+            PlaybackWireClient(ACCOUNT, knownTransport, knownBitRates = rates)
+                .resolve(mp3.withStreamingQuality(StreamingQuality.Kbps192)),
+        ).plan
+        assertTrue(knownTransport.getEndpoints.isEmpty(), "known bitrate skips getSong")
+        assertFalse(fits.isTranscoded())
+
+        val unknownId = "song:unknown-rate"
+        val unknownTransport = QualityRecordingTransport(gets = mapOf("getSong" to response(
+            """{"subsonic-response":{"status":"ok","song":{"id":"$unknownId","suffix":"mp3","bitRate":128}}}""".encodeToByteArray(),
+            "application/json",
+        )))
+        val unknownReq = mp3.copy(itemId = ProviderItemId(PROVIDER_ID, unknownId))
+        assertIs<PlaybackResolutionResult.Resolved>(
+            PlaybackWireClient(ACCOUNT, unknownTransport, knownBitRates = rates)
+                .resolve(unknownReq.withStreamingQuality(StreamingQuality.Kbps192)),
+        )
+        assertEquals(listOf("getSong"), unknownTransport.getEndpoints, "unknown bitrate still asks getSong")
     }
 
     private fun song(bitRateKbps: Int) = response(
