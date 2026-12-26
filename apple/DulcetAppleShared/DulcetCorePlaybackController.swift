@@ -1770,7 +1770,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     func send(_ intent: DulcetPlaybackControlIntent) {
         if let listenLink {
-            if intent == .next || intent == .previous {
+            if intent == .next || (intent == .previous && listenLink.waiting != nil) {
                 listenLink.step(forward: intent == .next, plays: skipKeepsPlaying)
                 return
             }
@@ -1917,13 +1917,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             switch previousAction(for: session) {
             case "seek":
                 seek(to: .zero, session: session)
-            case "move":
+            case let action where action == "move" || action == "replay":
                 pendingSeek = nil
-                startOrStop(queueClient.previousForSession(playbackSessionId: sessionID,
-                    shouldAutoPlay: skipKeepsPlaying), asksServer: true)
-            case "replay":
-                pendingSeek = nil
-                startOrStop(queueClient.replayCurrent(shouldAutoPlay: skipKeepsPlaying))
+                if let listenLink {
+                    listenLink.step(forward: false, plays: skipKeepsPlaying)
+                } else if action == "move" {
+                    startOrStop(queueClient.previousForSession(playbackSessionId: sessionID,
+                        shouldAutoPlay: skipKeepsPlaying), asksServer: true)
+                } else {
+                    startOrStop(queueClient.replayCurrent(shouldAutoPlay: skipKeepsPlaying))
+                }
             default:
                 return
             }
@@ -4871,7 +4874,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             repeatMode: repeatMode,
             shuffleEnabled: snapshot.shuffleEnabled,
             canGoNext: listenLink?.hasNext ?? (index >= 0 && (index + 1 < queue.all.count || repeatMode == .all)),
-            canGoPrevious: listenLink?.hasPrevious ?? (previousAction(for: session) != "none"),
+            canGoPrevious: previousAction(for: session) != "none",
             queueEntries: queue.entries,
             currentEntryIndex: queue.currentEntryIndex,
             autoplayActive: snapshot.autoplayActive,
@@ -5030,7 +5033,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 repeatMode: repeatMode,
                 shuffleEnabled: snapshot.shuffleEnabled,
                 canGoNext: hasEntryAfterCurrent(snapshot),
-                canGoPrevious: listenLink?.hasPrevious ?? snapshot.currentSession.map { previousAction(for: $0) != "none" } ?? true,
+                canGoPrevious: snapshot.currentSession.map { previousAction(for: $0) != "none" } ?? listenLink?.hasPrevious ?? true,
                 queueEntries: queue.entries,
                 currentEntryIndex: queue.currentEntryIndex,
                 autoplayActive: snapshot.autoplayActive,
@@ -5515,7 +5518,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case .next: intent = .next
         case .previous:
             guard let session = queueClient.snapshot().snapshot?.currentSession,
-                  listenLink?.hasPrevious ?? (previousAction(for: session) != "none") else { return false }
+                  previousAction(for: session) != "none" else { return false }
             intent = .previous
         case let .seek(_, position):
             send(.seek(.milliseconds(position.playbackMilliseconds)))
@@ -5560,8 +5563,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func previousAction(for session: ApplePlaybackCoreSessionDto) -> String {
-        queueClient.previousAction(playbackSessionId: session.playbackSessionId,
-            pendingPositionMilliseconds: pendingTarget(for: session) ?? -1)
+        if let listenLink, listenLink.waiting != nil { return listenLink.hasPrevious ? "move" : "none" }
+        return queueClient.previousAction(playbackSessionId: session.playbackSessionId,
+            pendingPositionMilliseconds: pendingTarget(for: session) ?? -1,
+            sharedHasPrevious: listenLink?.hasPrevious ?? false)
     }
 
     private func updateRemoteCapabilities(_ snapshot: ApplePlaybackQueueSnapshotDto) {
@@ -5573,7 +5578,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func remoteCapabilities(_ snapshot: ApplePlaybackQueueSnapshotDto,
                                     session: ApplePlaybackCoreSessionDto) -> DulcetRemoteCommandCapabilities {
         .init(seekableAttempt: session.seekability.presentationSeekability == .seekable ? .init(session.attemptId) : nil,
-              allowsNext: hasEntryAfterCurrent(snapshot), allowsPrevious: listenLink?.hasPrevious ?? (previousAction(for: session) != "none"))
+              allowsNext: hasEntryAfterCurrent(snapshot), allowsPrevious: previousAction(for: session) != "none")
     }
 
     private func commandID(_ purpose: String) -> DulcetPlaybackCommandID {

@@ -1650,6 +1650,21 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(known.sessionID, unknown.sessionID)
     }
 
+    func testSharedPreviousSeeksFromBothTheFirstSongAndTheLockScreen() async throws {
+        for index in [0, 1] {
+            let fixture = try await previousFixture(index: index, position: index == 0 ? 1 : 4)
+            let link = DulcetListenLink(me: UUID(), player: fixture.controller, token: "t", providerInstanceID: provider) { _ in [] }
+            XCTAssertTrue(link.begin(hosts: true) { _ in })
+            defer { link.stop() }
+            let session = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+            XCTAssertTrue(try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying).canGoPrevious)
+            let router = try XCTUnwrap(fixture.engine.remoteRouter)
+            XCTAssertTrue(router.handleRemotePlaybackCommand(.previous(sessionID: .init(session.playbackSessionId))))
+            XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 0)
+            XCTAssertEqual(link.queue.state.turn, 1)
+        }
+    }
+
     func testPreviousIsEnabledOnTheFirstEntry() async throws {
         let fixture = try await previousFixture(index: 0)
         XCTAssertTrue(try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying).canGoPrevious)

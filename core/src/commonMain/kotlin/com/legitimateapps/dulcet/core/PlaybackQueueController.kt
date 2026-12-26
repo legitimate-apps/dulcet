@@ -1148,11 +1148,17 @@ internal class PlaybackQueueController(
      * A natural end held for preload is terminal too: never seek its outgoing item. A pending
      * seek affects this decision only; the observed position waits for SeekCompleted.
      */
-    fun previousAction(playbackSessionId: PlaybackSessionId, pendingPosition: Duration? = null): PlaybackPreviousAction {
+    fun previousAction(
+        playbackSessionId: PlaybackSessionId,
+        pendingPosition: Duration? = null,
+        sharedHasPrevious: Boolean = false,
+    ): PlaybackPreviousAction {
         if (!acceptsCommand(playbackSessionId)) return PlaybackPreviousAction.None
         val session = playback.currentSession ?: return PlaybackPreviousAction.None
-        val state = snapshot()
-        val hasPrevious = (state.currentIndex ?: -1) > 0 || state.repeatMode == QueueRepeatMode.All
+        val hasPrevious = if (sharing) sharedHasPrevious else {
+            val state = snapshot()
+            (state.currentIndex ?: -1) > 0 || state.repeatMode == QueueRepeatMode.All
+        }
         if (!hasLiveAttempt()) return if (hasPrevious) PlaybackPreviousAction.Move else PlaybackPreviousAction.None
         val attempt = session.currentAttempt
         val position = pendingPosition ?: attempt.position ?: Duration.ZERO

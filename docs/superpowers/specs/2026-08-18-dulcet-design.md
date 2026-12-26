@@ -3024,7 +3024,8 @@ no audio passes between them.
 - **Queue.** Only the inviter offers their queue. Guests keep asking once a second until a queue arrives or they
   pick music themselves. `GroupSessionMessenger` carries the same format 1 snapshot, up to 20 entries behind and
   150 ahead. A distant choice sends a new window. Older versions read the result as an ordinary queue.
-- **Choices.** Next and Previous follow the shared order. Concurrent skips leave a turn once. Every player follows
+- **Choices.** Next and Previous follow the shared order. After three seconds or on the first song, Previous
+  restarts the song for everyone, also from the lock screen. Concurrent skips leave a turn once. Every player follows
   the winning entry even on a tied turn. A pending move replays just the lifted entries before their destination.
 - **Songs.** A session token identifies the same server. Elsewhere match title, artist, album and length. A missing,
   failed or short copy sits out until a playable song. Each device prepares the shared successor under the next

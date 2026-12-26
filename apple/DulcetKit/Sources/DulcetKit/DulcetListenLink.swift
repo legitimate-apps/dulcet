@@ -201,7 +201,9 @@ public enum DulcetListenWait: Equatable, Sendable {
     var hasPrevious: Bool { previous != nil }
 
     func step(forward: Bool, plays: Bool) {
-        guard active, let entry = forward ? queue.state.upcoming.first : previous else { return }
+        // An unseekable first song replays in a fresh turn.
+        let replay = waiting == nil ? queue.state.entries.first { $0.id == queue.state.current } : nil
+        guard active, let entry = forward ? queue.state.upcoming.first : (previous ?? replay) else { return }
         advance(to: entry, plays: waiting == nil ? plays : queue.state.playing, ended: false)
     }
 
