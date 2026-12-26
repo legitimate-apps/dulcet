@@ -181,6 +181,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     internal val playlistPictures = com.legitimateapps.dulcet.server.media.PlaylistPictures(db, access, songPictures)
     val catalog = Catalog(db, access).also { it.ownPictures = songPictures::albums }
     internal val songOrders = com.legitimateapps.dulcet.server.api.SongOrders(db, access)
+    internal val librarySnapshots = com.legitimateapps.dulcet.server.api.LibrarySnapshots(db, access)
     internal val catalogCounts = com.legitimateapps.dulcet.server.api.CatalogCounts(db, access, catalog)
     val home = HomeRecommendations(this)
     val radioSkips = RadioSkips(db)
@@ -226,7 +227,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder, scanner).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val transcodeCache: Path = config.dataFolder.resolve("cache").resolve("transcode")
-    internal val openSongs = com.legitimateapps.dulcet.server.media.OpenSongs()
+    private val openSongs = com.legitimateapps.dulcet.server.media.OpenSongs()
     internal val wholeSongs = com.legitimateapps.dulcet.server.media.WholeSongs(openSongs)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
     private var loudness: com.legitimateapps.dulcet.server.media.Loudness? = null
@@ -309,6 +310,7 @@ fun Application.dulcetModule(ctx: ServerContext) {
             delay(60_000)
             // A pass that fails must not end the ones after it; one that the closing server cuts short is no failure.
             runCatching { ctx.apiAuth.maintenance() }.onFailure { if (isActive) log.warn("sign-in maintenance failed", it) }
+            runCatching { ctx.apiEvents.maintenance() }.onFailure { if (isActive) log.warn("event maintenance failed", it) }
             runCatching { ctx.journal.prune() }.onFailure { if (isActive) log.warn("change journal maintenance failed", it) }
         }
     }

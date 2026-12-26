@@ -252,7 +252,7 @@ class ApiMedia(private val ctx:ServerContext) {
         } }
         val parent=value["parent"]!!.jsonPrimitive.content;val kind=value["kind"]!!.jsonPrimitive.content
         val stillIn={ activeGrant(parent,kind) }
-        file.second?.let { ctx.wholeSongs.read(it.path);serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.openSongs,stillIn=stillIn) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
+        file.second?.let { serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.wholeSongs,stillIn=stillIn) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
     }
     /** The folders that the covers are from which [userId] is shown on this playlist. */
     private fun Db.Session.playlistFolders(playlistId:String,userId:String):String {
@@ -326,7 +326,7 @@ class ApiMedia(private val ctx:ServerContext) {
         }
     }
 }
-private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.OpenSongs?=null,bytes:ByteArray?=null,stillIn:()->Boolean={ true }) {
+private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.WholeSongs?=null,bytes:ByteArray?=null,stillIn:()->Boolean={ true }) {
     // By a song's mark a download that was cut off goes on where it stopped, and starts anew when the file has changed since.
     val identity=songs?.let { com.legitimateapps.dulcet.server.media.SourceIdentity.read(path) }
     val length=bytes?.size?.toLong() ?: identity?.size ?: Files.size(path)

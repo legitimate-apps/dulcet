@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.media.OpenSongs
+import com.legitimateapps.dulcet.server.media.WholeSongs
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.ClosedByInterruptException
@@ -8,6 +9,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.test.runTest
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -56,6 +58,28 @@ class OpenSongsTest {
         assertFalse(opened.single().isOpen)
         assertEquals("first", songs.open(song).use { it.text() })
         assertEquals(2, opened.size)
+    }
+
+    @Test fun aShortRangeKeepsReadingAheadForThirtySecondsAfterClose() = runTest {
+        val second = 1_000_000_000L
+        var now = 0L
+        val songs = OpenSongs(nanoTime = { now })
+        val positions = mutableListOf<Long>()
+        val whole = WholeSongs(songs, this) { buffer, at ->
+            positions.add(at)
+            now += second
+            read(buffer.limit(1), at)
+        }
+        whole.open(song).use {
+            assertEquals(1, it.read(ByteBuffer.allocate(1), 0))
+            now = 60 * second
+        }
+        now += 28 * second
+        testScheduler.runCurrent()
+        assertEquals(listOf(0L, 1L), positions)
+        whole.open(song).close()
+        testScheduler.runCurrent()
+        assertEquals(listOf(0L, 1L, 0L, 1L, 2L, 3L, 4L), positions)
     }
 
     @Test fun anInterruptedReaderEndsNobodyElses() {

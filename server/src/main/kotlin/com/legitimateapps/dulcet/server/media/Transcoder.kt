@@ -128,7 +128,7 @@ class Transcoder(private val ffmpeg: String) {
      */
     suspend fun convert(
         source: Path, target: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?,
-        prefetch: Boolean = false, nice: Boolean = false, timeoutMillis: Long = 0,
+        prefetch: Boolean = false, nice: Boolean = false, timeoutMillis: Long = 0, beforeEncode: () -> Unit = {},
     ) {
         val mine = CompletableDeferred<Unit>()
         while (true) {
@@ -140,6 +140,7 @@ class Transcoder(private val ffmpeg: String) {
             if (Files.exists(target)) return
             val part = Files.createTempFile(target.parent, target.fileName.toString().substringBefore('.'), ".part")
             try {
+                beforeEncode()
                 val process = start(source, format, bitrateKbps, channels, 0, prefetch, file = part, live = false, nice = nice)
                 try {
                     val ok = if (timeoutMillis > 0) process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS) && process.exitValue() == 0

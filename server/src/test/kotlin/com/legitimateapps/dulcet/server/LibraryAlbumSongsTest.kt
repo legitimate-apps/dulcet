@@ -27,6 +27,46 @@ class LibraryAlbumSongsTest {
         }
     }
 
+    @Test fun snapshotsFollowTheListenerAndTheirVisibleFolders() = HomeStorefrontTest().world {
+        val first = ctx.users.create("first", "password", false)
+        val second = ctx.users.create("second", "password", false)
+        ctx.db.write { execute("INSERT INTO music_folder(id,name,path) VALUES(2,'Private','/private')") }
+        artist("A", "00000000-0000-4000-8000-000000000001")
+        album("Open", "A", songs = 1)
+        album("Hidden", "A", songs = 1, folder = 2)
+        add(first, "album", "Hidden")
+        add(second, "album", "Open")
+        add(second, "album", "Hidden")
+        ctx.db.write { execute("INSERT OR REPLACE INTO meta VALUES('discover_scan_stamp','one')") }
+        val both = ctx.librarySnapshots.of(second.id)
+        assertEquals(2, both.songs.size)
+        assertEquals(listOf("Hidden/1"), ctx.librarySnapshots.of(first.id).songs.map { it.id })
+        assertTrue(both === ctx.librarySnapshots.of(second.id))
+        ctx.db.write { execute("INSERT OR REPLACE INTO api_user_access(user_id,source_ids) VALUES(?,'[\"1\"]')", second.id) }
+        val restricted = ctx.librarySnapshots.of(second.id)
+        assertEquals(listOf("Open/1"), restricted.songs.map { it.id })
+        assertEquals(1, restricted.albums)
+        assertNotEquals(both.set, restricted.set)
+    }
+
+    @Test fun aSongAddedBetweenPagesChangesThePageAndItsTotalsTogether() = library { call ->
+        val user = ctx.users.create("alice", "password", false)
+        artist("A", "00000000-0000-4000-8000-000000000001")
+        album("Open", "A", songs = 3)
+        add(user, "song", "Open/1", at = 2)
+        add(user, "song", "Open/2", at = 1)
+        ctx.db.write { execute("INSERT OR REPLACE INTO meta VALUES('discover_scan_stamp','one')") }
+        suspend fun page(offset: Int) = call("getDulcetLibrary", arrayOf("albumSongs" to "true", "type" to "song", "size" to "1", "offset" to "$offset"))
+        val before = page(0)
+        assertEquals("2", before.text("songCount"))
+        call("addToDulcetLibrary", arrayOf("id" to "Open/3"))
+        val after = page(1)
+        assertEquals(listOf("Open/1"), after.songIds())
+        assertEquals("3", after.text("songCount"))
+        assertNotEquals(before.text("songSet"), after.text("songSet"))
+        assertEquals(after.text("songSet"), page(0).text("songSet"))
+    }
+
     @Test
     fun `an added album's songs are listed and counted, each once, and only where asked for`() = library { call ->
         val alice = ctx.users.create("alice", "password", false)

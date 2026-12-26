@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.server.v1.*
 import io.ktor.client.request.*
 import io.ktor.http.*
 import io.ktor.server.testing.*
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import java.nio.file.Files
 import kotlin.test.*
@@ -213,13 +214,16 @@ class ApiEventsTest {
         assertTrue(ctx.apiEvents.canReadNowPlaying(ordinary.copy(user=owner),hint))
         ctx.db.close()
     }
-    @Test fun `bounded hint history does not retain an unlimited queue log`() {
+    @Test fun `bounded hint history does not retain an unlimited queue log`() = runTest {
         val ctx=context();var now=System.currentTimeMillis()
         val service=ApiEvents(ctx) { now }
         service.publish("reader","queue",j("revision" to "r_1","activeDeviceId" to null,"changed" to listOf("entries")),setOf("user:read"))
         now+=86400001
         service.publish("reader","queue",j("revision" to "r_2","activeDeviceId" to null,"changed" to listOf("entries")),setOf("user:read"))
-        assertEquals(1L,ctx.db.read { long("SELECT COUNT(*) FROM api_event") })
+        fun times()=ctx.db.read { query("SELECT at FROM api_event ORDER BY seq") { it.long("at") } }
+        assertEquals(listOf(now-86400001,now),times())
+        service.maintenance()
+        assertEquals(listOf(now),times())
         ctx.db.close()
     }
 }
