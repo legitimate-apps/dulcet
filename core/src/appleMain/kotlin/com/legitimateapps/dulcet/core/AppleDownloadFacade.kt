@@ -571,8 +571,15 @@ public class AppleDownloadClient(
     public var unavailableAttempts: Int = 0
         private set
 
-    public fun restoreServerWait(attempts: Int, notBefore: Long, requested: Long) {
-        unavailableAttempts = maxOf(unavailableAttempts, attempts.coerceIn(0, 9))
+    /** The server answers and its songs don't arrive. Then only a song that does ends the growing waits. */
+    public var songsFail: Boolean = false
+        private set
+
+    internal var clock: () -> Long = { wallClockNow() }
+
+    public fun restoreServerWait(attempts: Int, notBefore: Long, requested: Long, songsFail: Boolean) {
+        if (attempts > unavailableAttempts) this.songsFail = songsFail
+        unavailableAttempts = maxOf(unavailableAttempts, attempts.coerceIn(0, LONGEST_SERVER_WAIT))
         if (attempts > 0) probeNotBefore = maxOf(probeNotBefore, notBefore)
         requestedNotBefore = maxOf(requestedNotBefore, requested)
     }
@@ -587,18 +594,19 @@ public class AppleDownloadClient(
         }
 
     public fun checkServerNow() {
-        probeNotBefore = 0
+        if (!songsFail) probeNotBefore = 0
     }
 
     public fun serverCheckTimedOut() {
-        waitForServer(DomainError.Transport.Timeout)
+        waitForServer(DomainError.Transport.Timeout, songs = false)
     }
 
-    private fun waitForServer(error: DomainError) {
-        val now = wallClockNow()
+    private fun waitForServer(error: DomainError, songs: Boolean = true) {
+        val now = clock()
         // Several transfers can report the same outage before the next probe.
         if (now >= serverNotBefore) {
-            unavailableAttempts = (unavailableAttempts + 1).coerceAtMost(9)
+            songsFail = songs
+            unavailableAttempts = (unavailableAttempts + 1).coerceAtMost(LONGEST_SERVER_WAIT)
             probeNotBefore = serverRetryAt(now, unavailableAttempts, error)
         }
         val minimum = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds
@@ -609,6 +617,7 @@ public class AppleDownloadClient(
     private fun serverAnswered() {
         if (unavailableAttempts > 0) retryStoppedDownloads(explicit = false)
         unavailableAttempts = 0
+        songsFail = false
         checkServerNow()
     }
 
@@ -624,7 +633,7 @@ public class AppleDownloadClient(
     internal suspend fun validateServerIdentity(): DomainError? {
         if (identityRejected) return DomainError.Protocol.ServerIdentityChanged
         check(!closed && !initializationFailed)
-        val remaining = serverNotBefore - wallClockNow()
+        val remaining = serverNotBefore - clock()
         if (remaining > 0) return DomainError.Server.Busy(remaining.milliseconds)
         val connection = currentIdentityConnection()
         val validator = identityValidator
@@ -636,8 +645,8 @@ public class AppleDownloadClient(
         val resolved = if (identityRejected) DomainError.Protocol.ServerIdentityChanged else error
         if (resolved != null && resolved != DomainError.Protocol.ServerIdentityChanged && !resolved.isDownloadRefusal()) {
             lastDelivery = null
-            waitForServer(resolved)
-        } else if (resolved == null) {
+            waitForServer(resolved, songs = false)
+        } else if (resolved == null && !songsFail) {
             serverAnswered()
         }
         verifiedIdentityConnection = if (resolved == null && currentIdentityConnection() == connection) connection else null
@@ -648,7 +657,7 @@ public class AppleDownloadClient(
         if (identityRejected) return DomainError.Protocol.ServerIdentityChanged
         check(!closed && !initializationFailed)
         val current = currentIdentityConnection()
-        val remaining = serverNotBefore - wallClockNow()
+        val remaining = serverNotBefore - clock()
         if (remaining > 0) return DomainError.Server.Busy(remaining.milliseconds)
         if (verifiedIdentityConnection == current && current.authorizationToken != null) return null
         return validateServerIdentity()
@@ -1096,8 +1105,10 @@ public class AppleDownloadClient(
         return !anotherSongArrived(id)
     }
 
-    // A signed-in answer proves reachability. Only a delivered song proves the stream works.
+    // A signed-in answer proves reachability. Only a delivered song proves the stream works. When none
+    // arrives, the fault is taken for the song's once the waits can't grow any more.
     private fun anotherSongArrived(id: DownloadId): Boolean {
+        if (songsFail && unavailableAttempts >= LONGEST_SERVER_WAIT) return true
         val delivered = lastDelivery ?: return false
         val row = engine?.record(id) ?: return false
         return row.retryNotBeforeWallClock != null && row.updatedAtWallClock <= delivered
@@ -2044,7 +2055,7 @@ public class AppleDownloadClient(
 
     private fun preparationFailed(row: DownloadRecord, error: DomainError, now: Long): AppleDownloadPreparationOutcomeDto {
         val policy = requireNotNull(engine)
-        if (error == DomainError.Protocol.ServerIdentityChanged || serverNotBefore > wallClockNow()) {
+        if (error == DomainError.Protocol.ServerIdentityChanged || serverNotBefore > clock()) {
             policy.yieldDownload(row.downloadId, now)
             return AppleDownloadPreparationOutcomeDto(null, "queued", error.appleDownloadKind(),
                 serverNotBefore.takeIf { it > 0 }, failedRawId = row.identity.rawId)
@@ -2060,7 +2071,7 @@ public class AppleDownloadClient(
         context: DownloadSchedulingContext,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean = { true },
         prioritize: (DownloadRecord) -> Boolean = { false },
-    ): AppleDownloadPreparationOutcomeDto = if (serverNotBefore > wallClockNow()) {
+    ): AppleDownloadPreparationOutcomeDto = if (serverNotBefore > clock()) {
         AppleDownloadPreparationOutcomeDto(null, "queued", "serverBusy", serverNotBefore)
     } else when (val scheduled = policy.schedule(context, eligibleOnCurrentNetwork, prioritize, retriesLast = true)) {
         is DownloadScheduleResult.Start -> prepare(scheduled, context.wallClockMilliseconds)
@@ -2145,6 +2156,9 @@ private fun DomainError.isServerAway(): Boolean = when (this) {
     is DomainError.Server.Unknown -> code in 500..599 || code == 408
     else -> false
 }
+
+/** Five seconds have doubled to a quarter of an hour by then. */
+private const val LONGEST_SERVER_WAIT = 9
 
 private fun DomainError.appleDownloadKind(): String = when (this) {
     DomainError.Protocol.ServerIdentityChanged -> "serverIdentityChanged"

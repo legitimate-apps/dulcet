@@ -2542,7 +2542,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
               let url = URL(string: client.serverCheckAddress) else { return }
         let metered = client.canCheckOnCellular(allowAll: automaticDownloadsOnCellular)
         let stamp = Self.serverCheckPrefix + "\(client.unavailableAttempts),\(boundary),\(client.requestedNotBefore)"
-            + "\n\(account.providerInstanceID)"
+            + ",\(client.songsFail ? 1 : 0)\n\(account.providerInstanceID)"
         if let serverCheck {
             if serverCheck.taskDescription == stamp, serverCheck.originalRequest?.url == url,
                serverCheck.originalRequest?.httpMethod == "HEAD",
@@ -2567,9 +2567,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard parts.count == 2, String(parts[1]) == account?.providerInstanceID else { return nil }
         let fields = parts[0].split(separator: ",")
         guard let first = fields.first, let attempts = Int32(first) else { return nil }
-        let boundary = fields.count == 3 ? Int64(fields[1]) : task.earliestBeginDate?.downloadWallClockMilliseconds
-        let requested = fields.count == 3 ? Int64(fields[2]) : 0
-        client.restoreServerWait(attempts: attempts, notBefore: boundary ?? 0, requested: requested ?? 0)
+        let boundary = fields.count == 4 ? Int64(fields[1]) : task.earliestBeginDate?.downloadWallClockMilliseconds
+        let requested = fields.count == 4 ? Int64(fields[2]) : 0
+        client.restoreServerWait(attempts: attempts, notBefore: boundary ?? 0, requested: requested ?? 0,
+                                 songsFail: fields.last == "1" && fields.count == 4)
         return boundary
     }
 

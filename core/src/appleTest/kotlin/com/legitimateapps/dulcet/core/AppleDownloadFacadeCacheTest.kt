@@ -62,7 +62,27 @@ class AppleDownloadFacadeCacheTest {
     }
 
     @Test
+    fun theOnlySongLeftIsAskedForLessAndLessAndStopsInTheEnd() = fixture { client ->
+        var now = 1_000L
+        client.clock = { now }
+        client.identityValidator = { null }
+        assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Wav, 1, 1, 1, true))
+        val id = client.meteredDownloadIdentifiers().single()
+        val waits = mutableListOf<Long>()
+        while (!client.status("broken").retryExhausted && waits.size < 100) {
+            now = maxOf(now, client.serverNotBefore)
+            runBlocking { assertNull(client.validateServerIdentity()) }
+            client.finishDownload(id, 500, "application/json", -1, -1, now)
+            waits += (client.serverNotBefore - now).coerceAtLeast(0)
+        }
+        assertEquals(listOf(5L, 10, 20, 40, 80, 160, 320, 640, 900, 0).map { it * 1000 }, waits.take(10))
+        assertEquals(50, waits.size)
+    }
+
+    @Test
     fun repeatedServerErrorsBelongToTheSongWhenAnotherSongArrives() = fixture { client ->
+        var now = 1_000L
+        client.clock = { now }
         assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Wav, 1, 1, 1, true))
         val id = client.meteredDownloadIdentifiers().single()
         client.finishDownload(id, 500, "application/json", -1, -1, 2)
@@ -71,7 +91,7 @@ class AppleDownloadFacadeCacheTest {
         val data = byteArrayOf(1).toData()
         client.recordServerAway(partial, data, null, 10, 2)
         assertEquals(0L, client.retryAttemptCount("partial"))
-        client.checkServerNow()
+        now = client.serverNotBefore
         client.identityValidator = { null }
         runBlocking { assertNull(client.validateServerIdentity()) }
         assertEquals(0L, client.retryAttemptCount("broken"))
@@ -85,7 +105,7 @@ class AppleDownloadFacadeCacheTest {
         assertEquals(1L, client.retryAttemptCount("broken"))
         client.recordServerAway(partial, data, null, 10, 5)
         assertEquals(1L, client.retryAttemptCount("partial"))
-        assertEquals(0L, client.serverNotBefore)
+        assertTrue(client.serverNotBefore <= now)
     }
 
     @Test
