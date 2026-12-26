@@ -14,6 +14,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import com.legitimateapps.dulcet.downloads.LocalCanDownload
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,7 +80,7 @@ internal fun PlaybackSettingsPage(
                 wireName = StreamingQuality::wireName,
                 label = { it.label(this) },
             ) { settings.set(preference.copy(metered = it)) }
-            QualityRow(
+            if (LocalCanDownload.current) QualityRow(
                 title = stringResource(SharedR.string.download_quality_row),
                 tag = "quality.downloads",
                 selected = downloadQuality,

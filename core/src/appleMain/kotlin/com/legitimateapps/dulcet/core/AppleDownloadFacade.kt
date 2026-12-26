@@ -385,6 +385,13 @@ public class AppleDownloadClient(
     private var reconciled = false
     private var closed = false
     private var initializationFailed = false
+    public val canDownload: Boolean
+        get() = database?.let { DownloadAccess(it.database.libraryDepthQueries, account.providerInstanceId).allowed() } ?: true
+
+    public fun rememberDownloadAccess(allowed: Boolean) {
+        database?.let { DownloadAccess(it.database.libraryDepthQueries, account.providerInstanceId).remember(allowed) }
+    }
+
     private var bindingPurgedDownloadIds = emptySet<DownloadId>()
     // My Library's planner: reads only, on its own connection, on its own serial lane, so a
     // library page arriving never reads or writes SQLite on the main thread. Touched only on

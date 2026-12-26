@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import com.legitimateapps.dulcet.downloads.LocalCanDownload
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,40 +67,44 @@ internal fun TvStorageScreen() {
             item(key = "downloads") {
                 Column(Modifier.testTag("offline.storage"), verticalArrangement = Arrangement.spacedBy(TvSpacing.xs)) {
                     TvSettingsHeader(stringResource(R.string.tv_storage_downloads_section))
-                    val waitingWiFi = storage.stats.waitingForWiFiAutomaticCount
-                    val queued = if (storage.reachedAccountLimit) 0 else storage.stats.queuedAutomaticCount
-                    androidx.tv.material3.ListItem(
-                        scale = TvRowScale,
-                        selected = false,
-                        onClick = {
-                            val next = !storage.settings.automaticDownloadsEnabled
-                            if (next || storage.stats.automaticOnlyCount == 0) storage.actions.automatic(next)
-                            else confirmAutomaticOff = true
-                        },
-                        modifier = Modifier.tvFocus("offline.automatic", default = true),
-                        supportingContent = if (storage.settings.automaticDownloadsEnabled) ({
-                            Text(
-                                when {
-                                    waitingWiFi > 0 && storage.stats.completedAutomaticCount > 0 ->
-                                        stringResource(SharedR.string.offline_automatic_waiting_for_wifi, storage.stats.completedAutomaticCount, waitingWiFi)
-                                    waitingWiFi > 0 ->
-                                        stringResource(SharedR.string.offline_automatic_waiting_for_wifi_only, waitingWiFi)
-                                    storage.lacksSpace && queued > 0 ->
-                                        stringResource(SharedR.string.download_not_enough_space)
-                                    else ->
-                                        stringResource(SharedR.string.offline_automatic_progress,
-                                            storage.stats.completedAutomaticCount,
-                                            storage.stats.completedAutomaticCount + queued)
-                                },
-                                color = tvRowLineColor(),
-                                modifier = Modifier.testTag("offline.automatic.progress"),
-                            )
-                        }) else null,
-                        trailingContent = {
-                            Switch(checked = storage.settings.automaticDownloadsEnabled, onCheckedChange = null)
-                        },
-                        headlineContent = { Text(stringResource(SharedR.string.offline_automatic_downloads)) },
-                    )
+                    if (LocalCanDownload.current) {
+                        val waitingWiFi = storage.stats.waitingForWiFiAutomaticCount
+                        val queued = if (storage.reachedAccountLimit) 0 else storage.stats.queuedAutomaticCount
+                        androidx.tv.material3.ListItem(
+                            scale = TvRowScale,
+                            selected = false,
+                            onClick = {
+                                val next = !storage.settings.automaticDownloadsEnabled
+                                if (next || storage.stats.automaticOnlyCount == 0) storage.actions.automatic(next)
+                                else confirmAutomaticOff = true
+                            },
+                            modifier = Modifier.tvFocus("offline.automatic", default = true),
+                            supportingContent = if (storage.settings.automaticDownloadsEnabled) ({
+                                Text(
+                                    when {
+                                        waitingWiFi > 0 && storage.stats.completedAutomaticCount > 0 ->
+                                            stringResource(SharedR.string.offline_automatic_waiting_for_wifi, storage.stats.completedAutomaticCount, waitingWiFi)
+                                        waitingWiFi > 0 ->
+                                            stringResource(SharedR.string.offline_automatic_waiting_for_wifi_only, waitingWiFi)
+                                        storage.lacksSpace && queued > 0 ->
+                                            stringResource(SharedR.string.download_not_enough_space)
+                                        else ->
+                                            stringResource(SharedR.string.offline_automatic_progress,
+                                                storage.stats.completedAutomaticCount,
+                                                storage.stats.completedAutomaticCount + queued)
+                                    },
+                                    color = tvRowLineColor(),
+                                    modifier = Modifier.testTag("offline.automatic.progress"),
+                                )
+                            }) else null,
+                            trailingContent = {
+                                Switch(checked = storage.settings.automaticDownloadsEnabled, onCheckedChange = null)
+                            },
+                            headlineContent = { Text(stringResource(SharedR.string.offline_automatic_downloads)) },
+                        )
+                    } else {
+                        Text(stringResource(SharedR.string.offline_downloads_off))
+                    }
                     TvInfoRow(stringResource(SharedR.string.offline_downloads), "offline.download.usage", tvStorageSize(storage.stats.downloadBytes))
                 }
             }
@@ -119,7 +124,7 @@ internal fun TvStorageScreen() {
             }
         }
     }
-    if (confirmAutomaticOff && storage != null) {
+    if (LocalCanDownload.current && confirmAutomaticOff && storage != null) {
         val count = storage.stats.automaticOnlyCount
         val songs = context.resources.getQuantityString(SharedR.plurals.library_count_tracks, count, count.toString())
         TvConfirmDialog(

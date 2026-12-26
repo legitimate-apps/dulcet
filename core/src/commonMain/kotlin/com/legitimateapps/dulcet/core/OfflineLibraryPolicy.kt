@@ -441,7 +441,8 @@ internal class OfflineLibraryPolicy(
     /**
      * Removes explicit downloads for [rawIds] through the core ownership model (spec §14.5.1–§14.5.2):
      * - If an item is also owned by Automatic Downloads or a downloaded playlist, explicit ownership
-     *   is released and the file remains retained under automatic ownership.
+     *   is released and the file remains retained under automatic ownership. While the account
+     *   cannot download, that setting is unavailable and Remove must still free the song.
      * - If an installed file is protected by active playback or preload, explicit ownership is cleared
      *   immediately and file deletion is deferred until [setProtectedIdentities] releases it.
      * - Otherwise the file and database row are deleted immediately.
@@ -450,6 +451,7 @@ internal class OfflineLibraryPolicy(
         require(serverId.isNotBlank())
         engine.requireMediaBinding(serverId)
         val removed = mutableListOf<DownloadRecord>()
+        val keepAutomatic = DownloadAccess(database.libraryDepthQueries, serverId).allowed()
         val retainedByAutomatic = mutableSetOf<String>()
         val deferredProtected = mutableSetOf<String>()
         rawIds.asSequence().filter(String::isNotBlank).distinct().forEach { rawId ->
@@ -458,7 +460,7 @@ internal class OfflineLibraryPolicy(
                 val identity = row.identity
                 val old = engine.retention(identity)
                 when {
-                    old?.automatic_download == 1L -> {
+                    keepAutomatic && old?.automatic_download == 1L -> {
                         engine.releaseExplicitDownload(identity)
                         retainedByAutomatic += rawId
                     }
@@ -475,7 +477,7 @@ internal class OfflineLibraryPolicy(
                         deferredProtected += rawId
                     }
                     else -> {
-                        engine.releaseExplicitDownload(identity)?.let(removed::add)
+                        engine.remove(identity)?.let(removed::add)
                     }
                 }
             }

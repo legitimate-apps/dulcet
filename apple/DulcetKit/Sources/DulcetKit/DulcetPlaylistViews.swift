@@ -520,7 +520,7 @@ private struct DulcetPlaylistPageContent: View {
                     .dulcetForeground(.secondaryTextOnWindow)
                     .accessibilityIdentifier("dulcet.playlist.status")
             }
-            DulcetPlaylistDownloadStatus(download: download)
+            if store.canDownload || download?.isComplete == true { DulcetPlaylistDownloadStatus(download: download) }
 #if !os(tvOS)
             if let item { DulcetPlaylistUpdateStatus(item: item) }
 #endif
@@ -532,7 +532,7 @@ private struct DulcetPlaylistPageContent: View {
                 } play: {
                     playButton(window, playable: playable, fillsWidth: true)
                 } download: {
-                    if store.offersPlaylistDownloads {
+                    if store.offersPlaylistDownloads, store.canDownload || download?.isComplete == true {
                         DulcetCollectionDownloadAction(state: .init(playlist: download),
                                                        identifier: "dulcet.playlist.downloadAction") { now in
                             if now { store.downloadPlaylistNow(id) } else { store.setPlaylistDownload(id, wanted: true) }
@@ -1076,12 +1076,12 @@ struct DulcetPlaylistDownloadMenuItem: View {
     var body: some View {
         if item.kind == .playlist, store.offersPlaylistDownloads {
             if let download = store.playlistDownload(for: item.id), download.wanted {
-                if download.isWaitingForWiFi {
+                if store.canDownload, download.isWaitingForWiFi {
                     Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle") {
                         store.downloadPlaylistNow(item.id)
                     }
                     .accessibilityIdentifier("dulcet.playlist.downloadNow")
-                } else if download.isWaitingForSpace && download.automatic || download.hasGivenUp {
+                } else if store.canDownload, download.isWaitingForSpace && download.automatic || download.hasGivenUp {
                     DulcetDownloadButton {
                         store.setPlaylistDownload(item.id, wanted: true)
                     }
@@ -1091,7 +1091,7 @@ struct DulcetPlaylistDownloadMenuItem: View {
                     store.setPlaylistDownload(item.id, wanted: false)
                 }
                 .accessibilityIdentifier("dulcet.playlist.removeDownload")
-            } else {
+            } else if store.canDownload {
                 DulcetDownloadButton {
                     store.setPlaylistDownload(item.id, wanted: true)
                 }

@@ -122,7 +122,7 @@ private struct DulcetSongMenuItems: View {
                     Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") {}
                 }
                 Section {
-                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {}
+                    if store.canDownload { Button(DulcetStrings.download, systemImage: "arrow.down.circle") {} }
                     Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {}
                     Button(DulcetStrings.shareSong, systemImage: "square.and.arrow.up") {}
                 }

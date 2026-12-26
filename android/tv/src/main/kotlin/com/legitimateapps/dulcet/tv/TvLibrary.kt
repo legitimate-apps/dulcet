@@ -62,6 +62,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.legitimateapps.dulcet.downloads.LocalCanDownload
+import com.legitimateapps.dulcet.downloads.rememberCanDownload
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -382,7 +384,8 @@ internal fun TvLibraryEntry(
     // colour here, or every uncoloured heading falls back to black on the dark background.
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
         .onPreviewKeyEvent { navigation.keyPressed(); false }) {
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        CompositionLocalProvider(LocalCanDownload provides rememberCanDownload(account.providerInstanceId),
+            LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             TvTopBar(top, routes.first(), playing[0], navigation,
                 onListenNow = { show(routes, states, memory, ROUTE_LISTEN_NOW) },
                 onSearch = { show(routes, states, memory, ROUTE_SEARCH) },
@@ -841,7 +844,7 @@ private fun TvStreamingQuality(defaultFocus: Boolean = false) {
             stringResource(R.string.tv_metered_networks), "quality.metered",
             value = preference.metered.label(context),
         ) { choosing = "metered" }
-        TvSettingRow(
+        if (LocalCanDownload.current) TvSettingRow(
             stringResource(SharedR.string.download_quality_row), "quality.downloads",
             value = downloadQuality.label(context),
         ) { choosing = "downloads" }
@@ -863,7 +866,7 @@ private fun TvStreamingQuality(defaultFocus: Boolean = false) {
             headlineContent = { Text(stringResource(SharedR.string.playback_sound_check), maxLines = 1, overflow = TextOverflow.Ellipsis) },
         )
     }
-    val which = choosing
+    val which = if (choosing == "downloads" && !LocalCanDownload.current) null else choosing
     if (which == "downloads") {
         TvChoiceDialog(
             tag = "quality.downloads", surfaceTag = "quality.downloads.menu",
@@ -1964,6 +1967,7 @@ internal fun TvAlbumScreen(
     if (menu && album != null) {
         val albumTracks = current?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Track>()
         val downloadState = AlbumDownloads.of(albumTracks, downloads)
+        val canDownload = LocalCanDownload.current
         val depth by session.depth.collectAsState()
         TvQueueMenu(
             "album.menu", album.title,
@@ -1991,7 +1995,7 @@ internal fun TvAlbumScreen(
                             })
                         })
                     }
-                    if (!downloadState.complete && (downloadState.pending == 0 || downloadState.isWaitingForSpace) && downloadState.downloadable > 0) {
+                    if (canDownload && !downloadState.complete && (downloadState.pending == 0 || downloadState.isWaitingForSpace) && downloadState.downloadable > 0) {
                         add(TvQueueChoice(resources.getString(SharedR.string.download_album), "album.download") { requests.download(albumTracks) })
                     }
                 }
@@ -2262,6 +2266,7 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
     var menu by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf<TvPlaylistAddition?>(null) }
     if (choosing != null && session != null) TvAddToPlaylist(session, choosing!!, account) { choosing = null }
+    val canDownload = LocalCanDownload.current
     val createStation = LocalTvCreateStation.current.takeIf { track.playability != AndroidLibraryPlayability.UnavailableOffline }
     val choices = buildList {
         if (onFavourite != null) add(TvQueueChoice(
@@ -2288,7 +2293,7 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
             add(TvQueueChoice(resources.getString(SharedR.string.download_track),
                 "$tagPrefix.$position.actions.downloadRetry", onDownload))
         }
-        if (onDownloadToggle != null) {
+        if (onDownloadToggle != null && (canDownload || download != null)) {
             add(TvQueueChoice(
                 resources.getString(if (download != null) SharedR.string.download_track_remove else SharedR.string.download_track),
                 "$tagPrefix.$position.actions.download", onDownloadToggle))
@@ -2551,7 +2556,7 @@ private fun TvPlaylistScreen(
                             val parts = mutableListOf<String>()
                             playlist.songCount?.let { parts += pluralStringResource(R.plurals.tv_track_count, it, it) }
                             playlist.durationMilliseconds?.let { tvLongDuration(it) }?.let { parts += it }
-                            resources.playlistDownloadLine(playlistDownload, lacksSpace)?.let { parts += it }
+                            resources.playlistDownloadLine(playlistDownload, lacksSpace, LocalCanDownload.current)?.let { parts += it }
                             if (parts.isNotEmpty()) {
                                 Text(parts.joinToString(" · "), Modifier.testTag("playlist.meta"),
                                     style = tvMetaLineStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2624,16 +2629,17 @@ private fun TvPlaylistScreen(
     }
     if (menu && playlist != null) {
         val depth by session.depth.collectAsState()
+        val canDownload = LocalCanDownload.current
         val wanted = playlistDownload?.wanted == true
         TvQueueMenu(
             "playlist.menu", playlist.name,
             buildList {
-                if (!wanted || playlistDownload.hasGivenUp || (lacksSpace && playlistDownload.pendingCount > 0 &&
-                        !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount))) {
+                if (canDownload && (!wanted || playlistDownload.hasGivenUp || (lacksSpace && playlistDownload.pendingCount > 0 &&
+                        !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount)))) {
                     add(TvQueueChoice(resources.getString(SharedR.string.download_album),
                         "playlist.download") { requests.setPlaylistDownload(rawId, true) })
                 }
-                if (wanted && (playlistDownload?.waitingForWiFiCount ?: 0) > 0) {
+                if (canDownload && wanted && (playlistDownload?.waitingForWiFiCount ?: 0) > 0) {
                     add(TvQueueChoice(resources.getString(SharedR.string.download_now),
                         "playlist.downloadNow") { requests.downloadPlaylistNow(rawId) })
                 }

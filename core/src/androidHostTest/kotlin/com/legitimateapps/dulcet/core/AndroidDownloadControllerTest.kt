@@ -86,6 +86,24 @@ class AndroidDownloadControllerTest {
         }
     }
 
+    @Test fun aDispatchedSongWaitsWithoutLosingItsPlaceWhenDownloadsAreTurnedOff() = runBlocking {
+        WireServer { WireReply(200, AUDIO) }.use { server ->
+            val tasks = RecordingTasks()
+            val controller = controller(server, tasks)
+            controller.download(listOf(AndroidDownloadItem(RAW_ID, AudioContainer.Wav, null)))
+            val id = tasks.started.single()
+            AndroidDownloadController.downloadAccessChanged(controller.providerInstanceId, false)
+            controller.runTask(id)
+            controller.scheduleNext()
+            assertEquals("queued", rows().single().state)
+            assertEquals(listOf(id), tasks.started)
+            AndroidDownloadController.downloadAccessChanged(controller.providerInstanceId, true)
+            controller.awaitBackgroundWorkForTest()
+            assertEquals(listOf(id, id), tasks.started)
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(id))
+        }
+    }
+
     @Test fun aRequestedDownloadIsTransferredValidatedAndAtomicallyPromotedUnderItsRowsName() = runBlocking {
         WireServer { WireReply(200, AUDIO) }.use { server ->
             val tasks = RecordingTasks()

@@ -52,6 +52,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import com.legitimateapps.dulcet.downloads.LocalCanDownload
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -779,7 +780,7 @@ internal fun AlbumScreen(
                             })
                         },
                         modifier = Modifier.testTag("album.downloadNow"))
-                    if (!state.complete && (state.pending == 0 || state.isWaitingForSpace) && state.downloadable > 0) PhoneMenuItem(
+                    if (LocalCanDownload.current && !state.complete && (state.pending == 0 || state.isWaitingForSpace) && state.downloadable > 0) PhoneMenuItem(
                         text = { Text(stringResource(SharedR.string.download_album)) },
                         leadingIcon = { Icon(DulcetIcons.Download, null) },
                         onClick = { open = false; requests.download(albumTracks) },
@@ -1426,7 +1427,8 @@ internal fun TrackRow(
     val createStation = LocalCreateStation.current
     val resources = libraryResources()
     val rowTag = rowTagOverride ?: favouriteTag?.removeSuffix(".favourite")
-    val status = download?.status
+    val offeredDownload = if (LocalCanDownload.current || download?.status?.playsOffline == true) download else null
+    val status = offeredDownload?.status
     val detail = if (unavailable) resources.getString(SharedR.string.library_not_available_offline)
         else status?.takeIf { !it.playsOffline }?.let { LocalContext.current.resources.downloadLine(it) }
             ?: track.artistName?.takeUnless { it == albumArtist }
@@ -1443,8 +1445,8 @@ internal fun TrackRow(
         status = rowStatus, reserveStatus = reserveStatus,
         statusTag = (rowTag ?: "track") + if (rowStatus == RowStatus.Downloaded) ".downloaded" else ".playing",
         leading = artwork, number = track.trackNumber ?: number, rank = rank, modifier = modifier, playing = playing, unavailable = unavailable,
-        trailing = if (onFavourite != null || onAddToPlaylist != null || download != null || queue != null || onRate != null || library != null || pin != null) ({
-            TrackMenu(track, rowTag, onAddToPlaylist, download, queue.takeIf { !unavailable }, onRate?.let { TrackRating(track.rating, it) }, library,
+        trailing = if (onFavourite != null || onAddToPlaylist != null || offeredDownload != null || queue != null || onRate != null || library != null || pin != null) ({
+            TrackMenu(track, rowTag, onAddToPlaylist, offeredDownload, queue.takeIf { !unavailable }, onRate?.let { TrackRating(track.rating, it) }, library,
                 onFavourite = onFavourite, favorite = track.favourite == true, favoriteTag = favouriteTag, pin = pin,
                 onOpenAlbum = onOpenAlbum, onOpenArtist = onOpenArtist,
                 onStation = createStation?.let { create -> track.artistRawId?.takeIf { !unavailable }?.let { id -> { create(id, track.title.orEmpty(), track.toTrack(create.provider)) } } })

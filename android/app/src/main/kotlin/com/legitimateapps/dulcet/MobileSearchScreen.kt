@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.legitimateapps.dulcet.downloads.LocalCanDownload
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
@@ -550,7 +551,7 @@ private fun SearchResultQueueMenu(
                     onClick = { open = false; places.openArtist(artist) }, modifier = Modifier.testTag("search.queue.$index.artist")) }
                 val context = LocalContext.current
                 val downloads = remember(context) { AccountDownloadRequests.of(context) }
-                val track = song.downloadable()
+                val track = if (LocalCanDownload.current) song.downloadable() else null
                 val status = rememberDownloadStatuses(downloads)[song.id.rawId]
                 if (track != null && status?.state == AndroidDownloadState.WaitingForWiFi) PhoneMenuItem(
                     text = { Text(stringResource(SharedR.string.download_now)) },
