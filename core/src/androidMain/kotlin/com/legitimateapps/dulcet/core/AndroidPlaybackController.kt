@@ -998,7 +998,8 @@ public class AndroidPlaybackController internal constructor(
             if (selection == null || selection === before) return
             try {
                 ready.await()
-                storage?.awaitCommit()
+                // A paused preparation hands Play back to the session as soon as it is installed.
+                if (wantsPlay) storage?.awaitCommit()
             } finally {
                 if (!ready.isCompleted && selection === resolution && !closed) {
                     requestGeneration++

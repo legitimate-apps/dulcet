@@ -546,9 +546,15 @@ internal class SystemMediaLibrary(
         return play(reader, entry.item, entry.downloadedOnly, shuffle = false, mediaId = requested.mediaId)
     }
 
+    private fun resumeCurrent(player: AndroidPlaybackController) {
+        // A valid request for the current queue can finish before Media3 sends its Play.
+        selecting = null
+        if (!player.state.value.playWhenReady) player.play()
+    }
+
     private suspend fun playStation(reader: AndroidLibraryReader, player: AndroidPlaybackController, station: AndroidRadioStation): CarPlay {
         val current = player.state.value
-        if (current.hasSession && current.station?.key == station.key) return { if (!current.playWhenReady) it.play() }
+        if (current.hasSession && current.station?.key == station.key) return ::resumeCurrent
         if (!isNetworkAvailable()) throw CarError(networkError())
         val answer = CompletableDeferred<AndroidStationStartOutcome>()
         AndroidRadio(reader).start(station, STATION_SONGS) { answer.complete(it) }
@@ -639,7 +645,7 @@ internal class SystemMediaLibrary(
 
     private suspend fun playFromVoiceSearch(reader: AndroidLibraryReader, player: AndroidPlaybackController, rawQuery: String, extras: Bundle?): CarPlay {
         val query = rawQuery.trim()
-        if (query.isEmpty()) return if (player.state.value.hasSession) AndroidPlaybackController::play else playShuffle(reader, SHUFFLE_SERVER)
+        if (query.isEmpty()) return if (player.state.value.hasSession) ::resumeCurrent else playShuffle(reader, SHUFFLE_SERVER)
         val online = isOnline(reader)
         val focus = extras?.getString(MediaStore.EXTRA_MEDIA_FOCUS)
         if (focus == FOCUS_PLAYLIST) {
