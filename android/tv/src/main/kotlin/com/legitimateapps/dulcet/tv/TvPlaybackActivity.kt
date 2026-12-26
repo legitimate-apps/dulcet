@@ -169,7 +169,7 @@ class TvPlaybackActivity : ComponentActivity() {
         loaded = null
         mediaKeys.clear()
         accountRead = lifecycleScope.launch {
-            loaded = withContext(AndroidPlaybackStorage.dispatcher) {
+            loaded = withContext(AndroidPlaybackStorage.accountDispatcher) {
                 runCatching { ProductionSearchHostDependencies.loadAccount(this@TvPlaybackActivity) }
             }
         }

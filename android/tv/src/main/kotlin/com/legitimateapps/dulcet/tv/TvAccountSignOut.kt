@@ -71,7 +71,7 @@ internal class TvAccountModel(application: Application) : AndroidViewModel(appli
     /** This television lets others in. It outlives the page: whoever typed the right code gets in when that is left. */
     val helping = HelpingHere(application, viewModelScope) { notice.value = it }
 
-    val ready = viewModelScope.async(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) {
+    val ready = viewModelScope.async(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.accountDispatcher) {
         signOut.resumeInterrupted()
         application.getSharedPreferences("dulcet.ui", 0).all
         Unit

@@ -96,7 +96,7 @@ public interface AccountCredentialCipher {
 
 internal suspend fun <T> AccountCredentialStore.onStorage(work: suspend () -> T): T =
     if (this is AndroidAccountCredentialStore)
-        kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) { work() }
+        kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.accountDispatcher) { work() }
     else work()
 
 public class AndroidAccountCredentialStore public constructor(

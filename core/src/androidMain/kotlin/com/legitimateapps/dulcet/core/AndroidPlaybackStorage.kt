@@ -80,6 +80,8 @@ public class AndroidPlaybackStorage private constructor(
     }
 
     public companion object {
+        // A slow credential read or a library lookup must not queue ahead of a tap.
+        public val accountDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
         public val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
         private val writes = CoroutineScope(SupervisorJob() + dispatcher)
         // Keep the failed transaction at the head. Later edits depend on exactly those rows.
@@ -91,6 +93,10 @@ public class AndroidPlaybackStorage private constructor(
                 pending.addLast(write)
                 if (pending.size == 1) flush()
             }
+        }
+
+        public fun flushPending() {
+            writes.launch { flush() }
         }
 
         private fun flush(): Boolean {

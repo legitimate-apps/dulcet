@@ -258,7 +258,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private suspend fun readPlaybackAccount(): Pair<StoredAccount, String?>? = try {
-        withContext(AndroidPlaybackStorage.dispatcher) {
+        withContext(AndroidPlaybackStorage.accountDispatcher) {
             val store = AndroidAccountCredentialStore(this@PlaybackService)
             val id = store.activeAccountId() ?: return@withContext null
             if (AndroidAccountData.removalInProgress(id) || id in AccountRemovalJournal(this@PlaybackService).pending())
@@ -846,6 +846,11 @@ class PlaybackService : MediaLibraryService() {
 
     private fun playWhenLoaded(accountId: String? = null) {
         if (pending == null && libraryCallback?.playSelection() != true && playback?.state?.value?.playWhenReady != true) resumeQueue(accountId = accountId)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        AndroidPlaybackStorage.flushPending()
+        super.onTrimMemory(level)
     }
 
     override fun onDestroy() {

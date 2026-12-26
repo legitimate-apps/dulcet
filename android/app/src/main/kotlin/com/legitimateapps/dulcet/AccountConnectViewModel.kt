@@ -75,7 +75,7 @@ internal class AccountConnectViewModel internal constructor(
         gateway = CoreAccountConnectionGateway(),
         credentialStore = AndroidAccountCredentialStore(application),
         defaults = ActiveChannelDefaults,
-        accountDispatcher = AndroidPlaybackStorage.dispatcher,
+        accountDispatcher = AndroidPlaybackStorage.accountDispatcher,
     )
 
     val streaming = StreamingServicesOwner()

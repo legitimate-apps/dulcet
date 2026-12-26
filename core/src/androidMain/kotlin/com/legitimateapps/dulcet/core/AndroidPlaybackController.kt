@@ -368,7 +368,7 @@ public class AndroidPlaybackController internal constructor(
     }
     private val deliveries = Channel<DeliveryWork>(Channel.UNLIMITED)
     private val retryDelivery = ScrobbleOutboxRetryLoop(scope, {
-        if (storage == null) worker.onForeground() else withContext(AndroidPlaybackStorage.dispatcher) { worker.onForeground() }
+        if (storage == null) worker.onForeground() else withContext(Dispatchers.IO) { worker.onForeground() }
     })
     private var resolution: Job? = null
     private var startJob: Job? = null
@@ -1892,7 +1892,7 @@ public class AndroidPlaybackController internal constructor(
     private suspend fun addAutoplayFromDevice(request: PlaybackAutoplayRequest) {
         val id = request.seed.providerInstanceId
         val songs = try {
-            withContext(AndroidPlaybackStorage.dispatcher) {
+            withContext(Dispatchers.IO) {
                 val source = CachedDeviceAutoplaySource(store.database)
                 songsLike(source.seed(id, request.seed.rawId),
                     source.songs(id).filterNot { it.rawId in request.excludedRawIds },
@@ -2997,7 +2997,7 @@ public class AndroidPlaybackController internal constructor(
         if (closed) return false
         if (!current()) return false
         if (previous == expected) return installAccount(expected)
-        if (!withContext(AndroidPlaybackStorage.dispatcher) {
+        if (!withContext(AndroidPlaybackStorage.accountDispatcher) {
                 !closed && AndroidMediaBindingIdentity.sameAccount(store, previous, expected)
             }) return false
         return !closed && current() && (account == expected || account == previous && installAccount(expected))

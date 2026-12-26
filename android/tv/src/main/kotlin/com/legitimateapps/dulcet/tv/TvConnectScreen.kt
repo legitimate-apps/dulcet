@@ -172,7 +172,7 @@ internal fun TvConnectScreen(
     // Read again whenever the saved-account flag changes, so signing out clears the notice.
     val accountActions = LocalTvAccountActions.current
     val unreadable by androidx.compose.runtime.produceState(false, accountActions?.saved) {
-        value = kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) {
+        value = kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.accountDispatcher) {
             runCatching { store.load() }.exceptionOrNull() is CredentialStoreException
         }
     }

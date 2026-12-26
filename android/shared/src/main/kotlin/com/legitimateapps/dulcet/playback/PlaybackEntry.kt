@@ -17,6 +17,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
+import com.legitimateapps.dulcet.core.AndroidPlaybackStorage
 import kotlinx.coroutines.*
 
 /**
@@ -92,7 +93,10 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> bind()
-                Lifecycle.Event.ON_STOP -> unbind()
+                Lifecycle.Event.ON_STOP -> {
+                    AndroidPlaybackStorage.flushPending()
+                    unbind()
+                }
                 else -> Unit
             }
         }

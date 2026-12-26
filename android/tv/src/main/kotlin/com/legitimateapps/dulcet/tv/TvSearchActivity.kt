@@ -153,7 +153,7 @@ class TvSearchActivity : ComponentActivity() {
                 val snapshot by key(signedOut, connected) {
                     androidx.compose.runtime.produceState<Pair<SearchAccount?, List<com.legitimateapps.dulcet.StoredAccount>>?>(null) {
                         accountModel.ready.await()
-                        value = kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) {
+                        value = kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.accountDispatcher) {
                             loadAccount() to accountModel.savedAccounts()
                         }
                     }
