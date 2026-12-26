@@ -1675,6 +1675,7 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
     /// The route last reported, not the whole path: an interface the path does not use blinking
     /// beside the one it does is not a change (§16.14, round 18).
     private var previousRoute: DulcetRouteKey?
+    private var lastUsableRoute: DulcetRouteKey?
     private var deliverPath: (@Sendable (NWPath) -> Void)?
     var onDownloadPathChange: (@MainActor (Bool, Bool, Bool) -> Void)?
     var onPlaybackPathChange: (@MainActor (Bool, Bool) -> Void)?
@@ -1702,7 +1703,13 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
                 let handoff = changed && self.previousRoute?.status == .satisfied && reachable
                 if changed {
                     self.previousRoute = route
-                    ConnectionNetworkEvents.shared.networkChanged()
+                    if route.status == .satisfied {
+                        let isOther = self.lastUsableRoute.map { !route.isSameNetwork(as: $0) } == true
+                        self.lastUsableRoute = route
+                        if isOther { ConnectionNetworkEvents.shared.networkChanged() } else { ConnectionNetworkEvents.shared.topologyChanged() }
+                    } else {
+                        ConnectionNetworkEvents.shared.topologyChanged()
+                    }
                 }
                 DulcetReachabilityLog.write("path \(report)")
                 self.onDownloadPathChange?(reachable, downloadRestricted, changed)

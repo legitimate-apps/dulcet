@@ -538,9 +538,10 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     /// Sendable, so the nonisolated deinit may cancel it.
     private nonisolated let monitor: NWPathMonitor?
     private var previousRoute: DulcetRouteKey?
+    private var lastUsableRoute: DulcetRouteKey?
     /// Called when the quality the next resolve would use has changed.
     var onQualityChange: (@MainActor () -> Void)?
-    /// A network can change without changing cost class. Forget the old throughput in either case.
+    /// Another network, whatever it costs: what the one before carried says nothing any more.
     var onPathChange: (@MainActor () -> Void)?
 
     init(defaults: UserDefaults = .standard, monitorsNetwork: Bool = true) {
@@ -594,7 +595,10 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
                 self.previousRoute = route
                 let qualityChanged = route.status == .satisfied && self.policy.setNetwork(
                     network: route.isExpensive || route.isConstrained ? .metered : .unmetered)
-                if changed { self.onPathChange?() }
+                if route.status == .satisfied {
+                    if let last = self.lastUsableRoute, !route.isSameNetwork(as: last) { self.onPathChange?() }
+                    self.lastUsableRoute = route
+                }
                 if qualityChanged { self.onQualityChange?() }
                 if changed { ConnectionNetworkEvents.shared.topologyChanged() }
             }

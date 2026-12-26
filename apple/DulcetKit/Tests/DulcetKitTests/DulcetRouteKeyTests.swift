@@ -37,4 +37,7 @@ func aRouteKeyIgnoresInterfacesThePathDoesNotUse() {
     #expect(wifi != key(status: .unsatisfied), "the route's status is part of it")
     #expect(wifi != key(constrained: true), "Low Data Mode is part of it")
     #expect(wifi != key(expensive: true), "a metered path is part of it")
+    #expect(wifi.isSameNetwork(as: key(gateways: ["10.0.0.1:0", "fe80::1:0"])), "its IPv6 router speaking up is the same network")
+    #expect(!wifi.isSameNetwork(as: key(gateways: ["10.0.0.2:0"])), "what another Wi-Fi carried says nothing")
+    #expect(!wifi.isSameNetwork(as: key(available: [("cellular", "pdp_ip0")], uses: ["cellular"], gateways: [])))
 }

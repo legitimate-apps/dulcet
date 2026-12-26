@@ -737,8 +737,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func invalidateMeasurements() {
-        measurementStart = clock.now
         windows.removeAll()
+        interruptMeasurements()
+    }
+
+    /// A window with a pause or a gap of the network in it says nothing about the link. Those before it still do.
+    private func interruptMeasurements() {
+        measurementStart = clock.now
         currentRead?.forgetOpening()
         currentResource?.discardMeasurementWindows()
         preload?.resource?.discardMeasurementWindows()
@@ -1370,7 +1375,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// any byte-range read or held route recovery immediately so it moves to the new path.
     func notifyNetworkTopologyChanged() {
         Self.log.notice("network topology changed")
-        invalidateMeasurements()
+        interruptMeasurements()
         goOnWithOriginal()
         wakeTransportRetries(topologyChanged: true)
         retryRouteRecoveryNow()
@@ -1858,7 +1863,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case .pause:
             failedWhilePlaying = nil
             setPlaybackPaused(true)
-            invalidateMeasurements()
+            interruptMeasurements()
             artworkFetchGate?.end(id: session.attemptId)
             if attemptAwaitingLocalMedia == session.attemptId {
                 localMediaPlaybackIntent = (session.attemptId, false)
@@ -3172,7 +3177,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         switch event {
         case .paused:
             setPlaybackPaused(true)
-            invalidateMeasurements()
+            interruptMeasurements()
             routePlaybackWanted = false; routeRecoveryTask?.cancel(); routeRecoveryTask = nil
         case .resumed where listenLink != nil:
             setPlaybackPaused(false)
@@ -4442,7 +4447,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         failedWhilePlaying = nil
         routePlaybackWanted = false
         setPlaybackPaused(true)
-        invalidateMeasurements()
+        interruptMeasurements()
         listenWaitsForPlay = listenLink != nil
         stopWaitingForAutoplay()
         // A station page already on its way can start the next song even without a session.
