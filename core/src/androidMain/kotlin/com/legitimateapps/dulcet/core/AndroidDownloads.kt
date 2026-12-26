@@ -1193,15 +1193,23 @@ public class AndroidDownloadController internal constructor(
      * metadata yet. Read from the device alone, so the player names a downloaded song — restored
      * after a relaunch, or played offline — with no request.
      */
-    public suspend fun localTrack(rawId: String): AndroidTrack? {
-        if (!awaitReconciled()) return null
+    public suspend fun localTrack(rawId: String): AndroidTrack? = localTracks(setOf(rawId)).singleOrNull()
+
+    public suspend fun localTracks(rawIds: Set<String>): List<AndroidTrack> {
+        if (!awaitReconciled()) return emptyList()
         return withContext(database) {
-            if (closed || !engine.isMediaBindingCurrent() || engine.records(account.providerInstanceId).none { it.identity.rawId == rawId }) return@withContext null
-            val record = cache().track(rawId)?.record ?: return@withContext null
-            AndroidTrack(account.providerInstanceId, rawId, record.title, record.credits.firstOrNull()?.name,
-                record.albumTitle, record.durationMilliseconds, record.artworkKey, albumRawId = record.albumRawId,
-                artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
-                trackGainDb = record.trackGainDb, trackPeak = record.trackPeak)
+            if (closed || !engine.isMediaBindingCurrent()) return@withContext emptyList()
+            val present = engine.records(account.providerInstanceId).mapTo(mutableSetOf()) { it.identity.rawId }
+            if (present.isEmpty()) return@withContext emptyList()
+            val cache = cache()
+            rawIds.mapNotNull { rawId ->
+                if (rawId !in present) return@mapNotNull null
+                val record = cache.track(rawId)?.record ?: return@mapNotNull null
+                AndroidTrack(account.providerInstanceId, rawId, record.title, record.credits.firstOrNull()?.name,
+                    record.albumTitle, record.durationMilliseconds, record.artworkKey, albumRawId = record.albumRawId,
+                    artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
+                    trackGainDb = record.trackGainDb, trackPeak = record.trackPeak)
+            }
         }
     }
 

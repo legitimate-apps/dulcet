@@ -111,8 +111,10 @@ internal data class QueueState(
 ) {
     init {
         require(currentIndex == null || currentIndex in entries.indices)
-        require(entries.map(QueueEntry::queueEntryId).distinct().size == entries.size)
-        require(entries.all { it.providerItemId.providerInstanceId == serverId.value })
+        val ids = HashSet<QueueEntryId>(entries.size)
+        for (entry in entries) {
+            require(entry.providerItemId.providerInstanceId == serverId.value && ids.add(entry.queueEntryId))
+        }
     }
 
     internal companion object {
@@ -377,7 +379,7 @@ internal class PersistentQueueStore(
         }
         val selected = playback[checkNotNull(state.currentIndex)]
         rewriteQueue(state.serverId, rows(state.entries, playback), selected.queueEntryId,
-            state.repeatMode, state.shuffleState, replacesStation = true, station = state.station, activate = true)
+            state.repeatMode, state.shuffleState, replacesStation = true, station = state.station, replacement = if (playback === state.entries) state else state.copy(entries = playback))
         return selected
     }
 
@@ -565,19 +567,15 @@ internal class PersistentQueueStore(
         /** True when a different queue takes this one's place, with its own [station] or none. */
         replacesStation: Boolean = false,
         station: QueueStation? = null,
-        activate: Boolean = false,
+        replacement: QueueState? = null,
     ) {
-        val active = if (shuffleState == QueueShuffleState.Enabled) {
-            stored.sortedBy(StoredQueueEntry::playbackPosition)
-        } else {
-            stored.sortedBy(StoredQueueEntry::originalPosition)
+        val updated = replacement ?: run {
+            // All edits supply rows in original order.
+            val active = if (shuffleState == QueueShuffleState.Enabled) stored.sortedBy(StoredQueueEntry::playbackPosition) else stored
+            val currentIndex = currentEntryId?.let { id -> active.indexOfFirst { it.entry.queueEntryId == id }.takeIf { it >= 0 } }
+            QueueState(serverId, active.map(StoredQueueEntry::entry), currentIndex, repeatMode, shuffleState,
+                if (replacesStation) station else owner?.state?.station)
         }
-        val currentIndex = currentEntryId?.let { id ->
-            active.indexOfFirst { it.entry.queueEntryId == id }
-                .takeIf { it >= 0 }
-        }
-        val updated = QueueState(serverId, active.map(StoredQueueEntry::entry), currentIndex, repeatMode, shuffleState,
-            if (replacesStation) station else owner?.state?.station)
         val repeatBefore = station?.let { repeatModeToCarry(serverId) }
         owner?.let {
             check(it.state.serverId == serverId)
@@ -588,7 +586,7 @@ internal class PersistentQueueStore(
         write {
             database.transaction {
                 database.queueQueries.insertQueueStateIfMissing(serverId.value)
-                if (activate) database.queueQueries.activateQueue(serverId.value)
+                if (replacement != null) database.queueQueries.activateQueue(serverId.value)
                 if (replacesStation) {
                     database.queueQueries.setQueueStation(
                         station?.source?.storageValue, station?.id, station?.title, station?.session,
@@ -596,7 +594,7 @@ internal class PersistentQueueStore(
                     )
                 }
                 database.queueQueries.deleteQueueEntries(serverId.value)
-                stored.sortedBy(StoredQueueEntry::originalPosition).forEach { row ->
+                stored.forEach { row ->
                     insertEntry(
                         serverId,
                         row.entry,

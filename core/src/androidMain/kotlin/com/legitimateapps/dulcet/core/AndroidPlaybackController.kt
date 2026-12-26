@@ -128,6 +128,8 @@ public fun interface AndroidLocalPlaybackSource {
      */
     public suspend fun localTrack(rawId: String): AndroidTrack? = null
 
+    public suspend fun localTracks(rawIds: Set<String>): List<AndroidTrack> = rawIds.mapNotNull { localTrack(it) }
+
     /** Current local playability, without networking or disk IO, for shared queue policy. */
     public fun isLocallyPlayable(rawId: String): Boolean = kotlinx.coroutines.runBlocking(Dispatchers.IO) { localPlan(rawId) != null }
 
@@ -282,8 +284,10 @@ public class AndroidPlaybackController internal constructor(
     // Ordinary offline queues that can start locally still filter out remote-only tracks.
     private var heldQueueAuthorization: Long? = null
     private var networkAvailable = true
+    private val identityPrefix = UUID.randomUUID().toString()
+    private var identitySequence = 0L
     private val queue = PlaybackQueueController(storage?.queues ?: PersistentQueueStore(store.database), resumes,
-        PlaybackIdentitySource { "$it:${UUID.randomUUID()}" }, canPlayItem = { item ->
+        PlaybackIdentitySource { "$it:$identityPrefix:${++identitySequence}" }, canPlayItem = { item ->
             playsFromServer() || localPlans?.isLocallyPlayable(item.rawId) == true || item == preloadPlan?.androidItemId
         }, deviceSongs = CachedDeviceAutoplaySource(store.database))
 
@@ -413,6 +417,8 @@ public class AndroidPlaybackController internal constructor(
     public val isClosed: Boolean get() = closed
     // Presentation metadata by opaque identity. It never decides what plays: the core queue does.
     private val metadata = mutableMapOf<ProviderItemId, AndroidTrack>()
+    private var publishedEntries: List<PlaybackQueueEntrySnapshot>? = null
+    private var publishedQueue: List<AndroidQueueEntry> = emptyList()
     private val metadataLoads = mutableSetOf<ProviderItemId>()
     private var metadataFill: Job? = null
     private var artworkJob: Job? = null
@@ -1158,14 +1164,21 @@ public class AndroidPlaybackController internal constructor(
                 // Cached neighbors need their album identity too: it decides gapless boundaries
                 // even when the selection came from Search or a library list. This only enriches
                 // metadata; an absent duration or local record never excludes an entry.
-                for (track in admittedTracks.distinctBy { it.rawId }) {
-                    if (track.rawId == chosen.rawId) continue
-                    val known = metadata[ProviderItemId(track.providerInstanceId, track.rawId)]
-                    if (known?.durationMilliseconds != null && known.albumRawId != null) continue
-                    val kept = localTrack(track.rawId)
-                    coroutineContext.ensureActive()
-                    if (superseded()) return@launch
-                    kept?.let(::remember)
+                if (localPlans != null && admittedTracks.size > 1) {
+                    val missing = mutableSetOf<String>()
+                    for (track in admittedTracks) {
+                        if (track.rawId == chosen.rawId) continue
+                        val known = metadata[ProviderItemId(track.providerInstanceId, track.rawId)]
+                        if (known?.durationMilliseconds == null || known.albumRawId == null) missing += track.rawId
+                    }
+                    if (missing.isNotEmpty()) {
+                        val kept = try { localPlans.localTracks(missing) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { emptyList() }
+                        coroutineContext.ensureActive()
+                        if (superseded()) return@launch
+                        kept.forEach { if (it.providerInstanceId == providerInstanceId && it.rawId in missing) remember(it) }
+                    }
                 }
                 // Wait for an in-flight lineage check before resolving this selection. A rejected
                 // probe follows the ordinary Reconnect path below. Local playback never waits.
@@ -2064,6 +2077,7 @@ public class AndroidPlaybackController internal constructor(
         val id = ProviderItemId(track.providerInstanceId, track.rawId)
         val known = metadata[id]
         val titled = if (track.title.isBlank()) track.copy(title = known?.title?.takeIf { it.isNotBlank() } ?: untitledTitle) else track
+        publishedEntries = null
         metadata[id] = if (known == null) titled else AndroidTrack(track.providerInstanceId, track.rawId,
             titled.title, track.artist ?: known.artist, track.album ?: known.album,
             track.durationMilliseconds ?: known.durationMilliseconds, track.artworkKey ?: known.artworkKey,
@@ -2173,7 +2187,7 @@ public class AndroidPlaybackController internal constructor(
         if (metadataFill?.isActive == true || closed) return
         val snapshot = queue.snapshot()
         val from = ((snapshot.currentIndex ?: 0) - 2).coerceAtLeast(0)
-        val missing = snapshot.entries.drop(from).take(METADATA_FILL_LIMIT).map { it.itemId }
+        val missing = snapshot.entries.subList(from, minOf(snapshot.entries.size, from + METADATA_FILL_LIMIT)).map { it.itemId }
             .filter { it.providerInstanceId == account.providerInstanceId && it !in metadata && it !in metadataLoads }
             .distinct()
         if (missing.isEmpty()) return
@@ -2638,9 +2652,12 @@ public class AndroidPlaybackController internal constructor(
         })
         val current = session?.let { metadata[it.itemId] } ?: if (autoplayWait != null)
             snapshot.currentIndex?.let { metadata[snapshot.entries[it].itemId] } else null
-        val entries = snapshot.entries.map { entry ->
-            AndroidQueueEntry(entry.queueEntryId.value, metadata[entry.itemId]
-                ?: AndroidTrack(entry.itemId.providerInstanceId, entry.itemId.rawId, ""), entry.isAutoplay)
+        if (publishedEntries !== snapshot.entries) {
+            publishedQueue = snapshot.entries.map { entry ->
+                AndroidQueueEntry(entry.queueEntryId.value, metadata[entry.itemId]
+                    ?: AndroidTrack(entry.itemId.providerInstanceId, entry.itemId.rawId, ""), entry.isAutoplay)
+            }
+            publishedEntries = snapshot.entries
         }
         val heldRoute = session != null && heldRouteFailureAttempt == session.currentAttempt.attemptId
         val waitingRoute = heldRoute && wantsPlay && (routeRecoveryJob?.isActive == true || waitingGuard.isInterrupted || startJob?.isActive == true)
@@ -2664,7 +2681,7 @@ public class AndroidPlaybackController internal constructor(
             session?.currentAttempt?.attemptId?.value, if (waitingRoute) null else failure, consumed.get(),
             artist = current?.artist, album = current?.album, artworkKey = current?.artworkKey,
             playWhenReady = wantsPlay && (session != null || autoplayWait != null),
-            queue = entries, currentIndex = snapshot.currentIndex,
+            queue = publishedQueue, currentIndex = snapshot.currentIndex,
             repeatMode = when (snapshot.repeatMode) {
                 QueueRepeatMode.Off -> AndroidRepeatMode.Off
                 QueueRepeatMode.All -> AndroidRepeatMode.All

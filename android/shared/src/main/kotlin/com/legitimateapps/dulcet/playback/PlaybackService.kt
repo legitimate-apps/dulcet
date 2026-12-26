@@ -316,6 +316,9 @@ class PlaybackService : MediaLibraryService() {
                 }
                 // A downloaded song's title, artist and album, kept with its download (§16.13).
                 override suspend fun localTrack(rawId: String) = withContext(Dispatchers.IO) { downloads()?.localTrack(rawId) }
+                override suspend fun localTracks(rawIds: Set<String>) = withContext(Dispatchers.IO) {
+                    downloads()?.localTracks(rawIds).orEmpty()
+                }
                 override fun setProtectedRawIds(rawIds: Set<String>) { protectedItems = rawIds.toSet(); heldDownloads?.setProtectedRawIds(rawIds) }
                 override fun isLocallyPlayable(rawId: String) =
                     (heldDownloads?.takeUnless { it.isClosed } ?: AndroidDownloads.existingController(account.id))
