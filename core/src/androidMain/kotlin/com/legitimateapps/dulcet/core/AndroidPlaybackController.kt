@@ -2847,13 +2847,7 @@ public class AndroidPlaybackController internal constructor(
             pendingResume = directive.resumePosition?.inWholeMilliseconds
             recordAttemptGain(plan.attemptId, sessionSoundCheckGain(session, directive.itemId))
             command(PlaybackCommand.Prepare(id(), plan.attemptId, plan))
-            if (wantsPlay && !routeRecoveryInterrupted) {
-                waitingGuard.release()
-                command(PlaybackCommand.Play(id()))
-            } else {
-                if (!wantsPlay) waitingGuard.release()
-                command(PlaybackCommand.Pause(id()))
-            }
+            applyPlayIntent()
             loadArtwork(plan)
             return
         }
@@ -3405,7 +3399,7 @@ public class AndroidPlaybackController internal constructor(
         if (closed || !wantsPlay || failure != null || needsReconnect || !ownsActiveQueue()) return false
         val session = queue.snapshot().currentSession ?: return false
         // A call silences the song without a word to anybody until it ends.
-        if (routeRecoveryInterrupted) return false
+        if (waitingGuard.isInterrupted) return false
         val plan = activePlan ?: return true
         if (plan is AndroidLocalPlaybackPlan || plan.androidAttemptId?.let { prefetchResources[it]?.isComplete } == true) return nextSongLacksBeginning()
         val real = exo.asRealExoPlayer() ?: return false
