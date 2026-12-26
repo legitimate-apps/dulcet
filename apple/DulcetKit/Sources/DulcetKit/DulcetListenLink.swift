@@ -208,8 +208,10 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
 
     func pickedEntry() {
-        guard active, !applying, let rows = player?.listenRows, let current = rows.current,
-              let entry = queue.state.entries.first(where: { $0.id == shared(current) }) else { return }
+        guard active, !applying, let rows = player?.listenRows, let current = rows.current else { return }
+        guard let entry = queue.state.entries.first(where: { $0.id == shared(current) }) else {
+            return shareAll(rows, sameQueue: true)
+        }
         last = rows
         waiting = nil
         missing = nil
@@ -229,16 +231,19 @@ public enum DulcetListenWait: Equatable, Sendable {
         if queue.state.revision != revision { onSend?(queue.state) }
     }
 
-    private func shareAll(_ rows: DulcetListenRows?) {
+    private func shareAll(_ rows: DulcetListenRows?, sameQueue: Bool = false) {
         guard let rows, let current = rows.current, let now = rows.rows.firstIndex(where: { $0.id == current }) else { return }
         search?.cancel()
-        sharedID = [:]
-        localID = [:]
+        if !sameQueue {
+            sharedID = [:]
+            localID = [:]
+        }
+        everShared = []
         missing = nil
         waiting = nil
         last = rows
         let window = rows.rows[max(0, now - DulcetListenState.maximumPlayed)...min(rows.rows.count - 1, now + DulcetListenState.maximumUpcoming)]
-        perform(.replace(window.map(entry), current: current))
+        perform(.replace(window.map(entry), current: shared(current)))
         onSend?(queue.state)
     }
 
@@ -306,6 +311,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         let state = queue.state
         guard active, let player, let current = state.current else { return }
         resolve(state.entries)
+        if shownList != state.list { everShared = [] }
         everShared.formUnion(state.entries.map(\.id))
         let needsJump = shownTurn != state.turn || player.listenRows?.current.map(shared) != current || waiting != nil
         let unavailable = absent.contains(current) || (failed?.id == current && failed?.turn == state.turn)

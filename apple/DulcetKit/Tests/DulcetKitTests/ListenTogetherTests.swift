@@ -239,6 +239,22 @@ import Testing
         #expect(link.missing?.title == "B" && link.queue.state.current == songs[1].id)
     }
 
+    @MainActor @Test func distantChoicesCarryTheSongsAroundThemInBothDirections() {
+        let rows = (0..<400).map { DulcetListenRows.Row(id: String($0), track: track(String($0))) }
+        let player = Player(rows: .init(rows: rows, current: "0", session: "1", plays: true))
+        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        var other = DulcetListenQueue(me: Self.b)
+        link.onSend = { _ = other.receive($0) }
+        link.startWithOwnQueue()
+        for index in [200, 4] {
+            player.listenRows?.current = String(index)
+            link.pickedEntry()
+            #expect(other.state.current == String(index))
+            #expect(other.state.entries.first?.id == String(max(0, index - 20)))
+            #expect(other.state.entries.last?.id == String(index + 150))
+        }
+    }
+
     @MainActor private final class Player: DulcetListenPlaying {
         var listenAccount = UUID()
         var listenProvider: String? { "p" }

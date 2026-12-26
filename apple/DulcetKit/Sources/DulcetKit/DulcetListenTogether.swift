@@ -220,13 +220,12 @@ public struct DulcetListenQueue: Sendable {
     /// of a change of this listener's, so that two songs added at the same moment both stay.
     public mutating func receive(_ other: DulcetListenState) -> DulcetListenState? {
         guard other.format == DulcetListenState.currentFormat, other.isNewer(than: state) else { return nil }
-        let sameList = other.list == state.list
         state = other
         let known = other.applied[me.uuidString] ?? 0
         var next = other
         for item in mine where item.number > known {
-            // A queue begun meanwhile by someone else stands: this one's was for the old queue.
-            if case .replace = item.change, !sameList { continue }
+            // A competing replacement has already won. Replaying ours would start yet another list.
+            if case .replace = item.change { continue }
             next.apply(item.change)
         }
         guard next != other else { return nil }
