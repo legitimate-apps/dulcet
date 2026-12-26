@@ -58,6 +58,23 @@ class PlaybackQueueEditingTest {
     }
 
     @Test
+    fun turningShuffleOffOnAPlayNextSongKeepsUpNextOrderAndRemainingSongs() {
+        val fixture = fixture(shuffleSeed = 71)
+        fixture.controller.replaceAndStart(request(listOf("a", "b", "c", "d"), startIndex = 1))
+        fixture.controller.setShuffle(true)
+        fixture.controller.enqueue(insertion(listOf("x", "y"), QueueInsertionMode.PlayNext))
+        fixture.controller.enqueue(insertion(listOf("z"), QueueInsertionMode.PlayNext))
+        fixture.controller.enqueue(insertion(listOf("tail"), QueueInsertionMode.Append))
+
+        fixture.controller.next()
+        val unshuffled = fixture.controller.setShuffle(false).snapshot
+
+        assertEquals(listOf("a", "b", "z", "x", "y", "c", "d", "tail"), unshuffled.rawIds())
+        assertEquals(2, unshuffled.currentIndex)
+        fixture.driver.close()
+    }
+
+    @Test
     fun enqueueWithoutAnActiveQueueIsAnInputError() {
         val fixture = fixture()
         assertFailsWith<IllegalArgumentException> {

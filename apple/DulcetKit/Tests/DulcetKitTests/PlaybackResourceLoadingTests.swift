@@ -545,7 +545,8 @@ extension PlaybackResourceLoadingTests {
             Issue.record("a short network loss was not ridden out: \(outcome)")
             return
         }
-        #expect(log.observed == ["bytes=0-2"] + Array(repeating: "bytes=100-195", count: 4))
+        // The last answer broke off after three bytes: only the rest is asked for.
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=100-195", "bytes=100-195", "bytes=103-195"])
         // Nothing was retired: the resource keeps answering.
         guard case .loaded = await load(resource, range: .init(start: 196, endInclusive: 291)) else {
             Issue.record("the resource was retired by a loss it rode out")
@@ -570,6 +571,113 @@ extension PlaybackResourceLoadingTests {
             Issue.record("the silent connection retired the song")
             return
         }
+    }
+
+    @Test(arguments: [false, true])
+    func aSecondStallOrConnectionLossKeepsBothPartsOfTheRead(lost: Bool) async {
+        let log = ScriptedRequestLog()
+        let first = Data(repeating: 1, count: 40)
+        let second = Data(repeating: 2, count: 20)
+        let last = Data(repeating: 3, count: 36)
+        let resource = ridingResource(policy: .init(delays: [0.01], budget: 5, silence: 0.1), log: log) { number in
+            switch number {
+            case 2:
+                return .stalled(headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 100-195/960",
+                                          "Content-Length": "96"], body: first)
+            case 3:
+                let headers = ["Content-Type": "audio/mpeg", "Content-Range": "bytes 140-195/960", "Content-Length": "56"]
+                return lost ? .endedByLostConnection(status: 206, headers: headers, body: second)
+                            : .stalled(headers: headers, body: second)
+            default:
+                return .response(status: 206, headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 160-195/960",
+                                                        "Content-Length": "36"], body: last)
+            }
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        guard case let .loaded(data, _) = await load(resource, range: .init(start: 100, endInclusive: 195)) else {
+            Issue.record("the remaining bytes did not load")
+            return
+        }
+        #expect(data == first + second + last)
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=160-195"])
+    }
+
+    @Test
+    func aBusyReplyWithABodyCannotReplaceAPartlyLoadedRead() async {
+        let log = ScriptedRequestLog()
+        let prefix = Data(repeating: 1, count: 40)
+        let tail = Data(repeating: 2, count: 56)
+        let resource = ridingResource(policy: .init(delays: [0.01], budget: 0.5, silence: 0.05), log: log) { number in
+            switch number {
+            case 2:
+                .stalled(headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 100-195/960",
+                                   "Content-Length": "96"], body: prefix)
+            case 3:
+                .response(status: 429, headers: [:], body: Data("busy".utf8))
+            default:
+                .response(status: 206, headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 140-195/960",
+                                                 "Content-Length": "56"], body: tail)
+            }
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        guard case let .loaded(data, _) = await load(resource, range: .init(start: 100, endInclusive: 195)) else {
+            Issue.record("the busy reply displaced the original read")
+            return
+        }
+        #expect(data == prefix + tail)
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=140-195"])
+    }
+
+    @Test
+    func besideHedgeAsksOnlyForMissingTailWaitsForBytesAndWakeKeepsFlowingRead() async throws {
+        let log = ScriptedRequestLog()
+        let prefix = Data(repeating: 0xAA, count: 40)
+        let tail = Data(repeating: 0xBB, count: 56)
+        let resource = ridingResource(policy: .init(delays: [0.01], budget: 5, silence: 0.05), log: log) { number in
+            switch number {
+            case 2:
+                .stalled(headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "96", "Content-Range": "bytes 100-195/960",
+                ], body: prefix)
+            case 3:
+                // Headers only from the hedge must not cancel request 2 or lose its 40-byte prefix.
+                .stalled(headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "56", "Content-Range": "bytes 140-195/960",
+                ], body: Data())
+            default:
+                .response(status: 206, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "56", "Content-Range": "bytes 140-195/960",
+                ], body: tail)
+            }
+        }
+        guard case .loaded = await load(resource) else { Issue.record("the first read did not load"); return }
+
+        let outcome = await load(resource, range: .init(start: 100, endInclusive: 195))
+        guard case let .loaded(data, _) = outcome else {
+            Issue.record("the stitched tail hedge did not load: \(outcome)")
+            return
+        }
+        #expect(data == prefix + tail)
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=140-195"])
+
+        // A retry that is already bringing bytes survives a topology wake even after an earlier loss.
+        let wakeLog = ScriptedRequestLog()
+        let wakeResource = ridingResource(policy: .init(delays: [0.01], budget: 5), log: wakeLog) { number in
+            number == 2
+                ? .failure(.networkConnectionLost)
+                : .stalled(headers: [
+                    "Content-Type": "audio/mpeg", "Content-Length": "96", "Content-Range": "bytes 200-295/960",
+                ], body: prefix)
+        }
+        guard case .loaded = await load(wakeResource) else { Issue.record("opening failed"); return }
+        async let flowing = load(wakeResource, range: .init(start: 200, endInclusive: 295))
+        for _ in 0..<200 where wakeLog.observed.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(50))
+        wakeResource.wakeTransportRetries(topologyChanged: true)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(wakeLog.observed.count == 3)
+        wakeResource.cancelPlayback()
+        _ = await flowing
     }
 
     @Test
@@ -698,7 +806,7 @@ private func load(
         holder.operation = resource.load(
             DulcetPlaybackResourceLoadRequest(
                 range: range,
-                requiresAudioSignature: true
+                requiresAudioSignature: range.start == 0
             )
         ) { outcome in
             withExtendedLifetime(holder) {

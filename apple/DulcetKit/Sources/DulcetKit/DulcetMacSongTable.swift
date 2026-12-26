@@ -636,8 +636,12 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     private func playSelection() {
-        guard let row = table?.selectedRowIndexes.first else { return }
-        play(row)
+        guard let rows = table?.selectedRowIndexes, let row = rows.first else { return }
+        if rows.count > 1 {
+            store.play(selected: rows.compactMap(item(at:)), sourceName: sourceName)
+        } else {
+            play(row)
+        }
     }
 
     /// The song plays on into the ones after it, as from any list.
@@ -648,8 +652,22 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                 ? DulcetStrings.downloadMissingOfflineHint : DulcetStrings.readerPlaysOnReconnect)
             return
         }
-        store.playReaderTracks(items.compactMap(\.playableTrack).songsRun(around: track), startingAt: track,
-                               sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        let offset = row - firstRow
+        if typed.isEmpty, let model, let window {
+            store.playSong(track, in: window, of: model.query, sourceName: sourceName, at: offset)
+        } else if typed.isEmpty, category == DulcetMacMyLibrarySongsPage.category {
+            let picked = items.playableStarting(at: offset)
+            store.playSong(track, inMyLibrary: picked.tracks, sourceName: sourceName, at: picked.startIndex)
+        } else if !typed.isEmpty {
+            let picked = items.playableStarting(at: offset)
+            let run = picked.startIndex.map { picked.tracks.songsRun(aroundIndex: $0) }
+            store.playReaderTracks(run?.tracks ?? picked.tracks.songsRun(around: track), startingAt: track,
+                                   startIndex: run?.startIndex, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        } else {
+            let picked = items.playableStarting(at: offset)
+            store.playReaderTracks(picked.tracks, startingAt: track, startIndex: picked.startIndex,
+                                   sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        }
     }
 
     // MARK: Taking out of My Library
@@ -770,6 +788,23 @@ struct DulcetMacSongMenu: View {
     }
 }
 
+extension [DulcetReaderItem] {
+    var playableNow: [DulcetTrack] { filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack) }
+}
+
+extension DulcetPresentationStore {
+    /// Several songs chosen play by themselves, from the menu as from Return, without those between them.
+    func play(selected songs: [DulcetReaderItem], sourceName: String, sourceKind: DulcetPlaybackQueueSourceKind = .library,
+              sourceID: DulcetProviderItemID? = nil) {
+        let tracks = songs.playableNow
+        guard !tracks.isEmpty else {
+            librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
+            return
+        }
+        playReaderTracks(tracks, sourceKind: sourceKind, sourceID: sourceID, sourceName: sourceName)
+    }
+}
+
 /// The menu of several selected songs. Each action is for all of them.
 struct DulcetMacSongsMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -779,13 +814,13 @@ struct DulcetMacSongsMenu: View {
     var sourceID: DulcetProviderItemID? = nil
 
     var body: some View {
-        let playable = songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
+        let playable = songs.playableNow
         let tracks = songs.compactMap(\.playableTrack)
         Group {
             Section {
                 if !playable.isEmpty {
                     Button(DulcetStrings.play, systemImage: "play") {
-                        store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: sourceID, sourceName: sourceName)
+                        store.play(selected: songs, sourceName: sourceName, sourceKind: sourceKind, sourceID: sourceID)
                     }
                     DulcetQueueInsertionMenuItems(addition: DulcetQueueAddition(
                         tracks: playable, sourceKind: sourceKind, sourceID: sourceID, sourceDisplayName: sourceName))

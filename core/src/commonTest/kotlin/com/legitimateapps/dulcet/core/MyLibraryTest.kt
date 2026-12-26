@@ -1611,6 +1611,61 @@ class MyLibraryTest {
         assertEquals(MyLibraryMembership.Added, offline.myLibrary.membership(album5))
         assertEquals(1, env.database.database.protectedReservedDataQueries.selectPendingMutations(SessionEnv.BINDING.serverId).executeAsList().size)
     }
+
+    /**
+     * Downloaded-album rechecks, missing artist pictures and full-catalog Songs walks wait for an
+     * unmetered network; a stamp-less server skips periodic album rechecks; and removing one song
+     * avoids a full library re-read when the probe totals and songSet still fit.
+     */
+    @Test
+    fun bulkWalksWaitForUnmeteredNetworkAndSingleSongRemovalAvoidsFullRead() = sessionTest { env ->
+        val server = albumSongsServer()
+        server.serverAdd("album", albumId(3))
+        val session = session(env, server, downloads = CountingDownloads(setOf(song(3, 0))))
+        session.reader.setNetworkConstrained(true)
+        online(session)
+        session.myLibrary.refresh()
+        advanceUntilIdle()
+        assertEquals(0, server.count("getArtists"), "artist pictures wait for an unmetered network")
+
+        // A person who sorts Songs gets them all sorted, on a metered network too.
+        val songsHandle = session.reader.open(LibraryQuery.Songs(sort = "artist"), Recorder(server.inner))
+        advanceUntilIdle()
+        assertTrue(
+            server.requests.any { it.endpoint == "search3" && it.parameters["songOffset"] == "${session.reader.config.wholeSongsLimit}" },
+            "a chosen order needs the whole list",
+        )
+        songsHandle.close()
+
+        // An epoch change while metered defers recheckDownloadedAlbums until unmetered.
+        server.inner.base.lastScan = "2026-09-25T10:00:00Z"
+        session.reader.refreshEpoch()
+        advanceUntilIdle()
+        assertEquals(0, server.count("getAlbum"), "downloaded-album recheck waits for an unmetered network")
+
+        session.reader.setNetworkConstrained(false)
+        advanceUntilIdle()
+        assertEquals(1, server.count("getAlbum"), "owed downloaded-album recheck runs once unmetered")
+        assertEquals(1, server.count("getArtists"), "artist pictures run once unmetered")
+
+        // A server without lastScan does not recheck downloaded albums on periodic epoch ticks.
+        val albumsBeforeNoEpoch = server.count("getAlbum")
+        server.inner.base.lastScan = null
+        session.reader.refreshEpoch()
+        advanceUntilIdle()
+        assertEquals(albumsBeforeNoEpoch, server.count("getAlbum"), "stamp-less server skips periodic album recheck")
+
+        // Removing one song updates locally and verifies via the size=1 probe without reading everything again.
+        server.inner.base.lastScan = "2026-09-25T10:00:00Z"
+        val beforeRemove = server.requests.size
+        session.myLibrary.remove(track(3, 1))
+        advanceUntilIdle()
+        val libraryAfter = server.requests.drop(beforeRemove).filter { it.endpoint == "getDulcetLibrary" }
+        assertTrue(libraryAfter.isNotEmpty(), "fixture: probe ran after removal")
+        assertTrue(libraryAfter.all { it.parameters["size"] == "1" }, "single-song removal must not trigger a full walk: $libraryAfter")
+        assertEquals(setOf(song(3, 0), song(3, 2)), session.library().songIds().toSet())
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
+    }
 }
 
 /**

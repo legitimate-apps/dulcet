@@ -10,6 +10,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class ArtworkFetchTest {
     @Test
@@ -158,6 +159,63 @@ class ArtworkFetchTest {
             )
             assertEquals(DomainError.Protocol.MalformedEnvelope, rejected.error)
         }
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun busyCoversWaitTogetherEvenWhenTheBodySaysMissing() = runTest {
+        val queue = ArtworkQueue(testScheduler.timeSource)
+        val sent = mutableListOf<Long>()
+        val fetcher = ArtworkFetcher(ArtworkEndpointTransport {
+            sent += testScheduler.currentTime
+            if (sent.size <= 2) {
+                ArtworkEndpointResponse(if (sent.size == 1) 429 else 503,
+                    RecordedArtworkResponses.MISSING_JSON.encodeToByteArray(), REDACTED_URL, retryAfter = "7")
+            } else {
+                ArtworkEndpointResponse(200, RecordedArtworkResponses.VALID_JPEG_PREFIX_HEX.recordedHexBytes(), REDACTED_URL)
+            }
+        })
+        List(100) { index ->
+            async {
+                queue.load {
+                    fetcher.fetch(request("cover-$index", ArtworkSizeBucket.Px96)).also {
+                        if (it is ArtworkFetchResult.Failed) assertEquals(DomainError.Server.Busy(7.seconds), it.error)
+                    }
+                }
+            }
+        }.forEach { assertIs<ArtworkFetchResult.Loaded>(it.await()) }
+        assertEquals(listOf(0L, 7_000L) + List(100) { 14_000L }, sent)
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun persistentBusyCoversBackOffUntilAnAnswerAndThenStartOver() = runTest {
+        val queue = ArtworkQueue(testScheduler.timeSource)
+        val sent = mutableListOf<Long>()
+        repeat(2) {
+            queue.load {
+                sent += testScheduler.currentTime
+                if (sent.size == 8 || sent.size == 10) ArtworkFetchResult.Unavailable
+                else ArtworkFetchResult.Failed(DomainError.Server.Busy(null))
+            }
+        }
+        assertEquals(listOf(0L, 2L, 6L, 14L, 30L, 62L, 122L, 182L, 182L, 184L), sent.map { it / 1_000 })
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun theLastCoverLeavingRetiresItsAccountsHold() = runTest {
+        val cover = request("cover", ArtworkSizeBucket.Px96)
+        val busy = CompletableDeferred<Unit>()
+        val fetcher = ArtworkFetcher(ArtworkEndpointTransport {
+            val status = if (busy.complete(Unit)) 429 else 404
+            ArtworkEndpointResponse(status, byteArrayOf(), REDACTED_URL, retryAfter = "90")
+        })
+        val first = async { fetcher.fetchWhenReady(cover) }
+        busy.await()
+        first.cancelAndJoin()
+        assertEquals(ArtworkFetchResult.Unavailable, fetcher.fetchWhenReady(cover))
+        assertEquals(0L, testScheduler.currentTime)
     }
 
     @Test

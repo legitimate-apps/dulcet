@@ -90,6 +90,7 @@ public protocol DulcetMyLibraryReading: AnyObject {
     func subscribeMyLibrary(_ handler: @escaping @MainActor (DulcetMyLibrarySnapshot) -> Void) -> any DulcetLibraryReaderCancellable
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort)
     func refreshMyLibrary()
+    func refreshMyLibrary(completion: @escaping @MainActor (Bool) -> Void)
     func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership
     func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership
     func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool
@@ -101,6 +102,10 @@ public protocol DulcetMyLibraryReading: AnyObject {
 
 public extension DulcetMyLibraryReading {
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort) {}
+    func refreshMyLibrary(completion: @escaping @MainActor (Bool) -> Void) {
+        refreshMyLibrary()
+        completion(false)
+    }
     func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership {
         myLibraryMembership(target)
     }

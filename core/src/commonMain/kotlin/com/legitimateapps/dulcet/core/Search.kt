@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlin.math.abs
+import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -40,6 +41,7 @@ public data class SearchResultItem(
     val atmos: Boolean = false,
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
+    val sourceBitRateKbps: Int? = null,
 )
 
 public data class SearchPageRequest(
@@ -97,6 +99,7 @@ internal data class SearchEndpointResponse(
     val statusCode: Int,
     val body: String,
     val redactedUrl: String,
+    val retryAfter: String? = null,
 )
 
 internal fun interface SearchEndpointTransport {
@@ -122,8 +125,9 @@ public class ServerSearch private constructor(
         val transport = transportFactory(request)
         return try {
             val response = transport.request(request.parameters())
+            readBusyStatus(response.statusCode, response.retryAfter, response.body)?.let { throw SearchRequestFailure(it) }
             val envelope = parseSearchEnvelope(response.body)
-                ?: throw SearchRequestFailure(DomainError.Protocol.MalformedEnvelope)
+                ?: throw SearchRequestFailure(statusWithoutEnvelope(response.statusCode, response.retryAfter))
             if (envelope.status != "ok") {
                 val error = envelope.payload["error"] as? JsonObject
                 val code = error.searchInt("code") ?: -1
@@ -137,6 +141,10 @@ public class ServerSearch private constructor(
                 )
             }
             val parsed = parseResults(request.providerInstanceId, envelope.payload)
+            KnownSourceBitRates.shared.rememberAll(
+                request.providerInstanceId,
+                parsed.tracks.mapNotNull { t -> t.sourceBitRateKbps?.let { t.id.rawId to it } },
+            )
             SearchPageResult.Loaded(
                 SearchPage(
                     results = rankResults(request.query, parsed.all),
@@ -391,6 +399,8 @@ internal class LibrarySearchSession(
     private var generation = 0L
     private var serverJob: Job? = null
     private var issuedOnPath: Long? = null
+    private var busyUntil: ComparableTimeMark? = null
+    private val authorized = reader.captureRequestAuthorization()
 
     /** Says `deviceServerFailed(timeout)` if [serverJob]'s answer is not in by the deadline. */
     private var deadlineJob: Job? = null
@@ -738,10 +748,30 @@ internal class LibrarySearchSession(
 
     /** A child of the same debounced job. Publish the normal page before waiting for this optional read. */
     private suspend fun readPage(query: String, submitted: Long, accept: (ServerOutcome) -> Unit) = coroutineScope {
+        // A new keystroke replaces the query, but the server still asked us to wait.
+        val previous = (scope as? SearchScope.DeviceServerFailed)?.error
+        val retry = previous is DomainError.Server.Busy || previous?.isGatewayFailure == true
+        busyUntil?.let { delay(-it.elapsedNow()) }
+        if (!authorized() || (retry && !reader.foreground)) return@coroutineScope
         val lyrics = if (config.searchLyrics && query.splitToSequence(' ', '\t', '\n', '\r')
                 .filter { word -> word.any(Char::isLetterOrDigit) }.take(3).count() == 3
         ) async { readLyrics(query) } else null
-        val outcome = readServer(query)
+        var outcome = readServer(query, retry)
+        var floor = LIBRARY_BUSY_FLOOR
+        while (submitted == generation && !closed) {
+            val error = (outcome as? ServerOutcome.Failed)?.error ?: break
+            if (error !is DomainError.Server.Busy && !error.isGatewayFailure) break
+            deadlineJob?.cancel()
+            accept(outcome)
+            val wait = ((error as? DomainError.Server.Busy)?.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
+            if (error is DomainError.Server.Busy) busyUntil = reader.config.monotonic.markNow() + wait
+            publish()
+            if (!reader.foreground || !authorized()) return@coroutineScope
+            delay(wait)
+            if (closed || submitted != generation || !reader.foreground || !authorized()) return@coroutineScope
+            floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
+            outcome = readServer(query, retry = true)
+        }
         if (submitted != generation || closed) return@coroutineScope
         deadlineJob?.cancel()
         deadlineJob = null
@@ -784,7 +814,7 @@ internal class LibrarySearchSession(
         }
     }
 
-    private suspend fun readServer(query: String): ServerOutcome {
+    private suspend fun readServer(query: String, retry: Boolean): ServerOutcome {
         val epochKey = reader.sessionEpoch?.key
         return try {
             val size = config.serverPageSize.toString()
@@ -797,7 +827,11 @@ internal class LibrarySearchSession(
                 "songCount" to size, "songOffset" to "0",
             )
             val sent = reader.send(
-                "search3", parameters, issued = { issuedOnPath = reader.networkPathRevision },
+                "search3", parameters, issued = {
+                    // A slot may have opened after the account or the foreground changed.
+                    if (!authorized() || closed || (retry && !reader.foreground)) throw CancellationException()
+                    issuedOnPath = reader.networkPathRevision
+                },
             ).requireOk("search3", parameters)
             val parsed = parseReaderSearch3(sent.response.body)
             val entities = parsed.copy(tracks = parsed.tracks.map(::completeSearchTrack))
@@ -960,6 +994,7 @@ private class KtorSearchEndpointTransport(
             statusCode = response.statusCode,
             body = response.body.decodeToString(),
             redactedUrl = response.redactedUrl,
+            retryAfter = response.headers.retryAfter,
         )
     }
 
@@ -1063,6 +1098,7 @@ private fun parseResults(
             atmos = track.hasAtmosMix(),
             trackGainDb = track.songGainDb(),
             trackPeak = track.songPeak(),
+            sourceBitRateKbps = track.searchInt("bitRate")?.takeIf { it > 0 },
             mediaSourceId = null,
             artworkKey = track.searchOptionalOpaqueId("coverArt"),
             albumRawId = track.searchOptionalOpaqueId("albumId"),

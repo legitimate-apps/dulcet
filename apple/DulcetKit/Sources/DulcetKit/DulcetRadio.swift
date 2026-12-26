@@ -515,6 +515,11 @@ private struct DulcetRadioTile: View {
         store.snapshot.nowPlaying.flatMap { $0.stationID == station.key ? $0 : nil }
     }
 
+    private var artistRoute: DulcetReaderRoute? {
+        guard let artistID = station.artistID, let provider = store.librarySession?.account?.providerInstanceID else { return nil }
+        return .artist(DulcetProviderItemID(providerInstanceID: provider, rawID: artistID))
+    }
+
     var body: some View {
         Button { starter.tap(station, store: store) } label: {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
@@ -536,10 +541,14 @@ private struct DulcetRadioTile: View {
             .contentShape(Rectangle())
         }
         .dulcetMediaButtonStyle(hover: .lift)
+#if os(tvOS)
+        .modifier(DulcetTVPlayKey(target: nil) { starter.tap(station, store: store) })
+        .dulcetTakesFocusOnReturn(to: artistRoute)
+#endif
         .accessibilityLabel(station.queueTitle)
         .accessibilityValue(playing.map { $0.isPlaying ? DulcetStrings.radioPlaying : DulcetStrings.radioPaused } ?? String())
         .accessibilityHint(playing?.isPlaying == true ? DulcetStrings.radioTapToPause : DulcetStrings.radioTapToPlay)
-#if os(macOS)
+#if os(macOS) || os(tvOS)
         .contextMenu {
             Button(playing?.isPlaying == true ? DulcetStrings.pause : DulcetStrings.play,
                    systemImage: playing?.isPlaying == true ? "pause" : "play") { starter.tap(station, store: store) }
@@ -669,6 +678,7 @@ private struct DulcetRadioList: View {
                     }
 #if os(tvOS)
                     .buttonStyle(DulcetTVFocusedRowButtonStyle())
+                    .modifier(DulcetTVPlayKey(target: nil) { starter.tap(station, store: store) })
 #else
                     .buttonStyle(.plain)
 #endif

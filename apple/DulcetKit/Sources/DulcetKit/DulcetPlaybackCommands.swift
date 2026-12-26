@@ -128,6 +128,9 @@ private struct DulcetSongMenuItems: View {
                 Section {
                     Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {}
                 }
+                Section {
+                    Button(DulcetStrings.getInfo, systemImage: "info.circle") {}
+                }
             }
             .disabled(true)
         }

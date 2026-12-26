@@ -161,4 +161,48 @@ class PlaylistFoldersTest {
             driver.close()
         }
     }
+
+    @Test
+    fun offlineFolderSwapFollowedByRenameShowsAndSendsInDependencyOrder() = runTest {
+        val driver = createTestDriver()
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + SupervisorJob())
+        try {
+            val database = DulcetDatabaseStore.open(driver)
+            val cache = SeenCacheStore(database, ManualWallClock(now = 3_000_000)).bind(PlaylistEnv.BINDING)
+            val server = Server()
+            server.folders["f-outer"] = PlaylistFolder("f-outer", "Outer", null)
+            server.folders["f-inner"] = PlaylistFolder("f-inner", "Inner", "f-outer")
+            server.inner.playlists += FakePlaylistServer.Playlist("id-Runs", "Runs", "listener")
+            server.places["id-Runs"] = "f-inner"
+            val session = LibraryReaderSession(
+                database = database.database, cache = cache, transport = server, scope = scope,
+                config = LibraryReaderConfig(lookAheadMaxPerViewport = 0), formPost = true, foreground = false,
+            )
+            val shown = mutableListOf<LibraryPublication>()
+            session.reader.open(LibraryQuery.MyPlaylists()) { shown += it }
+            session.reader.connect()
+            advanceUntilIdle()
+            val folders = session.playlistFolders
+            val refused = mutableListOf<PlaylistFolderRefusal>()
+            folders.addRefusalListener(refused::add)
+            assertEquals("Inner<Outer, Outer< | Runs<Inner", shown.last().sorted())
+
+            session.setOnline(false)
+            folders.move("f-inner", null)
+            folders.move("f-outer", "f-inner")
+            folders.rename("f-inner", "Top")
+            val expected = "Outer<Top, Top< | Runs<Top"
+            assertEquals(expected, shown.last().sorted())
+
+            session.reader.reconnect()
+            advanceUntilIdle()
+            assertEquals(expected, server.sorted())
+            assertEquals(expected, shown.last().sorted())
+            assertEquals(emptyList(), refused)
+            assertEquals(0L, session.outbox.pendingCount())
+        } finally {
+            scope.cancel()
+            driver.close()
+        }
+    }
 }

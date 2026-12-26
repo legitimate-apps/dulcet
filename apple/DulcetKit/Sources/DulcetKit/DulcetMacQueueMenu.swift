@@ -12,9 +12,15 @@ struct DulcetMacQueueChoice {
     }
 }
 
+extension EnvironmentValues {
+    /// What brings the page a queue's menu goes to in sight, where the queue has a window of its own.
+    @Entry var dulcetShowsLibrary: @MainActor () -> Void = {}
+}
+
 /// The menu of the songs chosen in the queue: leaving the queue first, as in Music's Playing Next.
 struct DulcetMacQueueMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dulcetShowsLibrary) private var showsLibrary
     let entries: [DulcetQueueEntry]
     /// Songs already played can only be played again.
     let removes: Bool
@@ -34,7 +40,7 @@ struct DulcetMacQueueMenu: View {
             DulcetTrackMenuItems(
                 track: entry.track.replacingDownloadState(store.downloadState(for: entry.track)),
                 onPlay: { onEdit(.jump(entry.id)) }, queueAddition: nil, offersAlbum: true, publishedRating: nil,
-                onDownload: store.downloadAction(for: entry.track), onNavigate: {}
+                onDownload: store.downloadAction(for: entry.track), onNavigate: { showsLibrary() }
             )
         } else {
             DulcetMacSongsPlaylistMenuItem(tracks: entries.map(\.track))
