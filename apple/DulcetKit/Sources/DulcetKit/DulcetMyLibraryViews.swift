@@ -486,7 +486,7 @@ struct DulcetMyLibrarySectionPage: View {
                                 if section == .songs && !library.songs.isEmpty {
                                     let songs = library.songs.compactMap(\.playableTrack).filter { $0.availability == .playable }
                                     DulcetListPlayActions(identifier: "dulcet.myLibrary", isEnabled: !songs.isEmpty) {
-                                        if let first = songs.first { store.playSong(first, inMyLibrary: songs, sourceName: DulcetLibraryPlace.myLibrary.title) }
+                                        if let first = songs.first { store.playSong(first, inMyLibrary: songs, sourceName: DulcetLibraryPlace.myLibrary.title, isChosen: false) }
                                     } shuffle: {
                                         store.playReaderTracks(songs, shuffle: true, sourceKind: .library, sourceID: nil,
                                                                sourceName: DulcetLibraryPlace.myLibrary.title)

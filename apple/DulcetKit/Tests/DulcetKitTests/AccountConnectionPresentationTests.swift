@@ -451,6 +451,7 @@ func playbackSurfaceIntentsReachTheSinglePlaybackControllerBoundary() throws {
     let songIntent = try #require(playback.queueIntents.last)
     #expect(songIntent.tracks.map(\.id) == songs[900 ..< 1_500].map(\.id))
     #expect(songIntent.startIndex == 100)
+    #expect(songIntent.isSongChosen)
 
     store.selectDestination(.library)
     libraryBrowser.complete(.loaded(musicFolders: [], artists: [], albums: [album]))
