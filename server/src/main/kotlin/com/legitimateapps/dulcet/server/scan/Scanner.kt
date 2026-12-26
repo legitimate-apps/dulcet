@@ -42,6 +42,12 @@ class Scanner(
     private val deviceOf: (Path) -> Any? = { MissingSongs.deviceOf(it) },
 ) {
     init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v2(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("DROP TABLE IF EXISTS track_file_identity_v1"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)"); execute("CREATE TABLE IF NOT EXISTS track_vanished_v1(id TEXT PRIMARY KEY,path TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,album_id TEXT NOT NULL,mbz_album_id TEXT,track_no INTEGER,disc_no INTEGER,duration REAL NOT NULL,created INTEGER NOT NULL,gone INTEGER NOT NULL)")
+        // Only the stamp that predates the new cache names can vouch for an old conversion.
+        if ("legacy_cache" !in query("PRAGMA table_info(track_file_identity_v2)") { it.string("name") })
+            execute("ALTER TABLE track_file_identity_v2 ADD COLUMN legacy_cache INTEGER NOT NULL DEFAULT 1")
+        execute("""CREATE TRIGGER IF NOT EXISTS track_cache_changed AFTER UPDATE OF identity ON track_file_identity_v2
+            WHEN OLD.identity<>NEW.identity AND NEW.legacy_cache=1 BEGIN
+            UPDATE track_file_identity_v2 SET legacy_cache=0 WHERE path=NEW.path; END""")
         // Issuance order must outlive journal retention and cannot be inferred from UUID order.
         execute("CREATE TABLE IF NOT EXISTS api_album_issued (ordinal INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE)")
         execute("CREATE TABLE IF NOT EXISTS track_unreadable_v1(path TEXT PRIMARY KEY,identity TEXT NOT NULL,failures INTEGER NOT NULL,due INTEGER NOT NULL)")
@@ -50,7 +56,7 @@ class Scanner(
     private val running = AtomicBoolean(false)
     private val progress = AtomicInteger(0)
     private val lifecycle = Any()
-    private var rescanRequested = false
+    private var rescanForce: Boolean? = null
     /** Whether the last [scanOnce] left songs for the next one. Only the running scan touches it. */
     private var partial = false
     private var active: Run? = null
@@ -87,9 +93,9 @@ class Scanner(
     }
 
     private fun reserve(force:Boolean,rescan:Boolean):Pair<Run,Boolean> = synchronized(lifecycle) {
-        active?.let { if(rescan) rescanRequested=true; return@synchronized it to false }
+        active?.let { if(rescan) rescanForce=force || rescanForce==true; return@synchronized it to false }
         val run=Run(java.util.UUID.randomUUID().toString(),clock(),force,java.util.concurrent.CompletableFuture())
-        rescanRequested=false
+        rescanForce=null
         active=run
         lastScanReadable=false
         running.set(true)
@@ -98,13 +104,14 @@ class Scanner(
 
     private fun executeRun(run:Run):ScanResult {
         try {
+            var force = run.force
             while(true) {
-                val result=try { scanInParts(run.force) } catch (error:java.io.IOException) {
+                val result=try { scanInParts(force) } catch (error:java.io.IOException) {
                     log.warn("scan refused: music folder could not be read ({}); catalog retained", error.javaClass.simpleName)
                     ScanResult(0,0,0,0,1,"Music folder could not be read; catalog retained")
                 }
                 val repeat=synchronized(lifecycle) {
-                    if(rescanRequested) { rescanRequested=false; true }
+                    if(rescanForce != null) { force=rescanForce!!; rescanForce=null; true }
                     else {
                         lastScanReadable=result.refused==null && result.failed==0
                         active=null; running.set(false); false
@@ -120,7 +127,7 @@ class Scanner(
 
     private fun finish(run:Run,result:ScanResult?,error:Throwable?) {
         synchronized(lifecycle) {
-            if(active === run) { active=null; running.set(false); rescanRequested=false }
+            if(active === run) { active=null; running.set(false); rescanForce=null }
         }
         if(error!=null) run.completion.completeExceptionally(error) else run.completion.complete(result!!)
     }
@@ -170,12 +177,18 @@ class Scanner(
             files.clear(); folderArt.clear()
             walk(root, root, files, folderArt, mixesRoot, missing)
         }
+        val previousMounts = db.read { sourceStamps(MOUNTS).keys }
+        val mounted = missing.mounts()
+        val away = if (force) emptySet() else previousMounts - mounted
+        fun onMissingDrive(path: String) = away.any { path.startsWith("$it/") }
+        files.removeAll { onMissingDrive(it.relative) }
+        val mounts = mounted + away
         if (files.isEmpty() && existing.isNotEmpty()) {
             log.warn("scan refused: no music files found; catalog retained")
             return ScanResult(0, 0, 0, 0, 1, "No music files found; catalog retained")
         }
         val present = files.associateBy { it.relative }
-        val removed = existing.keys.filter { it !in present }
+        val removed = existing.keys.filter { it !in present && !onMissingDrive(it) }
         // Migration seeds old ids without fingerprints; fill them before an unchanged file moves.
         val missingFingerprints = db.read { query("SELECT path FROM track_identity WHERE fingerprint IS NULL OR fingerprint NOT LIKE 'packet-sha256:%'") { it.string("path") }.toSet() }
         // Versioned and separate from track rows: older scanners cannot overwrite the baseline.
@@ -223,7 +236,7 @@ class Scanner(
         val changedPaths = changed.map { it.relative }.toSet()
         fun Db.Session.saveIdentities(successful: Set<String>, removed: List<String>) {
             val eligible = files.filter { it.relative !in waitingPaths && (it.relative !in changedPaths || it.relative in successful) }
-            batch("INSERT INTO track_file_identity_v2(path,identity) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity",
+            batch("INSERT INTO track_file_identity_v2(path,identity,legacy_cache) VALUES(?,?,0) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity",
                 eligible.filter { previousIdentities[it.relative] != identities.getValue(it.relative) }.map { listOf(it.relative,identities.getValue(it.relative)) })
             removed.forEach { execute("DELETE FROM track_file_identity_v2 WHERE path=?",it) }
         }
@@ -248,7 +261,7 @@ class Scanner(
         // All of that folder is read at once, so the last part of a first import does it.
         val mixes = if (partial) null else AtmosScan.read(db, atmosFolder, probe)
         // Adopting pictures goes the long way once: an album may have gained or lost its cover since the last scan.
-        if (!force && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
+        if (!force && mounts == previousMounts && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
             if (files.any { it.relative !in waitingPaths && previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet(), removed) }
             if (mixes != null && mixes.hasChanges) rehearsed(changes = 0) { mixes.attach(this, clock()) }
             if (db.read { scanInProgress() }) db.write { finishScan() }
@@ -310,6 +323,8 @@ class Scanner(
             query("SELECT id FROM album a WHERE NOT EXISTS (SELECT 1 FROM api_group_identity WHERE type='album' AND id=a.id)") { it.string("id") }
                 .forEach { execute("INSERT OR IGNORE INTO api_group_identity VALUES('album',?,?)", it, it) }
             query("SELECT id,name FROM artist") { it.string("id") to it.string("name") }.forEach { (id,name) -> execute("INSERT OR IGNORE INTO api_group_identity VALUES('artist',?,?)", TrackInfo.artistId(name), id) }
+            // An arrival can reuse a former name and make an obsolete key look current again.
+            if (probed.isNotEmpty()) retireUnusedKeys()
             val relationships = Relationships(this)
             val oldGroups = query("SELECT id, album_id FROM track") { it.string("id") to it.string("album_id") }
             val oldReleases = query("SELECT id, mbz_album_id FROM track WHERE mbz_album_id <> ''") { it.string("id") to it.string("mbz_album_id") }
@@ -571,6 +586,7 @@ class Scanner(
             if (finishing) mixes?.attach(this, now)
             execute("INSERT INTO meta(key, value) VALUES('folder_count', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", folderArt.size.toString())
             execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",FOLDER_ART_STAMP,artStamp)
+            if (mounts != previousMounts) saveSourceStamps(MOUNTS, mounts.associateWith { "" })
             if (artChanged || !picturesKnown) saveSourceStamps(FOLDER_ART_SOURCES, folderPictures)
             ScanDelta(scanId,trackIds,albumIds,artistIds)
         }.also { delta ->
@@ -578,24 +594,26 @@ class Scanner(
             runCatching { afterCatalogCommit(delta) }.onFailure { log.warn("wish fulfilment wakeup deferred") }
         }
 
-        val moves = if (rehearsedChanges > 0 && probed.size + removed.size > rehearsedChanges && removed.isNotEmpty())
-            db.read { independentMoves(probed.filter { it.path !in existing }, removed.toSet(), allFingerprints) }
-        else emptyMap()
-        if (moves.isEmpty()) writePart(probed, removed, true)
-        else {
+        if (rehearsedChanges <= 0 || probed.size + removed.size <= rehearsedChanges || removed.isEmpty()) {
+            writePart(probed, removed, true)
+        } else {
+            val independent = db.read { independentArrivals(probed.filter { it.path !in existing }, removed.toSet(), allFingerprints) }
             val pending = probed.associateByTo(LinkedHashMap()) { it.path }
             val gone = removed.toMutableSet()
-            var entries = moves.keys.map { present.getValue(it) }
+            var entries = independent.keys.map { present.getValue(it) }
             // A move takes two changes, and its old row stays in the catalog until its new one goes in.
             while (entries.isNotEmpty() && pending.size + gone.size > rehearsedChanges) {
                 val end = endOfPart(entries, (rehearsedChanges / 2).coerceAtLeast(1))
                 val batch = entries.take(end).map { pending.remove(it.relative)!! }
-                val sources = batch.map { moves.getValue(it.path) }
+                val sources = batch.mapNotNull { independent.getValue(it.path) }
                 gone.removeAll(sources.toSet())
                 writePart(batch, sources, pending.isEmpty() && gone.isEmpty())
                 entries = entries.subList(end, entries.size)
             }
-            if (pending.isNotEmpty() || gone.isNotEmpty()) writePart(pending.values.toList(), gone.toList(), true)
+            if (pending.isNotEmpty()) writePart(pending.values.toList(), gone.toList(), true)
+            else gone.chunked(rehearsedChanges).let { parts ->
+                parts.forEachIndexed { index, paths -> writePart(emptyList(), paths, index == parts.lastIndex) }
+            }
         }
         val result = ScanResult(added = probed.count { existing[it.path] == null }, updated = probed.count { existing[it.path] != null }, removed = removed.size, unchanged = unchanged, failed = failed)
         log.info("scan work: tracks={} tags_read={} unreadable={} identities_adopted={}", files.size, changed.size, waiting.size, files.count { it.relative !in previousIdentities })
@@ -603,13 +621,24 @@ class Scanner(
         return result
     }
 
-    /** Only take a move out of the set together with its one source. Swaps, retags and ambiguous
+    /** A new song has no source, a move goes with its one source. Swaps, retags and ambiguous
      * copies still need to be considered together, even when the files are all the same size. */
-    private fun Db.Session.independentMoves(arrivals: List<TrackInfo>, removed: Set<String>, fingerprints: Map<String, String>): Map<String, String> {
+    private fun Db.Session.independentArrivals(arrivals: List<TrackInfo>, removed: Set<String>, fingerprints: Map<String, String>): Map<String, String?> {
         val counts = fingerprints.values.groupingBy { it }.eachCount()
-        val moves = LinkedHashMap<String, String>()
+        val sources = LinkedHashMap<String, String?>()
+        // Before probing, every arrival the size of a missing file was a possible move.
+        val keys by lazy {
+            val known = removed.mapNotNullTo(HashSet<SongKey>()) { songAt(it)?.key }
+            query("SELECT $SONG_COLUMNS FROM track_vanished_v1", map = ::knownSong).mapNotNullTo(known) { it.key }
+        }
+        val legacy by lazy { query("SELECT track_id FROM track_identity WHERE fingerprint IS NULL") { it.string("track_id") }.toSet() }
         for (file in arrivals) {
             val audio = fingerprints.getValue(file.path)
+            if (long("SELECT EXISTS(SELECT 1 FROM track_identity WHERE fingerprint=? OR path=?)", audio, file.path) == 0L &&
+                file.candidateId() !in legacy && file.songKey()?.let { it in keys } != true) {
+                sources[file.path] = null
+                continue
+            }
             if (counts[audio] != 1) continue
             val source = string("""SELECT t.path FROM track_identity i JOIN track t ON t.path=i.path AND t.id=i.track_id
                 WHERE i.fingerprint=? AND t.artist=? AND t.album_artist=? AND t.album=? AND COALESCE(t.mbz_album_id,'')=?
@@ -619,9 +648,9 @@ class Scanner(
             if (source !in removed) continue
             val composers = query("""SELECT name FROM track_artist WHERE track_id=(SELECT id FROM track WHERE path=?)
                 AND role='composer' ORDER BY position""", source) { it.string("name") }
-            if (composers == file.composers.map { it.name }) moves[file.path] = source
+            if (composers == file.composers.map { it.name }) sources[file.path] = source
         }
-        return moves
+        return sources
     }
 
     /** How many of [files] a part of at most [part] takes: up to where the folder above changes, or at least the folder, so that no album is shown by halves. */
@@ -746,6 +775,8 @@ class Scanner(
             played = CASE WHEN NULLIF(annotation.played,0) IS NULL THEN NULLIF(excluded.played,0) WHEN NULLIF(excluded.played,0) IS NULL THEN NULLIF(annotation.played,0) ELSE MAX(annotation.played,excluded.played) END""", replacement, type, old)
         query("SELECT user_id FROM library_item WHERE item_type = ? AND item_id = ?", type, old) { it.string("user_id") }.forEach { libraryReceived(it, replacement, clock()) }
         execute("INSERT INTO library_item(user_id, item_type, item_id, added) SELECT user_id, item_type, ?, added FROM library_item WHERE item_type = ? AND item_id = ? ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET added=MIN(library_item.added,excluded.added)", replacement, type, old)
+        if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_play_parent'") > 0)
+            execute("UPDATE api_play_parent SET item_id=? WHERE item_type=? AND item_id=?", replacement, type, old)
         execute("DELETE FROM annotation WHERE item_type = ? AND item_id = ?", type, old)
         execute("DELETE FROM library_item WHERE item_type = ? AND item_id = ?", type, old)
         if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_rating'") > 0) {
@@ -1136,6 +1167,7 @@ class Scanner(
     }
 
     companion object {
+        private const val MOUNTS = "music_mounts"
         // Keep format-specific baselines separate from keys an older scanner can overwrite
         // during an image rollback. Bump these versions when their identity format changes.
         private const val FOLDER_ART_STAMP = "folder_art_stamp_v3"

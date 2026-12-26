@@ -233,6 +233,19 @@ class ScannerTest {
         }
     }
 
+    @Test fun theFirstScanRetiresOldNamesBeforeANewRecordUsesThem() {
+        credit("First", "Original")
+        val keys = ctx.db.read { query("SELECT type,key,id FROM api_group_identity") { listOf(it.string("type"), it.string("key"), it.string("id")) } }
+        credit("Corrected", "Renamed")
+        ctx.db.write { batch("INSERT OR IGNORE INTO api_group_identity VALUES(?,?,?)", keys) }
+        put("Another/01.flac", 0.6, song + mapOf("artist" to "First", "album" to "Original"))
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(2L, long("SELECT COUNT(DISTINCT artist_id) FROM track"))
+            assertEquals(2L, long("SELECT COUNT(DISTINCT album_id) FROM track"))
+        }
+    }
+
     @Test fun aCorrectedArtistKeepsItsIdWhileItsFolderIsAway() {
         putAnother()
         credit("First", "Original")

@@ -296,6 +296,7 @@ class DulcetApi(private val ctx: ServerContext) {
                     val saved = ctx.db.read { ctx.apiAuth.live(p,*scopes);single("SELECT * FROM api_idempotency WHERE user_id=? AND key=? AND at>=?",p.user.id,key,System.currentTimeMillis()-86400000) { Triple(it.string("fingerprint"),it.int("status"),it.string("body") to it.string("headers")) } }
                     if(saved!=null) {
                         if(saved.first!=fingerprint) throw ApiProblem(422,"idempotency-key-reused")
+                        if(operation=="/me/queue/commands") ctx.apiEvents.requireSent(p.user.id,body.getValue("id").jsonPrimitive.content)
                         if(operation=="/me/wishes") {
                             call.reply(call.buffered { ctx.whole(true) {
                                 call.startAnswer()

@@ -54,7 +54,9 @@ internal class FlacsAhead(
                     if (++failed == STOP_AFTER) return false
                     continue
                 }
-                val target = transcodeFile(cacheRoot, source, identity, OutputFormat.FLAC, 0, null)
+                val target = transcodeFile(cacheRoot, source, identity, OutputFormat.FLAC, 0, null) {
+                    ctx.db.read { string("SELECT identity FROM track_file_identity_v2 WHERE path=? AND legacy_cache=1", relative) == identity.stamp }
+                }
                 val mark = target.path.resolveSibling(".ahead-${target.key}")
                 if (Files.exists(target.path) || Files.exists(mark)) {
                     failed = 0
@@ -62,7 +64,7 @@ internal class FlacsAhead(
                 }
                 Files.createDirectories(target.path.parent)
                 val before = System.nanoTime()
-                val made = convertOne(source, target.path) ?: return false
+                val made = convertOne(source, target.path, identity) ?: return false
                 if (made) {
                     runCatching { if (!Files.exists(mark)) Files.createFile(mark) }
                     val size = runCatching { Files.size(target.path) }.getOrDefault(0L)
@@ -86,12 +88,12 @@ internal class FlacsAhead(
     }
 
     /** True when made, false when the song failed, null when the pass should yield because transcoding is busy. */
-    private fun convertOne(source: java.nio.file.Path, target: java.nio.file.Path): Boolean? {
+    private fun convertOne(source: java.nio.file.Path, target: java.nio.file.Path, identity: SourceIdentity): Boolean? {
         repeat(3) {
             if (closed || requested) return null
             try {
                 runBlocking {
-                    ctx.transcoder.convert(source, target, OutputFormat.FLAC, 0, null, prefetch = true, nice = true, timeoutMillis = limitMillis)
+                    ctx.transcoder.convert(source, target, OutputFormat.FLAC, 0, null, prefetch = true, nice = true, timeoutMillis = limitMillis, identity = identity)
                 }
                 return Files.exists(target)
             } catch (_: TranscodeBusyException) {

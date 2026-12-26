@@ -48,6 +48,18 @@ class ApiUserData(private val ctx: ServerContext) {
             execute("CREATE TRIGGER IF NOT EXISTS api_rating_legacy_update AFTER UPDATE OF rating ON annotation BEGIN DELETE FROM api_rating WHERE user_id=NEW.user_id AND item_id=NEW.item_id; END")
             execute("CREATE TABLE IF NOT EXISTS api_play(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,id TEXT NOT NULL,track_id TEXT,started_at INTEGER,payload TEXT,recorded_at INTEGER,PRIMARY KEY(user_id,id))")
             execute("CREATE INDEX IF NOT EXISTS api_play_history ON api_play(user_id,started_at,id)")
+            // Earlier servers delete the play and undo only the song. The cascade undoes exactly the
+            // parents credited here, even on rollback. A null play preserves a pre-existing last play.
+            execute("""CREATE TABLE IF NOT EXISTS api_play_parent(
+                user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,play_id TEXT,item_type TEXT NOT NULL,item_id TEXT NOT NULL,at INTEGER NOT NULL,
+                FOREIGN KEY(user_id,play_id) REFERENCES api_play(user_id,id) ON DELETE CASCADE)""")
+            execute("CREATE INDEX IF NOT EXISTS api_play_parent_play ON api_play_parent(user_id,play_id)")
+            execute("CREATE INDEX IF NOT EXISTS api_play_parent_latest ON api_play_parent(item_type,item_id,user_id,at)")
+            execute("""CREATE TRIGGER IF NOT EXISTS api_play_uncount AFTER DELETE ON api_play_parent WHEN OLD.play_id IS NOT NULL BEGIN
+                UPDATE annotation SET play_count=MAX(play_count-1,0),played=CASE WHEN played=OLD.at THEN
+                    (SELECT MAX(at) FROM api_play_parent WHERE user_id=OLD.user_id AND item_type=OLD.item_type AND item_id=OLD.item_id)
+                    ELSE played END WHERE user_id=OLD.user_id AND item_type=OLD.item_type AND item_id=OLD.item_id;
+                END""")
             execute("CREATE TABLE IF NOT EXISTS api_play_id(id TEXT PRIMARY KEY)")
             execute("INSERT OR IGNORE INTO api_play_id SELECT id FROM api_play")
             execute("CREATE TABLE IF NOT EXISTS api_now_playing(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,device_id TEXT NOT NULL,payload TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(user_id,device_id))")
@@ -317,53 +329,51 @@ class ApiUserData(private val ctx: ServerContext) {
             val stored=JsonObject(body+j("startedAt" to stamp(started),"recordedAt" to stamp(now)))
             execute("INSERT INTO api_play_id VALUES (?)",id)
             execute("INSERT INTO api_play VALUES (?,?,?,?,?,?)",p.user.id,id,track,started,stored.toString(),now)
-            countPlay(p.user.id,track,started)
+            countPlay(p.user.id,id,track,started)
             journal("play",id,p.user.id,"upsert")
             j("id" to id,"status" to "recorded")
         }
     }
 
     /** Counts a submitted play on the song, its album and its artist, shared by `/rest` and `/dulcet/v1`. */
-    internal fun Db.Session.countPlay(userId:String,trackId:String,at:Long,albumId:String?=null,artistId:String?=null) {
+    private fun Db.Session.countPlay(userId:String,playId:String?,trackId:String,at:Long,albumId:String?=null,artistId:String?=null) {
         val parent=if(albumId!=null && artistId!=null) albumId to artistId else single("SELECT album_id,artist_id FROM track WHERE id=?",trackId) { it.string("album_id") to it.string("artist_id") }
         for((type,itemId) in listOfNotNull("song" to trackId,parent?.let { "album" to it.first },parent?.let { "artist" to it.second })) {
             execute("INSERT OR IGNORE INTO annotation(user_id,item_type,item_id) VALUES (?,?,?)",userId,type,itemId)
+            if(type!="song" && playId!=null) {
+                execute("""INSERT INTO api_play_parent SELECT user_id,NULL,item_type,item_id,played FROM annotation a
+                    WHERE user_id=? AND item_type=? AND item_id=? AND played>0 AND NOT EXISTS
+                    (SELECT 1 FROM api_play_parent WHERE user_id=a.user_id AND item_type=a.item_type AND item_id=a.item_id AND at=a.played)""",userId,type,itemId)
+                execute("INSERT INTO api_play_parent VALUES(?,?,?,?,?)",userId,playId,type,itemId,at)
+            }
             execute("UPDATE annotation SET play_count=play_count+1,played=NULLIF(MAX(COALESCE(played,0),?),0) WHERE user_id=? AND item_type=? AND item_id=?",at,userId,type,itemId)
         }
     }
 
     /**
      * Keeps a play an app reported over `/rest` in the same history. [at] is when it began by the app's own word, or null.
-     * `/rest` can't say how much of the song was heard, so its length stands there. False when this play is known already:
-     * the app sent it again because it never got the answer.
+     * `/rest` can't say how much of the song was heard, so its length stands there.
      */
-    internal fun Db.Session.keepReportedPlay(userId:String,track:String,at:Long?,client:String,playlist:String?):Boolean {
+    internal fun Db.Session.keepReportedPlay(userId:String,track:String,at:Long?,client:String,playlist:String?,album:String,artist:String) {
         val now=System.currentTimeMillis()
         val began=at?.takeIf { it in EARLIEST_PLAY..now+300000L }
-        if(at!=null && began==null) return true
+        if(at!=null && began==null) return countPlay(userId,null,track,at,album,artist)
         val id=if(began!=null) UUID.nameUUIDFromBytes("$userId $track $began".toByteArray()).toString() else UUID.randomUUID().toString()
-        if(execute("INSERT OR IGNORE INTO api_play_id VALUES (?)",id)==0) return false
+        if(execute("INSERT OR IGNORE INTO api_play_id VALUES (?)",id)==0) return
         val started=began ?: now
         val heard=single("SELECT duration FROM track WHERE id=?",track) { (it.double("duration")*1000).toLong() }
         val play=j("id" to id,"trackId" to track,"startedAt" to stamp(started),"recordedAt" to stamp(now),"listenedMs" to heard,"client" to client)
         val stored=if(playlist==null) play else JsonObject(play+j("context" to j("type" to "playlist","id" to playlist)))
         execute("INSERT INTO api_play VALUES (?,?,?,?,?,?)",userId,id,track,started,stored.toString(),now)
+        countPlay(userId,id,track,started,album,artist)
         journal("play",id,userId,"upsert")
-        return true
     }
 
     internal fun deletePlay(p:Principal,id:String) = db.write {
         val row=single("SELECT track_id,started_at FROM api_play WHERE user_id=? AND id=? AND payload IS NOT NULL",p.user.id,id) { it.string("track_id") to it.long("started_at") } ?: return@write
         execute("DELETE FROM api_play WHERE user_id=? AND id=?",p.user.id,id)
-        val parent=single("SELECT album_id,artist_id FROM track WHERE id=?",row.first) { it.string("album_id") to it.string("artist_id") }
-        fun uncount(type:String,itemId:String,latest:Long?) {
-            execute("UPDATE annotation SET play_count=MAX(play_count-1,0),played=CASE WHEN played=? THEN ? ELSE played END WHERE user_id=? AND item_type=? AND item_id=?",row.second,latest,p.user.id,type,itemId)
-        }
-        uncount("song",row.first,single("SELECT MAX(started_at) AS at FROM api_play WHERE user_id=? AND track_id=? AND payload IS NOT NULL",p.user.id,row.first) { it.longOrNull("at") })
-        if(parent!=null) {
-            uncount("album",parent.first,single("SELECT MAX(a.played) AS at FROM annotation a JOIN track t ON t.id=a.item_id WHERE a.user_id=? AND a.item_type='song' AND t.album_id=? AND a.played>0",p.user.id,parent.first) { it.longOrNull("at") })
-            uncount("artist",parent.second,single("SELECT MAX(a.played) AS at FROM annotation a JOIN track t ON t.id=a.item_id WHERE a.user_id=? AND a.item_type='song' AND t.artist_id=? AND a.played>0",p.user.id,parent.second) { it.longOrNull("at") })
-        }
+        val latest=single("SELECT MAX(started_at) AS at FROM api_play WHERE user_id=? AND track_id=? AND payload IS NOT NULL",p.user.id,row.first) { it.longOrNull("at") }
+        execute("UPDATE annotation SET play_count=MAX(play_count-1,0),played=CASE WHEN played=? THEN ? ELSE played END WHERE user_id=? AND item_type='song' AND item_id=?",row.second,latest,p.user.id,row.first)
         journal("play",id,p.user.id,"delete")
     }
 

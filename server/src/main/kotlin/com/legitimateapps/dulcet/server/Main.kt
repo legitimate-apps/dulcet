@@ -89,6 +89,7 @@ data class Config(
     val coversAhead: Boolean = true,
     /** Convert rare-format songs to FLAC ahead of time. */
     val flacsAhead: Boolean = true,
+    val lightAhead: Boolean = true,
     /** How many playlists one account may ask for in a day: each costs the owner of the maker a run of a model. */
     val playlistsPerDay: Int = 30,
     val atmosFolder: Path? = null,
@@ -116,6 +117,7 @@ data class Config(
                 bind = value("bind", "0.0.0.0")!!,
                 coversAhead = value("covers-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
                 flacsAhead = value("flacs-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
+                lightAhead = value("light-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
                 playlistsPerDay = value("playlists-per-day", "30")!!.toInt().also { require(it >= 0) },
                 loudnessWorkers = value("loudness-workers", "1")!!.toInt().also { require(it in 0..4) },
                 ffmpeg = value("ffmpeg", "ffmpeg")!!,
@@ -222,8 +224,8 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val playlistMaker = com.legitimateapps.dulcet.server.playlists.PlaylistMaker(this)
     val playlistFolders = com.legitimateapps.dulcet.server.playlists.PlaylistFolders(this)
     val smartPlaylists = com.legitimateapps.dulcet.server.playlists.SmartPlaylists(this)
-    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request(); flacsAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
-    override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); flacsAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request(); flacsAhead?.request(); lightAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
+    override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); lightAhead?.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); flacsAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder, scanner).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val transcodeCache: Path = config.dataFolder.resolve("cache").resolve("transcode")
@@ -253,6 +255,18 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         if (!config.flacsAhead) return
         flacsAhead = com.legitimateapps.dulcet.server.media.FlacsAhead(this) { scanner.isScanning || transcoder.active || waiting.any() }
         flacsAhead?.request()
+    }
+    private var lightAhead: com.legitimateapps.dulcet.server.media.LightAhead? = null
+    fun startLightAhead() {
+        if (!config.lightAhead) return
+        val worker = com.legitimateapps.dulcet.server.media.LightAhead(this)
+        lightAhead = worker
+        apiEvents.subscribe { event ->
+            when (event.type) {
+                "play.recorded", "playlist.changed", "itemState.changed" -> worker.request()
+            }
+        }
+        worker.request()
     }
     /** Songs from streaming services, played through Music Assistant where one is configured. */
     internal val streamingSecret: String = java.security.MessageDigest.getInstance("SHA-256").digest(key + "streamingPlayers".toByteArray()).take(16).joinToString("") { "%02x".format(it) }
@@ -534,12 +548,13 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         } catch (_: InterruptedException) {}
     }, "transcode-sweep").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     // Reserve the scan synchronously before any measurement can be admitted.
-    if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
+    if (ctx.config.scanOnStart) ctx.scanner.startOrJoin(force = false) { launchBackground(it) }
     ctx.lyricsSearch.request()
     ctx.startLoudness()
     ctx.startFirstYears()
     ctx.startCoversAhead()
     ctx.startFlacsAhead()
+    ctx.startLightAhead()
     ctx.playlistMaker.start()
     ctx.smartPlaylists.start()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
