@@ -93,8 +93,10 @@ class DulcetPlaybackWidget : GlanceAppWidgetReceiver() {
             runCatching {
                 val controller = future.get()
                 if (play) controller.play()
-                else if (controller.playWhenReady) controller.pause()
-                else PlaybackService.showWidgetPaused(appContext)
+                else {
+                    controller.pause()
+                    PlaybackService.showWidgetPaused(appContext)
+                }
             }
             // Media3 takes foreground ownership asynchronously as playback starts.
             main.postDelayed({ finish() }, 2000)

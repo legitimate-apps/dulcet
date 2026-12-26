@@ -45,6 +45,11 @@ import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.library.SavedAccountConnection
 import com.legitimateapps.dulcet.library.way
 import com.legitimateapps.dulcet.shared.R
+import com.legitimateapps.dulcet.AccountRemovalJournal
+import com.legitimateapps.dulcet.StoredAccount
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -143,10 +148,6 @@ class PlaybackService : MediaLibraryService() {
         })
         // The start obligation survives cancellation of the tap that requested it.
         requested?.let { generation -> promote(pending?.takeIf { it.generation == generation }, generation) }
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun observePlayback() {
         val provider = DefaultMediaNotificationProvider(this)
         setMediaNotificationProvider(object : MediaNotification.Provider by provider {
             override fun createNotification(
@@ -164,6 +165,9 @@ class PlaybackService : MediaLibraryService() {
                 }.also { mediaNotification = it.notification }
             }
         })
+    }
+
+    private fun observePlayback() {
         val settings = StreamingQualitySettings.get(this)
         val soundCheck = SoundCheckSettings.get(this)
         serviceScope.launch { settings.preference.collect { playback?.setStreamingQuality(it) } }
@@ -197,55 +201,98 @@ class PlaybackService : MediaLibraryService() {
     private data class WidgetDisplay(val title: String, val subtitle: String, val playing: Boolean, val hasSession: Boolean, val needsReconnect: Boolean)
     private data class ButtonState(val hasSession: Boolean, val canFavourite: Boolean, val favourite: Boolean, val canShuffleRepeat: Boolean, val shuffle: Boolean, val repeatMode: AndroidRepeatMode)
 
-    /**
-     * The controller for the account saved NOW, created once one exists. The service may have been
-     * created before the first connection (a media button, a bind from the connect screen), so
-     * absence is re-checked on every local bind instead of being fixed at creation.
-     *
-     * A controller built for another account is released first, whatever replaced that account: a
-     * sign-out releases it itself (spec §14.7), but an account can also be saved without one — on
-     * the connect form shown when the saved record cannot be read, which is the only way to change
-     * account on TV — and the new account must never be handed the old one's controller, which
-     * carries its credentials, queue and server. Reuse compares the saved record too: a changed
-     * endpoint or username under the same persistent id must retire the former controller.
-     *
-     * Opted in to Media3's unstable API for the session's connection callback: accepting a trusted
-     * controller with the player's own commands (`isTrusted`, `AcceptedResultBuilder`) is marked unstable.
-     */
-    @OptIn(UnstableApi::class)
-    fun ensurePlayback(): AndroidPlaybackController? {
+    private var loading: Deferred<AndroidPlaybackController?>? = null
+    private var savedAccount: StoredAccount? = null
+
+    private fun matches(id: String, record: String?): Boolean =
+        releaseBindings.get() == 0 && !AndroidAccountData.removalInProgress(id) &&
+            AndroidAccountCredentialStore(this).activeAccountId() == id &&
+            AndroidAccountCredentialStore.recordVersion(this, id) == record
+
+    private fun installed(): AndroidPlaybackController? = playback?.takeIf {
+        !it.isClosed && matches(it.providerInstanceId, playbackRecord)
+    }
+
+    fun preparePlayback(): Deferred<AndroidPlaybackController?> {
         ensureSessionAdded()
-        val store = AndroidAccountCredentialStore(this)
-        val activeId = store.activeAccountId()
-        if (activeId != null && AndroidAccountData.removalInProgress(activeId)) return null
-        val record = activeId?.let { AndroidAccountCredentialStore.recordVersion(this, it) }
-        if (record != null && record == playbackRecord && activeId == playbackAccountId) {
-            playback?.takeUnless { it.isClosed }?.let { return it }
-        }
-        val account = try { store.load() }
-        catch (_: CredentialStoreException) {
-            if (playback != null) releasePlayback()
+        if (releaseBindings.get() != 0) return CompletableDeferred<AndroidPlaybackController?>(value = null)
+        loading?.takeIf { it.isActive }?.let { return it }
+        if (playbackRecord != null) installed()?.let { return CompletableDeferred(it) }
+        return serviceScope.async {
+            try { restorePlayback() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                retirePlayback()
+                null
+            }
+        }.also { loading = it }
+    }
+
+    private suspend fun restorePlayback(): AndroidPlaybackController? {
+        val snapshot = try {
+            withContext(AndroidPlaybackStorage.dispatcher) {
+                val store = AndroidAccountCredentialStore(this@PlaybackService)
+                val id = store.activeAccountId() ?: return@withContext null
+                if (AndroidAccountData.removalInProgress(id) || id in AccountRemovalJournal(this@PlaybackService).pending())
+                    return@withContext null
+                val record = AndroidAccountCredentialStore.recordVersion(this@PlaybackService, id)
+                val account = store.load()?.takeIf { it.id == id } ?: return@withContext null
+                account to record
+            }
+        } catch (_: CredentialStoreException) {
             unavailableReason = "Saved credentials are unavailable. Reconnect your account."
+            null
+        }
+        if (snapshot == null) {
+            if (playback != null) retirePlayback()
             return null
-        } ?: run { if (playback != null) releasePlayback(); return null }
-        if (!com.legitimateapps.dulcet.core.MediaBindingIdentity.isValidBinding(account.id, account.serverUrl, account.username)) {
+        }
+        val (account, record) = snapshot
+        if (!matches(account.id, record)) return null
+        if (!MediaBindingIdentity.isValidBinding(account.id, account.serverUrl, account.username)) {
+            if (playback != null) retirePlayback()
             unavailableReason = "Saved server details are invalid. Reconnect your account."
             return null
         }
-        if (activeId != account.id) { if (playback != null) releasePlayback(); return null }
         val endpoint = PlaybackEndpointAccount(account.id, account.serverUrl, account.username, account.password, account.allowLocalHttp)
-        SystemArtworkProvider.registerAccount(endpoint)
         playback?.let { existing ->
-            if (activeId == account.id && existing.refreshAccount(endpoint)) {
-                // The local-source closure may retain this adapter without reopening the factory.
-                // Refresh its future streaming-cache/download requests as well as playback's wire.
-                AndroidDownloads.existingController(account.id)?.refreshAccount(endpoint)
-                playbackRecord = record
-                playbackEndpointAccount = endpoint
+            if (existing.refreshSavedAccount(endpoint)) {
+                withContext(AndroidPlaybackStorage.dispatcher) {
+                    AndroidDownloads.existingController(account.id)?.refreshAccount(endpoint)
+                }
+                if (!matches(account.id, record) || existing.isClosed) return null
+                rememberAccount(account, record, endpoint)
                 return existing
             }
-            releasePlayback()
+            retirePlayback()
         }
+        // Keep ownership here until the dispatcher has handed the open store back to main.
+        var prepared: AndroidPlaybackStorage? = null
+        try {
+            withContext(AndroidPlaybackStorage.dispatcher) {
+                StreamingQualitySettings.get(applicationContext)
+                SoundCheckSettings.get(applicationContext)
+                getSharedPreferences("dulcet.widget", Context.MODE_PRIVATE).all
+                prepared = AndroidPlaybackStorage.read(applicationContext, endpoint)
+            }
+            if (!matches(account.id, record)) return null
+            rememberAccount(account, record, endpoint)
+            return installPlayback(account, endpoint, checkNotNull(prepared)).also { prepared = null }
+        } finally {
+            prepared?.close()
+        }
+    }
+
+    private fun rememberAccount(account: StoredAccount, record: String?, endpoint: PlaybackEndpointAccount) {
+        SystemArtworkProvider.registerAccount(endpoint)
+        savedAccount = account
+        playbackAccountId = account.id
+        playbackRecord = record
+        playbackEndpointAccount = endpoint
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun installPlayback(account: StoredAccount, endpoint: PlaybackEndpointAccount, storage: AndroidPlaybackStorage): AndroidPlaybackController {
         observers
         val service = applicationContext
         // A downloaded song plays from its file (spec §14.5), and only this account's downloads.
@@ -279,16 +326,13 @@ class PlaybackService : MediaLibraryService() {
             },
             // Restored playback waits for the foreground host to begin automatic reconnect:
             // the queue restores paused, downloads play, and plays wait in the outbox till then.
-            SavedAccountConnection.contact(account.id))
+            SavedAccountConnection.contact(account.id), storage)
         // The quality for the next item: the person's choice for the network last reported.
         controller.setStreamingQuality(StreamingQualitySettings.get(this).preference.value)
         controller.setSoundCheck(SoundCheckSettings.get(this).enabled.value)
         controller.setNetworkAvailable(networkAvailable)
         networkCost?.let(controller::setNetworkCostClass)
         playback = controller
-        playbackAccountId = account.id
-        playbackRecord = record
-        playbackEndpointAccount = endpoint
         if (failedAccount == account.id) {
             failedAccount = null
             controller.playbackStartFailed()
@@ -324,7 +368,8 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     private fun createSession(player: Player): MediaLibrarySession {
-        val callback = SystemMediaLibrary(this, serviceScope, { ensurePlayback() }, { networkAvailable }, ::toggleCurrentFavourite)
+        val callback = SystemMediaLibrary(this, serviceScope, ::installed, { networkAvailable }, ::toggleCurrentFavourite,
+            { preparePlayback().await() }, { installed()?.let { savedAccount } })
             .also { libraryCallback = it }
         val builder = MediaLibrarySession.Builder(this, player, callback)
             .setLibraryErrorReplicationMode(MediaLibrarySession.LIBRARY_ERROR_REPLICATION_MODE_NON_FATAL)
@@ -435,11 +480,19 @@ class PlaybackService : MediaLibraryService() {
             it.release()
         }
         playback?.close()
+        savedAccount = null
         session = null; surfacePlayer = null; playback = null; playbackAccountId = null; playbackRecord = null; playbackEndpointAccount = null
     }
 
     /** Ends playback for sign-out (spec §14.7) and always clears the widget, even without a live controller. */
     fun releasePlayback() {
+        earlyPlay = null
+        loading?.cancel()
+        loading = null
+        retirePlayback()
+    }
+
+    private fun retirePlayback() {
         pending?.job?.cancel()
         removeStart()
         SystemArtworkProvider.clearAccount(playbackAccountId)
@@ -516,8 +569,12 @@ class PlaybackService : MediaLibraryService() {
     private fun deliver(start: PlaybackStart) {
         promote(start, start.generation)
         if (pending !== start || !start.job.isActive || (notice as? Opening)?.generation != start.generation) return
-        val player = if (releaseBindings.get() == 0) ensurePlayback() else null
-        if (player == null || player.providerInstanceId != start.accountId || pending !== start) {
+        serviceScope.launch { completeDelivery(start) }
+    }
+
+    private suspend fun completeDelivery(start: PlaybackStart) {
+        val player = preparePlayback().await()
+        if (player == null || player.providerInstanceId != start.accountId || pending !== start || !start.job.isActive) {
             start.job.cancel()
             return
         }
@@ -618,7 +675,7 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     private fun restorePaused() {
-        if (pending != null || playback?.state?.value?.playWhenReady == true) return
+        if (earlyPlay == AndroidPlaybackController.playbackChoice || pending != null || playback?.state?.value?.playWhenReady == true) return
         if (notice === Removed || session == null) {
             removeStart()
             return
@@ -664,22 +721,18 @@ class PlaybackService : MediaLibraryService() {
                 // Notification navigation uses getService. Hardware events can start us in the foreground.
                 val foreground = intent.data == null || toggle || key == KeyEvent.KEYCODE_MEDIA_PLAY
                 val answered = !foreground || answerStart()
-                val controller = ensurePlayback()
-                val playing = pending != null || controller?.state?.value?.playWhenReady == true
-                if (toggle && playing) {
-                    controller?.pause() ?: pending?.job?.cancel()
-                } else if ((toggle || key == KeyEvent.KEYCODE_MEDIA_PLAY) && !playing) {
-                    val blocked = controller?.providerInstanceId?.let { it in SavedAccountConnection.waitingForReconnect.value } == true
-                    if (answered && controller != null && controller.canStartFromMediaButton() &&
-                        (!blocked || controller.state.value.playingDownload)) {
-                        resumeQueue(controller)
-                        return START_NOT_STICKY
+                val playing = earlyPlay == AndroidPlaybackController.playbackChoice || pending != null || playback?.state?.value?.playWhenReady == true
+                when {
+                    key == KeyEvent.KEYCODE_MEDIA_PAUSE || toggle && playing -> pauseSelection()
+                    toggle || key == KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        if (answered && !playing) playWhenLoaded()
+                        else if (!playing) restorePaused()
                     }
-                } else {
-                    if (foreground) restorePaused()
-                    return super.onStartCommand(intent, flags, startId)
+                    else -> {
+                        if (foreground) restorePaused()
+                        return super.onStartCommand(intent, flags, startId)
+                    }
                 }
-                restorePaused()
             }
             // Media3 pairs its own actionless start with startForeground synchronously.
             else -> return super.onStartCommand(intent, flags, startId)
@@ -689,16 +742,60 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == LOCAL_BIND) {
-            if (releaseBindings.get() == 0) ensurePlayback()
+            if (releaseBindings.get() == 0) preparePlayback()
             LocalBinder()
         } else super.onBind(intent)
 
     @OptIn(UnstableApi::class)
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
-        ensurePlayback()
-        return session ?: createSession(
-            object : SimpleBasePlayer(Looper.getMainLooper()) { override fun getState(): State = State.Builder().build() },
-        ).also { session = it }
+        preparePlayback()
+        return session ?: createSession(RestoringPlayer()).also { session = it }
+    }
+
+    // Give Media3 a current item during restore. Otherwise it queues Pause behind its
+    // resumption future and can issue a deferred Play after the person has paused.
+    @OptIn(UnstableApi::class)
+    private inner class RestoringPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
+        override fun getState(): State = State.Builder()
+            .setAvailableCommands(Player.Commands.Builder().addAll(Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_TIMELINE,
+                Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS).build())
+            .setPlaylist(ImmutableList.of(MediaItemData.Builder(MEDIA_BUTTON).build()))
+            .setPlayWhenReady(earlyPlay == AndroidPlaybackController.playbackChoice || pending != null, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .build()
+
+        override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+            if (!playWhenReady) pauseSelection()
+            else if (libraryCallback?.selectingMusic() != true) playWhenLoaded()
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleSetMediaItems(items: MutableList<androidx.media3.common.MediaItem>, startIndex: Int, startPositionMs: Long) =
+            Futures.immediateVoidFuture()
+    }
+
+    private var earlyPlay: Long? = null
+
+    private fun pauseSelection() {
+        earlyPlay = null
+        playback?.pause() ?: AndroidPlaybackController.choosePlayback()
+        restorePaused()
+    }
+
+    private fun playWhenLoaded() {
+        if (earlyPlay == AndroidPlaybackController.playbackChoice || pending != null || playback?.state?.value?.playWhenReady == true) return
+        val choice = AndroidPlaybackController.choosePlayback()
+        earlyPlay = choice
+        serviceScope.launch {
+            val controller = preparePlayback().await()
+            if (earlyPlay != choice) return@launch
+            earlyPlay = null
+            if (choice != AndroidPlaybackController.playbackChoice) return@launch
+            if (controller != null && controller.canStartFromMediaButton() &&
+                (controller.providerInstanceId !in SavedAccountConnection.waitingForReconnect.value ||
+                    controller.state.value.playingDownload)) resumeQueue(controller)
+            else restorePaused()
+        }
     }
 
     override fun onDestroy() {
@@ -752,8 +849,14 @@ class PlaybackService : MediaLibraryService() {
             val player = service?.playback ?: bound?.takeUnless { it.isClosed }
             failedAccount = null
             if (player?.state?.value?.playWhenReady == true && player.providerInstanceId == start.accountId) {
-                if (service != null && service.ensurePlayback() !== player) {
-                    start.job.cancel()
+                if (service != null && service.installed() !== player) {
+                    service.serviceScope.launch {
+                        if (service.preparePlayback().await() === player && start.job.isActive) {
+                            takeOver(start)
+                            service.delivered = start
+                            start.controller.complete(player)
+                        } else start.job.cancel()
+                    }.invokeOnCompletion { if (it != null) start.job.cancel() }
                     return
                 }
                 takeOver(start)
@@ -789,7 +892,7 @@ class PlaybackService : MediaLibraryService() {
             if (start.accountId.isNotEmpty() && player.providerInstanceId != start.accountId) return false
             val service = running ?: return true
             return service.playback === player &&
-                AndroidAccountCredentialStore(service).activeAccountId() == start.accountId
+                service.installed() === player
         }
 
         internal fun failed(start: PlaybackStart, bound: AndroidPlaybackController?) {

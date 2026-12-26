@@ -60,13 +60,17 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var controller by remember { mutableStateOf<AndroidPlaybackController?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     DisposableEffect(context, lifecycle) {
+        var loading: Job? = null
         var bound = false
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                controller = (binder as? PlaybackService.LocalBinder)?.service?.ensurePlayback()
+                val service = (binder as? PlaybackService.LocalBinder)?.service ?: return
+                loading?.cancel()
+                loading = scope.launch { controller = service.preparePlayback().await() }
             }
-            override fun onServiceDisconnected(name: ComponentName?) { controller = null }
+            override fun onServiceDisconnected(name: ComponentName?) { loading?.cancel(); controller = null }
         }
         fun bind() {
             if (bound) return
@@ -75,6 +79,7 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
         }
         fun unbind() {
             if (!bound) return
+            loading?.cancel()
             context.unbindService(connection); bound = false; controller = null
         }
         // Bound only while started: a stopped screen must not be what keeps the service alive.

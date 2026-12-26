@@ -11,7 +11,7 @@ import androidx.media3.session.*
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.*
-import com.legitimateapps.dulcet.AndroidAccountCredentialStore
+import com.legitimateapps.dulcet.StoredAccount
 import com.legitimateapps.dulcet.CredentialStoreException
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.*
@@ -37,9 +37,11 @@ internal class SystemMediaLibrary(
     private val playback: () -> AndroidPlaybackController?,
     private val isNetworkAvailable: () -> Boolean,
     private val toggleCurrentFavourite: () -> Boolean,
+    private val awaitPlayback: suspend () -> AndroidPlaybackController?,
+    private val saved: () -> StoredAccount?,
 ) : MediaLibrarySession.Callback {
     constructor(context: Context, scope: CoroutineScope, playback: () -> AndroidPlaybackController?) :
-        this(context, scope, playback, { true }, { false })
+        this(context, scope, playback, { true }, { false }, { playback() }, { null })
 
     private class PlaylistPosition(val publication: AndroidLibraryPublication, val index: Int)
 
@@ -166,8 +168,18 @@ internal class SystemMediaLibrary(
         controller: MediaSession.ControllerInfo,
         isForPlayback: Boolean,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-        val player = playback()
-            ?: return Futures.immediateFailedFuture(IllegalStateException(context.getString(R.string.car_error_sign_in)))
+        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        val job = scope.launch {
+            val player = awaitPlayback()
+            if (player == null || session !== mediaSession)
+                future.setException(IllegalStateException(context.getString(R.string.car_error_sign_in)))
+            else if (!future.isCancelled) future.setFuture(resumption(player, isForPlayback))
+        }
+        job.invokeOnCompletion { if (it != null) future.cancel(false) }
+        return future
+    }
+
+    private fun resumption(player: AndroidPlaybackController, isForPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         val state = player.state.value
         val entry = (state.currentIndex ?: state.queue.lastIndex.takeIf { it >= 0 })?.let(state.queue::getOrNull)
             ?: return Futures.immediateFailedFuture(IllegalStateException(context.getString(R.string.car_error_nothing_playable)))
@@ -224,7 +236,7 @@ internal class SystemMediaLibrary(
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture(params) {
         trackParent(parentId)
         if (parentId == ROOT) {
-            if (!hasSavedAccount()) return@libraryFuture errorResult(signInError(), params)
+            if (saved() == null) return@libraryFuture errorResult(signInError(), params)
             return@libraryFuture LibraryResult.ofItemList(listOf(LIBRARY, PLAYLISTS, RADIO, RECENT).map(::builtInItem), params)
         }
         val reader = reader() ?: return@libraryFuture errorResult(signInError(), params)
@@ -444,13 +456,19 @@ internal class SystemMediaLibrary(
         // owns the lookup and starts playback itself, independently of that command queue.
         scope.launch {
             val requested = mediaItems.getOrNull(if (startIndex == C.INDEX_UNSET) 0 else startIndex)
-            val start = PlaybackStart(context, AndroidAccountCredentialStore(context).activeAccountId().orEmpty(),
+            val choice = AndroidPlaybackController.choosePlayback()
+            val player = awaitPlayback()
+            if (choice != AndroidPlaybackController.playbackChoice || this@SystemMediaLibrary.session !== session) return@launch
+            if (player == null) {
+                session.sendError(controller, signInError())
+                return@launch
+            }
+            val start = PlaybackStart(context, player.providerInstanceId,
                 requested?.mediaMetadata?.title?.toString().orEmpty(), coroutineContext.job)
             fun current() = start.generation == AndroidPlaybackController.playbackChoice &&
-                AndroidAccountCredentialStore(context).activeAccountId().orEmpty() == start.accountId
+                saved()?.id == start.accountId
             try {
                 ensureActive()
-                val player = playback() ?: throw CarError(signInError())
                 if (requested == null) throw CarError(badValueError())
                 PlaybackService.takeOver(start)
                 ensureActive()
@@ -652,14 +670,12 @@ internal class SystemMediaLibrary(
             ?: if (exactOnly) null else items.firstOrNull { foldLibraryName(it.name()).contains(foldLibraryName(query)) }
     }
 
-    private fun hasSavedAccount(): Boolean = runCatching { AndroidAccountCredentialStore(context).load() }.getOrNull() != null
-    private fun verifiedAccountId(): String = accountId?.takeIf { AndroidAccountCredentialStore(context).activeAccountId() == it } ?: throw CarError(signInError())
+    private fun verifiedAccountId(): String = accountId?.takeIf { saved()?.id == it } ?: throw CarError(signInError())
     private fun isOnline(reader: AndroidLibraryReader): Boolean = isNetworkAvailable() && reader.isServerReachable
 
     /** Asks the server for a song that Play wants while no screen of the app is open. */
     internal fun openConnectionForPlayback(player: AndroidPlaybackController): Boolean {
-        if (accountId?.let(SavedAccountConnection::isConnected) == true) return true
-        val account = try { AndroidAccountCredentialStore(context).load() } catch (_: CredentialStoreException) { return false } ?: return false
+        val account = saved() ?: return false
         if (account.id in SavedAccountConnection.waitingForReconnect.value) return false
         if (SavedAccountConnection.isConnected(account.id)) return true
         waitingPlayer = player
@@ -671,7 +687,7 @@ internal class SystemMediaLibrary(
     }
 
     private fun reader(): AndroidLibraryReader? {
-        val account = try { AndroidAccountCredentialStore(context).load() } catch (_: CredentialStoreException) { return null } ?: return null
+        val account = saved() ?: return null
         if (accountId != account.id) {
             issued.clear(); pages.clear(); stations.clear(); listed.clear(); lastSearch = null
             stopReconnectLoop(); reconnectWatch?.close(); reconnectWatch = null; watchedReader = null
@@ -917,7 +933,10 @@ internal class SystemMediaLibrary(
     ): ListenableFuture<LibraryResult<T>> {
         val future = SettableFuture.create<LibraryResult<T>>()
         val job = scope.launch {
-            try { future.set(block()) }
+            try {
+                awaitPlayback()
+                future.set(block())
+            }
             catch (timeout: TimeoutCancellationException) { future.set(errorResult(classifyError(timeout), params)) }
             catch (cancelled: CancellationException) { future.cancel(false); throw cancelled }
             catch (error: Exception) { future.set(errorResult(classifyError(error), params)) }

@@ -6,16 +6,21 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaButtonReceiver
 import com.legitimateapps.dulcet.library.SavedAccountConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import com.legitimateapps.dulcet.core.AndroidPlaybackStorage
 
-/**
- * Starts [com.legitimateapps.dulcet.playback.PlaybackService] for hardware play buttons only when
- * a signed-in account can act on them, avoiding an unsatisfied foreground-service start while
- * signed out or held for manual reconnect.
- */
+/** Keep hardware events in order even when the first one has to read the account pointer. */
 @OptIn(UnstableApi::class)
-class DulcetMediaButtonReceiver : MediaButtonReceiver() {
-    override fun shouldStartForegroundService(context: Context, intent: Intent): Boolean {
-        val id = AndroidAccountCredentialStore(context).activeAccountId() ?: return false
-        return id !in SavedAccountConnection.waitingForReconnect.value
+class DulcetMediaButtonReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val pending = goAsync()
+        CoroutineScope(AndroidPlaybackStorage.dispatcher).launch {
+            try {
+                val id = AndroidAccountCredentialStore(context).activeAccountId() ?: return@launch
+                if (id !in SavedAccountConnection.waitingForReconnect.value)
+                    MediaButtonReceiver().onReceive(context, intent)
+            } finally { pending.finish() }
+        }
     }
 }

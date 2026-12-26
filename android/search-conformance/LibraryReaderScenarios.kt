@@ -704,6 +704,7 @@ class LibraryReaderScenarios<A : ComponentActivity>(
             // The screen binds the service when it starts; it started before the binding existed.
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            waitOnMain("the bound controller") { service.get().playback != null }
             val playback = checkNotNull(service.get().playback) { "setup: the service has no controller" }
             assertTrue(playback.state.value.queue.isEmpty(), "setup: nothing is queued yet")
 
@@ -1374,6 +1375,7 @@ class LibraryReaderScenarios<A : ComponentActivity>(
             )
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            waitOnMain("the bound controller") { service.get().playback != null }
             val playback = checkNotNull(service.get().playback) { "setup: the service has no controller" }
             return block(playback)
         } finally {

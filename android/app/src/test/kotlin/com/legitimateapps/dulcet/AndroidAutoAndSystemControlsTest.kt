@@ -2,6 +2,8 @@
 
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.search.conformance.ensurePlayback
+
 import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
@@ -78,6 +80,31 @@ class AndroidAutoAndSystemControlsTest {
     /** The app's clock moves by [stepMs] in 10 real ms: no faster than real, or the app gives up on a slow machine's server. */
     private fun await(what: String, timeoutMs: Long = 15_000L, stepMs: Long = 10L, done: () -> Boolean) {
         waitOnMain(what, timeoutMillis = timeoutMs, advanceMainByMillis = stepMs, condition = done)
+    }
+
+    @Test fun playDuringRestoreStartsTheSavedSongOnce() = duringRestore(pause = false)
+    @Test fun pauseDuringRestoreCancelsPlay() = duringRestore(pause = true)
+
+    private fun duringRestore(pause: Boolean) {
+        val account = AndroidAccountCredentialStore(context).save("Car", server.url, "u", "p", true)
+        com.legitimateapps.dulcet.search.conformance.leaveEarlierRun(context, account.id, server.url, listOf("good-2"), emptyList())
+        val service = Robolectric.buildService(PlaybackService::class.java).create().also { serviceController = it }.get()
+        val info = androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            context.packageName, 12345, 12345, 1, 1, true, android.os.Bundle.EMPTY, false)
+        val session = assertNotNull(service.onGetSession(info))
+        session.player.play()
+        val choice = AndroidPlaybackController.playbackChoice
+        session.player.play()
+        assertEquals(choice, AndroidPlaybackController.playbackChoice)
+        if (pause) session.player.pause()
+        assertNull(service.playback)
+        await("saved song") { service.playback != null }
+        val player = assertNotNull(service.playback)
+        assertEquals("good-2", player.state.value.queue.single().track.rawId)
+        assertSame(session, service.sessions.single())
+        if (!pause) await("saved Play") { player.state.value.playWhenReady }
+        assertEquals(!pause, player.state.value.playWhenReady)
+        assertEquals(choice + 1, AndroidPlaybackController.playbackChoice)
     }
 
     @Test fun pauseCancelsTheCarsPendingPlayAndItsNextSong() {
