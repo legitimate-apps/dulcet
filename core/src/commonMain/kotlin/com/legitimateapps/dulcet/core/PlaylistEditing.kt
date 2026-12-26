@@ -853,6 +853,16 @@ internal class PlaylistEditor(
         }
     }
 
+    /**
+     * Creates a playlist that holds an album's tracks in its order. The album is read first when its tracks are not
+     * cached; without them nothing is created, for an empty playlist is not what was asked for.
+     */
+    suspend fun createFromAlbum(name: String, albumRawId: String, isPublic: Boolean? = null): PlaylistCreateRecord {
+        if (name.isBlank()) return PlaylistCreateRecord(PlaylistEditRecord.Invalid, null)
+        val songs = albumSongs(albumRawId) ?: return PlaylistCreateRecord(PlaylistEditRecord.NotCached, null)
+        return create(name, songs, isPublic = isPublic)
+    }
+
     fun rename(playlistId: String, name: String): PlaylistEditRecord {
         val trimmed = name.trim()
         // The reference server ignores an empty name (OBSERVED), so one is never queued.
@@ -897,21 +907,23 @@ internal class PlaylistEditor(
     }
 
     /** Appends an album's tracks in its order. Reads the album first when its tracks are not cached. */
-    suspend fun appendAlbum(playlistId: String, albumRawId: String): PlaylistEditRecord {
+    suspend fun appendAlbum(playlistId: String, albumRawId: String): PlaylistEditRecord =
+        append(playlistId, albumSongs(albumRawId) ?: return PlaylistEditRecord.NotCached)
+
+    /** An album's tracks in its order, read first when they are not cached; null when they can't be had. */
+    private suspend fun albumSongs(albumRawId: String): List<String>? {
         reader.checkConfined()
         val cached = cache.album(albumRawId)
         var album = albumRawId
         if (cached == null || !cached.detailComplete) {
-            if (!reader.online) return PlaylistEditRecord.NotCached
+            if (!reader.online) return null
             when (val read = reader.readAlbumDetail(albumRawId)) {
                 DetailReadResult.Read -> Unit
                 is DetailReadResult.Replaced -> album = read.rawId
-                else -> return PlaylistEditRecord.NotCached
+                else -> return null
             }
         }
-        val tracks = cache.albumTracks(album).map { it.rawId }
-        if (tracks.isEmpty()) return PlaylistEditRecord.NotCached
-        return append(playlistId, tracks)
+        return cache.albumTracks(album).map { it.rawId }.ifEmpty { null }
     }
 
     /**
