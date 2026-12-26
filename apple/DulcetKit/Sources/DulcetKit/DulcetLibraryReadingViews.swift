@@ -2148,6 +2148,11 @@ struct DulcetReaderItemMenuItems: View {
         }
         DulcetPlaylistLibraryMenuItems(item: item)
         DulcetPlaylistDownloadMenuItem(item: item)
+#if os(iOS)
+        if item.kind == .album || item.kind == .playlist, store.isSessionItem(item.id) {
+            DulcetWatchMenuItem(kind: item.kind == .album ? .album : .playlist, raw: item.id.rawID, title: item.displayTitle)
+        }
+#endif
         if item.kind == .album, let artistID = item.artistID {
             Button(DulcetStrings.goToArtist, systemImage: "music.mic") { store.showReaderPage(.artist(artistID)) }
         }
@@ -2203,6 +2208,11 @@ struct DulcetReaderItemMenuItems: View {
             }
             DulcetPlaylistLibraryMenuItems(item: item)
             DulcetPlaylistDownloadMenuItem(item: item)
+#if os(iOS)
+            if item.kind == .album || item.kind == .playlist, store.isSessionItem(item.id) {
+                DulcetWatchMenuItem(kind: item.kind == .album ? .album : .playlist, raw: item.id.rawID, title: item.displayTitle)
+            }
+#endif
         }
         Section {
             if item.kind == .album, let artistID = item.artistID {
@@ -3142,6 +3152,13 @@ struct DulcetReaderFavouritesView: View {
             }
 #endif
         }
+#if os(iOS)
+        .dulcetPageBarItem(.more, isShown: store.watch?.installed == true && store.downloadsEnabled) {
+            DulcetPageMoreMenu(identifier: "dulcet.favorites.more") {
+                DulcetWatchMenuItem(kind: .favorites, raw: "", title: DulcetStrings.readerFavorites)
+            }
+        }
+#endif
     }
 
     @ViewBuilder

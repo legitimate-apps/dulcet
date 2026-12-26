@@ -1045,6 +1045,12 @@ struct DulcetAccountConnectionView: View {
                 .dulcetAccessibilityNavigationRowInsets()
             }
 #if os(iOS)
+            if let watch = store.watch, watch.installed {
+                NavigationLink { DulcetWatchSettings(watch: watch) } label: {
+                    Label(DulcetStrings.appleWatch, systemImage: "applewatch")
+                }
+                .dulcetAccessibilityNavigationRowInsets()
+            }
             if store.snapshot.accountConnection.isConnected, let services = store.librarySession?.streamingServices {
                 Group {
                     if services.isOffered {
