@@ -37,7 +37,7 @@ struct DulcetWatchSettings: View {
                     let size = Set(list.songs.map(\.id)).reduce(Int64.zero) { $0 + (watch.sizes[$1] ?? 0) }
                     VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                         Text(list.title)
-                        let label = list.songs.isEmpty ? DulcetStrings.downloading
+                        let label = !list.resolved ? DulcetStrings.downloading
                             : count == list.songs.count ? WatchWords.ready : WatchWords.progress(count, of: list.songs.count)
                         Text(label + " · " + ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                             .font(.subheadline).foregroundStyle(.secondary)
@@ -47,7 +47,7 @@ struct DulcetWatchSettings: View {
                 }
             }
             if watch.failed || watch.manifest.lists.contains(where: {
-                $0.songs.isEmpty || $0.songs.contains { watch.sizes[$0.id] == nil }
+                !$0.resolved || $0.songs.contains { watch.sizes[$0.id] == nil }
             }) {
                 Button(DulcetStrings.retryDownload) { watch.retry() }
             }

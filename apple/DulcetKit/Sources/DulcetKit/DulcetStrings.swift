@@ -7,6 +7,7 @@ enum WatchWords {
         String(localized: "\(count) of \(total)")
     }
 #if os(watchOS)
+    static let downloading = String(localized: "Downloading")
     static let downloads = String(localized: "Downloads")
     static let shuffle = String(localized: "Shuffle")
     static let play = String(localized: "Play")

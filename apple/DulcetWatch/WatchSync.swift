@@ -6,7 +6,8 @@ import WatchConnectivity
 final class WatchSync: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = WatchSync()
     let root = URL.applicationSupportDirectory.appending(path: "Downloads", directoryHint: .isDirectory)
-    @Published var library: WatchLibrary
+    // The half-second player sample changes position without redrawing every cover.
+    var library: WatchLibrary
     @Published var failed = false
     var stopPlayback: (() -> Void)?
     private let session = WCSession.default
@@ -46,10 +47,11 @@ final class WatchSync: NSObject, ObservableObject, WCSessionDelegate {
     func save(clean: Bool = false) -> Bool {
         do {
             if clean { library.reconcile() }
+            objectWillChange.send()
             try JSONEncoder().encode(library).write(to: json, options: .atomic)
             if clean {
                 let names = Set(library.files.values.flatMap { [$0.name, cover($0.id).lastPathComponent] })
-                for url in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                for url in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
                     where url.lastPathComponent != json.lastPathComponent && !names.contains(url.lastPathComponent) {
                     try? FileManager.default.removeItem(at: url)
                 }
@@ -118,10 +120,14 @@ final class WatchSync: NSObject, ObservableObject, WCSessionDelegate {
                 try FileManager.default.moveItem(at: url, to: destination)
             }
             if let artwork { try? artwork.write(to: cover(file.id), options: .atomic) }
+            let previous = library
             library.files[file.id] = file
-            library.reconcile()
-            guard save() else { library.files[file.id] = nil; library.reconcile(); return }
-            save(clean: true)
+            guard save(clean: true) else {
+                library = previous
+                try? FileManager.default.removeItem(at: destination)
+                try? FileManager.default.removeItem(at: cover(file.id))
+                return
+            }
             publish()
         } catch { failed = true }
     }
@@ -136,7 +142,8 @@ final class WatchSync: NSObject, ObservableObject, WCSessionDelegate {
                              error: (any Error)?) {
         Task { @MainActor in
             self.apply(self.session.receivedApplicationContext[WatchWire.manifest] as? Data)
-            self.refresh()
+            if self.session.receivedApplicationContext.isEmpty { self.refresh() }
+            else { self.publish() }
         }
     }
 

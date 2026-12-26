@@ -20,7 +20,7 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
     private let drain: () -> Void
     private let session = WCSession.default
     private(set) var installed = false
-    private(set) var manifest = WatchWire.unpack(WatchManifest.self, UserDefaults.standard.data(forKey: key)) ?? WatchManifest()
+    private(set) var manifest: WatchManifest
     private(set) var sizes: [UUID: Int64] = [:]
     private var subscriptions: [UUID: any DulcetLibraryWindowSubscribing] = [:]
     private var tracks: [UUID: DulcetTrack] = [:]
@@ -35,6 +35,7 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
 
     init(store: DulcetPresentationStore, downloads: any DulcetWatchDownloads,
          artwork: any DulcetStoredArtworkReading, drain: @escaping () -> Void) {
+        manifest = WatchWire.unpack(WatchManifest.self, UserDefaults.standard.data(forKey: Self.key)) ?? WatchManifest()
         self.store = store
         self.downloads = downloads
         self.artwork = artwork
@@ -63,7 +64,7 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
         let account = manifest.accounts.first { $0.provider == provider } ?? WatchAccount(provider: provider)
         manifest.accounts.insert(account)
         if !manifest.lists.contains(where: { $0.account == account && $0.kind == kind && $0.raw == raw }) {
-            manifest.lists.append(WatchList(account: account, kind: kind, raw: raw, title: title))
+            manifest.lists.append(WatchList(account: account, kind: kind, raw: raw, title: title, resolved: false))
             changed()
         }
         subscribe()
@@ -141,6 +142,7 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
         }
         // A cold cache can supply transfer inputs but cannot evict yesterday's live collection.
         if window.freshness == .live || list.songs.isEmpty {
+            list.resolved = true
             list.songs = next
             if let title = window.header?.displayTitle { list.title = title }
             if list != manifest.lists[index] {
@@ -272,6 +274,7 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
         received(session.receivedApplicationContext[WatchWire.receipt] as? Data)
         subscribe()
         wake()
+        receiveReports()
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState,
@@ -328,7 +331,7 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
     }
 
     private func receiveReports() {
-        guard !processing, let library = store?.librarySession, let reader = library.reader as? any DulcetWatchReporting,
+        guard !processing, !inbox.isEmpty, let library = store?.librarySession, let reader = library.reader as? any DulcetWatchReporting,
               let provider = library.account?.providerInstanceID else { return }
         processing = true
         Task {

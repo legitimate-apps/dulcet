@@ -48,7 +48,7 @@ private struct Downloads: View {
                             VStack(alignment: .leading) {
                                 Text(list.title)
                                 let count = list.count(in: sync.library.files)
-                                Text(count == list.songs.count
+                                Text(!list.resolved ? WatchWords.downloading : count == list.songs.count
                                      ? WatchWords.ready + " · " + WatchWords.songs(count)
                                      : WatchWords.progress(count, of: list.songs.count))
                                     .font(.caption).foregroundStyle(.secondary)
@@ -96,7 +96,7 @@ private struct Songs: View {
                     Button(WatchWords.shuffle, systemImage: "shuffle") { player.start(list, shuffled: true); player.showControls = true }
                     Button(WatchWords.play, systemImage: "play.fill") { player.start(list); player.showControls = true }
                 }.disabled(songs.isEmpty)
-                if list.count(in: sync.library.files) < list.songs.count {
+                if !list.resolved || list.count(in: sync.library.files) < list.songs.count {
                     Button(WatchWords.retry) { sync.refresh() }
                 }
                 ForEach(songs.indices, id: \.self) { index in

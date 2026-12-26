@@ -1638,6 +1638,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             credentialGeneration: credentialStore?.credentialGeneration ?? 0)
         if let downloadController {
             try downloadController.replaceUnconfirmedAccount(previous: previous, confirmed: confirmed)
+            onQueueRemoved?(instanceID)
         } else {
             playbackController?.disconnect()
         }

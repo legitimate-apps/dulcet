@@ -22,6 +22,7 @@ struct WatchList: Codable, Equatable, Identifiable {
     let raw: String
     var title: String
     var songs: [WatchSong] = []
+    var resolved = true
 
     func count(in files: [UUID: WatchFile]) -> Int {
         songs.lazy.filter { files[$0.id] != nil }.count
@@ -90,7 +91,14 @@ struct WatchLibrary: Codable {
     }
 
     func playable(_ list: WatchList) -> [WatchSong] {
-        complete[list.id]?.songs ?? list.songs.filter { files[$0.id] != nil }
+        let available = complete[list.id]?.songs ?? list.songs.filter { files[$0.id] != nil }
+        let taps = pending.filter { $0.account == list.account && $0.heart != nil }
+        guard !taps.isEmpty else { return available }
+        return available.map { song in
+            var copy = song
+            if let value = taps.last(where: { $0.raw == song.raw })?.heart { copy.heart = value }
+            return copy
+        }
     }
 
     mutating func report(_ account: WatchAccount, _ raw: String, began: Int64,
@@ -120,7 +128,7 @@ struct WatchLibrary: Codable {
                 && list.count(in: files) == list.songs.count
         }
         for list in manifest.lists {
-            if list.count(in: files) == list.songs.count { complete[list.id] = list }
+            if list.resolved && list.count(in: files) == list.songs.count { complete[list.id] = list }
             if let old = complete[list.id] { keep.formUnion(old.songs.map(\.id)) }
         }
         if let queue { keep.formUnion(queue.songs.map(\.id)) }
