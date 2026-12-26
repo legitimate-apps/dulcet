@@ -26,6 +26,10 @@ import UIKit
 #endif
 
 enum DulcetStrings {
+    static let appleWatch = text("watch.name", "Apple Watch")
+    static let downloadToWatch = text("watch.download", "Download to Apple Watch")
+    static let onWatch = text("watch.chosen", "Added to Apple Watch")
+    static let watchOriginals = text("watch.originals", "Keep Lossless Originals")
     static let close = text("action.close", "Close")
     static let signIn = text("account.signIn", "Sign In")
     static let playbackSettings = text("settings.playback", "Playback")

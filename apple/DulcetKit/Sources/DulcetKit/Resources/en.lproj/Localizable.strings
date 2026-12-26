@@ -1093,3 +1093,8 @@
 "info.comment" = "Comments";
 "info.kbps" = "%lld kbps";
 "info.bits" = "%lld-bit";
+
+"watch.name" = "Apple Watch";
+"watch.download" = "Download to Apple Watch";
+"watch.chosen" = "Added to Apple Watch";
+"watch.originals" = "Keep Lossless Originals";
