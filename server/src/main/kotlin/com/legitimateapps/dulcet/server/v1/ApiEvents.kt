@@ -82,13 +82,19 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                     if (visible(connection,e) && !connection.channel.trySend(e).isSuccess) connection.channel.close()
                 }
             }
-            // Commands become unsafe to carry out after ten seconds. Other hints retain one day,
-            // with a hard row cap so an unattended listener cannot grow storage without bound.
-            ctx.db.write {
-                execute("DELETE FROM api_event WHERE at<? OR seq<(SELECT COALESCE(MAX(seq),0)-10000 FROM api_event)",clock()-86400000)
-            }
         } finally { observing = false }
     }
+
+    private val expired = "at<? OR seq<(SELECT COALESCE(MAX(seq),0)-10000 FROM api_event)"
+
+    internal fun maintenance() {
+        val cutoff = clock() - 86_400_000
+        if (ctx.db.read { long("SELECT EXISTS(SELECT 1 FROM api_event WHERE $expired)", cutoff) } == 0L) return
+        ctx.db.write {
+            execute("DELETE FROM api_event WHERE seq IN (SELECT seq FROM api_event WHERE $expired ORDER BY seq LIMIT 10000)", cutoff)
+        }
+    }
+
     private fun translateJournal() {
         data class Change(val seq:Long,val type:String,val id:String,val user:String?,val op:String)
         val rows=ctx.db.read { query("SELECT seq,type,id,user_id,op FROM api_journal WHERE seq>? ORDER BY seq",journalHead) { Change(it.long("seq"),it.string("type"),it.string("id"),it.stringOrNull("user_id"),it.string("op")) } }
@@ -192,9 +198,11 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                 if(resume!=null) {
                     val prefix="ev_${ctx.journal.instanceId}_"
                     val seq=resume.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.toLongOrNull()
-                    val exists=seq!=null && ctx.db.read { long("SELECT COUNT(*) FROM api_event WHERE instance=? AND seq=?",ctx.journal.instanceId,seq) }>0
+                    // A resume must see the same gap even if maintenance has yet to remove the old hints.
+                    val cutoff=clock()-86_400_000
+                    val exists=seq!=null && ctx.db.read { long("SELECT COUNT(*) FROM api_event WHERE instance=? AND seq=? AND NOT ($expired)",ctx.journal.instanceId,seq,cutoff) }>0
                     if(!exists) gap=true else {
-                        ctx.db.read { query("SELECT * FROM api_event WHERE instance=? AND seq>? AND (type!='command' OR at>?) ORDER BY seq",ctx.journal.instanceId,seq,clock()-10000, map=::event) }.filter { visible(connection,it) }.forEach { if(!channel.trySend(it).isSuccess) gap=true }
+                        ctx.db.read { query("SELECT * FROM api_event WHERE instance=? AND seq>? AND at>=? AND (type!='command' OR at>?) ORDER BY seq",ctx.journal.instanceId,seq,cutoff,clock()-10000, map=::event) }.filter { visible(connection,it) }.forEach { if(!channel.trySend(it).isSuccess) gap=true }
                     }
                 }
                 connections.add(connection)
