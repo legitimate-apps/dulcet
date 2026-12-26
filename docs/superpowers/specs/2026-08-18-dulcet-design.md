@@ -3030,6 +3030,8 @@ no audio passes between them.
 - **Choices.** Next and Previous follow the shared order. After three seconds or on the first song, Previous
   restarts the song for everyone, also from the lock screen. Concurrent skips leave a turn once. Every player follows
   the winning entry even on a tied turn. A pending move replays just the lifted entries before their destination.
+  Shuffle and drags across the window boundary send the new order in the same turn. Everyone prepares
+  the new successor without restarting the current song.
 - **Songs.** A session token identifies the same server. Elsewhere match title, artist, album and length. A missing,
   failed or short copy sits out until a playable song. Each device prepares the shared successor under the next
   turn's name and drops it on a jump or change of successor. A finish within a second of the expected end lets

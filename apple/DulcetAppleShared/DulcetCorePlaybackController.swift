@@ -1807,7 +1807,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             case .retry:
                 retryCurrentEntry()
             case let .setShuffle(enabled):
-                applyEdit(queueClient.setShuffle(enabled: enabled))
+                setShuffle(enabled)
             case .cycleRepeat:
                 applyEdit(queueClient.cycleRepeatMode())
             case .pause, .seek:
@@ -1937,7 +1937,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             ) else { return }
             seek(to: position, session: session)
         case let .setShuffle(enabled):
-            applyEdit(queueClient.setShuffle(enabled: enabled))
+            setShuffle(enabled)
         case .cycleRepeat:
             applyEdit(queueClient.cycleRepeatMode())
         case .retry:
@@ -2111,6 +2111,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     // MARK: Queue editing (spec §14.1, §14.2)
+
+    private func setShuffle(_ enabled: Bool) {
+        guard applyEdit(queueClient.setShuffle(enabled: enabled)) else { return }
+        listenLink?.shuffled()
+        listenRefreshPreload()
+    }
 
     @discardableResult
     func edit(_ intent: DulcetQueueEditIntent) -> Bool {

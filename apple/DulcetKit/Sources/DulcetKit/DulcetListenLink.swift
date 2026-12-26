@@ -67,6 +67,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     func pickedEntry()
     func queueChanged(removing ids: [String])
     func moved(_ ids: [String])
+    func shuffled()
     func songFailed()
     func preloadAdvanced()
     @discardableResult func songEnded(at seconds: Double) -> Bool
@@ -318,9 +319,46 @@ public enum DulcetListenWait: Equatable, Sendable {
         let lifted = Set(ids)
         guard let end = rows.rows.lastIndex(where: { lifted.contains($0.id) }) else { return }
         let before = rows.rows[(end + 1)...].first.map { shared($0.id) }
+        let upcoming = Set(queue.state.upcoming.map(\.id))
+        let outside = ids.filter { !upcoming.contains(shared($0)) }
+        if !outside.isEmpty || (suppliesQueue && before.map { !upcoming.contains($0) } == true) {
+            return shareOrder(rows, bringing: Set(outside))
+        }
         let revision = queue.state.revision
         perform(.move(ids.map(shared), before: before))
         if queue.state.revision != revision { onSend?(queue.state) }
+    }
+
+    func shuffled() {
+        guard active, !applying, let rows = player?.listenRows else { return }
+        last = rows
+        shareOrder(rows)
+    }
+
+    private func shareOrder(_ rows: DulcetListenRows, bringing: Set<String> = []) {
+        let state = queue.state
+        guard let now = rows.rows.firstIndex(where: { $0.id == rows.current }),
+              shared(rows.rows[now].id) == state.current else { return }
+        let known = Dictionary(state.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let window: [DulcetListenEntry]
+        if suppliesQueue {
+            let first = max(0, now - DulcetListenState.maximumPlayed)
+            window = rows.rows[first...min(rows.rows.count - 1, now + DulcetListenState.maximumUpcoming)]
+                .map { known[shared($0.id)] ?? entry($0) }
+        } else {
+            // A guest shuffles the songs they have. Leave missing copies in their slots.
+            let upcoming = Set(state.upcoming.map(\.id))
+            let ordered = rows.rows[(now + 1)...].compactMap { row -> DulcetListenEntry? in
+                let id = shared(row.id)
+                if upcoming.contains(id) { return known[id] }
+                return bringing.contains(row.id) && known[id] == nil ? entry(row) : nil
+            }
+            let present = Set(ordered.map(\.id))
+            var order = ordered.makeIterator()
+            let arranged = state.entries.map { present.contains($0.id) ? (order.next() ?? $0) : $0 }
+            window = arranged + Array(order)
+        }
+        if queue.perform(.reorder(turn: state.turn, entries: window)) != nil { onSend?(queue.state) }
     }
 
     /// Sends the next part of a queue longer than one message holds.
@@ -457,8 +495,15 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     /// The shared songs in the order of this device's queue.
     private func sharedOrder(_ state: DulcetListenState) -> [String] {
+        guard let rows = player?.listenRows else { return [] }
         let ids = Set(state.entries.map(\.id))
-        return (player?.listenRows?.rows ?? []).map { shared($0.id) }.filter(ids.contains)
+        let order = rows.rows.map { shared($0.id) }
+        if rows.current.map(shared) == state.current, let now = order.firstIndex(where: { $0 == state.current }) {
+            // A new window can have the right relative order but sit behind the old one.
+            let upcoming = state.upcoming.map(\.id).filter { found[$0] != nil }
+            if !order[(now + 1)...].starts(with: upcoming) { return [] }
+        }
+        return order.filter(ids.contains)
     }
 
     private func takenOut(of state: DulcetListenState) -> [String] {

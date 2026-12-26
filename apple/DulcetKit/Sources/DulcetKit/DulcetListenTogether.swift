@@ -89,6 +89,8 @@ public enum DulcetListenChange: Equatable, Sendable {
     case remove([String])
     /// A drag names only what was lifted and the gap where it landed.
     case move([String], before: String?)
+    /// A new window in the same turn, for Shuffle or a drag across its edge.
+    case reorder(turn: Int, entries: [DulcetListenEntry])
     /// Skip, Previous, a tapped song or a song's own end. It names the turn it leaves, so two
     /// people who skip the same song at once skip one song. `playing` is whether music sounds then,
     /// `ended` that the song before it came to its own end, as it is about to on every device.
@@ -177,6 +179,9 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             entries.removeAll { lifted.contains($0.id) }
             let gap = anchor.flatMap { id in upcoming.firstIndex { $0.id == id } }
             entries.insert(contentsOf: moved, at: gap ?? entries.endIndex)
+        case let .reorder(expected, window):
+            guard expected == turn, window.contains(where: { $0.id == current }) else { return }
+            entries = window
         case let .go(leaving, to, plays, byItself):
             guard turn == leaving, entries.contains(where: { $0.id == to }) else { return }
             current = to
