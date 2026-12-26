@@ -65,7 +65,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     func step(forward: Bool, plays: Bool)
     func pickedQueue()
     func pickedEntry()
-    func queueChanged()
+    func queueChanged(removing ids: [String])
     func moved(_ ids: [String])
     func songFailed()
     func preloadAdvanced()
@@ -112,8 +112,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     private var localID: [String: String] = [:]
     private var found: [String: DulcetTrack] = [:]
     private var absent: Set<String> = []
-    /// Every song that has been in the shared queue. The rest of a queue too long for one message never was.
-    private var everShared: Set<String> = []
+    private var suppliesQueue = false
     private var search: Task<Void, Never>?
     /// The queue here when both were last the same.
     private var last: DulcetListenRows?
@@ -256,11 +255,12 @@ public enum DulcetListenWait: Equatable, Sendable {
         onOwnChange?(.skipped(to: entry.title))
     }
 
-    func queueChanged() {
+    func queueChanged(removing ids: [String]) {
         guard active, !applying, !needsQueue, let rows = player?.listenRows, let before = last, rows != before else { return }
         last = rows
         // A removal can also refill the shared window. Send the resulting list once.
         let revision = queue.state.revision
+        if !ids.isEmpty { perform(.remove(ids.map(shared))) }
         shareEdits(rows, before: before)
         refill(rows)
         if queue.state.revision != revision { onSend?(queue.state) }
@@ -273,7 +273,7 @@ public enum DulcetListenWait: Equatable, Sendable {
             sharedID = [:]
             localID = [:]
         }
-        everShared = []
+        suppliesQueue = true
         missing = nil
         waiting = nil
         last = rows
@@ -283,10 +283,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
 
     private func shareEdits(_ rows: DulcetListenRows, before: DulcetListenRows) {
-        let nowIDs = Set(rows.rows.map(\.id)), thenIDs = Set(before.rows.map(\.id))
-        let gone = before.rows.map(\.id).filter { !nowIDs.contains($0) }.map(shared)
-        if !gone.isEmpty { perform(.remove(gone)) }
-
+        let thenIDs = Set(before.rows.map(\.id))
         let known = Set(queue.state.entries.map(\.id))
         let limit = rows.rows.firstIndex { $0.id == rows.current }.map { $0 + DulcetListenState.maximumUpcoming } ?? 0
         var anchor: String?, group: [DulcetListenRows.Row] = [], added: [DulcetListenRows.Row] = [], next = false
@@ -322,7 +319,7 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     /// Sends the next part of a queue longer than one message holds.
     private func refill(_ rows: DulcetListenRows) {
-        guard queue.state.upcoming.count < Self.refillsBelow, let end = queue.state.entries.last?.id,
+        guard suppliesQueue, queue.state.upcoming.count < Self.refillsBelow, let end = queue.state.entries.last?.id,
               let place = rows.rows.firstIndex(where: { shared($0.id) == end }) else { return }
         let more = rows.rows[(place + 1)...].prefix(DulcetListenState.maximumUpcoming - Self.refillsBelow)
         if !more.isEmpty { perform(.add(more.map(entry), after: end)) }
@@ -336,7 +333,6 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     private func perform(_ change: DulcetListenChange) {
         guard let state = queue.perform(change) else { return }
-        everShared.formUnion(state.entries.map(\.id))
         switch change {
         case .replace, .go:
             shownList = state.list
@@ -351,6 +347,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         guard active else { return }
         let before = queue.state
         let reply = queue.receive(state)
+        if queue.state.replaces(before) { suppliesQueue = false }
         if keepsQueue, queue.state.replaces(before) {
             guard player?.listenSetAside() == true else { return accountEnding() }
             keepsQueue = false
@@ -384,8 +381,6 @@ public enum DulcetListenWait: Equatable, Sendable {
         awaitingName = nil
         defer { player.listenRefreshPreload() }
         resolve(state.entries)
-        if shownList != state.list { everShared = [] }
-        everShared.formUnion(state.entries.map(\.id))
         let needsJump = shownTurn != state.turn || player.listenRows?.current.map(shared) != current || waiting != nil
         let unavailable = absent.contains(current) || (failed?.id == current && failed?.turn == state.turn)
         guard unavailable || shownList != state.list || needsJump || last == nil
@@ -426,7 +421,10 @@ public enum DulcetListenWait: Equatable, Sendable {
         if !gone.isEmpty { player.listenRemove(gone) }
         let new = here.filter { local($0.id) == nil }
         if !new.isEmpty { player.listenAdd(new.compactMap { found[$0.id] }) { learn($0, new) } }
-        player.listenArrange(here.compactMap { local($0.id) })
+        // A jump can trim the history. Leave the intervening songs in place.
+        if here.map(\.id) != sharedOrder(state) {
+            player.listenArrange(here.compactMap { local($0.id) })
+        }
     }
 
     private func change(_ body: () -> Void) {
@@ -457,12 +455,10 @@ public enum DulcetListenWait: Equatable, Sendable {
         return (player?.listenRows?.rows ?? []).map { shared($0.id) }.filter(ids.contains)
     }
 
-    /// Own entries still to come that somebody has taken out of the shared queue. Songs already heard may
-    /// have left the message only because it has a limit.
     private func takenOut(of state: DulcetListenState) -> [String] {
-        guard let rows = player?.listenRows, let now = rows.rows.firstIndex(where: { $0.id == rows.current }) else { return [] }
-        let ids = Set(state.entries.map(\.id))
-        return rows.rows[(now + 1)...].map(\.id).filter { everShared.contains(shared($0)) && !ids.contains(shared($0)) }
+        guard let removed = state.removed, let rows = player?.listenRows else { return [] }
+        let gone = Set(removed).subtracting(state.entries.map(\.id))
+        return rows.rows.map(\.id).filter { $0 != rows.current && gone.contains(shared($0)) }
     }
 
     /// Finds every song on this device's server: at once when the server is the same, otherwise by

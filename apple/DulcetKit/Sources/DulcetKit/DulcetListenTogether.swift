@@ -115,6 +115,8 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
     public fileprivate(set) var list = 0
     /// The first selection identifies the queue across distant windows, even on a tied list number.
     fileprivate(set) var listID: String?
+    /// A window can lose entries at either end without anyone removing them.
+    fileprivate(set) var removed: [String]?
     public fileprivate(set) var playing = true
     /// This turn followed the one before it by itself.
     public fileprivate(set) var ended = false
@@ -149,6 +151,7 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
     fileprivate mutating func apply(_ change: DulcetListenChange) {
         switch change {
         case let .replace(new, start, sameQueue):
+            removed = nil
             entries = new
             current = new.contains { $0.id == start } ? start : new.first?.id
             turn += 1
@@ -161,8 +164,11 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             entries.insert(contentsOf: fresh, at: position(after: anchor) ?? entries.endIndex)
         case let .remove(ids):
             // The song that is playing leaves by a skip, never by being removed under everyone.
-            let removed = Set(ids)
-            entries.removeAll { $0.id != current && removed.contains($0.id) }
+            let requested = Set(ids)
+            let gone = entries.map(\.id).filter { $0 != current && requested.contains($0) }
+            guard !gone.isEmpty else { return }
+            removed = Array(((removed ?? []) + gone).suffix(Self.maximumUpcoming + Self.maximumPlayed))
+            entries.removeAll { requested.contains($0.id) && $0.id != current }
         case let .move(ids, anchor):
             let upcomingIDs = Set(upcoming.map(\.id))
             let lifted = Set(ids).intersection(upcomingIDs)
@@ -177,6 +183,10 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             turn += 1
             playing = plays
             ended = byItself
+        }
+        if let removed {
+            let present = Set(entries.map(\.id))
+            self.removed = removed.filter { !present.contains($0) }
         }
         trim()
     }

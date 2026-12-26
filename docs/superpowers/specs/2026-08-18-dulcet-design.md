@@ -3024,7 +3024,9 @@ no audio passes between them.
 - **Queue.** Only the inviter offers their queue. Guests keep asking once a second until a queue arrives or they
   pick music themselves. `GroupSessionMessenger` carries the same format 1 snapshot, up to 20 entries behind and
   150 ahead. A distant choice sends a new window with the same list identity. Older versions ignore that
-  optional field and use the list number.
+  optional field and use the list number. Only explicit removals in the optional removed field delete
+  entries by queue entry ID. A message without it removes nothing, even when a jump, move or insertion
+  pushes songs out of the window.
 - **Choices.** Next and Previous follow the shared order. After three seconds or on the first song, Previous
   restarts the song for everyone, also from the lock screen. Concurrent skips leave a turn once. Every player follows
   the winning entry even on a tied turn. A pending move replays just the lifted entries before their destination.

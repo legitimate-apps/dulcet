@@ -91,13 +91,36 @@ import Testing
         link.onSend = { sent.append($0) }
 
         player.listenRows?.rows.removeSubrange(1...120)
-        link.queueChanged()
+        link.queueChanged(removing: rows[1...120].map(\.id))
 
         #expect(sent.count == 1)
         let state = try #require(sent.first)
         _ = other.receive(state)
         #expect(other.state.current == "0")
         #expect(other.state.upcoming.map(\.id) == rows.dropFirst(121).map(\.id))
+    }
+
+    @MainActor @Test func onlyAnExplicitRemovalCanTakeASongFromTheInvitersQueue() throws {
+        let rows = (0..<300).map { DulcetListenRows.Row(id: String($0), track: track(String($0))) }
+        let player = Player(rows: .init(rows: rows, current: "0", session: "1", plays: true))
+        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        #expect(link.begin(hosts: true) { _ in })
+        var guest = DulcetListenQueue(me: Self.b)
+        _ = guest.receive(link.queue.state)
+        link.receive(try #require(guest.perform(.add([song("Extra")], after: "0"))))
+        link.receive(try #require(guest.perform(.move(["5"], before: "2"))))
+        link.receive(try #require(guest.perform(.go(leaving: 1, to: "119", playing: true, ended: false))))
+        #expect(player.listenRows?.current == "119")
+        _ = guest.receive(link.queue.state)
+        let removal = try #require(guest.perform(.remove(["123"])))
+        var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(removal)) as? [String: Any])
+        legacy["removed"] = nil
+        link.receive(try JSONDecoder().decode(DulcetListenState.self, from: JSONSerialization.data(withJSONObject: legacy)))
+        #expect(player.listenRows?.rows == rows)
+        var other = DulcetListenQueue(me: Self.c)
+        _ = other.receive(link.queue.state)
+        link.receive(try #require(other.perform(.remove(["124"]))))
+        #expect(player.listenRows?.rows == rows.filter { $0.id != "124" })
     }
 
     @Test func aWholeLibraryStillFitsInOneMessage() throws {
@@ -287,7 +310,7 @@ import Testing
             listenRows = DulcetListenRows(rows: zip(ids, tracks).map { .init(id: $0, track: $1) }, current: ids[index], session: "2", plays: plays)
         }
         func listenAdd(_ tracks: [DulcetTrack], named: ([String]) -> Void) {}
-        func listenRemove(_ ids: [String]) {}
+        func listenRemove(_ ids: [String]) { listenRows?.rows.removeAll { ids.contains($0.id) } }
         func listenArrange(_ ids: [String]) {}
         func listenJump(to id: String, plays: Bool) {
             listenRows?.current = id

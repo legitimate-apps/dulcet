@@ -2114,12 +2114,23 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     @discardableResult
     func edit(_ intent: DulcetQueueEditIntent) -> Bool {
+        var removed: [String] = []
+        if listenLink != nil {
+            switch intent {
+            case let .removeEntries(ids): removed = ids.map(\.rawValue)
+            case .clearUpcoming:
+                if let snapshot = queueClient.snapshot().snapshot {
+                    removed = snapshot.entries.dropFirst(Int(snapshot.currentIndex) + 1).map(\.queueEntryId)
+                }
+            default: break
+            }
+        }
         guard applyQueueIntent(intent) else { return false }
         switch intent {
         case .jump, .goOn: break
         case let .move(id, _): listenLink?.moved([id.rawValue])
         case let .moveEntries(ids, _): listenLink?.moved(ids.map(\.rawValue))
-        default: listenLink?.queueChanged()
+        default: listenLink?.queueChanged(removing: removed)
         }
         listenRefreshPreload()
         return true
