@@ -552,7 +552,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         /** A song nobody reads any more is gone after this long; a paused one is fetched again from where it stopped. */
         private const val IDLE_NANOS = 600_000_000_000L
         private const val AHEAD = 2
-        private const val FIRST = 5
+        private const val FIRST = 3
         private const val FIRST_MILLIS = 8_000L
         private const val JUST_NOW_MILLIS = 600_000L
         private const val FIRST_LOOK_MILLIS = 250L
