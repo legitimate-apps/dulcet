@@ -1408,9 +1408,12 @@ internal class DownloadPolicyEngine(
         return StoredFilesVerificationResult(missingDownloadIds, missingFileRawIds, removedCacheIds)
     }
 
-    internal fun retryStoppedDownloads(serverId: String, now: Long): List<DownloadId> =
+    internal fun retryStoppedDownloads(serverId: String, now: Long, explicit: Boolean = false): List<DownloadId> =
         database.transactionWithResult {
-            records(serverId).filter { it.isRetryExhausted && !isCacheOnly(it.identity) }.map { row ->
+            records(serverId).filter {
+                it.isRetryExhausted && (explicit || it.updatedAtWallClock <= now - 1.days.inWholeMilliseconds) &&
+                    !isCacheOnly(it.identity)
+            }.map { row ->
                 restartInterrupted(row, now)
                 row.downloadId
             }

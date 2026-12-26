@@ -1015,11 +1015,15 @@ class DownloadPolicyTest {
         repeat(5) { engine.recordFailure(stopped.downloadId, DomainError.Server.Known(70), NOW) }
         engine.recordFailure(waiting.downloadId, DomainError.Server.Known(70), NOW)
         val before = engine.record(waiting.downloadId)
-        assertEquals(listOf(stopped.downloadId), engine.retryStoppedDownloads(SERVER_ID, NOW))
+        val tomorrow = NOW + 1.days.inWholeMilliseconds
+        assertTrue(engine.retryStoppedDownloads(SERVER_ID, tomorrow - 1).isEmpty())
+        assertEquals(listOf(stopped.downloadId), engine.retryStoppedDownloads(SERVER_ID, tomorrow))
         assertEquals(before, engine.record(waiting.downloadId))
         assertEquals(0L, engine.record(stopped.downloadId)?.retryAttempt)
         assertEquals(DownloadState.Queued, engine.record(stopped.downloadId)?.state)
-        assertTrue(engine.retryStoppedDownloads(SERVER_ID, NOW).isEmpty())
+        repeat(5) { engine.recordFailure(stopped.downloadId, DomainError.Server.Known(70), tomorrow) }
+        assertTrue(engine.retryStoppedDownloads(SERVER_ID, tomorrow).isEmpty())
+        assertEquals(listOf(stopped.downloadId), engine.retryStoppedDownloads(SERVER_ID, tomorrow, explicit = true))
     }
 
     @Test

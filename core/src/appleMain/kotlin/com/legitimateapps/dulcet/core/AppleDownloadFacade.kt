@@ -790,8 +790,8 @@ public class AppleDownloadClient(
     public fun retryStoppedDownloads(explicit: Boolean): Boolean = try {
         if (identityRejected || !hasStoppedDownloads()) return false
         requireNotNull(database).database.transactionWithResult {
-            val ids = requireNotNull(engine).retryStoppedDownloads(account.providerInstanceId, wallClockNow())
-            if (explicit) ids.forEach(::clearMeteredOverride)
+            val ids = requireNotNull(engine).retryStoppedDownloads(account.providerInstanceId, wallClockNow(), explicit)
+            ids.forEach(::clearMeteredOverride)
             ids.isNotEmpty()
         }
     } catch (_: Throwable) { false }

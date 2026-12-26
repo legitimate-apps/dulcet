@@ -136,7 +136,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var missingFileRawIDs: Set<String> = []
     private var pendingMissingNoticeRawIDs: Set<String> = []
     private var stoppedNoticeRawIDs: Set<String> = []
-    private var retriedAtLaunch: Set<String> = []
     private var assetsSyncTask: Task<Void, Never>?
     private var assetsSyncPending = false
     private var needsInitialAssetSync = true
@@ -2211,9 +2210,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func retryStoppedAtLaunch() {
-        // A launch just to deliver a background transfer must not give a broken song endless rounds.
-        guard reconciled, isAppActive, let account, retriedAtLaunch.insert(account.providerInstanceID).inserted,
-              client?.retryStoppedDownloads(explicit: false) == true else { return }
+        guard reconciled, isAppActive, client?.retryStoppedDownloads(explicit: false) == true else { return }
         notifyDownloadStateChanged()
         if !awaitingInitialMembership { wakeDownloads() }
     }
