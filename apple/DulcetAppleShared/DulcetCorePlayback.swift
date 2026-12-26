@@ -242,6 +242,7 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
     }
 
     var receivedPlaybackBytes: UInt64 { sessionResource.receivedPlaybackBytes }
+    var waitingForServerCapacity: Bool { sessionResource.waitingForServerCapacity }
     func beginPlaybackSeek() { sessionResource.beginPlaybackSeek() }
     func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
         sessionResource.observeTransfers(observer)
