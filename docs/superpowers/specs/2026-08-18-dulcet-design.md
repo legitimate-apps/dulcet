@@ -3016,37 +3016,34 @@ above. With 0.01 dB less, R&B reached 1.025% and Dance reached 1.034%.
 
 ### 12.16 Listening together
 
-On iPhone, iPad and Mac a SharePlay session shares one queue and one clock. Every device streams from its own account;
-no audio passes between them.
+On iPhone, iPad and Mac, SharePlay shares one queue and one clock. Each device streams from its own account.
+Apple TV and Android do not join.
 
-- **Clock.** `AVPlayerPlaybackCoordinator` keeps the players at the same place. Each device reads a song from its own
-  address, so an item is named by its shared queue entry and the turn it is played in, never by its URL.
-- **Queue.** Only the inviter offers their queue. Guests keep asking once a second until a queue arrives or they
-  pick music themselves. `GroupSessionMessenger` carries the same format 1 snapshot, up to 20 entries behind and
-  150 ahead. A distant choice sends a new window with the same list identity. Older versions ignore that
-  optional field and use the list number. Only explicit removals in the optional removed field delete
-  entries by queue entry ID. A message without it removes nothing, even when a jump, move or insertion
-  pushes songs out of the window.
-- **Choices.** Next and Previous follow the shared order. After three seconds or on the first song, Previous
-  restarts the song for everyone, also from the lock screen. An unseekable stream starts a fresh turn
-  of that song. Concurrent skips leave a turn once. Every player follows
-  the winning entry even on a tied turn. A pending move replays just the lifted entries before their destination.
-  Shuffle and drags across the window boundary send the new order in the same turn. Everyone prepares
-  the new successor without restarting the current song.
-- **Songs.** A session token identifies the same server. Elsewhere match title, artist, album and length. A missing,
-  failed or short copy sits out until a playable song. Each device prepares the shared successor under the next
-  turn's name and drops it on a jump or change of successor. A finish within a second of the expected end lets
-  it take over. An end reported elsewhere allows two seconds for that handover here. Group status, the reason
-  for waiting and Leave are available even with no local player item.
-- **Afterwards.** The inviter keeps playing without a pause when the group ends or they leave. Their queue,
-  edits and position stay saved throughout, including across a relaunch. Inviting again reopens the same
-  listen at its saved place if the player needs a new stream. Only a whole list chosen by someone
-  else makes them a guest for the rest of the session. Guests use a temporary queue and get their own back
-  paused at its saved place on leaving, session end, account switch or relaunch. During restoration the saved
-  place stands until a seek succeeds or playback progresses, even across another stop or switch.
-  At the last shared song's natural end, Play starts it again in a new turn. The inviter's station
-  or AutoPlay can supply the next songs for everyone then. List feeding and crossfade rest while together.
-- **Not in it.** Apple TV and Android.
+- **Joining.** Version 2 has its own activity identifier and message format. The app declines an older
+  invitation and asks both listeners to update. Only the inviter offers a personal list. Everyone sets
+  their saved queue aside. If nobody offers or chooses music in about twenty seconds, each listener
+  leaves and gets their own queue back.
+- **Sound.** The inviter keeps the open player item, playback session and attempt. Its entry has the same
+  ID in the temporary queue. The coordinator names the item by that ID and the turn, so a replay starts
+  afresh. Crossfade rests during the group.
+- **Order.** Everyone edits a temporary copy of the same list. The invitation starts with up to 20 songs
+  behind and 150 ahead. Below 50 ahead the inviter adds the next part from the order at invitation time.
+  Only the shared part appears in Up Next. Dragging to the end and Add to Queue use that end. A new list
+  chosen for everyone replaces the invitation and its private continuation. A large update travels in
+  parts and takes effect together.
+- **Choices.** Concurrent skips leave a turn once. Pending additions and moves can be repeated on the
+  winning list. Shuffle, moves and removals change the shared order and prepared successor without
+  restarting the current song. Previous after three seconds or on the first song restarts it for everyone.
+- **Songs.** A session token identifies the same server. Elsewhere match title, artist, album and length.
+  A missing, failed or short copy sits out. A finish within a second of the expected end allows handover
+  to the prepared song. An end reported elsewhere allows two seconds for that handover here.
+- **More music.** Whoever chose the list supplies its pages and controls AutoPlay. Another listener on
+  the same server can take over a station or a paged list from its shared place. Someone joining after
+  completion gets the stopped list. Play starts a new turn. Play or Try Again can retry a failed last song.
+- **Leaving.** Discard the temporary queue. Guests return paused at their saved places. The inviter
+  continues at the current position if the original entry is playing, otherwise returns to the last
+  original entry reached. Only that selection and place carry back. The saved songs, order, Shuffle,
+  station and library paging position stay personal. An abrupt quit leaves the pre-group queue on disk.
 
 ---
 
