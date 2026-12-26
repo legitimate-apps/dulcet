@@ -283,7 +283,8 @@ private fun TvHintOnCover(account: SearchAccount?, hint: TvPlayerHint, focus: Fo
     Column(Modifier.fillMaxWidth().padding(TvSpacing.s).background(Color.Black.copy(alpha = .78f), RoundedCornerShape(TV_CARD_RADIUS))
         .padding(TvSpacing.m), verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
         Row(horizontalArrangement = Arrangement.spacedBy(TvSpacing.m), verticalAlignment = Alignment.CenterVertically) {
-            if (LocalDensity.current.fontScale <= 1.3f) TvServiceCovers(account, hint.songs, TV_HINT_COVER)
+            // At the largest text the words need the whole width.
+            if (LocalDensity.current.fontScale <= 1.3f) TvServiceCovers(account, hint.songs, TV_HINT_COVER) // design-token: allow a limit, not a size
             Text(stringResource(SharedR.string.streaming_hint_station), style = MaterialTheme.typography.titleMedium, color = Color.White)
         }
         val spoken = stringResource(SharedR.string.streaming_hint_connect)
