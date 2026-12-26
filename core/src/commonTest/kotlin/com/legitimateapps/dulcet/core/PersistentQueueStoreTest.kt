@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 import kotlinx.coroutines.test.runTest
 import kotlin.random.Random
 
@@ -25,6 +26,27 @@ class PersistentQueueStoreTest {
         assertEquals(queueA, reopenedStore.load(accountA))
         assertEquals(queueB, reopenedStore.load(accountB))
         assertEquals(accountA, reopenedStore.activeServerId())
+        driver.close()
+    }
+
+    @Test
+    fun aRolledBackSkipKeepsTheCommittedSong() {
+        val driver = createTestDriver()
+        val database = DulcetDatabaseStore.open(driver).database
+        val store = PersistentQueueStore(database)
+        val server = ServerId("server:skip")
+        store.replaceQueue(queueState(server, listOf("a", "b", "c"), 0))
+        store.activate(server)
+        val entries = store.loadActive()!!.entries
+        store.setCurrentIndex(server, 1)
+        assertSame(entries, store.loadActive()!!.entries)
+
+        database.transaction {
+            store.setCurrentIndex(server, 2)
+            assertEquals(2, store.loadActive()!!.currentIndex)
+            rollback()
+        }
+        assertEquals(1, store.loadActive()!!.currentIndex)
         driver.close()
     }
 

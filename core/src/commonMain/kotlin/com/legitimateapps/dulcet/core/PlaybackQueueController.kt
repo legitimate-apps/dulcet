@@ -343,38 +343,31 @@ internal class PlaybackQueueController(
                 albumRawId = item.albumRawId,
             )
         }
-        queues.replaceQueue(
-            QueueState(
-                serverId = serverId,
-                entries = entries,
-                currentIndex = null,
-                repeatMode = repeatMode,
-                shuffleState = QueueShuffleState.Disabled,
-                station = request.station,
-            ),
-        )
-        queues.activate(serverId)
         val ordered = if (request.shuffle) {
-            val shuffled = queues.enableShuffle(serverId, shuffleRandom)
-            // Shuffle names no song, so one that can play now opens it rather than a probe.
-            val ready = shuffled.entries.indexOfFirst { canPlayItem(it.providerItemId) }
-            if (ready > 0) queues.move(serverId, shuffled.entries[ready].queueEntryId, 0) else shuffled
-        } else {
-            queues.load(serverId)
-        }
+            entries.toMutableList().apply {
+                shuffle(shuffleRandom)
+                // Shuffle names no song, so one that can play now opens it rather than a probe.
+                val ready = indexOfFirst { canPlayItem(it.providerItemId) }
+                if (ready > 0) add(0, removeAt(ready))
+            }
+        } else entries
         val currentIndex = when {
             request.shuffle -> 0
             allowUnavailable -> selectedOriginalIndex
             else -> request.items.take(selectedOriginalIndex).count { canPlayItem(it.itemId) }
         }
-        val selected = if (request.shuffle) {
-            ordered.entries[currentIndex]
-        } else {
-            entries[currentIndex]
-        }
-        val persisted = ordered.entries.indexOfFirst { it.queueEntryId == selected.queueEntryId }
-        check(persisted >= 0)
-        queues.setCurrentIndex(serverId, persisted)
+        val state = QueueState(
+            serverId = serverId,
+            entries = ordered,
+            currentIndex = currentIndex,
+            repeatMode = repeatMode,
+            shuffleState = if (request.shuffle) QueueShuffleState.Enabled else QueueShuffleState.Disabled,
+            station = request.station,
+        )
+        queues.replaceQueue(state, original = entries, activate = true)
+        // Shuffle used to start the saved entry, whose duration has millisecond precision.
+        val first = ordered[currentIndex]
+        val selected = if (request.shuffle) first.copy(duration = first.duration?.inWholeMilliseconds?.milliseconds) else first
         return beginSession(selected, replacingQueue = true, allowUnavailableCurrent = allowUnavailable)
     }
 
@@ -758,8 +751,7 @@ internal class PlaybackQueueController(
      */
     fun startCurrent(): PlaybackQueueTransition {
         if (playback.currentSession != null) return emptyTransition()
-        val serverId = queues.activeServerId() ?: return emptyTransition()
-        val state = queues.load(serverId)
+        val state = queues.loadActive() ?: return emptyTransition()
         val index = state.currentIndex ?: return emptyTransition()
         skippedPastFailures.clear()
         return startAt(state, index, resume = true)
@@ -777,8 +769,7 @@ internal class PlaybackQueueController(
      */
     fun preloadNext(playbackSessionId: PlaybackSessionId): PlaybackQueueTransition {
         if (!acceptsCommand(playbackSessionId)) return emptyTransition()
-        val serverId = queues.activeServerId() ?: return emptyTransition()
-        val state = queues.load(serverId)
+        val state = queues.loadActive() ?: return emptyTransition()
         val next = upcomingEntry(state)
         val existing = registeredPreload
         if (existing != null && existing.queueEntryId == next?.queueEntryId) return emptyTransition()
@@ -838,10 +829,8 @@ internal class PlaybackQueueController(
      * facade that must report it as a refusal checks the returned snapshot.
      */
     fun jumpTo(queueEntryId: QueueEntryId, allowUnavailable: Boolean = false): PlaybackQueueTransition {
-        val serverId = queues.activeServerId() ?: return emptyTransition()
-        val state = queues.load(serverId)
-        val index = state.entries.indexOfFirst { it.queueEntryId == queueEntryId }
-        if (index < 0) return emptyTransition()
+        val state = queues.loadActive() ?: return emptyTransition()
+        val index = state.order.positions[queueEntryId] ?: return emptyTransition()
         skippedPastFailures.clear()
         return startAt(state, index, allowUnavailableCurrent = allowUnavailable)
     }
@@ -855,8 +844,7 @@ internal class PlaybackQueueController(
      * is nothing to try again.
      */
     fun retryCurrent(allowUnavailableCurrent: Boolean = false): PlaybackQueueTransition {
-        val serverId = queues.activeServerId() ?: return emptyTransition()
-        val state = queues.load(serverId)
+        val state = queues.loadActive() ?: return emptyTransition()
         val index = state.currentIndex ?: return emptyTransition()
         val entry = state.entries[index]
         // An explicit, contact-authorized probe may retry this entry without changing the
@@ -1064,8 +1052,7 @@ internal class PlaybackQueueController(
 
     fun restoreCurrentPaused(): PlaybackQueueTransition {
         if (playback.currentSession != null || finishedAwaitingAutoplayKey != null) return emptyTransition()
-        val serverId = queues.activeServerId() ?: return emptyTransition()
-        val state = queues.load(serverId)
+        val state = queues.loadActive() ?: return emptyTransition()
         val entry = state.currentIndex?.let(state.entries::get) ?: return emptyTransition()
         if (!canPlayItem(entry.providerItemId)) return emptyTransition()
         registeredPreload?.let { playback.discardPreloaded(it.start.attemptId) }
@@ -1230,8 +1217,7 @@ internal class PlaybackQueueController(
         val stop = PlaybackQueueTransition(snapshot(), null, effects)
         val owner = playbackFailureOwner(error)
         if (owner == PlaybackFailureOwner.NotAFailure) return stop
-        val serverId = queues.activeServerId() ?: return stop
-        val state = queues.load(serverId)
+        val state = queues.loadActive() ?: return stop
         val failed = state.currentIndex?.let(state.entries::get) ?: return stop
         if (playback.currentSession?.queueEntryId != failed.queueEntryId) return stop
         // A request can be the first observation that this account went offline while the OS
@@ -1297,8 +1283,7 @@ internal class PlaybackQueueController(
         takesOverPreloaded: Boolean = false,
     ): PlaybackQueueTransition {
         skippedPastFailures.clear()
-        val serverId = queues.activeServerId() ?: return emptyTransition()
-        val state = queues.load(serverId)
+        val state = queues.loadActive() ?: return emptyTransition()
         val current = state.currentIndex ?: return emptyTransition()
         val direction = if (delta > 0) QueueTravel.Forward else QueueTravel.Backward
         val target = state.steppedIndex(direction)
@@ -1414,8 +1399,8 @@ internal class PlaybackQueueController(
 
     private fun preloadWillTakeOver(): Boolean {
         val preload = registeredPreload ?: return false
-        val serverId = queues.activeServerId() ?: return false
-        return upcomingEntry(queues.load(serverId))?.queueEntryId == preload.queueEntryId
+        val state = queues.loadActive() ?: return false
+        return upcomingEntry(state)?.queueEntryId == preload.queueEntryId
     }
 
     private fun completePreloadedAdvance(
@@ -1437,10 +1422,9 @@ internal class PlaybackQueueController(
         endHeldForPreload = false
         travel = QueueTravel.Forward
         pausedStartAttempt = null
-        val serverId = queues.activeServerId()
-        if (preload == null || serverId == null) return PlaybackQueueTransition(snapshot(), null, effects)
-        val index = queues.load(serverId).entries.indexOfFirst { it.queueEntryId == preload.queueEntryId }
-        if (index >= 0) queues.setCurrentIndex(serverId, index)
+        val state = queues.loadActive()
+        if (preload == null || state == null) return PlaybackQueueTransition(snapshot(), null, effects)
+        state.order.positions[preload.queueEntryId]?.let { queues.setCurrentIndex(state.serverId, it) }
         // The handover is a start from the top (§15.5): clear the item's saved position after
         // the outgoing session's own write, as beginSession does, so a relaunch cannot restore it.
         return PlaybackQueueTransition(
@@ -1480,8 +1464,7 @@ internal class PlaybackQueueController(
     private fun advanceAfterNaturalCompletion(
         terminalEffects: List<PlaybackCoreEffect>,
     ): PlaybackQueueTransition {
-        val serverId = queues.activeServerId() ?: return emptyTransition(terminalEffects)
-        val state = queues.load(serverId)
+        val state = queues.loadActive() ?: return emptyTransition(terminalEffects)
         val current = state.currentIndex ?: return emptyTransition(terminalEffects)
         val point = stopPoint
         if (point != null && state.stopsAfterCurrent(point)) {

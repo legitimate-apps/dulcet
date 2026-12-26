@@ -241,8 +241,8 @@ public struct DulcetUpNextSection: View {
     private func observeRowFrames() {
         guard let drag = handleDrag else { return }
         var current: [Int: CGRect] = [:]
-        for (index, id) in drag.entryIDs.enumerated() {
-            if let frame = rowFrames[id] { current[index] = frame }
+        for (id, frame) in rowFrames {
+            if let index = drag.indicesByID[id] { current[index] = frame }
         }
         handleDrag?.observe(currentFrames: current)
     }
@@ -963,7 +963,7 @@ public struct DulcetUpNextList: View {
         if let entry = lift.entry {
             DulcetPlayerQueueRow(
                 track: entry.track,
-                sourceDisplayName: DulcetUpNextModel(nowPlaying: nowPlaying).sourceDisplayName,
+                sourceDisplayName: nowPlaying?.sourceDisplayName,
                 accessibilityLayout: false,
                 isEditing: false,
                 activationIdentifier: "dulcet.upNext.lifted",

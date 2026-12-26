@@ -1308,6 +1308,27 @@ internal class BoundSeenCache internal constructor(
     fun track(rawId: String): CachedTrack? =
         queries.selectTrack(serverId, rawId).executeAsOneOrNull()?.toCached(credits("track", rawId))
 
+    /** Named songs in queue order, omitting gone and identity-only rows. */
+    fun queueTracks(rawIds: List<String>): List<CachedTrack> = rawIds.chunked(256).flatMap { ids ->
+        val tracks = queries.selectTracksForSearch(serverId, ids).executeAsList().associateBy { it.raw_id }
+        val credits = searchCredits("track", ids)
+        // A name-only credit links only when exactly one artist has that spelling.
+        val names = credits.values.mapNotNull { it.firstOrNull() }
+            .filter { it.artistRawId == null && it.name.isNotBlank() }
+            .associate { it.name to normalizeSearchText(it.name) }
+        val artists = if (names.isEmpty()) emptyMap() else {
+            queries.selectArtistsNamed(serverId, names.values.distinct()).executeAsList()
+                .filter { it.normalized_name == names[it.name] }.groupBy { it.name }
+        }
+        ids.mapNotNull { id ->
+            val track = tracks[id] ?: return@mapNotNull null
+            val songCredits = credits[id].orEmpty()
+            val artist = songCredits.firstOrNull()?.takeIf { it.name.isNotBlank() }
+            val link = artist?.let { it.artistRawId ?: artists[it.name]?.singleOrNull()?.raw_id }
+            track.toCached(songCredits, link)
+        }
+    }
+
     /** Who put each song in the playlist, by the song's id, as its songs were last read. */
     fun playlistAdders(rawId: String): Map<String, PlaylistAdder> =
         playlistAdders(queries.selectPlaylistAddedBy(serverId, rawId).executeAsOneOrNull()?.added_by)
@@ -1910,11 +1931,14 @@ internal class BoundSeenCache internal constructor(
         )
     }
 
-    private fun Cache_track.toCached(credits: List<CacheCredit>) = CachedTrack(
+    private fun Cache_track.toCached(
+        credits: List<CacheCredit>,
+        artistLink: String? = artistLinkFor(credits.firstOrNull()),
+    ) = CachedTrack(
         record = toRecord(credits),
         rawId = raw_id,
         row = CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
-        artistLinkRawId = artistLinkFor(credits.firstOrNull()),
+        artistLinkRawId = artistLink,
         metadataMissing = metadata_missing == 1L,
         userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
     )

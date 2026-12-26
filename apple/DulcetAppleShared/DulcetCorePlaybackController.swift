@@ -4843,13 +4843,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         publish(queueClient.snapshot())
     }
 
-    /// The queue as it is shown. Every position report presents it again, about twice a second, and
-    /// it may hold thousands of entries, so it is made only when the queue, the catalog or the
-    /// current entry changed.
+    /// The catalog can omit entries, so keep the displayed position for each core position.
+    /// Skipping a song then needs only a lookup, even when the same track occurs twice.
     private struct PresentedQueue {
         let entriesRevision: Int64
         let catalogRevision: Int
-        let currentIndex: Int32
+        var currentIndex: Int32
         /// Every entry, as the core holds them.
         let all: [ApplePlaybackQueueEntryDto]
         /// Entry identities aligned with the tracks the catalog can speak for. An entry the catalog
@@ -4857,25 +4856,31 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         /// different entry of the other.
         let entries: [DulcetQueueEntry]
         let tracks: [DulcetTrack]
-        let currentEntryIndex: Int?
+        let displayedIndices: [Int?]
+        var currentEntryIndex: Int? {
+            let index = Int(currentIndex)
+            return displayedIndices.indices.contains(index) ? displayedIndices[index] : nil
+        }
     }
 
     private var lastPresentedQueue: PresentedQueue?
 
     private func presentedQueue(_ snapshot: ApplePlaybackQueueSnapshotDto) -> PresentedQueue {
-        if let last = lastPresentedQueue, last.entriesRevision == snapshot.entriesRevision,
-           last.catalogRevision == catalogRevision, last.currentIndex == snapshot.currentIndex {
+        if var last = lastPresentedQueue, last.entriesRevision == snapshot.entriesRevision,
+           last.catalogRevision == catalogRevision {
+            last.currentIndex = snapshot.currentIndex
             return last
         }
         let all = snapshot.entries
         var entries: [DulcetQueueEntry] = []
-        var currentEntryIndex: Int?
+        entries.reserveCapacity(all.count)
+        var displayedIndices = [Int?](repeating: nil, count: all.count)
         for (offset, entry) in all.enumerated() {
             guard let track = catalog[DulcetProviderItemID(
                 providerInstanceID: entry.providerInstanceId,
                 rawID: entry.rawId
             )] else { continue }
-            if offset == Int(snapshot.currentIndex) { currentEntryIndex = entries.count }
+            displayedIndices[offset] = entries.count
             entries.append(DulcetQueueEntry(
                 id: DulcetQueueEntryID(entry.queueEntryId),
                 track: track,
@@ -4884,7 +4889,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         let presented = PresentedQueue(entriesRevision: snapshot.entriesRevision, catalogRevision: catalogRevision,
             currentIndex: snapshot.currentIndex, all: all, entries: entries, tracks: entries.map(\.track),
-            currentEntryIndex: currentEntryIndex)
+            displayedIndices: displayedIndices)
         lastPresentedQueue = presented
         return presented
     }
