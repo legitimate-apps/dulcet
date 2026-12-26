@@ -254,15 +254,19 @@ struct DulcetOfflineLibrarySection: View {
             // occupies, and the streaming cache with its own action. A Form gives each control
             // its own row; one shared row would let a picker's hit area take a neighbour's tap.
             Section {
-                automaticDownloadsToggle
+                if store.canDownload {
+                    automaticDownloadsToggle
 #if !os(macOS)
-                automaticDownloadsOnCellularToggle
+                    automaticDownloadsOnCellularToggle
 #endif
-                downloadAtmosToggle
+                    downloadAtmosToggle
+                } else {
+                    Text(DulcetStrings.downloadsOff)
+                }
             } header: {
                 Text(DulcetStrings.offlineMusic)
             } footer: {
-                automaticProgress
+                if store.canDownload { automaticProgress }
             }
             .accessibilityElement(children: .contain)
             Section(DulcetStrings.offlineStorage) {

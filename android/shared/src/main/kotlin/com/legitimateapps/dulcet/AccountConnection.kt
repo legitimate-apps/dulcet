@@ -179,12 +179,15 @@ private suspend fun connectAndSave(
                             store.load() != previousActive) return@onStorage null
                         val continued = if (continuesSaved)
                             store.saveAuthenticatedContinuation(requireNotNull(previous), confirmed, enroll) else null
-                        if (continued == null) store.saveAdditional(confirmed, enroll)
+                        val kept = if (continued == null) store.saveAdditional(confirmed, enroll)
                         else {
                             if (continued.id != store.activeAccountId() && store.activate(continued.id) == null)
                                 throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
                             continued
                         }
+                        (store as? AndroidAccountCredentialStore)
+                            ?.rememberDownloadAccess(kept.id, result.account.capabilities.permissions.download)
+                        kept
                     }
                 } ?: return AccountConnectOutcome.Superseded
                 SavedAccountConnection.connectedOnTheForm(saved.id)

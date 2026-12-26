@@ -123,11 +123,13 @@ public struct DulcetConnectedAccountSummary: Sendable, Hashable {
     public let normalizedServerURL: String
     public let canonicalUsername: String?
     public let serverIdentity: String
+    public let canDownload: Bool
 
-    public init(serverName: String, normalizedServerURL: String, canonicalUsername: String? = nil, serverIdentity: String = "") {
+    public init(serverName: String, normalizedServerURL: String, canonicalUsername: String? = nil, serverIdentity: String = "", canDownload: Bool = true) {
         self.serverName = serverName
         self.normalizedServerURL = normalizedServerURL
         self.canonicalUsername = canonicalUsername
+        self.canDownload = canDownload
         self.serverIdentity = serverIdentity
     }
 }

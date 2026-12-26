@@ -224,6 +224,12 @@ public class AndroidLibraryReader internal constructor(
             // before any of it.
             compose(readerScope, reportedForeground).also { made ->
                 built = made
+                account?.let { current ->
+                    made.session.reader.downloadUsername = current.username
+                    made.session.reader.downloadAccessChanged = { allowed ->
+                        AndroidDownloadController.downloadAccessChanged(current.providerInstanceId, allowed)
+                    }
+                }
                 made.session.reader.reconnectObserver = { outcome ->
                     serverAvailableForPlayback = when (outcome) {
                         is ReaderConnectionOutcome.Read -> true

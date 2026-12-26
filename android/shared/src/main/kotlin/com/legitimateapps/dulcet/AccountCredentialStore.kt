@@ -302,6 +302,10 @@ public class AndroidAccountCredentialStore public constructor(
         return confirmed
     }
 
+    internal fun rememberDownloadAccess(id: String, allowed: Boolean) {
+        com.legitimateapps.dulcet.core.AndroidServerIdentity.rememberDownloadAccess(applicationContext, id, allowed)
+    }
+
     internal fun resumeDownloads(id: String) {
         com.legitimateapps.dulcet.downloads.AndroidDownloads.controller(applicationContext, this, id)?.resumeAfterSignIn()
     }

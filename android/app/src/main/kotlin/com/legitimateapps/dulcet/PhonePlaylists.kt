@@ -43,6 +43,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import com.legitimateapps.dulcet.downloads.LocalCanDownload
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -441,12 +442,12 @@ internal fun PlaylistScreen(
                             val wanted = playlistDownload?.wanted == true
                             val waitingSpace = playlistDownload != null && wanted && lacksSpace && playlistDownload.pendingCount > 0 &&
                                 !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount)
-                            if (!wanted || waitingSpace || playlistDownload?.hasGivenUp == true) PhoneMenuItem(
+                            if (LocalCanDownload.current && (!wanted || waitingSpace || playlistDownload?.hasGivenUp == true)) PhoneMenuItem(
                                 text = { Text(stringResource(SharedR.string.download_album)) },
                                 leadingIcon = { Icon(DulcetIcons.Download, null) },
                                 onClick = { menu = false; requests.setPlaylistDownload(rawId, true) },
                                 modifier = Modifier.testTag("playlist.download"))
-                            if (wanted && (playlistDownload?.waitingForWiFiCount ?: 0) > 0) PhoneMenuItem(
+                            if (LocalCanDownload.current && wanted && (playlistDownload?.waitingForWiFiCount ?: 0) > 0) PhoneMenuItem(
                                 text = { Text(stringResource(SharedR.string.download_now)) },
                                 leadingIcon = { Icon(DulcetIcons.Download, null) },
                                 onClick = { menu = false; requests.downloadPlaylistNow(rawId) },
@@ -541,8 +542,8 @@ internal fun PlaylistScreen(
                     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         val ownerLine = resources.playlistOwnerLine(playlist)
                         val pendingLine = resources.playlistPendingLine(playlist)
-                        val downloadStatus = resources.playlistDownloadLine(playlistDownload, lacksSpace)
-                        val playlistWaitingWiFi = playlistDownload != null && playlistDownload.wanted &&
+                        val downloadStatus = resources.playlistDownloadLine(playlistDownload, lacksSpace, LocalCanDownload.current)
+                        val playlistWaitingWiFi = LocalCanDownload.current && playlistDownload != null && playlistDownload.wanted &&
                             playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount
                         LibraryDetailHeader(
                             title = playlist.name,

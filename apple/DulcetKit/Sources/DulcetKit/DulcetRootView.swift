@@ -1863,16 +1863,6 @@ private struct DulcetLibraryRouteView: View {
                         onActivateTrack: { track in
                             store.activateTrack(albumID: album.id, trackID: track.id)
                         },
-                        onDownloadTrack: store.downloadsEnabled
-                            ? { track in
-                                let state = store.downloadState(for: track)
-                                if state == .downloaded || state == .stale {
-                                    store.removeDownload(track.id)
-                                } else {
-                                    store.requestDownload(track, downloadNow: state == .waitingForWiFi)
-                                }
-                            }
-                            : nil,
                         onRetryTracks: { store.retryAlbumTracks() }
                     )
                 } else {
@@ -2305,16 +2295,6 @@ private struct DulcetStateSurface: View {
                     onActivateTrack: { track in
                         store.activateTrack(albumID: album.id, trackID: track.id)
                     },
-                    onDownloadTrack: store.downloadsEnabled
-                        ? { track in
-                            let state = store.downloadState(for: track)
-                            if state == .downloaded || state == .stale {
-                                store.removeDownload(track.id)
-                            } else {
-                                store.requestDownload(track, downloadNow: state == .waitingForWiFi)
-                            }
-                        }
-                        : nil,
                     onRetryTracks: { store.retryAlbumTracks() }
                 )
             } else {

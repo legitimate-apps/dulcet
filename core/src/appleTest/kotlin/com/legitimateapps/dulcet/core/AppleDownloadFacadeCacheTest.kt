@@ -44,7 +44,7 @@ class AppleDownloadFacadeCacheTest {
         assertEquals(client.serverNotBefore, client.nextDownloadWork())
         client.checkServerNow()
         assertEquals(0L, client.nextDownloadWork())
-        assertTrue(client.canCheckOnCellular(allowAll = false))
+        assertTrue(client.canCheckOnCellular(allowAll = false, boundary = 0))
         for (status in listOf(500, 502, 503, 504, 429)) {
             client.checkServerNow()
             assertEquals("queued", client.finishDownload(id, status, "application/json", -1, -1, 2).state)
@@ -109,6 +109,29 @@ class AppleDownloadFacadeCacheTest {
     }
 
     @Test
+    fun aSongThatNeverSendsAByteStopsInTheEndAndSomebodyWhoAsksNeedNotWait() = fixture { client ->
+        var now = 1_000L
+        client.clock = { now }
+        client.identityValidator = { null }
+        assertTrue(client.enqueueOriginalDownload("silent", AudioContainer.Wav, 1, 1, 1, true))
+        val id = client.meteredDownloadIdentifiers().single()
+        repeat(9) {
+            now = client.serverNotBefore.coerceAtLeast(now)
+            client.recordServerAway(id, null, null, 0, now)
+        }
+        assertEquals(0L, client.retryAttemptCount("silent"))
+        client.checkServerNow()
+        assertTrue(client.serverNotBefore > now)
+        client.tryNow()
+        assertTrue(client.serverNotBefore <= now)
+        client.recordServerAway(id, null, null, 0, now)
+        assertEquals(1L, client.retryAttemptCount("silent"))
+        val turn = client.nextDownloadWork()
+        assertFalse(client.canCheckOnCellular(allowAll = false, boundary = now))
+        assertTrue(client.canCheckOnCellular(allowAll = false, boundary = turn))
+    }
+
+    @Test
     fun aServerReturnGivesOneRoundEvenWhenTheNextChecksAlsoSucceed() = fixture { client ->
         assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Mp3, 1000, 1, 1, downloadNow = true))
         val id = client.meteredDownloadIdentifiers().single()
@@ -117,7 +140,7 @@ class AppleDownloadFacadeCacheTest {
             assertTrue(client.status("broken").retryExhausted)
         }
         exhaust()
-        assertFalse(client.canCheckOnCellular(allowAll = false))
+        assertFalse(client.canCheckOnCellular(allowAll = false, boundary = 0))
         client.identityValidator = { DomainError.Transport.Timeout }
         runBlocking { assertEquals(DomainError.Transport.Timeout, client.validateServerIdentity()) }
         client.checkServerNow()

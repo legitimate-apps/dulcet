@@ -6,6 +6,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** Retention and deletion acceptance checks owned separately from the policy implementation. */
 class OfflineLibraryRetentionSafetyTest {
@@ -39,6 +40,27 @@ class OfflineLibraryRetentionSafetyTest {
         f.policy.setAutomaticDownloadsEnabled("account-a", false)
         assertIs<OfflinePlaybackPlanResult.Available>(f.engine.offlinePlaybackPlan(request("account-a", "keep").identity))
         assertNull(f.engine.record(request("account-a", "remove").identity))
+    }
+
+    @Test
+    fun removingAnAutomaticSongWithDownloadsOffWaitsForPlaybackAndLeavesTheOthers() = withFixture { f ->
+        val songs = listOf("playing", "keep").map { AutomaticDownloadMember(request("account-a", it), 1) }
+        f.policy.setAutomaticDownloadsEnabled("account-a", true)
+        f.policy.reconcileAutomaticDownloads("account-a", songs)
+        for (song in songs) {
+            val row = assertNotNull(f.engine.record(song.request.identity))
+            f.engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
+            assertIs<DownloadPromotionResult.Promoted>(f.engine.promote(row.downloadId, response()))
+        }
+        DownloadAccess(f.database.database.libraryDepthQueries, "account-a").remember(false)
+        val playing = songs.first().request.identity
+        f.policy.setProtectedIdentities(setOf(playing))
+        f.policy.releaseExplicitDownloads("account-a", listOf("playing"))
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(f.engine.offlinePlaybackPlan(playing), "Nothing starts from it again")
+        assertTrue(f.files.destinationExists(assertNotNull(f.engine.record(playing))), "What plays keeps its file to the end")
+        f.policy.setProtectedIdentities(emptySet())
+        assertNull(f.engine.record(playing))
+        assertIs<OfflinePlaybackPlanResult.Available>(f.engine.offlinePlaybackPlan(songs.last().request.identity))
     }
 
     @Test

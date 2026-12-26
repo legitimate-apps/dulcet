@@ -471,6 +471,12 @@ public class AppleLibraryReaderClient internal constructor(
         }
     }
 
+    public fun observeDownloadAccess(listener: (Boolean) -> Unit) {
+        onReader {
+            composition?.session?.reader?.downloadAccessChanged = { allowed -> onMain { if (!isClosed) listener(allowed) } }
+        }
+    }
+
     /** Whether a song waits for its sound, so that a line that brings nothing is noticed for it too. */
     public fun songWaits(waits: Boolean) {
         onReader { composition?.session?.reader?.songWaits(waits) }
@@ -867,7 +873,7 @@ private fun productionComposer(
                 foreground = foreground,
                 identityAuthorization = authorization::currentToken,
                 validateServerIdentity = validateIdentity,
-            ),
+            ).also { if (readsDownloads) it.reader.downloadUsername = account.username },
             pendingOtherChanges = {
                 try {
                     PersistentScrobbleOutbox(opened.database, scrobbleClock)

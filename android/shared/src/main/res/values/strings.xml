@@ -352,6 +352,7 @@
     <string name="library_sorted_device">Sorted and filtered on this device.</string>
     <string name="library_depth_save_failed">Couldn’t save this Library choice on this device. Try the change again.</string>
     <string name="offline_storage_title">Offline music</string>
+    <string name="offline_downloads_off">Downloads are turned off for your account.</string>
     <string name="offline_automatic_downloads">Automatic downloads</string>
     <string name="offline_automatic_off_title">Turn off automatic downloads?</string>
     <string name="offline_automatic_off_action">Turn off</string>

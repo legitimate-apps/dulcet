@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,10 +98,13 @@ public fun Resources.albumDownloadLine(album: AlbumDownloads): String? = when {
 }
 
 /** The words for a playlist's download progress, or null when the playlist is not downloaded. */
-public fun Resources.playlistDownloadLine(summary: PlaylistDownloadSummary?, lacksSpace: Boolean = false): String? = when {
+public fun Resources.playlistDownloadLine(
+    summary: PlaylistDownloadSummary?, lacksSpace: Boolean = false, canDownload: Boolean = true,
+): String? = when {
     summary == null || !summary.wanted -> null
     summary.songsKnown && summary.songCount > 0 && summary.downloadedCount >= summary.songCount ->
         getString(R.string.download_album_complete)
+    !canDownload -> null
     summary.waitingForWiFiCount > 0 && summary.waitingForWiFiCount == summary.pendingCount ->
         getString(R.string.download_waiting_for_wifi)
     lacksSpace && summary.pendingCount > 0 -> getString(R.string.download_not_enough_space)
@@ -219,7 +224,21 @@ public fun rememberDownloadStatuses(requests: DownloadRequests? = null): Map<Str
     val source = requests ?: remember(context) { AccountDownloadRequests.of(context) }
     if (source is AccountDownloadRequests) LaunchedEffect(source) { source.attach() }
     val statuses by source.statuses.collectAsState()
-    return statuses
+    return if (LocalCanDownload.current) statuses else remember(statuses) { statuses.filterValues { it.playsOffline } }
+}
+
+public val LocalCanDownload: ProvidableCompositionLocal<Boolean> = compositionLocalOf { true }
+
+@Composable
+public fun rememberCanDownload(accountId: String): Boolean {
+    val context = LocalContext.current
+    var controller by remember(accountId) { mutableStateOf(AndroidDownloads.existingController(accountId)) }
+    LaunchedEffect(accountId) {
+        controller = withContext(Dispatchers.IO) {
+            AndroidDownloads.controller(context)?.takeIf { it.providerInstanceId == accountId }
+        }
+    }
+    return controller?.canDownload?.collectAsState()?.value ?: true
 }
 
 /** One playlist's live download summary, updated whenever downloads or the playlist change. */
@@ -245,7 +264,7 @@ public fun rememberLacksDownloadSpace(requests: DownloadRequests? = null): Boole
     val context = LocalContext.current
     val source = requests ?: remember(context) { AccountDownloadRequests.of(context) }
     if (source is AccountDownloadRequests) LaunchedEffect(source) { source.attach() }
-    return source.lacksSpace.collectAsState().value
+    return LocalCanDownload.current && source.lacksSpace.collectAsState().value
 }
 
 /** Rechecks disk room every minute while waiting for space in the foreground; never wakes in the background. */
