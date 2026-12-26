@@ -304,7 +304,6 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     /// The table is being changed to match the reader, so what it reports is not the person's.
     private var isMatching = false
     private var fittedWidth: CGFloat = 0
-    /// A letter was typed for a name that is not read yet: the row the reader finds takes the selection.
     /// A name typed for a song that is not read yet. It lies between two rows, which every part read brings closer.
     private struct SoughtName {
         let name: String
