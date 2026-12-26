@@ -82,7 +82,9 @@ public class StreamingServicesSession internal constructor(
         next.add(to, next.removeAt(from))
         mutableState.value = mutableState.value.copy(connections = next)
         songs.forget()
-        services.order(next.map { it.id }) { if (it.page == null) refresh() else take(it.page) }
+        services.order(next.map { it.id }) {
+            if (it.page == null) refresh() else { songs.forget(); take(it.page) }
+        }
     }
 
     public fun disconnect(connection: StreamingConnection): Unit = services.disconnect(connection.id) {

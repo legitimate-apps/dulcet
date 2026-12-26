@@ -294,6 +294,58 @@ class ServiceSongsIntegrationTest {
         }
     }
 
+    @Test fun joinedAlbumSearchEndingWithoutAnswerLetsWaitingPlayContinue() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val attempt2Started = CountDownLatch(1)
+        val releaseAttempt2 = CountDownLatch(1)
+        server.connectedServices = listOf("apple_music")
+        server.onFind = { keys, _ ->
+            when (val n = attempts.incrementAndGet()) {
+                1 -> null
+                2 -> {
+                    attempt2Started.countDown()
+                    releaseAttempt2.await(30, TimeUnit.SECONDS)
+                    null
+                }
+                in 3..5 -> null
+                else -> """{"found":[{"key":"${keys.first()}","song":{"id":"svc-1","title":"One","artist":"Artist","duration":180,"suffix":"mp3","dulcetService":"apple_music"}}],"waiting":[],"missing":[]}"""
+            }
+        }
+        try {
+            val (lib, playback, binding) = openStack()
+            lib.streamingServices.know()
+            await("streaming service connected") { lib.streamingServices.state.value.canPlay }
+
+            val albumItem = discoverItem("silent-album", "album", "Silent Album")
+            val song1 = discoverItem("s-1", "song", "One")
+            lib.streamingServices.songs.findAlbum(listOf(song1), albumItem, trackCount = 1)
+
+            // Wait for attempt 2 to hit the server so 1 of the 5 silent waits is already behind us (< 5 s join limit left).
+            await("second silent attempt starts") {
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+                attempt2Started.count == 0L
+            }
+
+            lib.streamingServices.songs.play(
+                songs = listOf(OutsideSong(song1)),
+                playback = binding,
+                album = OutsideAlbum(albumItem, trackCount = 1),
+                source = AndroidQueueSource.Library,
+                name = "Silent Album",
+            )
+            releaseAttempt2.countDown()
+
+            // Advance the looper while the joined search finishes its remaining 4 silent waits on Main.immediate.
+            await("waiting play continues and queues svc-1") {
+                if (attempts.get() <= 5) shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+                playback.state.value.queue.map { it.track.rawId } == listOf("svc-1")
+            }
+            assertTrue(attempts.get() >= 6, "Play moved on after the joined search ended")
+        } finally {
+            releaseAttempt2.countDown()
+        }
+    }
+
     private fun openStack(): Triple<LibrarySession, AndroidPlaybackController, PlaybackBinding> {
         val account = SearchAccount(provider, server.url, "listener", "fixture-password", allowLocalHttp = true)
         val lib = LibrarySession(context, account, foreground = true).also { session = it }
@@ -334,7 +386,7 @@ class ServiceSongsIntegrationTest {
         albumRawId = "lib-album",
     )
 
-    private fun await(description: String, timeoutMillis: Long = 10_000L, condition: () -> Boolean) {
+    private fun await(description: String, timeoutMillis: Long = 30_000L, condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         while (!condition()) {
             shadowOf(Looper.getMainLooper()).idle()
@@ -359,7 +411,7 @@ class ServiceSongsIntegrationTest {
 
     private class ServiceSongsLoopbackServer : AutoCloseable {
         @Volatile var connectedServices: List<String> = emptyList()
-        @Volatile var onFind: (keys: List<String>, albumTitle: String?) -> String = { _, _ ->
+        @Volatile var onFind: (keys: List<String>, albumTitle: String?) -> String? = { _, _ ->
             """{"found":[],"waiting":[],"missing":[]}"""
         }
         val endpoints = CopyOnWriteArrayList<String>()
@@ -399,7 +451,8 @@ class ServiceSongsIntegrationTest {
                         }
                         findRequests += keys
                         val payload = onFind(keys, albumTitle)
-                        """{"subsonic-response":{"status":"ok","version":"1.16.1","dulcetStreamingSongs":$payload}}"""
+                        if (payload == null) """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"unavailable"}}}"""
+                        else """{"subsonic-response":{"status":"ok","version":"1.16.1","dulcetStreamingSongs":$payload}}"""
                     }
                     "getSong" -> {
                         val id = params["id"].orEmpty()

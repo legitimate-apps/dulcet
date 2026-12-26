@@ -272,7 +272,7 @@ internal fun PhoneDiscoverAlbum(
         }
     } else emptyList()
     val lackingIds = remember(lacking) { lacking.map { it.id } }
-    val askedIds = remember(selectedAlbum?.item?.id, selectedRelease) { mutableSetOf<String>() }
+    val askedIds = remember(selectedAlbum?.item?.id, selectedRelease, outside != null) { mutableSetOf<String>() }
     LaunchedEffect(outside?.songs, selectedAlbum?.item?.id, selectedRelease, lackingIds) {
         val currentAlbum = selectedAlbum ?: return@LaunchedEffect
         if (outside == null || lacking.isEmpty()) return@LaunchedEffect

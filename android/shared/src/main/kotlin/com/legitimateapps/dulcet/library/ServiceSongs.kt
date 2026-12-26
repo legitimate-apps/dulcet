@@ -185,7 +185,7 @@ public class ServiceSongs internal constructor(
         val initialController = playback.boundController
         val initialEpoch = initialController?.queueEpoch?.value
         val looked = mutableMapOf<Int, AndroidTrack>()
-        val queued = mutableSetOf<Int>()
+        val queued = mutableMapOf<Int, AndroidTrack>()
         var isSilent = false
         var reportedNothing = false
 
@@ -196,7 +196,7 @@ public class ServiceSongs internal constructor(
         }
 
         fun trackAt(at: Int): AndroidTrack? =
-            songs[at].track ?: looked[at] ?: if (songs[at].ref == null && canPlay()) mutableState.value.found[songs[at].item.id] else null
+            queued[at] ?: songs[at].track ?: looked[at] ?: if (songs[at].ref == null && canPlay()) mutableState.value.found[songs[at].item.id] else null
 
         fun take(onlyHere: Boolean = false): List<Pair<Int, AndroidTrack>> {
             val fresh = songs.indices.mapNotNull { at ->
@@ -204,7 +204,7 @@ public class ServiceSongs internal constructor(
                 if (onlyHere && songs[at].isLacking) return@mapNotNull null
                 trackAt(at)?.let { at to it }
             }
-            for ((at, _) in fresh) queued.add(at)
+            for ((at, track) in fresh) queued[at] = track
             return fresh
         }
 
@@ -302,7 +302,7 @@ public class ServiceSongs internal constructor(
             if (initialController != null && initialEpoch != null && initialController.queueEpoch.value != initialEpoch) return@launch
             job?.cancel()
             mutableState.update { it.copy(looking = null) }
-            if (otherwise == null) reportNothingPlayable()
+            reportNothingPlayable()
         }
         limitJob = limit
 
@@ -366,7 +366,7 @@ public class ServiceSongs internal constructor(
                     if (otherwise != null) break
                 }
                 limit.cancel()
-                if (otherwise == null || (isSilent && clockMillis() < deadline)) reportNothingPlayable()
+                reportNothingPlayable()
             } finally {
                 limit.cancel()
                 watchChoices.cancel()
@@ -439,9 +439,9 @@ public class ServiceSongs internal constructor(
             try {
                 find(songs, StreamingWantedAlbum(album.title, artist, trackCount), search = search, filling = filling, goesOn = goesOn)
             } finally {
+                if (albums[key] === search) albums.remove(key)
                 search.done = true
                 search.notifyAnswer()
-                if (albums[key] === search) albums.remove(key)
             }
         }
         search.job = job

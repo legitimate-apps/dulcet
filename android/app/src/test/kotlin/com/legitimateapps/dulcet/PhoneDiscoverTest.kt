@@ -93,11 +93,10 @@ class PhoneDiscoverTest {
         assertEquals(2, layouts.single().layoutInput.maxLines)
         assertEquals(2, layouts.single().lineCount)
         revealAction("discover.openLibrary.song.0")
+        // What is here can't be requested.
+        compose.onNodeWithTag("discover.wish.song.0").assertDoesNotExist()
         compose.onNodeWithTag("discover.openLibrary.song.0").assertIsDisplayed().assertHasClickAction().performClick()
         assertEquals(local, opened)
-        revealAction("discover.wish.song.0")
-        compose.onNodeWithTag("discover.wish.song.0").assertIsDisplayed().assertHasClickAction().performClick()
-        assertEquals(1, source.added)
     }
     @Test
     @Config(sdk=[35],qualifiers="w411dp-h891dp-port",fontScale=2f)
@@ -121,11 +120,10 @@ class PhoneDiscoverTest {
         assertEquals(2, layouts.single().layoutInput.maxLines)
         assertEquals(2, layouts.single().lineCount)
         revealAction("discover.openLibrary.song.0")
+        // What is here can't be requested.
+        compose.onNodeWithTag("discover.wish.song.0").assertDoesNotExist()
         compose.onNodeWithTag("discover.openLibrary.song.0").assertIsDisplayed().assertHasClickAction().performClick()
         assertEquals(local, opened)
-        revealAction("discover.wish.song.0")
-        compose.onNodeWithTag("discover.wish.song.0").assertIsDisplayed().assertHasClickAction().performClick()
-        assertEquals(1, source.added)
     }
     @Test fun albumCardKeepsArtCleanAndMovesActionsIntoItsMenu() {
         val local=DiscoverLibraryRef("provider:test","album","local-album")
