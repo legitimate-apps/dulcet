@@ -226,8 +226,8 @@ public class AndroidLibraryReader internal constructor(
                 built = made
                 account?.let { current ->
                     made.session.reader.downloadUsername = current.username
-                    made.session.reader.downloadAccessChanged = { allowed ->
-                        AndroidDownloadController.downloadAccessChanged(current.providerInstanceId, allowed)
+                    made.session.reader.beginDownloadCheck = {
+                        AndroidDownloadAccess.beginCheck(current.providerInstanceId) { !isClosed }
                     }
                 }
                 made.session.reader.reconnectObserver = { outcome ->

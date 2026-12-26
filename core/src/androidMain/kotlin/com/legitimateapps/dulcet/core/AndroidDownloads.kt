@@ -363,7 +363,8 @@ public class AndroidDownloadController internal constructor(
         runBlocking(database) {
             if (engine.isMediaBindingCurrent()) {
                 cache()
-                mutableCanDownload.value = DownloadAccess(store.database.libraryDepthQueries, providerInstanceId).allowed()
+                mutableCanDownload.value = AndroidDownloadAccess.allowed(providerInstanceId,
+                    DownloadAccess(store.database.libraryDepthQueries, providerInstanceId))
             }
         }
         mediaBinding.purgedDownloadIds.forEach { tasks.cancel(it.value) }
@@ -1946,6 +1947,54 @@ private fun decodeRangeResume(data: ByteArray): Long? = data.decodeToString()
     ?.takeIf { it > 0 }
 
 private const val RANGE_RESUME_PREFIX = "android-range:1:"
+
+/** The permission, including an answer we could not save, belongs to the download database thread. */
+internal object AndroidDownloadAccess {
+    private val generations = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val unsaved = mutableMapOf<String, Boolean>()
+
+    fun allowed(id: String, access: DownloadAccess): Boolean = unsaved[id] ?: try {
+        access.read()
+    } catch (_: Exception) {
+        android.util.Log.w("Downloads", "Could not read download permission")
+        false
+    }
+
+    fun beginCheck(id: String, current: () -> Boolean): suspend (DownloadAccess, Boolean) -> Unit {
+        val generation = generations[id]
+        val epoch = AndroidServerIdentity.authorizationEpoch(id)
+        return { access, allowed ->
+            withContext(AndroidDownloadController.databaseDispatcher) {
+                if (current() && generations[id] === generation && epoch != null &&
+                    AndroidServerIdentity.authorizationEpoch(id) == epoch) {
+                    publish(id, allowed) { access.write(allowed) }
+                }
+            }
+        }
+    }
+
+    fun signedIn(context: Context, id: String, allowed: Boolean) {
+        runBlocking(AndroidDownloadController.databaseDispatcher) {
+            generations[id] = Any()
+            publish(id, allowed) {
+                val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
+                try { DownloadAccess(store.database.libraryDepthQueries, id).write(allowed) }
+                finally { store.close() }
+            }
+        }
+    }
+
+    private fun publish(id: String, allowed: Boolean, save: () -> Unit) {
+        try {
+            save()
+            unsaved.remove(id)
+        } catch (_: Exception) {
+            unsaved[id] = allowed
+            android.util.Log.w("Downloads", "Could not save download permission")
+        }
+        AndroidDownloadController.downloadAccessChanged(id, allowed)
+    }
+}
 
 private class NotEnoughSpace : Exception()
 

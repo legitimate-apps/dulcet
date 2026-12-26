@@ -217,6 +217,7 @@ internal class LibraryReader(
                 value?.invoke(canDownload)
             }
         }
+    internal var beginDownloadCheck: (() -> suspend (DownloadAccess, Boolean) -> Unit)? = null
     private var downloadCheck: Job? = null
     private var lastDownloadCheck: ComparableTimeMark? = null
 
@@ -225,6 +226,7 @@ internal class LibraryReader(
         if (!reconnecting && (lastDownloadCheck?.elapsedNow() ?: Duration.INFINITE) < 1.minutes) return
         downloadCheck?.cancel()
         downloadCheck = scope.launch {
+            val record = beginDownloadCheck?.invoke()
             val user = try {
                 val sent = sendChecked("getUser", mapOf("username" to username))
                 parseLibraryEnvelope(sent.response.body)?.payload?.get("user") as? JsonObject
@@ -239,7 +241,9 @@ internal class LibraryReader(
             currentCoroutineContext().ensureActive()
             if (!online || identityIsRejected) return@launch
             lastDownloadCheck = config.monotonic.markNow()
-            canDownload = user.allowsDownloads()
+            val allowed = user.allowsDownloads()
+            if (record != null) return@launch record(downloadAccess, allowed)
+            canDownload = allowed
             downloadAccess.remember(canDownload)
             downloadAccessChanged?.invoke(canDownload)
         }
@@ -3001,16 +3005,15 @@ internal class DownloadAccess(
     private val queries: com.legitimateapps.dulcet.database.LibraryDepthQueries,
     private val serverId: String,
 ) {
-    fun allowed(): Boolean = runCatching {
-        queries.selectEntry(serverId, "account.download", "allowed").executeAsOneOrNull() != "0"
-    }.getOrDefault(true)
+    fun read(): Boolean = queries.selectEntry(serverId, "account.download", "allowed").executeAsOneOrNull() != "0"
 
-    fun remember(allowed: Boolean) {
-        runCatching {
-            if (allowed) queries.deleteEntry(serverId, "account.download", "allowed")
-            else queries.putEntry(serverId, "account.download", "allowed", "0", 0)
-        }
+    fun write(allowed: Boolean) {
+        if (allowed) queries.deleteEntry(serverId, "account.download", "allowed")
+        else queries.putEntry(serverId, "account.download", "allowed", "0", 0)
     }
+
+    fun allowed(): Boolean = runCatching { read() }.getOrDefault(true)
+    fun remember(allowed: Boolean) { runCatching { write(allowed) } }
 }
 
 private const val CAPABILITY_CATEGORY = "server.capability"
