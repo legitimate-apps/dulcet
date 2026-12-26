@@ -317,7 +317,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
      */
     suspend fun shown(userId: String, station: String, artists: () -> List<TasteArtist>): List<Shown> {
         val finder = finder ?: return emptyList()
-        if (!connected(userId)) return withTimeoutOrNull(FIRST_MILLIS) { scope.async(Dispatchers.IO) { finder.finds(userId, pool(station), artists) }.await() }.orEmpty().map { Shown(it.id, it.row.title, it.row.artist) }
+        if (!connected(userId)) return withTimeoutOrNull(FIRST_MILLIS) { finder.finds(userId, pool(station), artists) }.orEmpty().map { Shown(it.id, it.row.title, it.row.artist) }
         // Whoever asks has this station on, most likely since before the service was connected: its own search starts now, not with its next page.
         val pool = pool(station)
         if (pool.isEmpty()) finder.refresh(userId) else finder.refresh(userId, pool, artists = artists)

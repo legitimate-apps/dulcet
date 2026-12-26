@@ -14,6 +14,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -157,7 +160,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     /** By person and station. A few hundred rows of text at most, and found again in seconds. */
     private class Held(val songs: List<Find>, val at: Long) { @Volatile var looked = at }
     private val finds = ConcurrentHashMap<Pair<String, String>, Held>()
-    private val finding = Mutex()
+    private val finding = HashMap<Pair<String, String>, Deferred<List<Find>>>()
+    private val previews = kotlinx.coroutines.sync.Semaphore(3)
 
     /** The cover of a [Find] of [userId]. */
     fun cover(userId: String, find: String) = finds.entries.asSequence().filter { it.key.first == userId }.flatMap { it.value.songs }.firstOrNull { it.id == find }?.row?.cover
@@ -166,17 +170,34 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     suspend fun finds(userId: String, station: String, artists: () -> List<TasteArtist>, now: Long = System.currentTimeMillis()): List<Find> {
         val key = userId to station
         fun held() = finds[key]?.takeIf { now - it.at < AGAIN_MILLIS }?.also { it.looked = now }?.songs
-        return held() ?: finding.withLock {
-            held() ?: run {
-                val taste = (if (station.isEmpty()) taste(userId).ifEmpty { ctx.radio.ownedArtists(userId).sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }) } else artists()).take(FIRST_SEEDS)
-                if (taste.isEmpty()) return emptyList()
-                candidates(userId, taste, first = true).first.filter { it.row.cover != null }.sortedByDescending { it.weight }
-                    .distinctBy { SongTitles.artist(it.row.artist) }.take(SHOWN).map { Find(it.row) }.also { found ->
-                        if (finds.size > 300) finds.entries.minByOrNull { it.value.looked }?.let { finds.remove(it.key) }
-                        if (found.isNotEmpty()) finds[key] = Held(found, now)
+        val work = synchronized(finding) {
+            held()?.let { return it }
+            finding[key] ?: run {
+                if (finding.size >= 12) return emptyList()
+                val search = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    withTimeoutOrNull(8_000L) {
+                        previews.withPermit { preview(userId, station, artists) }
+                    }.orEmpty().also { found ->
+                        if (found.isNotEmpty()) synchronized(finding) {
+                            if (finds.size >= 300) finds.entries.minByOrNull { it.value.looked }?.let { finds.remove(it.key) }
+                            finds[key] = Held(found, now)
+                        }
                     }
+                }
+                finding[key] = search
+                search.invokeOnCompletion { synchronized(finding) { finding.remove(key, search) } }
+                search.start()
+                search
             }
         }
+        return work.await()
+    }
+
+    private suspend fun preview(userId: String, station: String, artists: () -> List<TasteArtist>): List<Find> {
+        val taste = (if (station.isEmpty()) taste(userId).ifEmpty { ctx.radio.ownedArtists(userId).sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }) } else artists()).take(FIRST_SEEDS)
+        if (taste.isEmpty()) return emptyList()
+        return candidates(userId, taste, first = true).first.filter { it.row.cover != null }.sortedByDescending { it.weight }
+            .distinctBy { SongTitles.artist(it.row.artist) }.take(SHOWN).map { Find(it.row) }
     }
 
     /** What somebody was shown before they connected a service is what plays first now that they have. Ahead of the searches, which take minutes. Answers with the station looked at last. */
