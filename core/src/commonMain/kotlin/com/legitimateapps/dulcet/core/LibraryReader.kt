@@ -866,6 +866,10 @@ internal class LibraryReader(
         detailsReadWhileScanning.clear()
     }
 
+    // Writes go first on reconnect. Acknowledgements share the catalog read that follows them.
+    internal var afterReconnectEpoch: MutableList<suspend () -> Unit>? = null
+        private set
+
     private suspend fun performReconnect(onlyCar: Boolean = false): ReaderConnectionOutcome {
         invalidateExtensions()
         var transitioned = false
@@ -883,16 +887,20 @@ internal class LibraryReader(
                 afterFailedRead(identityFailure)
                 return ReaderConnectionOutcome.Failed(identityFailure)
             }
-            // Step 1 never stops step 2: an outbox that fails is recorded, and the epoch is still read.
-            flushOutboxes()
-            // Pinned BEFORE the reading is adopted: if a later step throws, the next sequence still
-            // compares against the epoch at which one last completed, and runs every step again.
             val baseline = completedSequence
                 ?: CompletedSequence((sessionEpoch ?: cache.storedEpoch()?.let(CatalogEpoch::fromStored))?.key)
             completedSequence = baseline
-            // The reconnect's own epoch read is the one read an offline reader sends (§16.14).
-            when (val reading = readEpochReporting(reconnectEpochReader)) {
+            val acknowledgements = mutableListOf<suspend () -> Unit>()
+            afterReconnectEpoch = acknowledgements
+            val reading = try {
+                flushOutboxes()
+                readEpochReporting(reconnectEpochReader)
+            } finally {
+                if (afterReconnectEpoch === acknowledgements) afterReconnectEpoch = null
+            }
+            when (reading) {
                 is ReaderConnectionOutcome.Read -> {
+                    for (acknowledge in acknowledgements) acknowledge()
                     val hadDeferredPhonePages = phonePagesDeferred
                     val open = visibleHandles()
                     // Shuffle has no page: it plays what this list brings, for the car as well.

@@ -981,6 +981,23 @@ internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<Cach
     return record.copy(places = PlaylistPlaces(ids, adders)) to tracks
 }
 
+internal suspend fun LibraryReader.confirms(change: PendingMutation): Boolean {
+    val id = change.target.rawId
+    val kind = when (change.target.kind) {
+        LibraryEntityKind.Artist -> "artist"
+        LibraryEntityKind.Album -> "album"
+        LibraryEntityKind.Track -> "song"
+        LibraryEntityKind.Playlist -> return false
+    }
+    if (change.field == MutationField.Starred) {
+        val list = send("getStarred2").response.okPayload()["starred2"] as? JsonObject ?: malformed()
+        return list.arrayOrEmpty(kind).any { (it as? JsonObject ?: malformed()).requiredOpaqueId("id") == id }
+    }
+    val endpoint = "get" + kind.replaceFirstChar { it.uppercaseChar() }
+    val item = send(endpoint, mapOf("id" to id)).response.okPayload()[kind] as? JsonObject ?: malformed()
+    return item.requiredOpaqueId("id") == id && item.int("userRating") == change.value
+}
+
 /** `getStarred2`, in the server's order: artists, then albums, then songs. */
 internal fun parseReaderStarred(body: String): CacheEntities {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
