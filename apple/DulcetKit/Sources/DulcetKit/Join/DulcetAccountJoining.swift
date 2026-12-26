@@ -51,7 +51,6 @@ struct DulcetAccountJoining: ViewModifier {
                     case .signedIn(let account):
                         if isIn { model.end(account.joined); return }
                         // Somebody just said yes to this device; whatever else is being tried here comes second.
-                        store.cancelAccountConnection()
                         model.staysAt = account.staysAt
                         model.wasLetIn = true
                         store.signIn(account)
@@ -87,8 +86,7 @@ struct DulcetAccountJoining: ViewModifier {
             // A guest still connecting may have only cancelled its attempt.
             guard store.snapshot.accountRemoval == .idle, !store.isDemoGuest else { return }
         }
-        if account.isAnother { store.addServer() }
-        store.fillIn(account.request)
+        store.fillIn(account)
         askForRest()
     }
 

@@ -186,6 +186,24 @@ struct RemovedDeviceTests {
         #expect(connector.requests.suffix(2) == [saved, saved] && !store.offersSignOutWhileRefused)
     }
 
+    @Test func aHandoffAfterARefusedSwitchGoesToItsOwnAccount() async throws {
+        let credentials = SavedServerMemoryCredentials()
+        let other = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: "other", password: "two", allowLocalHTTP: false)
+        try credentials.save(other, providerInstanceID: "there")
+        try credentials.save(saved, providerInstanceID: "here")
+        let policy = DulcetAccountIdentityPolicy(samePrincipal: { $0 == $2 && $1 == $3 }, isReplacement: { _, _ in false },
+            joinedAddress: { old, _, new in old.username == new.username ? .same : .another })
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials, identityPolicy: policy))
+        store.selectSavedServer("there")
+        fail(.invalidCredentials)
+        let joined = await store.besideSaved(saved)
+        #expect(joined.savedID == "here")
+        store.signIn(joined)
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: saved.username)))
+        #expect(store.snapshot.accountConnection.isConnected && store.pendingDownloadRemovalCount == nil)
+        #expect(try credentials.load(providerInstanceID: "there") == other)
+    }
+
     /// The other device may know the same server by another address: the music here must neither go nor seem gone.
     @Test(arguments: [(DulcetJoinedAddress.saved, "works"), (.saved, "is busy"), (.saved, "is gone"), (.savedIsPlain, "works"), (.another, "works")])
     func signingInAgainThroughAnotherDeviceKeepsTheMusic(_ address: DulcetJoinedAddress, savedAddress: String) async throws {

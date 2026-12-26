@@ -239,10 +239,7 @@ public final class DulcetPresentationStore {
     }
     /// Signs in with what another device handed over.
     func signIn(_ account: DulcetJoinedAccount) {
-        // Or it would take the place of the account that is open here, with its music.
-        if account.isAnother { addServer() }
-        fillIn(account.request)
-        (source as? any DulcetSavedServerManaging)?.willTry(account.joined)
+        fillIn(account)
         submitAccountConnection()
     }
     public func selectSavedServer(_ id: String) {
@@ -973,12 +970,16 @@ public final class DulcetPresentationStore {
         }
     }
 
+    func fillIn(_ account: DulcetJoinedAccount) {
+        if let manager = source as? any DulcetSavedServerManaging { return manager.willTry(account) }
+        fillIn(account.request)
+    }
+
     func fillIn(_ request: DulcetAccountConnectRequest) {
         accountServerURL = request.serverURL
         accountUsername = request.username
         accountPassword = request.password
         accountAllowLocalHTTP = request.allowLocalHTTP
-        (source as? any DulcetSavedServerManaging)?.resetPasswordEntry()
     }
 
     func submitDemo(_ request: DulcetAccountConnectRequest) {

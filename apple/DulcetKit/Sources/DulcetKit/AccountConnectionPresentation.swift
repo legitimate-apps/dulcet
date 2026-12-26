@@ -690,11 +690,13 @@ public struct DulcetJoinedAccount: Equatable, Sendable {
     public let joined: DulcetAccountConnectRequest
     /// It stands beside what is saved here, and takes nobody's place.
     public let isAnother: Bool
+    public let savedID: String?
     /// What this person has here belongs to that plain address of the same server, and can't come along.
     public let staysAt: String?
 
-    init(_ joined: DulcetAccountConnectRequest, request: DulcetAccountConnectRequest? = nil, isAnother: Bool = false, staysAt: String? = nil) {
-        self.request = request ?? joined; self.joined = joined; self.isAnother = isAnother; self.staysAt = staysAt
+    init(_ joined: DulcetAccountConnectRequest, request: DulcetAccountConnectRequest? = nil, savedID: String? = nil, isAnother: Bool = false, staysAt: String? = nil) {
+        self.request = request ?? joined; self.joined = joined; self.savedID = savedID
+        self.isAnother = isAnother; self.staysAt = staysAt
     }
 }
 
@@ -734,12 +736,11 @@ public protocol DulcetSavedServerManaging: AnyObject {
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
     var quietReconnectServerName: String? { get }
     func addServer()
-    func resetPasswordEntry()
     /// Whoever signs in again gets back into what they have here, also when the other device knows their server by another address. Unless
     /// the saved address is no good any more: then they come in by the one that just worked, beside what is here.
     func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount
     /// A key that is about to be tried here, at the address that gave it. If it isn't kept, it ends there.
-    func willTry(_ joined: DulcetAccountConnectRequest)
+    func willTry(_ account: DulcetJoinedAccount)
     func selectSavedServer(_ id: String)
     func confirmServerReplacement()
     func sendChangesThenConfirmReplacement()
@@ -1535,7 +1536,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     /// Somebody typed in this form, possibly the very same password as the saved one.
     private var passwordTyped = false
-    public func resetPasswordEntry() { passwordTyped = false }
+    private func resetPasswordEntry() { passwordTyped = false }
 
     private struct SavedAuthentication {
         let request: DulcetAccountConnectRequest
@@ -1738,34 +1739,28 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                                     allowLocalHTTP: principal.serverURL.lowercased().hasPrefix("http://"))
     }
 
-    public func addServer() {
-        guard accountRemovalStatus == .idle, pendingConnection == nil else { return }
-        leaveSavedAccountForm()
-        addingServer = true
-        switchingToServerID = nil
-        publish(state: .accountConnectIdle, form: .empty, status: .idle)
-    }
+    public func addServer() { willTry(.init(.empty, isAnother: true)) }
 
     public func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount {
         guard let store = credentialStore as? any DulcetSavedServerCredentialStoring else { return .init(joined) }
         // The one that is open first.
         let ids = store.savedProviderInstanceIDs.filter { $0 == providerInstanceID } + store.savedProviderInstanceIDs.filter { $0 != providerInstanceID }
-        let here = ids.compactMap { id -> (saved: DulcetAccountConnectRequest, address: DulcetJoinedAddress)? in
+        let here = ids.compactMap { id -> (id: String, saved: DulcetAccountConnectRequest, address: DulcetJoinedAddress)? in
             guard let saved = savedRecord(id, in: store).request else { return nil }
             let known = readServerIdentity(id) ?? ""
             let identity = known.isEmpty ? (try? store.serverIdentity(providerInstanceID: id)) ?? "" : known
-            return (saved, identityPolicy.joinedAddress(saved, identity, joined))
+            return (id, saved, identityPolicy.joinedAddress(saved, identity, joined))
         }
-        func first(_ address: DulcetJoinedAddress) -> DulcetAccountConnectRequest? { here.first { $0.address == address }?.saved }
-        if first(.same) != nil { return .init(joined) }
-        if let saved = first(.saved) {
+        if let match = here.first(where: { $0.address == .same }) { return .init(joined, savedID: match.id) }
+        let alternate = here.first { $0.address == .saved }
+        if let (id, saved, _) = alternate {
             // A saved address without http or https in front means https, and may fall back to plain http only where the new one is plain too.
             let back = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: joined.username, password: joined.password,
                                                    allowLocalHTTP: saved.allowLocalHTTP && joined.allowLocalHTTP)
             // A busy one isn't gone: beside it there would be a second account, away from the music.
-            if await answer(to: back, newlyJoined: true) != .no { return .init(joined, request: back) }
+            if await answer(to: back, newlyJoined: true) != .no { return .init(joined, request: back, savedID: id) }
         }
-        return .init(joined, isAnother: !ids.isEmpty, staysAt: (first(.saved) ?? first(.savedIsPlain))?.serverURL)
+        return .init(joined, isAnother: !ids.isEmpty, staysAt: (alternate ?? here.first { $0.address == .savedIsPlain })?.saved.serverURL)
     }
     private enum SignInAnswer { case isIn, busy, no }
     /// What an account's sign-in gets as it is, without a change here. The connector sends a device's own key only to the server that gave it.
@@ -1782,9 +1777,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         defer { limit.cancel() }
         return (try? await answer.wait()) ?? .no
     }
-    public func willTry(_ joined: DulcetAccountConnectRequest) {
-        remember(joined)
-        passwordTyped = joined.holdsDeviceKey && joined.password == currentSnapshot.accountForm.password
+    public func willTry(_ account: DulcetJoinedAccount) {
+        guard accountRemovalStatus == .idle, pendingConnection == nil else { return }
+        leaveSavedAccountForm()
+        addingServer = account.isAnother
+        switchingToServerID = account.savedID
+        if let id = account.savedID { prepareSavedServerRoutes?(id) }
+        remember(account.joined)
+        publish(state: .accountConnectIdle, form: account.request, status: .idle)
+        passwordTyped = account.joined.holdsDeviceKey
     }
 
     /// A saved password goes to the server it was saved for, or to none, whatever else was changed in the form; one somebody just typed
