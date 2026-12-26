@@ -474,6 +474,18 @@ public class AppleDownloadClient(
         }
     } catch (_: Throwable) { false }
 
+    public fun matchesInterruptedDownload(downloadIdentifier: String, credentialGeneration: Long, routeBaseUrl: String): Boolean = try {
+        requireReconciled()
+        val policy = requireNotNull(engine)
+        val row = policy.record(DownloadId(downloadIdentifier)) ?: return false
+        val base = if (connectionsEnrolled) {
+            restoredRequestRouteBase(routeBaseUrl) ?: return false
+        } else account.normalizedBaseUrl
+        row.identity.serverId == account.providerInstanceId && row.credentialGeneration == credentialGeneration &&
+            row.state == DownloadState.Interrupted && !policy.isCacheOnly(row.identity) &&
+            MediaBindingIdentity.sameEndpoint(base, routeBaseUrl)
+    } catch (_: Throwable) { false }
+
     public val acceptedServerIdentity: String?
         get() = try {
             database?.database?.let { ServerIdentityStore(it).read(account.providerInstanceId).takeIf(String::isNotBlank) }

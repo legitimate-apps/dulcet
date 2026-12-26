@@ -2066,6 +2066,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             }
         }
         func finishEarlyEnds() {
+            restoreInterruptions(interrupted: Set(outcome.interruptedDownloadIdentifiers))
             // A song that is here, or asked for with another sign-in by now, has no use for what its transfer left.
             let settled = cancel.union(outcome.recoveredDownloadIdentifiers)
             for end in ends where end.task.downloadIdentifier.map(settled.contains) == false {
@@ -2459,7 +2460,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             downloadIdentifier: prepared.downloadIdentifier,
             credentialGeneration: credentialGeneration,
             serverIdentity: client.acceptedServerIdentity,
-            routeBaseURL: prepared.routeBaseUrl
+            routeBaseURL: prepared.routeBaseUrl,
+            providerInstanceID: itemID.providerInstanceID
         ).encoded
         knownTasks[task.taskIdentifier] = task
         allowsResumeByTaskIdentifier[task.taskIdentifier] = allowsResume
@@ -2635,6 +2637,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func finishBackgroundEventsAfterFramingTimeout() {
+        secureEarlyEnds()
         guard !isAppActive, reconciled, hasActiveFramingVerifications else {
             completeBackgroundEvents()
             return
@@ -3201,6 +3204,78 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         downloadRootURL.appendingPathComponent(".incoming", isDirectory: true)
     }
 
+    private struct SecuredInterruption: Codable {
+        let downloadIdentifier: String
+        let providerInstanceID: String?
+        let serverIdentity: String?
+        let credentialGeneration: Int64
+        let routeBaseURL: String
+        let receivedBytes: Int64
+        let resumeData: Data?
+        let savedAt: Int64
+    }
+
+    private func secureEarlyEnds() {
+        guard !earlyEnds.isEmpty else { return }
+        let inbox = downloadInboxURL
+        try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        var options: Data.WritingOptions = .atomic
+        #if os(iOS)
+        options.insert(.completeFileProtectionUntilFirstUserAuthentication)
+        #endif
+        for end in earlyEnds {
+            guard let stamp = end.task.downloadTaskStamp, let generation = stamp.credentialGeneration,
+                  let base = end.base ?? stamp.routeBaseURL,
+                  let address = URL(string: base)?.downloadAddressWithoutQuery else { continue }
+            let data = (end.error as NSError?)?.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+            let receipt = SecuredInterruption(downloadIdentifier: stamp.downloadIdentifier,
+                providerInstanceID: stamp.providerInstanceID ?? account?.providerInstanceID,
+                serverIdentity: stamp.serverIdentity, credentialGeneration: generation, routeBaseURL: address,
+                receivedBytes: end.task.countOfBytesReceived, resumeData: end.allowsResume == false ? nil : data,
+                savedAt: Date().downloadWallClockMilliseconds)
+            // One atomic file keeps opaque credentials out of the delivery metadata and database.
+            let file = inbox.appendingPathComponent(UUID().uuidString + ".interruption")
+            try? PropertyListEncoder().encode(receipt).write(to: file, options: options)
+        }
+    }
+
+    private func restoreInterruptions(interrupted: Set<String>) {
+        guard let account, let client, !identityRejected,
+              let files = try? FileManager.default.contentsOfDirectory(at: downloadInboxURL,
+                  includingPropertiesForKeys: nil) else { return }
+        // Live tasks and in-memory ends are outstanding at reconciliation and keep their own results.
+        var remaining = interrupted
+        let now = Date().downloadWallClockMilliseconds
+        for file in files where file.pathExtension == "interruption" {
+            guard let bytes = try? Data(contentsOf: file) else { continue }
+            guard let receipt = try? PropertyListDecoder().decode(SecuredInterruption.self, from: bytes),
+                  remaining.contains(receipt.downloadIdentifier),
+                  receipt.savedAt <= now, receipt.savedAt >= now - 7 * 86_400_000,
+                  receipt.providerInstanceID.map({ $0 == account.providerInstanceID }) ?? (receipt.serverIdentity != nil),
+                  receipt.credentialGeneration == credentialGeneration,
+                  receipt.serverIdentity == client.acceptedServerIdentity,
+                  !client.connectionsEnrolled || receipt.serverIdentity != nil,
+                  client.matchesInterruptedDownload(downloadIdentifier: receipt.downloadIdentifier,
+                      credentialGeneration: credentialGeneration, routeBaseUrl: receipt.routeBaseURL) else {
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
+            let id = receipt.downloadIdentifier
+            let outcome: AppleDownloadStatusOutcomeDto
+            if let data = receipt.resumeData, !data.isEmpty, client.allowsResume(downloadIdentifier: id) {
+                outcome = client.recordResumeData(downloadIdentifier: id, data: data,
+                    routeBaseUrl: receipt.routeBaseURL, receivedBytes: receipt.receivedBytes,
+                    wallClockMilliseconds: receipt.savedAt)
+            } else {
+                outcome = client.recordFailure(downloadIdentifier: id, wallClockMilliseconds: receipt.savedAt)
+            }
+            guard outcome.errorKind == nil else { continue }
+            remaining.remove(id)
+            try? FileManager.default.removeItem(at: file)
+            scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
+        }
+    }
+
     private func secureDownloadedFile(
         task: URLSessionDownloadTask,
         location: URL,
@@ -3314,6 +3389,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func removeSecuredDownloadInbox() {
+        earlyEnds = []
+        finishBackgroundEventsIfReady()
         try? FileManager.default.removeItem(at: downloadInboxURL)
     }
 
@@ -3479,29 +3556,34 @@ private struct DownloadTaskStamp {
     let credentialGeneration: Int64?
     let serverIdentity: String?
     let routeBaseURL: String?
+    var providerInstanceID: String? = nil
 
     var encoded: String {
-        guard let credentialGeneration, let serverIdentity, !serverIdentity.isEmpty,
+        let serverIdentity = serverIdentity ?? ""
+        guard let credentialGeneration,
               !downloadIdentifier.contains("\n"), !serverIdentity.contains("\n") else {
             return downloadIdentifier
         }
         if let routeBaseURL, !routeBaseURL.isEmpty, !routeBaseURL.contains("\n") {
-            return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)\n\(routeBaseURL)"
+            let stamp = "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)\n\(routeBaseURL)"
+            if let providerInstanceID, !providerInstanceID.contains("\n") { return stamp + "\n" + providerInstanceID }
+            return stamp
         }
         return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)"
     }
 
     static func decode(_ value: String) -> DownloadTaskStamp? {
         guard !value.isEmpty else { return nil }
-        let parts = value.split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false)
+        let parts = value.split(separator: "\n", maxSplits: 4, omittingEmptySubsequences: false)
         guard let first = parts.first, !first.isEmpty else { return nil }
-        if parts.count >= 3, let generation = Int64(parts[1]), !parts[2].isEmpty {
-            let route = parts.count == 4 && !parts[3].isEmpty ? String(parts[3]) : nil
+        if parts.count >= 3, let generation = Int64(parts[1]) {
+            let route = parts.count >= 4 && !parts[3].isEmpty ? String(parts[3]) : nil
             return DownloadTaskStamp(
                 downloadIdentifier: String(first),
                 credentialGeneration: generation,
-                serverIdentity: String(parts[2]),
-                routeBaseURL: route
+                serverIdentity: parts[2].isEmpty ? nil : String(parts[2]),
+                routeBaseURL: route,
+                providerInstanceID: parts.count == 5 ? String(parts[4]) : nil
             )
         }
         return DownloadTaskStamp(
