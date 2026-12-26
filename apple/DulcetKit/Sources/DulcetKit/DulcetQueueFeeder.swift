@@ -334,7 +334,9 @@ extension DulcetQueueFeeder {
         case .shuffle: break
         case .myLibrary:
             stored.kind = "myLibrary"
-            stored.order = feed.order
+            // From a little before where the queue is: a whole library doesn't fit an Apple TV's settings.
+            let here = feed.place.passed.last.flatMap { feed.order.firstIndex(of: $0) } ?? 0
+            stored.order = Array(feed.order.dropFirst(max(0, here - Self.songBatch)).prefix(Self.storedDraws))
         case let .songs(query):
             stored.kind = "songs"
             stored.list = query.request.kind

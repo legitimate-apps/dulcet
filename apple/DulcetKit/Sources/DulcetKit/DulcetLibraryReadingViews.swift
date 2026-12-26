@@ -808,8 +808,9 @@ extension DulcetPresentationStore {
         guard let session = librarySession, let window = model.window else { return }
         guard session.filter(ofCategory: model.query.category) != nil else { return session.shuffleLibrarySongs(using: self) }
         let list = model.query
+        let stillWanted = beginReaderPlay()
         readTop(of: list, shown: window, count: 500) { [weak self] top in
-            guard let self else { return }
+            guard let self, stillWanted() else { return }
             let albums = top.items.shuffled().prefix(Self.playedAlbumsLimit).compactMap(\.trackListQuery)
             if albums.isEmpty {
                 let tracks = top.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
@@ -823,7 +824,7 @@ extension DulcetPresentationStore {
             for (position, album) in albums.enumerated() {
                 session.resolveTracks(of: album) { [weak self] tracks, _ in
                     read[position] = tracks
-                    guard read.count == albums.count else { return }
+                    guard read.count == albums.count, stillWanted() else { return }
                     self?.playReaderTracks(read.values.flatMap { $0 }, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: sourceName)
                 }
             }
