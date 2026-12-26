@@ -28,6 +28,29 @@ final class DulcetKeychainAttributeTests: XCTestCase {
     }
 #endif
 
+    func testInterruptedReplacementFollowsTheRemovalTransaction() throws {
+        for committed in [false, true] {
+            let service = "com.legitimateapps.dulcet.keychain-tests." + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: service))
+            defer {
+                SecItemDelete(deleteQuery(service: service) as CFDictionary)
+                defaults.removePersistentDomain(forName: service)
+            }
+            let old = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "old", password: "one", allowLocalHTTP: false)
+            let new = DulcetAccountConnectRequest(serverURL: old.serverURL, username: "new", password: "two", allowLocalHTTP: false)
+            let store = DulcetKeychainCredentialStore(service: service, defaults: defaults)
+            try store.save(old, providerInstanceID: "old")
+            store.trackReplacements(mark: { _, _ in true }, read: { _ in "new" })
+            _ = try store.stageReplacement(new, id: "new", serverIdentity: "new", replacing: "old")
+            XCTAssertEqual(try store.load(), old)
+            XCTAssertEqual(try store.load(providerInstanceID: "new"), new)
+            let reopened = DulcetKeychainCredentialStore(service: service, defaults: defaults)
+            reopened.trackReplacements(mark: { _, _ in true }, read: { _ in committed ? "" : "new" })
+            XCTAssertEqual(try reopened.load(), committed ? new : old)
+            XCTAssertEqual(reopened.savedProviderInstanceIDs, [committed ? "new" : "old"])
+        }
+    }
+
     private func assertProductionSaveRecordsExpectedAttributes() throws {
         let identifier = UUID().uuidString
         let suiteName = "com.legitimateapps.dulcet.keychain-tests.\(identifier)"

@@ -173,6 +173,11 @@ enum DulcetAppleProduction {
         // One Dolby Atmos setting: Settings writes it, playback decides each song from it (§29.4).
         let dolbyAtmos = DulcetCoreDolbyAtmos()
         playbackController.dolbyAtmos = dolbyAtmos
+        (credentialStore as? DulcetKeychainCredentialStore)?.trackReplacements(mark: { old, id in
+            AppleMediaBindingClient.shared.markReplacement(databaseName: databaseName, providerInstanceId: old, replacement: id)
+        }, read: { old in
+            AppleMediaBindingClient.shared.pendingReplacement(databaseName: databaseName, providerInstanceId: old)
+        })
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
         _ = connections.restore()
         connections.restoreOtherSavedLater()

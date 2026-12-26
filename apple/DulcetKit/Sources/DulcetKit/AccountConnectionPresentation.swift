@@ -827,6 +827,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var addingServer = false
     private var switchingToServerID: String?
     private var pendingConnection: (@MainActor () -> Void)?
+    private var stageConnection: (@MainActor () throws -> (@MainActor (Bool) -> Void)?)?
+    private var finishStaging: (@MainActor (Bool) -> Void)?
     private var refusalLook: Task<Void, Never>?
     /// The saved account the open question is about.
     private var questionedServerID: String?
@@ -1885,6 +1887,13 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         addingServer = false
         switchingToServerID = nil
         cancelReconnectRetry()
+        do {
+            finishStaging = try stageConnection?()
+        } catch {
+            accountRemovalStatus = .failed
+            publishAccountRemovalState(state: .accountRemovalError, status: currentSnapshot.accountConnection)
+            return
+        }
         removeAccount(replacing: retiringID, discarding: replacementPendingCountSeen, askAgain: { [weak self] latest in
             guard let self, self.replacementGeneration == self.generation else { return }
             self.preSubmissionSnapshot = self.currentSnapshot
@@ -1892,12 +1901,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             self.publishInPlace(status: self.currentSnapshot.accountConnection, form: self.currentSnapshot.accountForm)
         }, afterRemoval: { [weak self] in
             guard let self else { return }
+            self.finishStaging?(true)
+            self.finishStaging = nil
             self.clearReplacementQuestion()
             commit()
         })
     }
 
     private func clearReplacementQuestion() {
+        stageConnection = nil
         pendingConnection = nil
         questionedServerID = nil
         replacementDownloadCount = nil
@@ -1979,7 +1991,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let saved = request.savingConnectedAccount(account)
         let multi = credentialStore as? any DulcetSavedServerCredentialStoring
         let originalID = providerInstanceID
-        let originalName = savedServerName
         let originalRequest = try? credentialStore?.load()
         var targetID = switchingToServerID
         if targetID == nil, let multi {
@@ -2046,11 +2057,13 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     try self.prepareMediaOwnership(proof, account: account, request: saved, instanceID: instanceID)
                 }
                 failureKind = .credentialPersistenceFailed
-                if let multi {
-                    try multi.save(saved, providerInstanceID: instanceID, serverIdentity: account.serverIdentity)
-                } else if let scoped = self.credentialStore as? any DulcetProviderInstanceCredentialStoring {
-                    try scoped.save(saved, providerInstanceID: instanceID)
-                } else { try self.credentialStore?.save(saved) }
+                if !destructive {
+                    if let multi {
+                        try multi.save(saved, providerInstanceID: instanceID, serverIdentity: account.serverIdentity)
+                    } else if let scoped = self.credentialStore as? any DulcetProviderInstanceCredentialStoring {
+                        try scoped.save(saved, providerInstanceID: instanceID)
+                    } else { try self.credentialStore?.save(saved) }
+                }
                 failureKind = .localPersistenceFailed
                 if originalID != instanceID {
                     self.playbackController?.disconnect()
@@ -2076,19 +2089,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 self.endDroppedKeys()
             } catch {
                 if destructive {
-                    if self.providerInstanceID == instanceID { try? self.credentialStore?.delete() }
+                    // The replacement is already saved. Keep it for the next reconnect.
                     self.endDroppedKeys()
-                    // A replacement can retire an inactive saved server. The account in use
-                    // before that attempt still owns its music and can be opened again.
-                    if let originalID, originalID != retiringID, let multi, let previous = self.preSubmissionSnapshot,
-                       (try? multi.activate(providerInstanceID: originalID)) != nil {
-                        self.providerInstanceID = originalID
-                        self.savedServerName = originalName
-                        self.currentSnapshot = previous
-                        self.recoverAccount(askingAgain: true)
-                    } else {
-                        self.finishAccountRemoval()
-                    }
+                    self.reopenOffline()
+                    self.publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
+                        DulcetAccountErrorContext(kind: failureKind, serverName: account.serverName))), form: saved)
                     return
                 }
                 self.endDroppedKeys()
@@ -2110,6 +2115,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 if let originalRequest { preSubmissionSnapshot?.accountForm = originalRequest }
                 replacementGeneration = acceptedGeneration
                 replacementDownloadCount = count
+                stageConnection = { [credentialStore] in
+                    try credentialStore?.stageReplacement(saved, id: instanceID, serverIdentity: account.serverIdentity,
+                                                          replacing: retiringID)
+                }
                 pendingConnection = commit
                 questionedServerID = retiringID
                 replacementAllowsSending = !replacement
@@ -3653,6 +3662,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     private func recoverAccount(askingAgain: Bool) {
+        finishStaging?(false)
+        finishStaging = nil
         accountRemovalID = nil
         accountRemovalWatchdog?.cancel()
         accountRemovalWatchdog = nil

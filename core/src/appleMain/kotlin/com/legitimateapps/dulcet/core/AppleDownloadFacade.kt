@@ -272,6 +272,22 @@ public object AppleMediaBindingClient {
         finally { opened.close() }
     } catch (_: Throwable) { false }
 
+    public fun markReplacement(databaseName: String, providerInstanceId: String, replacement: String): Boolean = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try {
+            opened.database.libraryDepthQueries.putEntry(providerInstanceId, SERVER_IDENTITY_CATEGORY, "replacement", replacement, 0)
+            true
+        } finally { opened.close() }
+    } catch (_: Throwable) { false }
+
+    public fun pendingReplacement(databaseName: String, providerInstanceId: String): String? = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try {
+            opened.database.libraryDepthQueries.selectEntry(providerInstanceId, SERVER_IDENTITY_CATEGORY, "replacement")
+                .executeAsOneOrNull().orEmpty()
+        } finally { opened.close() }
+    } catch (_: Throwable) { null }
+
     public fun acceptedServerIdentity(databaseName: String, providerInstanceId: String): String? = try {
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
         try { ServerIdentityStore(opened.database).read(providerInstanceId) } finally { opened.close() }
