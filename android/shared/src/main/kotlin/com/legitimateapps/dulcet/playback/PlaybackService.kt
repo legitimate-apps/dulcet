@@ -492,13 +492,11 @@ class PlaybackService : MediaLibraryService() {
         AndroidLibraryReader.forAccount(this, AndroidLibraryReaderAccount(ep.providerInstanceId, ep.normalizedBaseUrl, ep.username, ep.password, ep.allowLocalHttp), false)
     }
 
-    private fun toggleCurrentFavourite(): Boolean {
-        val state = playback?.state?.value ?: return false
+    private fun toggleCurrentFavourite(recorded: (Boolean) -> Unit) {
+        val state = installed()?.state?.value ?: return recorded(false)
         val track = if (state.hasSession) state.currentIndex?.let(state.queue::getOrNull)?.track else null
-        if (track == null || track.service != null) return false
-        val ok = activeReader()?.toggleFavourite(AndroidLibraryEntity(AndroidLibraryEntityKind.Track, track.rawId)) == true
-        if (ok) { currentFavourite = !(currentFavourite == true); updateSessionButtons(state) }
-        return ok
+        if (track == null || track.service != null) return recorded(false)
+        activeReader()?.toggleTrackFavourite(track.rawId, recorded) ?: recorded(false)
     }
 
     private fun ensureSessionAdded() {

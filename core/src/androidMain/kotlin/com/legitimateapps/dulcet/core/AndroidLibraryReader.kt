@@ -380,6 +380,14 @@ public class AndroidLibraryReader internal constructor(
     public fun toggleFavourite(target: AndroidLibraryEntity): Boolean =
         change(target, MutationField.Starred) { favourites, ref -> favourites.toggleFavourite(ref) }
 
+    /** System controls need the result of recording the change before answering the car. */
+    public fun toggleTrackFavourite(rawId: String, recorded: (Boolean) -> Unit) {
+        operation(recorded, { false }) { session ->
+            val ref = LibraryEntityRef(AndroidLibraryEntityKind.Track.toCore(), rawId)
+            session.favourites.setFavourite(ref, session.favourites.isFavourite(ref) != true) != MutationRecord.NotRecorded
+        }
+    }
+
     /** A 1–5 rating, or 0 to remove it; any other value returns false. See [setFavourite]. */
     public fun setRating(target: AndroidLibraryEntity, rating: Int): Boolean {
         if (rating !in 0..5) return false

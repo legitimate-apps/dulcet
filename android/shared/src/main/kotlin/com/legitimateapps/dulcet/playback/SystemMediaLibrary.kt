@@ -36,13 +36,13 @@ internal class SystemMediaLibrary(
     private val scope: CoroutineScope,
     private val playback: () -> AndroidPlaybackController?,
     private val isNetworkAvailable: () -> Boolean,
-    private val toggleCurrentFavourite: () -> Boolean,
+    private val toggleCurrentFavourite: ((Boolean) -> Unit) -> Unit,
     private val awaitPlayback: suspend () -> AndroidPlaybackController?,
     private val saved: () -> StoredAccount?,
     private val awaitAccount: suspend () -> Unit = {},
 ) : MediaLibrarySession.Callback {
     constructor(context: Context, scope: CoroutineScope, playback: () -> AndroidPlaybackController?) :
-        this(context, scope, playback, { true }, { false }, { playback() }, { null })
+        this(context, scope, playback, { true }, { it(false) }, { playback() }, { null })
 
     private class PlaylistPosition(val publication: AndroidLibraryPublication, val index: Int)
 
@@ -153,7 +153,11 @@ internal class SystemMediaLibrary(
         )
         return when (customCommand.customAction) {
             PlaybackService.ACTION_TOGGLE_FAVOURITE ->
-                if (toggleCurrentFavourite()) Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS)) else invalid()
+                SettableFuture.create<SessionResult>().also { reply ->
+                    toggleCurrentFavourite { saved ->
+                        if (saved) reply.set(SessionResult(SessionResult.RESULT_SUCCESS)) else reply.setFuture(invalid())
+                    }
+                }
             PlaybackService.ACTION_TOGGLE_SHUFFLE, PlaybackService.ACTION_CYCLE_REPEAT -> {
                 val player = playback(); val state = player?.state?.value
                 if (player == null || state == null || !state.hasSession || state.station != null) return invalid()
