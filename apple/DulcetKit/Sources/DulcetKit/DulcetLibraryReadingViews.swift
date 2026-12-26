@@ -4619,12 +4619,11 @@ extension DulcetPresentationStore {
             guard let lookup = session.reader as? any DulcetLibrarySongLookingUp else {
                 session.post(DulcetStrings.discoverLookupUnavailable); return
             }
-            let generation = session.readerGeneration
+            let stillWanted = beginReaderPlay()
             let requestID = UUID()
             discoverLibraryLookupID = requestID
             discoverLibraryLookup = lookup.lookupLibrarySong(reference) { [weak self, weak session] item in
-                guard let self, let session, session === self.librarySession,
-                      generation == session.readerGeneration, self.discoverLibraryLookupID == requestID else { return }
+                guard stillWanted(), let self, let session, self.discoverLibraryLookupID == requestID else { return }
                 self.discoverLibraryLookupID = nil
                 self.discoverLibraryLookup = nil
                 guard let item, item.id == id, !item.isUnavailableOffline, let track = item.playableTrack else {
