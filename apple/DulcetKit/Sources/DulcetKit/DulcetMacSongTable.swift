@@ -245,6 +245,7 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
             scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
         }
         let coordinator = context.coordinator
+        coordinator.isCovered = !context.environment.isEnabled
         coordinator.sourceName = sourceName
         coordinator.category = category
         coordinator.dynamicTypeSize = dynamicTypeSize
@@ -266,6 +267,19 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     fileprivate var category = "songs"
     fileprivate var dynamicTypeSize = DynamicTypeSize.large
 
+    /// The player covers the page: Return and Delete are not for a table nobody sees. It has the keyboard back after.
+    fileprivate var isCovered = false {
+        didSet {
+            guard isCovered != oldValue, let table, let window = table.window else { return }
+            if isCovered {
+                hadKeyboard = window.firstResponder === table
+                if hadKeyboard { window.makeFirstResponder(nil) }
+            } else if hadKeyboard {
+                window.makeFirstResponder(table)
+            }
+        }
+    }
+    private var hadKeyboard = false
     private weak var table: DulcetMacSongNSTableView?
     private weak var scroll: NSScrollView?
     private let menuHost = DulcetMacSongMenuHost(rootView: AnyView(EmptyView()))

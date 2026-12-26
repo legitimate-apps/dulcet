@@ -58,6 +58,7 @@ final class DulcetMacSongSelection {
     /// Whether the Songs table is on screen and has read this song.
     @ObservationIgnored var tableHolds: ((DulcetProviderItemID) -> Bool)?
     @ObservationIgnored private var play: (() -> Void)?
+    @ObservationIgnored private var uncovered: (() -> Void)?
     /// What the selected songs' own context menu holds, for the menu bar's Song menu.
     private(set) var menu: (() -> AnyView)?
     /// Where Share Song in the menu bar opens its window.
@@ -74,7 +75,25 @@ final class DulcetMacSongSelection {
         if selected != row { selected = row }
     }
 
+    /// The player covers the page: the menu bar is about its song, and this selection is back when it closes.
+    func cover() {
+        let (selected, others, lead, list, play, menu) = (selected, others, lead, list, play, menu)
+        clear()
+        guard let selected else { return }
+        uncovered = { [weak self] in
+            guard let self else { return }
+            (self.lead, self.list, self.play, self.menu, self.others, self.selected) = (lead, list, play, menu, others, selected)
+        }
+    }
+
+    func uncover() {
+        let back = uncovered
+        uncovered = nil
+        back?()
+    }
+
     func clear() {
+        uncovered = nil
         play = nil
         list = nil
         lead = nil
