@@ -1619,9 +1619,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // A new queue opens playing in one engine step, as a skip does (`handOver`): no separate
         // stop to wait for first, and the engine plays as soon as the item can, rather than
         // after Ready reaches the main actor and an autoplay goes back to the engine.
-        start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe)
         takesAnySong = intent.isSongChosen ? nil : transition.startDirective?.playbackSessionId
         chosenSong = intent.isSongChosen ? transition.startDirective?.playbackSessionId : nil
+        start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe)
         goOnWithWhatIsHere()
     }
 
@@ -2137,6 +2137,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         atmosAttempt = next.localMix != nil || next.corePlan?.isAtmos == true
             ? (next.attemptID, next.track.id, next.ready, next.localMix) : nil
         atmosHeldCache = next.heldCache && !next.ready ? (next.attemptID, next.track.id) : nil
+        // A Pause pressed between the two songs holds for this one, and for the next if this one fails.
+        if next.isPausedAtEnd { _ = queueClient.recordStartPauseRequested(playbackSessionId: next.sessionID, attemptId: next.attemptID) }
         preload = nil
     }
 
@@ -3177,7 +3179,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             failedWhilePlaying = routePlaybackWanted ? event.attemptID.rawValue : nil
             Self.log.notice("engine failure kind=\(recoveryError.coreName, privacy: .public) recovering=\(recovering, privacy: .public) wanted=\(self.routePlaybackWanted, privacy: .public) afterProgress=\(failedAfterProgress, privacy: .public)")
         }
-        let isLostOpening = recoveryError == .transport && !failedAfterProgress
+        let isLostOpening = (recoveryError == .transport || recoveryError == .tlsUntrusted) && !failedAfterProgress
         let transition = record(event, awaitingRouteRecovery: recovering || isLostOpening && keepsChosenSong(event.attemptID.rawValue))
         if let endedSession, let snapshot = transition.snapshot, snapshot.awaitingAutoplay,
            routePlaybackWanted, !autoplayAccessRefused {
@@ -5094,7 +5096,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let unavailableOffset = (heldRouteFailureAttempt != nil || stereoReplacementAttempt == attemptId)
             && errorKind.hasPrefix("capabilityUnsupported:")
         if unavailableOffset { heldRouteFailureAttempt = attemptId; routePlaybackWanted = false; pausedRouteAttempt = nil }
-        let keepsSong = ["transport", "timeout"].contains(errorKind) && keepsChosenSong(attemptId)
+        let keepsSong = ["transport", "timeout", "tlsUntrusted"].contains(errorKind) && keepsChosenSong(attemptId)
         let transition = (recoverable || unavailableOffset || keepsSong)
             ? queueClient.recordRouteFailedBeforeStart(attemptId: attemptId, errorKind: errorKind)
             : queueClient.recordFailedBeforeStart(attemptId: attemptId, errorKind: errorKind)

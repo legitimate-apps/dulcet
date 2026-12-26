@@ -4478,6 +4478,7 @@ func playOnSongsStartsAtTheFirstSongAfterAJump() async throws {
     list.publish(window([item("track", "a"), item("track", "b")]))
     store.playSongs(from: model, sourceName: "Songs")
     #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b"])
+    #expect(source.queues.last?.isSongChosen == false, "nobody tapped the first song")
 
     list.publish(window([item("track", "p")], sequence: 2, leadingOffset: 700))
     let queued = source.queues.count

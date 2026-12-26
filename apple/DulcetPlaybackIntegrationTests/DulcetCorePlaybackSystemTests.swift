@@ -3553,10 +3553,11 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
-    /// The song's own failure says that the server is gone. A tapped song stays, with Try Again; Play on a list goes on with
-    /// the next one that is on this device, and plays it.
+    /// The song's own failure says that the server is gone, or that something between answers in its place (a hotel's
+    /// Wi-Fi). A tapped song stays, with Try Again; Play on a list goes on with the next one that is on this device, and
+    /// plays it.
     func testASongWhoseServerIsGoneStaysWhenItWasTapped() async throws {
-        for chosen in [true, false] {
+        for (chosen, error) in [(true, DulcetPlaybackFailure.transport), (false, .transport), (true, .tlsUntrusted)] {
             let downloads = try CacheBackedLocalDownloads(account: account(provider))
             defer { downloads.close() }
             try downloads.cache("saved")
@@ -3564,7 +3565,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             defer { fixture.controller.disconnect(); fixture.queue.close() }
             fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0, chosen: chosen))
             let first = try await fixture.waitForPrepare(rawID: "remote")
-            fixture.emit(.failedBeforeStart(attemptID: first, error: .transport))
+            fixture.emit(.failedBeforeStart(attemptID: first, error: error))
             if chosen {
                 await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
                 XCTAssertEqual(fixture.controller.currentPresentation.status, .failed)
