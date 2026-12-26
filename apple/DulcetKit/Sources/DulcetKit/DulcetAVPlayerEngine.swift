@@ -3287,6 +3287,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func watchForSilentStall(_ context: PlayerItemContext, at time: DulcetMonotonicInstant) {
         guard !context.endEmitted, !context.failureEmitted, !context.waitingForRefresh else { return }
         if context.isSeeking {
+            let resource = context.plan.resource as? any DulcetPlaybackResourceLoading
+            guard context.playRequested, resource?.waitingForServerCapacity != true else {
+                context.stallSince = nil
+                context.stallReasserted = false
+                return
+            }
             let bytes = context.resourceBytes
             if bytes != context.seekBytes {
                 context.seekBytes = bytes

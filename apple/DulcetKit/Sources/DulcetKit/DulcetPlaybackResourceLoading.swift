@@ -161,6 +161,7 @@ public protocol DulcetPlaybackResourceLoading: DulcetPlaybackResource {
     func wakeTransportRetries(topologyChanged: Bool)
     func beginPlaybackSeek()
     var receivedPlaybackBytes: UInt64 { get }
+    var waitingForServerCapacity: Bool { get }
     /// Reports every range that came over the network, timed where it was read, before its bytes are
     /// handed over. Bytes this resource had already are never reported. False: it reads from no network.
     func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool
@@ -187,6 +188,7 @@ public extension DulcetPlaybackResourceLoading {
     func wakeTransportRetries(topologyChanged: Bool) {}
     func beginPlaybackSeek() {}
     var receivedPlaybackBytes: UInt64 { 0 }
+    var waitingForServerCapacity: Bool { false }
     func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool { false }
     func holdTransfers(_ held: Bool, interrupting: Bool) {}
     func holdTransfers(_ held: Bool) { holdTransfers(held, interrupting: false) }
@@ -856,6 +858,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
 
     private var receivedBytes: UInt64 = 0
     public var receivedPlaybackBytes: UInt64 { lock.withLock { receivedBytes } }
+
+    public var waitingForServerCapacity: Bool {
+        let operations = lock.withLock { Array(activeRetries.values) }
+        return operations.contains { $0.waitingForServerCapacity }
+    }
 
     public func beginPlaybackSeek() {
         lock.withLock { rangeRequestInstants.removeAll() }
@@ -1891,6 +1898,10 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     private var busyDeadline: DispatchTime?
     // Headers block both reads immediately. A sign-in envelope can withdraw its own wait.
     private var refusals: [UInt64: TimeInterval] = [:]
+
+    var waitingForServerCapacity: Bool {
+        lock.withLock { capacityDeadline != nil || busyDeadline.map { $0 > .now() } == true }
+    }
 
     private var capacityDeadline: DispatchTime? {
         guard let until = refusals.values.max() else { return nil }
