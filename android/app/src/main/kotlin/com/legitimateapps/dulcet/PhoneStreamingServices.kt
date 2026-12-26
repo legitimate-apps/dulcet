@@ -67,6 +67,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import com.legitimateapps.dulcet.ui.streamingServiceName
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
@@ -323,6 +324,9 @@ private fun StreamingQuestion(field: StreamingField, value: String?, type: (Stre
                 visualTransformation = if (field.type == "secret") PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
                     keyboardType = if (field.type == "secret") KeyboardType.Password else KeyboardType.Text))
+        }
+        field.help?.takeIf { it.isNotBlank() }?.let {
+            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         field.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         field.link?.let { link -> TextButton({ openTab(context, link) }) { Text(field.linkTitle ?: stringResource(R.string.streaming_help)) } }

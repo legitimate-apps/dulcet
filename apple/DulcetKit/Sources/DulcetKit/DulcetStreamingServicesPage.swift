@@ -348,6 +348,9 @@ private struct DulcetStreamingStepSheet: View {
                     .textInputAutocapitalization(.never)
 #endif
             }
+            if let help = field.help, !help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(help).font(.footnote).dulcetForeground(.secondaryTextOnWindow).lineLimit(2)
+            }
             if let error = field.error { Text(error).font(.footnote).dulcetForeground(.dangerIconOnWindow) }
             if let link = field.link { Button(field.linkTitle ?? DulcetStrings.streamingHelp) { show(link) }.buttonStyle(.borderless).font(field.linkTitle == nil ? .footnote : .body) }
         }
