@@ -125,22 +125,24 @@ private struct TVServices: View {
     }
 
     private func connectRow(_ service: String, repair: DulcetStreamingConnection? = nil) -> some View {
-        Button {
+        let kind = services.kinds[service]
+        return Button {
             last = .service(service)
             services.connect(service)
         } label: {
-            serviceLabel(service, detail: repair?.detail ?? services.kinds[service]?.needs,
+            serviceLabel(service, detail: repair?.detail ?? kind?.needs, needsApp: kind?.needsApp == true,
                          status: repair == nil ? nil : DulcetStrings.streamingSignInAgain)
         }
         .focused($focused, equals: .service(service))
         .id(service)
     }
 
-    private func serviceLabel(_ service: String, detail: String?, status: String?) -> some View {
+    private func serviceLabel(_ service: String, detail: String?, needsApp: Bool = false, status: String?) -> some View {
         HStack(spacing: DulcetSpacing.md) {
             DulcetStreamingServiceIcon(service: service, kind: services.kinds[service])
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 Text(services.name(of: service)).font(.callout).dulcetForeground(.primaryTextOnWindow)
+                if needsApp { Text(DulcetStrings.streamingNeedsApp).font(.caption.weight(.semibold)) }
                 if let detail { Text(detail).font(.caption).dulcetForeground(.secondaryTextOnWindow) }
             }
             Spacer()

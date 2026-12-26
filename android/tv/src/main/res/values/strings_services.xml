@@ -6,4 +6,5 @@
     <string name="tv_services_continue">Continue</string>
     <string name="tv_services_failed">Couldn’t connect</string>
     <string name="tv_services_for">Connecting %1$s for %2$s</string>
+    <string name="tv_services_needs_app">Needs Dulcet on your phone</string>
 </resources>

@@ -20,6 +20,7 @@ enum DulcetStrings {
         guard !names.isEmpty else { return nil }
         return services.count > most ? formatted("streaming.hint.more", "%@ and more", names.joined(separator: ", ")) : names.formatted(.list(type: .and))
     }
+    static let streamingNeedsApp = text("streaming.needsApp", "Needs Dulcet on your phone")
     static let streamingUsePhone = text("streaming.usePhone", "Use Dulcet on your phone")
     static let streamingScan = text("streaming.scan", "Scan with your phone’s camera")
     static func streamingFor(_ service: String, _ person: String) -> String {

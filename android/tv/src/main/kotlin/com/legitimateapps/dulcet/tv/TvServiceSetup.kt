@@ -86,6 +86,7 @@ private fun ServiceColumns(account: SearchAccount, songs: List<StreamingFind>, l
 @Composable
 internal fun TvServiceChoices(account: SearchAccount, state: StreamingServicesSession.State, songs: List<StreamingFind>,
                              scroll: ScrollState, last: String?, onPhone: () -> Unit, connect: (String) -> Unit) {
+    val needsApp = stringResource(R.string.tv_services_needs_app)
     val offered = state.offered
     val more = state.offeredBelow
     val repairs = state.connections.filter { it.own && !it.working }.map { it.service }
@@ -110,7 +111,8 @@ internal fun TvServiceChoices(account: SearchAccount, state: StreamingServicesSe
                     TvDialogRow(name, "tv.services.repair.$service",
                         if (target == service) Modifier.focusRequester(focus) else Modifier,
                         leading = { ServiceIcon(account, service, kind) },
-                        supporting = (listOf(stringResource(SharedR.string.library_sign_in_again)) + detail).joinToString("\u00a0· ")) { connect(service) }
+                        supporting = if (kind?.needsApp == true) stringResource(SharedR.string.library_sign_in_again) + "\n" + needsApp
+                            else (listOf(stringResource(SharedR.string.library_sign_in_again)) + detail).joinToString("\u00a0· ")) { connect(service) }
                 } else {
                     Row(Modifier.tvInkColumn(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
                         ServiceIcon(account, service, kind)
@@ -128,7 +130,7 @@ internal fun TvServiceChoices(account: SearchAccount, state: StreamingServicesSe
                 val kind = state.kinds[service]
                 TvDialogRow(kind?.name ?: streamingServiceName(service), "tv.services.$service",
                     if (target == service) Modifier.focusRequester(focus) else Modifier,
-                    leading = { ServiceIcon(account, service, kind) }, supporting = kind?.needs) { connect(service) }
+                    leading = { ServiceIcon(account, service, kind) }, supporting = if (kind?.needsApp == true) needsApp else kind?.needs) { connect(service) }
             }
         }
     }

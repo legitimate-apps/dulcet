@@ -49,6 +49,7 @@ public data class StreamingServiceKind(
     public val tried: Boolean = true,
     /** For `getCoverArt`: a white symbol on nothing. */
     public val symbol: String? = null,
+    public val needsApp: Boolean = false,
 )
 
 @Serializable

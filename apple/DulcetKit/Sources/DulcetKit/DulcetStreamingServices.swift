@@ -52,11 +52,13 @@ public struct DulcetStreamingKind: Hashable, Sendable {
     public let color: String?
     /// What somebody needs there, in a few words.
     public let needs: String?
+    public let needsApp: Bool
     /// False until a song of it has been heard.
     public let isTried: Bool
     public let symbolID: String?
 
-    public init(service: String, name: String, color: String?, needs: String?, isTried: Bool, symbolID: String?) {
+    public init(service: String, name: String, color: String?, needs: String?, isTried: Bool, symbolID: String?, needsApp: Bool = false) {
+        self.needsApp = needsApp
         self.service = service; self.name = name; self.color = color; self.needs = needs; self.isTried = isTried; self.symbolID = symbolID
     }
 
