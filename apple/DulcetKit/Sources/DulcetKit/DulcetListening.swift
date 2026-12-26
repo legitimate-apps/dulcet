@@ -77,6 +77,7 @@ private struct ListenPart: Codable, Sendable {
     @ObservationIgnored private var link: DulcetListenLink?
     @ObservationIgnored private var watches: Set<AnyCancellable> = []
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var arrivals: Task<Void, Never>?
     @ObservationIgnored private var olderInvitations: Task<Void, Never>?
     @ObservationIgnored var onUpdateNeeded: (() -> Void)?
@@ -176,6 +177,8 @@ private struct ListenPart: Codable, Sendable {
             self.leave()
         }
         link.onSend = { [weak self] in
+            self?.retry?.cancel()
+            self?.retry = nil
             self?.send($0, to: .all)
             self?.nameCurrentSong()
         }
@@ -252,7 +255,7 @@ private struct ListenPart: Codable, Sendable {
         if mayTell, !others.isEmpty { send(link.stateForNewcomers, to: .only(others)) }
     }
 
-    private func send(_ state: DulcetListenState, to people: Participants, again: Bool = true) {
+    private func send(_ state: DulcetListenState, to people: Participants, delay: Int = 1) {
         guard let messenger else { return }
         // A value; GroupActivities before Xcode 27 doesn't say that it may be handed on.
         nonisolated(unsafe) let people = people
@@ -264,10 +267,13 @@ private struct ListenPart: Codable, Sendable {
                 }
             } catch {
                 Self.log.notice("send failed: \(String(describing: type(of: error)), privacy: .public)")
-                guard again else { return }
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, self.messenger === messenger, let state = self.link?.stateForNewcomers else { return }
-                self.send(state, to: people, again: false)
+                guard let self, self.messenger === messenger, retry == nil else { return }
+                retry = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                    guard let self, self.messenger === messenger, let link = self.link else { return }
+                    retry = nil
+                    send(link.stateForNewcomers, to: .all, delay: min(delay * 2, 30))
+                }
             }
         }
     }
@@ -287,6 +293,8 @@ private struct ListenPart: Codable, Sendable {
         watches = []
         tasks.forEach { $0.cancel() }
         tasks = []
+        retry?.cancel()
+        retry = nil
         link?.stop()
         session = nil
         messenger = nil

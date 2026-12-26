@@ -150,7 +150,7 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
     }
 
     /// Every device orders any two states the same way, so all settle on one.
-    fileprivate func isNewer(than other: Self) -> Bool {
+    func isNewer(than other: Self) -> Bool {
         (revision, author.uuidString) > (other.revision, other.author.uuidString)
     }
 

@@ -357,6 +357,10 @@ public enum DulcetListenWait: Equatable, Sendable {
     func receive(_ state: DulcetListenState) {
         guard active, state.format == DulcetListenState.currentFormat else { return }
         let before = queue.state
+        if before.isNewer(than: state) {
+            onSend?(stateForNewcomers)
+            return
+        }
         let reply = queue.receive(state)
         guard before != queue.state else { return }
         if before.listID != queue.state.listID || !supplies || queue.state.source?.continuesList == false {
