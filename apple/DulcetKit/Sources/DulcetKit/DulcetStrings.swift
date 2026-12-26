@@ -15,8 +15,8 @@ enum DulcetStrings {
     static let serviceHintConnectShort = text("streaming.hint.connectShort", "Connect")
     static func serviceHintWith(_ services: String) -> String { formatted("streaming.hint.with", "with %@", services) }
     /// The first services by name, and whether there are more; nil without any.
-    static func serviceNames(_ services: [String], most: Int) -> String? {
-        let names = services.prefix(most).map(DulcetStreamedSong.name(of:))
+    static func serviceNames(_ services: [String], most: Int, kinds: [String: DulcetStreamingKind] = [:]) -> String? {
+        let names = services.prefix(most).map { kinds[$0]?.name ?? DulcetStreamedSong.name(of: $0) }
         guard !names.isEmpty else { return nil }
         return services.count > most ? formatted("streaming.hint.more", "%@ and more", names.joined(separator: ", ")) : names.formatted(.list(type: .and))
     }

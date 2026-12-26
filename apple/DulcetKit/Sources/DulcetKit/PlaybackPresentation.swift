@@ -193,7 +193,7 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
     }
 
     var serviceMessage: String? {
-        guard let name = track?.streamed?.serviceName else { return nil }
+        guard let name = track?.serviceName else { return nil }
         return switch serverCode {
         case 91: DulcetStrings.dynamicFormatted("service.playback.unavailable", fallback: "%@ couldn’t play this song. Try again shortly.", name)
         case 92: DulcetStrings.dynamicFormatted("service.playback.busy", fallback: "%@ is busy. Try again shortly.", name)

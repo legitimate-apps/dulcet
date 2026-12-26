@@ -88,11 +88,12 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     val state by services.state.collectAsState()
     LaunchedEffect(services) { services.refresh() }
     var leaving by remember { mutableStateOf<StreamingConnection?>(null) }
+    fun name(service: String) = state.kinds[service]?.name ?: streamingServiceName(service)
     val step = state.step
     if (step != null) {
         // Even the fields' own state must stay out of the activity bundle.
         CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-            StreamingStepPage(services, step, state.sending)
+            StreamingStepPage(services, step, name(step.service), state.sending)
         }
         return
     }
@@ -106,7 +107,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             state.connections.forEachIndexed { index, connection ->
-                ConnectedService(connection, { ServiceIcon(connection.service, state.kinds[connection.service], account) }, busy = state.connecting != null, connecting = state.connecting == connection.service,
+                ConnectedService(connection, name(connection.service), { ServiceIcon(connection.service, state.kinds[connection.service], account) }, busy = state.connecting != null, connecting = state.connecting == connection.service,
                     connect = { services.connect(connection.service) },
                     moveUp = if (index > 0) { { services.move(index, index - 1) } } else null,
                     moveDown = if (index < state.connections.lastIndex) { { services.move(index, index + 1) } } else null,
@@ -115,10 +116,10 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
             if (state.connections.isNotEmpty() && state.offered.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = DulcetSpacing.s))
             val offer: @Composable (String) -> Unit = { service ->
                 val kind = state.kinds[service]
-                SettingRow(title = streamingServiceName(service),
+                SettingRow(title = name(service),
                     supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\u00A0· "),
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
-                    trailing = { ConnectButton(service, stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
+                    trailing = { ConnectButton(service, name(service), stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
             }
             state.offered.forEach { offer(it) }
             if (state.offeredBelow.isNotEmpty()) {
@@ -130,7 +131,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     }
     leaving?.let { connection ->
         AlertDialog(onDismissRequest = { leaving = null }, modifier = Modifier.testTag("streaming.disconnect.ask"),
-            title = { Text(stringResource(R.string.streaming_disconnect_ask, streamingServiceName(connection.service))) },
+            title = { Text(stringResource(R.string.streaming_disconnect_ask, name(connection.service))) },
             confirmButton = {
                 TextButton({ leaving = null; services.disconnect(connection) }) { Text(stringResource(R.string.streaming_disconnect), color = MaterialTheme.colorScheme.error) }
             },
@@ -148,16 +149,16 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
 }
 
 @Composable
-private fun ConnectButton(service: String, label: String, connecting: Boolean, enabled: Boolean, connect: () -> Unit) {
+private fun ConnectButton(service: String, name: String, label: String, connecting: Boolean, enabled: Boolean, connect: () -> Unit) {
     if (connecting) CircularProgressIndicator(Modifier.size(DulcetSizes.icon), strokeWidth = DulcetPlayerSizes.miniProgressThickness)
     else {
-        val spoken = "$label ${streamingServiceName(service)}"
+        val spoken = "$label $name"
         FilledTonalButton(connect, Modifier.testTag("streaming.connect.$service").semantics { contentDescription = spoken }, enabled = enabled) { Text(label) }
     }
 }
 
 @Composable
-private fun ConnectedService(connection: StreamingConnection, icon: @Composable () -> Unit, busy: Boolean, connecting: Boolean, connect: () -> Unit,
+private fun ConnectedService(connection: StreamingConnection, name: String, icon: @Composable () -> Unit, busy: Boolean, connecting: Boolean, connect: () -> Unit,
                              moveUp: (() -> Unit)?, moveDown: (() -> Unit)?, disconnect: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     val detail = when {
@@ -166,13 +167,13 @@ private fun ConnectedService(connection: StreamingConnection, icon: @Composable 
         else -> connection.account?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.streaming_shared_by, it) }
             ?: stringResource(R.string.streaming_ask_sharer)
     }
-    SettingRow(title = streamingServiceName(connection.service),
+    SettingRow(title = name,
         supporting = detail,
         leading = icon, tag = "streaming.connected.${connection.service}",
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!connection.working && !connection.own) Text(stringResource(R.string.streaming_not_working), color = MaterialTheme.colorScheme.error)
-                if (!connection.working && connection.own) ConnectButton(connection.service, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
+                if (!connection.working && connection.own) ConnectButton(connection.service, name, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
                 if (moveUp != null || moveDown != null || disconnect != null) Box(Modifier.trailingOptical()) {
                     IconButton({ menu = true }, Modifier.testTag("streaming.menu.${connection.service}")) {
                         Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu))
@@ -191,7 +192,7 @@ private fun ConnectedService(connection: StreamingConnection, icon: @Composable 
         })
 }
 
-/** The service's own mark on its own color: the one this app has, else the server's, else its first letter. */
+/** The service's own mark on its own color: the server's, else the one this app has, else its first letter. */
 @Composable
 private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: SearchAccount) {
     val mark = when (service) {
@@ -204,18 +205,18 @@ private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: S
         "soundcloud" -> R.drawable.service_soundcloud
         else -> null
     }
-    val sent = rememberArtwork(account, if (mark == null) kind?.symbol else null, 96, transparent = true)
+    val sent = rememberArtwork(account, kind?.symbol, 96, transparent = true)
     Box(Modifier.size(DulcetSizes.genreTile).background(DulcetServiceColors.of(service, kind?.color), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
-        if (mark != null) Icon(painterResource(mark), null, Modifier.size(DulcetSizes.icon), tint = Color.White)
-        else if (sent != null) Icon(sent, null, Modifier.size(DulcetSizes.icon), tint = Color.White)
-        else Text(streamingServiceName(service).take(1), color = Color.White, style = MaterialTheme.typography.titleMedium)
+        if (sent != null) Icon(sent, null, Modifier.size(DulcetSizes.icon), tint = Color.White)
+        else if (mark != null) Icon(painterResource(mark), null, Modifier.size(DulcetSizes.icon), tint = Color.White)
+        else Text((kind?.name ?: streamingServiceName(service)).take(1), color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }
 
 /** What a service asks before it is connected: a form, its page, or a moment's wait. Leaving it gives the sign-in up. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StreamingStepPage(services: StreamingServicesSession, step: StreamingStep, sending: Boolean) {
+private fun StreamingStepPage(services: StreamingServicesSession, step: StreamingStep, name: String, sending: Boolean) {
     BackHandler(onBack = services::cancel)
     val typed = services.typed
     val cookies = step.fields.mapNotNull { field -> field.cookie?.let { ServiceCookie(field.key, it, field.required, field.whole) } }
@@ -223,7 +224,7 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
     fun value(field: StreamingField) = typed[field.key] ?: field.text
     val complete = step.fields.all { !it.required || it.type == "note" || !value(it).isNullOrBlank() }
     Scaffold(contentWindowInsets = WindowInsets(0), modifier = Modifier.testTag("streaming.step"), topBar = {
-        TopAppBar(title = { Text(streamingServiceName(step.service)) }, navigationIcon = {
+        TopAppBar(title = { Text(name) }, navigationIcon = {
             IconButton(services::cancel, Modifier.testTag("streaming.step.cancel")) { Icon(DulcetIcons.Close, stringResource(R.string.cancel)) }
         }, actions = {
             if (step.type == "form" && signInUrl == null) TextButton({

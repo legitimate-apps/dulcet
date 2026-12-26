@@ -833,7 +833,7 @@ private fun Scrubber(state: AndroidPlaybackState, playback: AndroidPlaybackContr
         Text(formatDuration(shown), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).testTag("player.position"))
-        state.queue.getOrNull(state.currentIndex ?: -1)?.track?.service?.let { ServiceMark(it) }
+        state.queue.getOrNull(state.currentIndex ?: -1)?.track?.let { track -> track.service?.let { ServiceMark(it, track.providerInstanceId) } }
         Text(duration?.let { "-" + formatDuration(it - shown) } ?: "", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End, modifier = Modifier.weight(1f))

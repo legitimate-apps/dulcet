@@ -15,6 +15,8 @@ public class AndroidStreamingFindsOutcome internal constructor(public val finds:
  * returns at once and completes on the main thread; a null page or step was not read.
  */
 public class AndroidStreamingServices(private val reader: AndroidLibraryReader) {
+    public val providerInstanceId: String? get() = reader.account?.providerInstanceId
+
     /** Nothing in [StreamingServicesPage.available] on a server that plays from no service. */
     public fun page(completion: (AndroidStreamingPageOutcome) -> Unit): Unit = page(completion) { it.page() }
 
@@ -35,7 +37,7 @@ public class AndroidStreamingServices(private val reader: AndroidLibraryReader) 
         read(completion, ::AndroidStreamingFindsOutcome) { it.finds(station) }
 
     public fun find(songs: List<StreamingWanted>, album: StreamingWantedAlbum?, completion: (AndroidStreamingSongs?) -> Unit) {
-        val provider = reader.account?.providerInstanceId ?: return completion(null)
+        val provider = providerInstanceId ?: return completion(null)
         read(completion, { answer: StreamingFound?, _ ->
             answer?.let {
                 AndroidStreamingSongs(it.found.associate { (key, song) ->

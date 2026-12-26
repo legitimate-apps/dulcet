@@ -48,7 +48,7 @@ struct DulcetStreamingServicesPage: View {
             Button(DulcetStrings.close, role: .cancel) {}
         } message: { if let problem = services.problem { Text(problem) } }
         .alert(
-            DulcetStrings.streamingDisconnectAsk(leaving.map { DulcetStreamedSong.name(of: $0.service) } ?? DulcetStrings.streamingServices),
+            DulcetStrings.streamingDisconnectAsk(leaving.map { services.name(of: $0.service) } ?? DulcetStrings.streamingServices),
             isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving
         ) { connection in
             Button(DulcetStrings.streamingDisconnect, role: .destructive) { Task { await services.disconnect(connection) } }
@@ -60,7 +60,7 @@ struct DulcetStreamingServicesPage: View {
     private func row(_ service: String, account: String? = nil, @ViewBuilder trailing: () -> some View) -> some View {
         let kind = services.kinds[service]
         let words = VStack(alignment: .leading, spacing: 0) {
-            Text(DulcetStreamedSong.name(of: service)).dulcetForeground(.primaryTextOnWindow)
+            Text(services.name(of: service)).dulcetForeground(.primaryTextOnWindow)
             if let account { Text(account).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
         }
         if dynamicTypeSize >= .xxxLarge {
@@ -140,7 +140,7 @@ struct DulcetStreamingServicesPage: View {
                     .fontWeight(.semibold)
                     .buttonStyle(.bordered).buttonBorderShape(.capsule)
                     .disabled(services.connecting != nil)
-                    .accessibilityLabel(DulcetStrings.streamingConnect(DulcetStreamedSong.name(of: service)))
+                    .accessibilityLabel(DulcetStrings.streamingConnect(services.name(of: service)))
                     .accessibilityIdentifier("dulcet.streaming.connect.\(service)")
             }
         }
@@ -152,6 +152,11 @@ struct DulcetStreamingServiceIcon: View {
     var kind: DulcetStreamingKind?
     @Environment(DulcetPresentationStore.self) private var store
     @State private var symbol: Image?
+    @State private var requested: DulcetArtworkReference?
+    private var reference: DulcetArtworkReference? {
+        guard let id = kind?.symbolID, !id.isEmpty, let server = store.librarySession?.account?.providerInstanceID else { return nil }
+        return DulcetArtworkReference(serverID: server, artworkKey: id)
+    }
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32 // design-token: allow the size of an app icon in Settings
 
     var body: some View {
@@ -160,30 +165,29 @@ struct DulcetStreamingServiceIcon: View {
             .frame(width: size, height: size)
             .overlay {
                 Group {
-                    if let symbol {
+                    if let symbol, requested == reference {
                         symbol.resizable().scaledToFit().padding(size * 0.2)
                     } else {
-                        Text(DulcetStreamedSong.name(of: service).prefix(1)).font(.system(size: size * 0.5, weight: .semibold))
+                        Text((kind?.name ?? DulcetStreamedSong.name(of: service)).prefix(1)).font(.system(size: size * 0.5, weight: .semibold))
                     }
                 }
                 .foregroundStyle(.white) // dulcet-contrast-waiver: decorative-artwork-overlay
             }
-            .task(id: kind?.symbolID) { await load() }
+            .task(id: reference) { load() }
             .accessibilityHidden(true)
     }
 
-    /// The symbols this app has, else the server's.
-    private func load() async {
+    private func load() {
+        requested = reference
 #if os(macOS)
         let own = Bundle.module.image(forResource: "service-\(service)") != nil
 #else
         let own = UIImage(named: "service-\(service)", in: .module, with: nil) != nil
 #endif
-        if own { symbol = Image("service-\(service)", bundle: .module).renderingMode(.template); return }
-        guard let id = kind?.symbolID, let server = store.librarySession?.account?.providerInstanceID else { return }
-        let reference = DulcetArtworkReference(serverID: server, artworkKey: id)
+        symbol = own ? Image("service-\(service)", bundle: .module).renderingMode(.template) : nil
+        guard let reference else { return }
         store.loadArtwork(reference, sizeBucket: .pixels96) { outcome in
-            guard let picture = store.cachedArtwork(reference, loadedAs: outcome, requested: .pixels96) else { return }
+            guard requested == reference, let picture = store.cachedArtwork(reference, loadedAs: outcome, requested: .pixels96) else { return }
             symbol = Image(decorative: picture, scale: 1).renderingMode(.template)
         }
     }
@@ -228,7 +232,7 @@ private struct DulcetStreamingStepSheet: View {
                         .padding(.horizontal, DulcetSpacing.xl).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .dulcetNavigationTitle(DulcetStreamedSong.name(of: services.step?.service ?? ""))
+            .dulcetNavigationTitle(services.name(of: services.step?.service ?? ""))
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(DulcetStrings.cancel) { services.cancel() } }

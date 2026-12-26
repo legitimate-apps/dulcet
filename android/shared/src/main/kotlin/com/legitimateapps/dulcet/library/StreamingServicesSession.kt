@@ -190,7 +190,7 @@ public class StreamingServicesSession internal constructor(
 
     private fun take(page: StreamingServicesPage?) {
         if (page == null) return
-        rememberStreamingServiceNames(page.about.associate { it.service to it.name })
+        services.providerInstanceId?.let { provider -> rememberStreamingServiceNames(provider, page.about.associate { it.service to it.name }) }
         val before = mutableState.value.connections.filter { it.working }.map { it.id }
         val came = hasRead && page.service.any { it.working && it.id !in before }
         hasRead = true; readAt = SystemClock.elapsedRealtime()

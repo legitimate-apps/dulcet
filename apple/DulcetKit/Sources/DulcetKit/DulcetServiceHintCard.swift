@@ -74,7 +74,7 @@ struct DulcetServiceHintCard: View {
                 .buttonStyle(.dulcetProminent)
                 .buttonBorderShape(.capsule)
                 .accessibilityIdentifier("dulcet.service-hint.connect")
-                if names, let line = DulcetStrings.serviceNames(hint.offered, most: 3) {
+                if names, let line = DulcetStrings.serviceNames(hint.offered, most: 3, kinds: store.librarySession?.streamingServices?.kinds ?? [:]) {
                     Text(line)
                         .font(.footnote)
                         .dulcetForeground(.secondaryTextOnArtworkTint)
@@ -133,7 +133,7 @@ struct DulcetServiceHintCard: View {
                 .font(.subheadline.weight(.semibold))
                 .dulcetForeground(.primaryTextOnRegularMaterial)
                 .fixedSize(horizontal: !wraps, vertical: true)
-            if let line = DulcetStrings.serviceNames(hint.offered, most: 2) {
+            if let line = DulcetStrings.serviceNames(hint.offered, most: 2, kinds: store.librarySession?.streamingServices?.kinds ?? [:]) {
                 Text(DulcetStrings.serviceHintWith(line))
                     .font(.footnote)
                     .dulcetForeground(.secondaryTextOnRegularMaterial)
