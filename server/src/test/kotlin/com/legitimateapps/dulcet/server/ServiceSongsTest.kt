@@ -63,14 +63,16 @@ class ServiceSongsTest {
         assertEquals(3, assistant.plays.size)
     }
 
-    @Test fun `a service in trouble gets one retry per song and new songs keep coming`() = station {
+    @Test fun `a service in trouble has each song tried again before the next one and new songs keep coming`() = station {
         val next = song("next")
         ctx.db.write { execute("INSERT INTO service_pick(user_id,song_id,weight,seen) VALUES(?,?,1,?)", user, next, System.currentTimeMillis()) }
         for (code in listOf(429, 502)) {
             assistant.status = { code }
-            assertEquals(0, errorCode(song("$code")))
+            val song = song("$code")
+            assertEquals(HttpStatusCode.TooManyRequests, play(song).status)
+            assertEquals(0, errorCode(song))
         }
-        assertEquals(4, assistant.plays.size)
+        assertEquals(8, assistant.plays.size)
         assertEquals(listOf(next), ctx.serviceSongs.station(user, "discovery", "now", 1, 0, 1, { emptyList() }, { emptyList() }))
         assertTrue(assistant.reloads.isEmpty())
     }
@@ -87,18 +89,18 @@ class ServiceSongsTest {
 
     @Test fun `a connection given to someone else never gets a play request`() = station {
         assistant.owner = "another"
-        assertEquals(0, errorCode(song("first")))
+        assertEquals(HttpStatusCode.TooManyRequests, play(song("first")).status)
         assertTrue(assistant.plays.isEmpty())
     }
 
     @Test fun `a substitute account is refused before the first request and again when sound arrives`() = station {
         assistant.provider = { "another" }
-        assertEquals(0, errorCode(song("first")))
+        assertEquals(HttpStatusCode.TooManyRequests, play(song("first")).status)
         assertEquals(0, assistant.reads)
         assistant.provider = { if (assistant.reads == 0) it else "another" }
         val next = song("next")
         ctx.db.write { execute("UPDATE service_song SET size=256 WHERE id=?", next) }
-        assertEquals(0, errorCode(next))
+        assertEquals(HttpStatusCode.TooManyRequests, play(next).status)
         assertEquals(1, assistant.reads)
     }
 

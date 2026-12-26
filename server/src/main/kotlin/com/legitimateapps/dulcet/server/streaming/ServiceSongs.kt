@@ -109,6 +109,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private val quietUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** The songs that lately did not start, for each person. */
     private val failures = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
+    /** By person, the song their app was last told to try again. Once is worth it, after that the next song plays. */
+    private val again = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** By person, the song that last found every stream of its account taken. */
     private val crowded = java.util.concurrent.ConcurrentHashMap<String, String>()
     private fun quiet(userId: String) = quietUntil[userId]?.let { System.nanoTime() < it } ?: false
@@ -488,7 +490,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
             opening.withLock { playing.values.filter { it.song.userId == user && it.song.instance == song.instance && it.song.id != id }.forEach(::close) }
             return TranscodeBusyException()
         }
-        if (temporary(error) || error is OtherAccount) return trouble
+        if (temporary(error) || error is OtherAccount) return if (again.put(user, id) == id) trouble else TranscodeBusyException()
         // A service whose sign-in ended can answer as though each song were missing.
         if (failures.merge(user, setOf(id), Set<String>::plus)!!.size >= 2) {
             failures.remove(user)
@@ -528,6 +530,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         }
         failures.remove(user)
         crowded.remove(user, id)
+        again.remove(user, id)
         call.ktor.respond(object : OutgoingContent.WriteChannelContent() {
             override val contentType = ContentType.parse("audio/mpeg")
             override val contentLength = end - start + 1
