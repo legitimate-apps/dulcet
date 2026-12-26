@@ -37,7 +37,7 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
     fun answer(call: Call): Reply {
         val more = services.more
         return extensionReply("dulcetStreaming", JsonObject(person(call) + j(
-            "service" to services.of(call.user.id).map { source -> JsonObject(j("id" to source.instance, "service" to source.service, "account" to source.account, "own" to source.own, "working" to source.working).filterValues { it != JsonNull }) },
+            "service" to services.of(call.user.id).map { source -> JsonObject(j("id" to source.instance, "service" to source.service, "label" to source.label, "own" to source.own, "working" to source.working).filterValues { it != JsonNull }) },
             "available" to StreamingServices.OFFERED,
             "more" to more.keys,
             "about" to (ServiceKind.ALL + more).values.map { kind ->

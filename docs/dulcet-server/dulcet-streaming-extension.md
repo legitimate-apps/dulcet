@@ -25,7 +25,9 @@ Use the ID to compare accounts on the same server.
 `dulcetStreaming` has `service[]`, what the person can play from in the order it is asked, and `available[]`, what
 can be connected: `apple_music`, `spotify`, `tidal`, `deezer`, `qobuz`, `soundcloud`. A service has `id`,
 `service`, `account` where it says whose it is, `own`, and `working`. One with `own` false is shared with the person
-and not theirs to end.
+and not theirs to end. The optional string `label` names the connection. Only `sharedBy` (an optional string)
+identifies a known person who shared it. An ownerless service has no such person. Older servers may put
+a label in `account`, so never infer who shared a service from that field.
 
 `more[]` is what can be connected beyond those, which nobody has tried yet. `about[]` says how each service is shown, so that
 one a server learns needs no new app: `service`, `name`, `color` (`#RRGGBB`), `needs`, a few words on what a person must

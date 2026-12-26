@@ -68,7 +68,7 @@ import java.util.concurrent.TimeUnit
  */
 class StreamingServices internal constructor(private val ctx: ServerContext, private val settings: MusicAssistantSettings, private val admin: MusicAssistant, private val scope: CoroutineScope) {
     /** One connection of a person's: [instance] is its name at Music Assistant, [service] the kind. */
-    class Source(val instance: String, val service: String, val account: String?, val own: Boolean, val working: Boolean, /** It has no owner at Music Assistant. */ val nobodys: Boolean)
+    class Source(val instance: String, val service: String, val label: String?, val own: Boolean, val working: Boolean, /** It has no owner at Music Assistant. */ val nobodys: Boolean)
 
     private val http: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5)).build()
     private val json = Json { ignoreUnknownKeys = true }
@@ -143,7 +143,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 }
                 // One of theirs that is switched off stays in sight, or nobody could take it away.
                 if (!own && !(shared && source.text("enabled") == "true")) return@mapNotNull null
-                Source(source.text("instance_id")!!, source.text("domain")!!, source.text("name")?.takeIf { it != source.text("default_name") }, own, working(source), owner == null)
+                Source(source.text("instance_id")!!, source.text("domain")!!, source.text("name")?.takeIf { it.isNotBlank() && it != source.text("default_name") }, own, working(source), owner == null)
             }
             // Music Assistant plays from somebody's own account of a service before one that is shared with them.
             store(userId, all.filter { it.own || all.none { other -> other.own && other.service == it.service } })
@@ -173,7 +173,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     private fun store(userId: String, now: List<Source>) {
         val before = of(userId)
-        fun same(a: Source, b: Source) = a.instance == b.instance && a.own == b.own && a.working == b.working && a.nobodys == b.nobodys && a.account == b.account
+        fun same(a: Source, b: Source) = a.instance == b.instance && a.own == b.own && a.working == b.working && a.nobodys == b.nobodys && a.label == b.label
         if (before.size == now.size && now.all { one -> before.any { same(it, one) } }) return
         val order = before.map { it.instance }
         put(userId, now.sortedBy { order.indexOf(it.instance).let { at -> if (at < 0) Int.MAX_VALUE else at } })
@@ -186,7 +186,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             // What the device said they play came with that connection and goes with it.
             if (apart) { execute("DELETE FROM service_taste WHERE user_id=?", userId); execute("DELETE FROM service_loved WHERE user_id=?", userId) }
             execute("DELETE FROM service_source WHERE user_id=? AND server=?", userId, id)
-            batch("INSERT INTO service_source(user_id,server,instance,service,account,own,working,nobodys,place) VALUES(?,?,?,?,?,?,?,?,?)", sources.mapIndexed { place, it -> listOf(userId, id, it.instance, it.service, it.account, if (it.own) 1 else 0, if (it.working) 1 else 0, if (it.nobodys) 1 else 0, place) })
+            batch("INSERT INTO service_source(user_id,server,instance,service,account,own,working,nobodys,place) VALUES(?,?,?,?,?,?,?,?,?)", sources.mapIndexed { place, it -> listOf(userId, id, it.instance, it.service, it.label, if (it.own) 1 else 0, if (it.working) 1 else 0, if (it.nobodys) 1 else 0, place) })
             execute("UPDATE service_person SET changed=? WHERE user_id=?", System.currentTimeMillis(), userId)
         }
         held[userId] = sources
