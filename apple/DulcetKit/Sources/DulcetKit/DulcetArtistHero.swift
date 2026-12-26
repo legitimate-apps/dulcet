@@ -620,6 +620,7 @@ struct DulcetTVArtistHero<Actions: View>: View {
                     Text(metadata).font(.caption).dulcetForeground(.secondaryTextOnWindow)
                 }
             }
+            .frame(maxWidth: DulcetTVDetailMetrics.heroNameWidth, alignment: .leading)
             HStack(spacing: DulcetSpacing.sm, content: actions)
                 .buttonStyle(DulcetTVActionButtonStyle())
         }

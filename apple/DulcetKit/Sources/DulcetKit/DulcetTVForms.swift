@@ -65,6 +65,8 @@ enum DulcetTVDetailMetrics {
     static let heroHeight: CGFloat = 480
     static let plainHeroHeight: CGFloat = 240
     static let heroPhotoWidth: CGFloat = 1240
+    /// Up to where the photo is still faint enough behind the name.
+    static let heroNameWidth: CGFloat = 860
     static let heroPhotoHeight: CGFloat = 820
     static let heroPhotoCutFromTop: CGFloat = 0.25
     /// From the page's first line up to the screen's edge, and from its margin out to the side.
