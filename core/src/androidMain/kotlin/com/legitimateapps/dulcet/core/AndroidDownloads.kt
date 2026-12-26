@@ -813,9 +813,8 @@ public class AndroidDownloadController internal constructor(
             return AndroidDownloadWriters.forId(downloadId).withLock {
                 val server = account.providerInstanceId
                 val epoch = AndroidServerIdentity.authorizationEpoch(server)
-                    ?: return@withLock AndroidDownloadRunOutcome.NotRunnable
                 val outcome = try {
-                    runTaskCounted(downloadId)
+                    if (epoch == null) AndroidDownloadRunOutcome.NotRunnable else runTaskCounted(downloadId)
                 } catch (cancelled: CancellationException) {
                     currentCoroutineContext().ensureActive()
                     if (AndroidServerIdentity.authorizationEpoch(server) == epoch) throw cancelled
@@ -827,12 +826,14 @@ public class AndroidDownloadController internal constructor(
                 val id = DownloadId(downloadId)
                 val queued = whileBound {
                     val current = AndroidServerIdentity.authorizationEpoch(server)
-                    if (current == null || current == epoch || engine.record(id)?.state != DownloadState.Downloading) false
+                    val row = engine.record(id)
+                    if ((epoch != null && current == epoch) || row?.state != DownloadState.Downloading ||
+                        row.identity.serverId != server) false
                     else engine.pauseForUnmeteredNetwork(id, null, wall())?.state == DownloadState.Queued
                 }
                 if (queued == true) {
                     publish()
-                    AndroidDownloadRunOutcome.WillRetry
+                    if (AndroidServerIdentity.isRejected(server)) outcome else AndroidDownloadRunOutcome.WillRetry
                 } else outcome
             }
         } finally {
@@ -1771,6 +1772,11 @@ public class AndroidDownloadController internal constructor(
             }
             controller.scope.launch { controller.publish() }
             return true
+        }
+        internal fun resumeAfterRejection(serverId: String) {
+            instances.filter { it.providerInstanceId == serverId && !it.closed }.forEach { controller ->
+                controller.scope.launch { controller.scheduleNext() }
+            }
         }
         internal fun notifyMyLibraryChanged(serverId: String) {
             instances.filter { it.providerInstanceId == serverId && !it.closed }.forEach { controller ->

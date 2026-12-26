@@ -247,6 +247,31 @@ class AndroidDownloadReliabilityTest {
         }
     }
 
+    @Test fun signingBackInResumesBothDownloadsAfterRejectionBeforeTheWorkerStarts() = runBlocking<Unit> {
+        WireServer { WireReply(200, WAV_AUDIO) }.use { server ->
+            val id = "server:rejected-${UUID.randomUUID()}"
+            val tasks = RecordingTasks()
+            val controller = controller(server, tasks, serverId = id)
+            controller.download(listOf(
+                AndroidDownloadItem("song:one", AudioContainer.Wav, 1_000),
+                AndroidDownloadItem("song:two", AudioContainer.Wav, 1_000),
+            ))
+            AndroidServerIdentity.validate(id) { DomainError.Protocol.ServerIdentityChanged }
+            assertEquals(AndroidDownloadRunOutcome.NotRunnable, controller.runTask(tasks.started.single().first))
+            controller.scheduleNext()
+            assertEquals(1, tasks.started.size)
+            assertEquals(listOf(AndroidDownloadState.Queued, AndroidDownloadState.Queued),
+                controller.statuses.value.values.map { it.state })
+
+            AndroidServerIdentity.accept(context, id, ServerIdentityPolicy.identity("navidrome", "original"))
+            withTimeout(5_000) { while (tasks.started.size < 2) delay(10) }
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(tasks.started.last().first))
+            controller.scheduleNext()
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(tasks.started.last().first))
+            assertEquals(setOf("song:one", "song:two"), controller.downloadedRawIds())
+        }
+    }
+
     @Test fun identityCheck503SixTimesHoldsQueueWithFiniteBackoffAndDownloadsBothOnceServerAnswers() = runBlocking<Unit> {
         val unavailable = java.util.concurrent.atomic.AtomicBoolean(true)
         WireServer(identityStatus = { if (unavailable.get()) 503 else 200 }) { WireReply(200, WAV_AUDIO) }.use { server ->
