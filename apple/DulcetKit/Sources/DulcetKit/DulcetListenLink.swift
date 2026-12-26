@@ -41,7 +41,8 @@ public struct DulcetListenRows: Equatable, Sendable {
     func listenRefreshPreload()
     /// Puts the player under the session's coordinator.
     func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool
-    func listenEnd()
+    func listenSetAside() -> Bool
+    func listenEnd(keepingQueue: Bool)
     /// The songs on this account's server that could be the one another listener plays; nil when the
     /// server didn't answer.
     func listenCandidates(for text: String) async -> [DulcetTrack]?
@@ -59,6 +60,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     var waiting: DulcetListenWait? { get }
     func accountEnding()
     var hasNext: Bool { get }
+    var nextEntryID: String? { get }
     var hasPrevious: Bool { get }
     func step(forward: Bool, plays: Bool)
     func pickedQueue()
@@ -86,6 +88,8 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
     var onWait: ((DulcetListenWait?) -> Void)?
     var onAccountEnd: (() -> Void)?
+    var onSetAside: (() -> Void)?
+    private var keepsQueue = false
     var onSend: ((DulcetListenState) -> Void)?
     var onMissing: ((Missing?) -> Void)?
 
@@ -131,8 +135,9 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     func begin(hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
         guard active, let player else { return false }
+        keepsQueue = hosts
         if hosts { startWithOwnQueue() }
-        return player.listenBegin(self, hosts: !needsQueue, connect: connect)
+        return player.listenBegin(self, hosts: hosts, connect: connect)
     }
 
     func accountEnding() {
@@ -143,7 +148,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         search?.cancel()
         let current = active ? player : nil
         player = nil
-        current?.listenEnd()
+        current?.listenEnd(keepingQueue: keepsQueue)
         onSend = nil
     }
 
@@ -193,6 +198,12 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
 
     var hasNext: Bool { !queue.state.upcoming.isEmpty }
+    var nextEntryID: String? {
+        guard waiting == nil, let next = queue.state.upcoming.first,
+              player?.listenRows?.current.map(shared) == queue.state.current else { return nil }
+        return local(next.id)
+    }
+
     private var previous: DulcetListenEntry? {
         let state = queue.state
         guard let now = state.entries.firstIndex(where: { $0.id == state.current }), now > 0 else { return nil }
@@ -267,7 +278,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         waiting = nil
         last = rows
         let window = rows.rows[max(0, now - DulcetListenState.maximumPlayed)...min(rows.rows.count - 1, now + DulcetListenState.maximumUpcoming)]
-        perform(.replace(window.map(entry), current: shared(current)))
+        perform(.replace(window.map(entry), current: shared(current), sameQueue: sameQueue))
         onSend?(queue.state)
     }
 
@@ -338,7 +349,14 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     func receive(_ state: DulcetListenState) {
         guard active else { return }
+        let before = queue.state
         let reply = queue.receive(state)
+        if keepsQueue, queue.state.replaces(before) {
+            guard player?.listenSetAside() == true else { return accountEnding() }
+            keepsQueue = false
+            last = nil
+            onSetAside?()
+        }
         let revision = queue.state.revision
         show()
         // The owner of a long list may be following someone else's skip.
@@ -389,7 +407,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         missing = nil
         waiting = nil
         change {
-            if shownList != state.list || last == nil || local(current) == nil {
+            if last == nil || (!keepsQueue && (shownList != state.list || local(current) == nil)) {
                 sharedID = [:]
                 localID = [:]
                 let index = here.firstIndex { $0.id == current } ?? 0

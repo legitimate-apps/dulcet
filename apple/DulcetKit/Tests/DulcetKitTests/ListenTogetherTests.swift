@@ -180,17 +180,21 @@ import Testing
         #expect(player.listenRows?.current == "other")
     }
 
-    @MainActor @Test func evenTheInviterReturnsToTheirOwnSelectionPaused() {
-        let player = Player(rows: .init(rows: [.init(id: "own", track: track("Mine"))], current: "own", session: "1", plays: true))
+    @MainActor @Test(arguments: [false, true]) func theInviterKeepsPlayingUnlessSomeoneReplacedTheList(replaced: Bool) {
+        let rows = ["A", "B"].map { DulcetListenRows.Row(id: $0, track: track($0)) }
+        let player = Player(rows: .init(rows: rows, current: "A", session: "1", plays: true))
         let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
         _ = link.begin(hosts: true) { _ in }
         var other = DulcetListenQueue(me: Self.b)
         _ = other.receive(link.queue.state)
-        let entry = DulcetListenEntry(id: "group", track("Together"), serverToken: "t")
-        link.receive(other.perform(.replace([entry], current: nil))!)
-        #expect(player.listenRows?.current != "own")
+        link.receive(other.perform(.go(leaving: 1, to: "B", playing: true, ended: false))!)
+        if replaced {
+            let entry = DulcetListenEntry(id: "group", track("Together"), serverToken: "t")
+            link.receive(other.perform(.replace([entry], current: nil))!)
+            #expect(player.listenRows?.current != "B")
+        }
         link.stop()
-        #expect(player.listenRows?.current == "own" && player.listenRows?.plays == false)
+        #expect(player.listenRows?.current == "B" && player.listenRows?.plays == !replaced)
     }
 
     @MainActor @Test func competingJumpsPlayTheWinningEntryEvenOnTheSameTurn() {
@@ -246,9 +250,11 @@ import Testing
         var other = DulcetListenQueue(me: Self.b)
         link.onSend = { _ = other.receive($0) }
         link.startWithOwnQueue()
+        let original = other.state
         for index in [200, 4] {
             player.listenRows?.current = String(index)
             link.pickedEntry()
+            #expect(!other.state.replaces(original))
             #expect(other.state.current == String(index))
             #expect(other.state.entries.first?.id == String(max(0, index - 20)))
             #expect(other.state.entries.last?.id == String(index + 150))
@@ -289,11 +295,15 @@ import Testing
         }
         func listenStepOut() { listenRows?.plays = false }
         func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
+            hosts || listenSetAside()
+        }
+        func listenSetAside() -> Bool {
             own = listenRows
-            if !hosts { listenRows = nil }
+            listenRows = nil
             return true
         }
-        func listenEnd() {
+        func listenEnd(keepingQueue: Bool) {
+            guard !keepingQueue else { return }
             listenRows = own
             listenRows?.plays = false
         }

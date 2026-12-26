@@ -37,11 +37,9 @@ struct DulcetListenQuestion: Codable, Sendable {}
 
 /// Listening to the same queue at the same moment with people in a Messages conversation or a call.
 @MainActor @Observable public final class DulcetListening {
-    @ObservationIgnored var onParticipation: ((Bool) -> Void)?
+    @ObservationIgnored var onParticipation: ((_ together: Bool, _ keepsQueue: Bool) -> Void)?
     /// A session is on. Alone in it until someone accepts.
-    public private(set) var isOn = false {
-        didSet { onParticipation?(isOn) }
-    }
+    public private(set) var isOn = false
     public private(set) var listeners = 0
     public private(set) var waiting: DulcetListenWait?
     /// The song everyone else hears now and this library doesn't have.
@@ -135,7 +133,10 @@ struct DulcetListenQuestion: Codable, Sendable {}
         self.session = session
         self.messenger = messenger
         self.link = link
+        let hosts = session.activity.host == player.listenAccount && hosted.insert(session.id).inserted
         isOn = true
+        onParticipation?(true, hosts)
+        link.onSetAside = { [weak self] in self?.onParticipation?(true, false) }
         link.onAccountEnd = { [weak self, weak link] in
             guard let self, let link, self.link === link else { return }
             self.leave()
@@ -154,7 +155,6 @@ struct DulcetListenQuestion: Codable, Sendable {}
             guard let session else { return }
             session.showNotice(GroupSessionEvent(originator: session.localParticipant, action: $0.action, url: nil))
         }
-        let hosts = session.activity.host == player.listenAccount && hosted.insert(session.id).inserted
         Self.log.notice("session began hosts=\(hosts, privacy: .public)")
 
         // The session reports on queues of its own; everything here belongs to the main one.
@@ -246,6 +246,7 @@ struct DulcetListenQuestion: Codable, Sendable {}
         messenger = nil
         link = nil
         isOn = false
+        onParticipation?(false, true)
         waiting = nil
         listeners = 0
         missingTitle = nil

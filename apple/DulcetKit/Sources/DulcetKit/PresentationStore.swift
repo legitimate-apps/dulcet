@@ -655,8 +655,9 @@ public final class DulcetPresentationStore {
     /// Listening with others (SharePlay), installed by the production composition.
     @ObservationIgnored public var listenTogether: DulcetListening? {
         didSet {
-            listenTogether?.onParticipation = { [weak self] together in
+            listenTogether?.onParticipation = { [weak self] together, keepsQueue in
                 guard let self else { return }
+                queueFeeder.temporaryQueue = !keepsQueue
                 queueFeeder.suspended = together
                 // A Play still reading its list belongs to the queue on which it was asked.
                 notePlaybackChoice()

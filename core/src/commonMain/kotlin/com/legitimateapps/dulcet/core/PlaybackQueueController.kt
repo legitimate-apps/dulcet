@@ -203,38 +203,41 @@ internal class PlaybackQueueController(
 ) {
     private val ownQueues = queues
     private var queues = queues
-    private val sharing get() = queues !== ownQueues
+    private var sharing = false
 
-    /** Keep the inviter's open attempt and entry names, but edit only a disposable playback order. */
-    fun beginSharing(temporary: PersistentQueueStore, hosts: Boolean): PlaybackQueueTransition {
-        check(!sharing)
-        val own = queues.loadActive()
-        if (hosts && own != null) {
-            val entries = own.entries.map {
-                if (it.addedBy == QueueAddedBy.Autoplay) it.copy(addedBy = QueueAddedBy.PlayNow) else it
-            }
-            temporary.replaceQueue(QueueState(own.serverId, entries, own.currentIndex,
-                QueueRepeatMode.Off, QueueShuffleState.Disabled), activate = true)
-        } else if (own != null) {
-            temporary.activate(own.serverId)
+    /** The inviter keeps using the saved queue until another listener replaces it. */
+    fun beginSharing(temporary: PersistentQueueStore? = null): PlaybackQueueTransition {
+        check(queues === ownQueues && (!sharing || temporary != null))
+        if (temporary != null) queues.activeServerId()?.let { temporary.activate(it) }
+        saveCurrentPosition()
+        val wasSharing = sharing
+        sharing = true
+        queues = temporary ?: ownQueues
+        return try {
+            changeQueueStore(keepPlaying = temporary == null)
+        } catch (failure: Throwable) {
+            queues = ownQueues
+            sharing = wasSharing
+            throw failure
         }
+    }
+
+    private fun saveCurrentPosition() {
         playback.currentSession?.let { session ->
             val attempt = session.currentAttempt
             if (session.terminalOutcomes.none { it.attemptId == attempt.attemptId }) {
                 attempt.position?.let { resumePositions.save(session.itemId, it) }
             }
         }
-        queues = temporary
-        return try {
-            changeQueueStore(keepPlaying = hosts)
-        } catch (failure: Throwable) {
-            queues = ownQueues
-            throw failure
-        }
     }
 
     fun endSharing(): PlaybackQueueTransition {
         check(sharing)
+        sharing = false
+        if (queues === ownQueues) {
+            saveCurrentPosition()
+            return editedTransition()
+        }
         queues = ownQueues
         return changeQueueStore(keepPlaying = false)
     }
@@ -722,7 +725,7 @@ internal class PlaybackQueueController(
     }
 
     private fun QueueState.autoplayIsActive(): Boolean =
-        station == null && autoplayEnabled && repeatMode == QueueRepeatMode.Off &&
+        !sharing && station == null && autoplayEnabled && repeatMode == QueueRepeatMode.Off &&
             shuffleState == QueueShuffleState.Disabled
 
     /** The key of the AutoPlay request or station page this queue wants, or null when it wants none. */
@@ -836,10 +839,10 @@ internal class PlaybackQueueController(
      * position the way a start does, so a next item with a saved position -- one skipped part-way
      * through, or the playing song queued again -- keeps its gapless start.
      */
-    fun preloadNext(playbackSessionId: PlaybackSessionId): PlaybackQueueTransition {
+    fun preloadNext(playbackSessionId: PlaybackSessionId, sharedNext: QueueEntryId? = null): PlaybackQueueTransition {
         if (!acceptsCommand(playbackSessionId)) return emptyTransition()
         val state = queues.loadActive() ?: return emptyTransition()
-        val next = upcomingEntry(state)
+        val next = upcomingEntry(state, sharedNext)
         val existing = registeredPreload
         if (existing != null && existing.queueEntryId == next?.queueEntryId) return emptyTransition()
         val discarded = discardRegisteredPreload()
@@ -1466,10 +1469,15 @@ internal class PlaybackQueueController(
         return PlaybackQueueTransition(snapshot(), null, priorEffects + finalization.effects)
     }
 
-    private fun upcomingEntry(state: QueueState): QueueEntry? {
+    private fun upcomingEntry(state: QueueState, sharedNext: QueueEntryId? = null): QueueEntry? {
         val current = state.currentIndex ?: return null
         // A stop point owns this boundary: nothing hands over at it (§12.8).
         stopPoint?.let { if (state.stopsAfterCurrent(it)) return null }
+        // The inviter's saved queue can contain rows outside the shared order and its own repeat mode.
+        if (sharing) {
+            val index = state.order.positions[sharedNext ?: return null] ?: return null
+            return state.entries[index].takeIf { index != current && canPlayItem(it.providerItemId) }
+        }
         if (state.repeatMode == QueueRepeatMode.One) return null
         return state.steppedIndex(QueueTravel.Forward)?.let(state.entries::get)
     }
@@ -1477,7 +1485,7 @@ internal class PlaybackQueueController(
     private fun preloadWillTakeOver(): Boolean {
         val preload = registeredPreload ?: return false
         val state = queues.loadActive() ?: return false
-        return upcomingEntry(state)?.queueEntryId == preload.queueEntryId
+        return upcomingEntry(state, preload.queueEntryId)?.queueEntryId == preload.queueEntryId
     }
 
     private fun completePreloadedAdvance(

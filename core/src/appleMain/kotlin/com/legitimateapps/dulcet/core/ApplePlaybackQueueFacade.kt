@@ -368,9 +368,10 @@ public class ApplePlaybackQueueClient private constructor(
 
     public fun beginSharing(hosts: Boolean): ApplePlaybackQueueTransitionDto = runClosed {
         check(sharedDatabase == null)
+        if (hosts) return@runClosed controllerOrThrow().beginSharing()
         val temporary = DulcetDriverFactory(inMemory = true).openDulcetDatabase()
         try {
-            controllerOrThrow().beginSharing(PersistentQueueStore(temporary.database), hosts)
+            controllerOrThrow().beginSharing(PersistentQueueStore(temporary.database))
                 .also { sharedDatabase = temporary }
         } finally {
             if (sharedDatabase == null) temporary.close()
@@ -378,12 +379,11 @@ public class ApplePlaybackQueueClient private constructor(
     }
 
     public fun endSharing(): ApplePlaybackQueueTransitionDto = runClosed {
-        val temporary = checkNotNull(sharedDatabase)
         try {
             controllerOrThrow().endSharing()
         } finally {
+            sharedDatabase?.close()
             sharedDatabase = null
-            temporary.close()
         }
     }
 
@@ -952,8 +952,12 @@ public class ApplePlaybackQueueClient private constructor(
         controllerOrThrow().restartAfterStop()
     }
 
-    public fun preloadNextForSession(playbackSessionId: String): ApplePlaybackQueueTransitionDto =
-        runClosed { controllerOrThrow().preloadNext(PlaybackSessionId(playbackSessionId)) }
+    public fun preloadNextForSession(
+        playbackSessionId: String,
+        sharedNextEntryId: String? = null,
+    ): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().preloadNext(PlaybackSessionId(playbackSessionId), sharedNextEntryId?.let(::QueueEntryId))
+    }
 
     public fun discardPreload(attemptId: String): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().discardPreload(AttemptId(attemptId))

@@ -3023,7 +3023,8 @@ no audio passes between them.
   address, so an item is named by its shared queue entry and the turn it is played in, never by its URL.
 - **Queue.** Only the inviter offers their queue. Guests keep asking once a second until a queue arrives or they
   pick music themselves. `GroupSessionMessenger` carries the same format 1 snapshot, up to 20 entries behind and
-  150 ahead. A distant choice sends a new window. Older versions read the result as an ordinary queue.
+  150 ahead. A distant choice sends a new window with the same list identity. Older versions ignore that
+  optional field and use the list number.
 - **Choices.** Next and Previous follow the shared order. After three seconds or on the first song, Previous
   restarts the song for everyone, also from the lock screen. Concurrent skips leave a turn once. Every player follows
   the winning entry even on a tied turn. A pending move replays just the lifted entries before their destination.
@@ -3032,9 +3033,11 @@ no audio passes between them.
   turn's name and drops it on a jump or change of successor. A finish within a second of the expected end lets
   it take over. An end reported elsewhere allows two seconds for that handover here. Group status, the reason
   for waiting and Leave are available even with no local player item.
-- **Afterwards.** Shared playback uses an in-memory queue bound to this account. List feeding, station paging,
-  AutoPlay and crossfade rest. Leaving, switching accounts, session end or relaunch returns everyone to their own
-  saved queue paused at its place, including shuffle, repeat, manual additions and the station cursor.
+- **Afterwards.** The inviter keeps playing without a pause when the group ends or they leave. Their queue,
+  edits and position stay saved throughout, including across a relaunch. Only a whole list chosen by someone
+  else makes them a guest for the rest of the session. Guests use a temporary queue and get their own back
+  paused at its saved place on leaving, session end, account switch or relaunch. List feeding, station paging,
+  AutoPlay and crossfade rest while together and resume with the personal queue.
 - **Not in it.** Apple TV and Android.
 
 ---

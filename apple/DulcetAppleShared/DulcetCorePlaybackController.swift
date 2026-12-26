@@ -2278,18 +2278,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
-        let started = queueClient.beginSharing(hosts: hosts)
-        guard started.errorKind == nil else {
-            _ = queueClient.endSharing()
-            return false
-        }
-        queueGeneration += 1
-        handleDiscardedPreload(started.discardedPreloadAttemptId)
-        if !hosts {
-            retireStart()
-            engine.stopForAccountChange()
-            routePlaybackWanted = false
-        }
+        guard beginSharing(hosts: hosts) else { return false }
         listenWaitsForPlay = false
         listenLink = link
         cancelAutoplay(clearRetry: true)
@@ -2306,21 +2295,40 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return true
     }
 
-    func listenEnd() {
+    func listenSetAside() -> Bool { beginSharing(hosts: false) }
+
+    private func beginSharing(hosts: Bool) -> Bool {
+        let started = queueClient.beginSharing(hosts: hosts)
+        guard started.errorKind == nil else { return false }
+        queueGeneration += 1
+        handleDiscardedPreload(started.discardedPreloadAttemptId)
+        if !hosts {
+            retireStart()
+            engine.stopForAccountChange()
+            routePlaybackWanted = false
+        }
+        return true
+    }
+
+    func listenEnd(keepingQueue: Bool) {
         guard listenLink != nil else { return }
         listenLink = nil
         listenWaitsForPlay = false
         engine.leaveGroup()
-        retireStart()
-        abandonPreload(reason: "listening-ended")
-        engine.stopForAccountChange()
-        routePlaybackWanted = false
         queueGeneration += 1
+        if !keepingQueue {
+            retireStart()
+            abandonPreload(reason: "listening-ended")
+            engine.stopForAccountChange()
+            routePlaybackWanted = false
+        }
         let own = queueClient.endSharing()
         guard own.errorKind == nil else { return publishFailure() }
+        handleDiscardedPreload(own.discardedPreloadAttemptId)
         // An account switch would immediately stop the restored attempt before it could seek.
         if endingListenAccount { return emitPresentation(.unavailable) }
         applyListeningPreference()
+        if keepingQueue { return }
         let restored = queueClient.restoreCurrentPaused()
         if let directive = restored.startDirective {
             start(directive)
@@ -3330,8 +3338,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// Hands the settings to the queue. AutoPlay switched off removes what it queued; the
     /// crossfade length applies from the next boundary.
     private func applyListeningPreference() {
-        // Listening together, the queue is everyone's and every device changes songs at the same moment.
-        let preference = listenLink == nil ? listeningSettings?.listeningPreference : nil
+        // The core suspends requests while sharing. Switching AutoPlay off would remove its songs.
+        if listenLink != nil {
+            applyEdit(queueClient.setCrossfadeSeconds(seconds: 0))
+            return
+        }
+        let preference = listeningSettings?.listeningPreference
         let autoplay = queueClient.setAutoplay(enabled: preference?.autoplayEnabled ?? false)
         let crossfade = queueClient.setCrossfadeSeconds(seconds: Int32(preference?.crossfadeSeconds ?? 0))
         if preference?.autoplayEnabled != true { cancelAutoplay(clearRetry: false) }
@@ -3826,7 +3838,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         deferredPreloadAttempt = nil
-        let transition = queueClient.preloadNextForSession(playbackSessionId: session.playbackSessionId)
+        let transition = queueClient.preloadNextForSession(playbackSessionId: session.playbackSessionId,
+            sharedNextEntryId: listenLink?.nextEntryID)
         guard transition.errorKind == nil else { return }
         handleDiscardedPreload(transition.discardedPreloadAttemptId)
         guard let directive = transition.preloadDirective else {

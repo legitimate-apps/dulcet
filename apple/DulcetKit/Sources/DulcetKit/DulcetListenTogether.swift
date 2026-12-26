@@ -83,7 +83,7 @@ public struct DulcetListenEntry: Codable, Equatable, Identifiable, Sendable {
 /// One listener's change to the shared queue.
 public enum DulcetListenChange: Equatable, Sendable {
     /// Starts something else for everyone.
-    case replace([DulcetListenEntry], current: String?)
+    case replace([DulcetListenEntry], current: String?, sameQueue: Bool = false)
     /// Adds after the named song, or at the end when it is nil or gone.
     case add([DulcetListenEntry], after: String?)
     case remove([String])
@@ -113,6 +113,8 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
     public fileprivate(set) var turn = 0
     /// Counts the queues begun, so that a device knows a new one from changes to the one it has.
     public fileprivate(set) var list = 0
+    /// The first selection identifies the queue across distant windows, even on a tied list number.
+    fileprivate(set) var listID: String?
     public fileprivate(set) var playing = true
     /// This turn followed the one before it by itself.
     public fileprivate(set) var ended = false
@@ -134,6 +136,11 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
         return copy
     }
 
+    func replaces(_ other: Self) -> Bool {
+        if let listID, let previous = other.listID { return listID != previous }
+        return list != other.list
+    }
+
     /// Every device orders any two states the same way, so all settle on one.
     fileprivate func isNewer(than other: Self) -> Bool {
         (revision, author.uuidString) > (other.revision, other.author.uuidString)
@@ -141,11 +148,12 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
 
     fileprivate mutating func apply(_ change: DulcetListenChange) {
         switch change {
-        case let .replace(new, start):
+        case let .replace(new, start, sameQueue):
             entries = new
             current = new.contains { $0.id == start } ? start : new.first?.id
             turn += 1
             list += 1
+            if !sameQueue { listID = current }
             playing = true
             ended = false
         case let .add(new, anchor):
@@ -218,7 +226,7 @@ public struct DulcetListenQueue: Sendable {
     /// of a change of this listener's, so that two songs added at the same moment both stay.
     public mutating func receive(_ other: DulcetListenState) -> DulcetListenState? {
         guard other.format == DulcetListenState.currentFormat, other.isNewer(than: state) else { return nil }
-        if other.list != state.list { mine.removeAll() }
+        if other.list != state.list || other.replaces(state) { mine.removeAll() }
         state = other
         let known = other.applied[me.uuidString] ?? 0
         var next = other

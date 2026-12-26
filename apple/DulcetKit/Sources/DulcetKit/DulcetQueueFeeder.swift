@@ -101,6 +101,7 @@ final class DulcetQueueFeeder {
     private var landing: String?
     private var defaults: UserDefaults?
 
+    var temporaryQueue = false
     var suspended = false {
         didSet { if suspended { endRead() } }
     }
@@ -111,7 +112,7 @@ final class DulcetQueueFeeder {
     /// Called after the queue was handed `tracks`, which end at `place` in their list.
     func begin(_ source: Source, named name: String, queued tracks: [DulcetTrack], endingAt place: Place = Place(),
                inOrder order: [String] = [], in session: DulcetLibrarySession) {
-        guard !suspended else { return }
+        guard !temporaryQueue else { return }
         stop()
         guard !tracks.isEmpty, let account = session.account else { return }
         let ids = tracks.map(\.id.rawID)
@@ -121,7 +122,7 @@ final class DulcetQueueFeeder {
 
     /// Another queue was started, this one was cleared, or its account is being removed.
     func stop() {
-        guard !suspended else { return }
+        guard !temporaryQueue else { return }
         endRead()
         feed = nil
         queue = Queue(songs: [], playing: 0)
