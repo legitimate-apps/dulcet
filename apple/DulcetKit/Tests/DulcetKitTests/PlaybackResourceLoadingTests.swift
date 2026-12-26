@@ -446,8 +446,11 @@ func credentialBearingCrossOriginRedirectStripsCanariesBeforeTheTargetRequest() 
 private final class ScriptedRequestLog: @unchecked Sendable {
     private let lock = NSLock()
     private var ranges: [String?] = []
+    private var times: [ContinuousClock.Instant] = []
+    var instants: [ContinuousClock.Instant] { lock.withLock { times } }
     func record(_ request: URLRequest) -> Int {
         lock.withLock {
+            times.append(.now)
             ranges.append(request.value(forHTTPHeaderField: "Range"))
             return ranges.count
         }
@@ -653,30 +656,40 @@ extension PlaybackResourceLoadingTests {
         #expect(data == replacement)
     }
 
-    @Test
-    func aBusyReplyWithABodyCannotReplaceAPartlyLoadedRead() async {
+    @Test(arguments: [429, 503])
+    func aParallelRefusalDelaysTheNextReadAndKeepsTheOriginalBytes(status: Int) async throws {
         let log = ScriptedRequestLog()
         let prefix = Data(repeating: 1, count: 40)
         let tail = Data(repeating: 2, count: 56)
-        let resource = ridingResource(policy: .init(delays: [0.01], budget: 0.5, silence: 0.05), log: log) { number in
+        let resource = ridingResource(policy: .init(delays: [0.01], budget: 5, silence: 0.05), log: log) { number in
             switch number {
             case 2:
                 .stalled(headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 100-195/960",
                                    "Content-Length": "96"], body: prefix)
             case 3:
-                .response(status: 429, headers: [:], body: Data("busy".utf8))
+                status == 429
+                    ? .response(status: 429, headers: [:], body: Data("busy".utf8))
+                    : .stalled(status: 503, headers: ["Content-Type": "text/plain", "Retry-After": "1"],
+                               body: Data("busy".utf8))
             default:
                 .response(status: 206, headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 140-195/960",
                                                  "Content-Length": "56"], body: tail)
             }
         }
         guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
-        guard case let .loaded(data, _) = await load(resource, range: .init(start: 100, endInclusive: 195)) else {
+        async let pending = load(resource, range: .init(start: 100, endInclusive: 195))
+        for _ in 0..<200 where log.observed.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(150))
+        resource.wakeTransportRetries(topologyChanged: true)
+        guard case let .loaded(data, _) = await pending else {
             Issue.record("the busy reply displaced the original read")
             return
         }
         #expect(data == prefix + tail)
         #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=140-195"])
+        let times = log.instants
+        try #require(times.count == 4)
+        #expect(times[2].duration(to: times[3]) >= .seconds(1))
     }
 
     @Test
@@ -1057,7 +1070,7 @@ private final class ScriptedPlaybackURLProtocol: URLProtocol, @unchecked Sendabl
         /// The head and `body`, then the connection lost before the declared length arrived.
         case endedByLostConnection(status: Int, headers: [String: String], body: Data)
         /// The head and `body`, then silence.
-        case stalled(headers: [String: String], body: Data)
+        case stalled(status: Int = 206, headers: [String: String], body: Data)
         case redirect(URL)
         case held(@Sendable () -> Void)
         /// No response at all: the connection could not be made or was refused at once.
@@ -1087,8 +1100,8 @@ private final class ScriptedPlaybackURLProtocol: URLProtocol, @unchecked Sendabl
         switch handler(request) {
         case let .held(started):
             started()
-        case let .stalled(headers, body):
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: headers)!,
+        case let .stalled(status, headers, body):
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!,
                                 cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: body)
         case let .failure(code):
