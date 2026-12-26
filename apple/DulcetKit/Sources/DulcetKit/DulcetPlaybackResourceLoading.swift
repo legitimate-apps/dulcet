@@ -2999,9 +2999,16 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
 
     private func bring(_ range: DulcetPlaybackByteRange) {
         let request = DulcetPlaybackResourceLoadRequest(range: range, requiresAudioSignature: false)
-        let ended: @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void = { [weak self] in self?.brought(range, $0) }
+        // Some answers hand their bytes over on the way, and none at the end.
+        let came = OSAllocatedUnfairLock(initialState: Data())
+        let ended: @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void = { [weak self] outcome in
+            if case let .loaded(data, information) = outcome, data.isEmpty {
+                self?.brought(range, .loaded(data: came.withLock { $0 }, contentInformation: information))
+            } else { self?.brought(range, outcome) }
+        }
         let operation = (resource as? any DulcetProgressivePlaybackResourceLoading)?
-            .loadProgressively(request, receive: { _, _ in }, completion: ended) ?? resource.load(request, completion: ended)
+            .loadProgressively(request, receive: { data, _ in came.withLock { $0.append(data) } }, completion: ended)
+            ?? resource.load(request, completion: ended)
         lock.withLock { if ahead.comes == range { ahead.operation = operation } }
     }
 
