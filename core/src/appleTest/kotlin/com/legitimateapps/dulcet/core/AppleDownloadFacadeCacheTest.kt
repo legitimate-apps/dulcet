@@ -27,6 +27,26 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalForeignApi::class)
 class AppleDownloadFacadeCacheTest {
     @Test
+    fun anEnrolledDownloadResumesFromItsLatestCut() = fixture { client ->
+        val anchor = OwnershipAnchor("provider:cache-bridge", "https://music.invalid", "fixture", "fixture")
+        val route = anchor.normalizedBaseUrl
+        ConnectionRouteRegistry.publish(anchor, RouteLease(route, "fixture", "fixture", 1, 1))
+        try {
+            assertTrue(client.connectionsEnrolled)
+            assertTrue(client.enqueueOriginalDownload("song", AudioContainer.Mp3, 1000, 1, 1, downloadNow = true))
+            val id = client.meteredDownloadIdentifiers().single()
+            val latest = byteArrayOf(4, 5, 6).toData()
+            assertNull(client.recordResumeData(id, byteArrayOf(1, 2, 3).toData(), route, 10, 2).errorKind)
+            assertNull(client.recordResumeData(id, latest, route, 20, 3).errorKind)
+            val resume = client.resumeData(id, route, 4)
+            assertFalse(resume.restartFromZero)
+            assertEquals(latest, resume.data)
+        } finally {
+            ConnectionRouteRegistry.forget(anchor.accountId)
+        }
+    }
+
+    @Test
     fun enrolledSafeRestartClearsOpaqueDataWithoutRequeueingTheActiveWriter() = fixtureWithName { client, name ->
         val anchor = OwnershipAnchor("provider:cache-bridge", "https://music.invalid", "fixture", "fixture")
         val store = DulcetDriverFactory(name).openDulcetDatabase()

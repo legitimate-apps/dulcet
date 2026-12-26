@@ -104,12 +104,12 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     var downloadTaskStamp: DownloadTaskStamp? { taskDescription.flatMap(DownloadTaskStamp.decode) }
     var downloadIdentifier: String? { downloadTaskStamp?.downloadIdentifier }
     var restoredDownloadAddress: String? { downloadTaskStamp?.routeBaseURL ?? originalRequest?.url?.absoluteString }
-    var currentRequest: URLRequest? { originalRequest }
+    var currentRequest: URLRequest?
     let originalRequest: URLRequest?
     let configuration: URLSessionConfiguration
     init(request: URLRequest, configuration: URLSessionConfiguration) {
         Self.next += 1; taskIdentifier = Self.next
-        originalRequest = request; self.configuration = configuration
+        originalRequest = request; currentRequest = request; self.configuration = configuration
     }
     func cancel() {}
     func resume() {
@@ -136,6 +136,7 @@ typealias URLSessionTask = SessionTask
     static var path = 0
     static var resumptions = 0
     static var dispatched = 0
+    static var resumeCurrentURL: URL?
     static var legacyRestrictedResume = false
     static var wifiOnlyResume = false
     let configuration: URLSessionConfiguration
@@ -149,7 +150,9 @@ typealias URLSessionTask = SessionTask
         request.allowsCellularAccess = !Self.legacyRestrictedResume && !Self.wifiOnlyResume
         request.allowsExpensiveNetworkAccess = !Self.wifiOnlyResume
         request.allowsConstrainedNetworkAccess = !Self.wifiOnlyResume
-        return downloadTask(with: request)
+        let task = downloadTask(with: request)
+        if let url = Self.resumeCurrentURL { task.currentRequest?.url = url }
+        return task
     }
     func downloadTask(with request: URLRequest, completionHandler: @escaping (URL?, URLResponse?, Error?) -> Void) -> SessionTask {
         downloadTask(with: request)
@@ -275,6 +278,15 @@ __BODIES__
                 runReviewControl(control)
             }
             Session.legacyRestrictedResume = false
+            let controller = Controller(URLSessionConfiguration.ephemeral)
+            controller.client!.useResumeData = true
+            let url = URL(string: "https://alternate.example.invalid/music/rest/stream")!
+            Session.resumeCurrentURL = URL(string: "https://other.example.invalid/music/rest/stream")!
+            Session.dispatched = 0
+            controller.startTask(prepared: ApplePreparedDownloadDto(), itemID: .init(rawID: "song"), request: URLRequest(url: url))
+            precondition(Session.dispatched == 1 && controller.resumedTaskIdentifiers.isEmpty &&
+                         controller.knownTasks.values.first?.currentRequest?.url == url)
+            Session.resumeCurrentURL = nil
         }
         var count = 0
         for path in 0..<3 {

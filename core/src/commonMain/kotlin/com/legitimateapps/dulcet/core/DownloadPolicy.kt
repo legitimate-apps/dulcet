@@ -1032,7 +1032,7 @@ internal class DownloadPolicyEngine(
         return keepResumeData(downloadId, data, wallClockMilliseconds, receivedBytes, routeBaseUrl) && receivedBytes > before
     }
 
-    /** False where the file can't be written, as on a full disk: the song begins anew then. */
+    /** A failed replacement leaves the last complete resume file and its mark together. */
     private fun keepResumeData(
         downloadId: DownloadId, data: ByteArray, wallClockMilliseconds: Long, receivedBytes: Long, routeBaseUrl: String?,
     ): Boolean {
@@ -1045,7 +1045,6 @@ internal class DownloadPolicyEngine(
             val route = routeBaseUrl?.let { requireNotNull(MediaBindingIdentity.canonicalServerUrl(it)) }.orEmpty()
             files.writeResumeData(downloadId, "$route\n".encodeToByteArray() + data)
         } catch (_: IOException) {
-            forgetResumeData(downloadId)
             return false
         }
         store.updateResumeData(downloadId, "$RESUME_DATA_IN_FILE$receivedBytes".encodeToByteArray(), wallClockMilliseconds)
@@ -1572,7 +1571,14 @@ internal class DownloadFileStore(
     private fun resumeDataPath(id: DownloadId): Path = temporaryRoot / "${id.value}$RESUME_DATA_SUFFIX"
 
     fun writeResumeData(id: DownloadId, data: ByteArray) {
-        fileSystem.write(resumeDataPath(id)) { write(data) }
+        val sibling = temporaryRoot / "${id.value}$RESUME_DATA_SUFFIX.tmp"
+        try {
+            fileSystem.write(sibling) { write(data) }
+            fileSystem.atomicMove(sibling, resumeDataPath(id))
+        } catch (failure: IOException) {
+            fileSystem.delete(sibling, mustExist = false)
+            throw failure
+        }
     }
 
     fun readResumeData(id: DownloadId): ByteArray? = readOrNull(resumeDataPath(id))
@@ -1616,6 +1622,7 @@ internal class DownloadFileStore(
         val deleted = mutableSetOf<DownloadId>()
         fileSystem.listOrNull(temporaryRoot).orEmpty().forEach { path ->
             val name = path.name
+            if (name.endsWith("$RESUME_DATA_SUFFIX.tmp")) fileSystem.delete(path, mustExist = false)
             if (!name.endsWith(".partial")) return@forEach
             val id = DownloadId(name.removeSuffix(".partial"))
             if (id !in keptIds) {
