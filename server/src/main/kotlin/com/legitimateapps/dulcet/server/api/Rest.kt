@@ -157,7 +157,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
     }
 
     fun install(route: Route) {
-        for (method in listOf("stream", "getTranscodeStream")) for (suffix in listOf("", ".view")) {
+        for (method in listOf("stream", "getTranscodeStream", "connectDulcetStreaming")) for (suffix in listOf("", ".view")) {
             route.route("/rest/$method$suffix") {
                 install(HttpRequestLifecycle) { cancelCallOnClose = true }
                 handle { dispatch(call, method) }
