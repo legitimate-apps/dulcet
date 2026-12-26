@@ -777,7 +777,7 @@ class AndroidPlaybackControllerTest {
         }
     }
 
-    @Test fun pauseWhileMetadataLoadsAfterStopOverridesThePreviousPlayIntent() {
+    @Test fun pauseWhileMetadataLoadsAfterStopCancelsTheNewSelection() {
         var pending: Continuation<AuthenticatedEndpointResponse>? = null
         Fixture(loadSong = { id ->
             if (id == "second") suspendCoroutine { pending = it } else song(id)
@@ -789,10 +789,12 @@ class AndroidPlaybackControllerTest {
             val delayed = assertNotNull(pending)
             f.controller.pause()
             delayed.resume(song("second"))
-            assertEquals(listOf("first", "second"), f.prepared.map { it.itemId.rawId })
-            assertFalse(f.probe.requested, "Preparing the second selection must honor Pause")
+            assertEquals(listOf("first"), f.prepared.map { it.itemId.rawId })
+            assertFalse(f.probe.requested)
+            assertEquals("first", f.controller.state.value.queue.single().track.rawId)
             f.controller.play()
             assertTrue(f.probe.requested)
+            assertEquals("first", f.prepared.last().itemId.rawId)
         }
     }
 
