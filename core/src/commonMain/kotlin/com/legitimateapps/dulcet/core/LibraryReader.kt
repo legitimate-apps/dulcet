@@ -1281,9 +1281,22 @@ internal class LibraryReader(
     private var scanStatus: ScanStatusReading? = null
     private var scanWatch: Job? = null
 
-    private fun noteStatus(status: ScanStatusReading) {
+    private fun readStatus(response: LibraryEndpointResponse): ScanStatusReading {
+        val status = try {
+            response.scanStatus()
+        } catch (failure: LibraryRequestFailure) {
+            if (failure.error is DomainError.Auth || failure.error is DomainError.Server.Busy ||
+                scanStatus != null || cache.storedEpoch()?.lastScan != null ||
+                cache.depthValue(CAPABILITY_CATEGORY, "getScanStatus") == "1"
+            ) throw failure
+            val identity = cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty()
+            if (!response.omitsScanStatus(ServerIdentityPolicy.type(identity))) throw failure
+            return ScanStatusReading(null, false)
+        }
+        if (scanStatus == null) runCatching { cache.putDepthValue(CAPABILITY_CATEGORY, "getScanStatus", "1") }
         scanStatus = status
         watchScan()
+        return status
     }
 
     /** The server is adding music, or has none yet: what is on the screen can grow while its stamp stands still. */
@@ -1925,12 +1938,12 @@ internal class LibraryReader(
 
     private val bounded = LibraryEndpointTransport { endpoint, parameters -> send(endpoint, parameters).response }
 
-    internal val epochReader = CatalogEpochReader(bounded, ::noteStatus)
+    internal val epochReader = CatalogEpochReader(bounded, ::readStatus)
 
     /** The reconnect's own epoch reader: the one read an offline reader sends besides the outbox's. */
     private val reconnectEpochReader = CatalogEpochReader(
         LibraryEndpointTransport { endpoint, parameters -> send(endpoint, parameters, whileOffline = true).response },
-        ::noteStatus,
+        ::readStatus,
     )
 
     /** Reads the full epoch, stores it, and returns it; null when it could not be read. */

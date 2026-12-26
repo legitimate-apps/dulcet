@@ -871,25 +871,21 @@ internal data class ScanStatusReading(val lastScan: String?, val scanning: Boole
 
 internal fun parseScanStatus(body: String): ScanStatusReading = LibraryEndpointResponse(200, body, "").scanStatus()
 
+internal fun LibraryEndpointResponse.omitsScanStatus(serverType: String?): Boolean {
+    val envelope = parseLibraryEnvelope(body)
+    if (envelope == null) return statusCode == 501 ||
+        (statusCode == 404 && serverType in setOf("astiga", "funkwhale"))
+    if (statusCode !in 200..299 || envelope.status != "failed") return false
+    val error = envelope.payload["error"] as? JsonObject ?: return false
+    return error.string("message")?.trim()?.lowercase() in setOf(
+        "unknown method: getscanstatus", "unknown endpoint: getscanstatus",
+        "getscanstatus is not supported", "getscanstatus is not implemented",
+    )
+}
+
 internal fun LibraryEndpointResponse.scanStatus(): ScanStatusReading {
-    val payload = try {
-        okPayload()
-    } catch (failure: LibraryRequestFailure) {
-        if (failure.error is DomainError.Auth || failure.error is DomainError.Server.Busy) throw failure
-        if (statusCode == 404 || statusCode == 501) return ScanStatusReading(null, false)
-        val error = parseLibraryEnvelope(body)?.payload?.get("error") as? JsonObject
-        val message = error?.string("message").orEmpty().lowercase()
-        if (statusCode in 200..299 && (error.int("code") == 70 ||
-                listOf("not supported", "unsupported", "not implemented", "unknown method", "unknown endpoint").any { it in message })
-        ) return ScanStatusReading(null, false)
-        throw failure
-    }
-    if ("scanStatus" !in payload) {
-        if (statusCode !in 200..299 && statusCode != 404 && statusCode != 501) {
-            throw LibraryRequestFailure(statusWithoutEnvelope(statusCode, retryAfter))
-        }
-        return ScanStatusReading(null, false)
-    }
+    val payload = okPayload()
+    if (statusCode !in 200..299) throw LibraryRequestFailure(statusWithoutEnvelope(statusCode, retryAfter))
     val status = payload["scanStatus"] as? JsonObject ?: malformed()
     val scanning = (status["scanning"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
         ?: malformed()
