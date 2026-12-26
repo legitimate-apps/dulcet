@@ -108,7 +108,7 @@ class SavedServerAccountsTest {
             override suspend fun removeAccountData(serverId: String) = error("Discard was declined")
         }
         val replacement = AndroidAccountReplacement(context, store, PlaybackRelease {
-            pending = PendingChanges(setOf("last"), 0)
+            if (pending.plays.isEmpty()) pending = PendingChanges(setOf("last"), 0)
             true
         }, data) { 0 }
         val attempt = async { replacement.confirmAndRemove(original) { true } }
@@ -117,8 +117,15 @@ class SavedServerAccountsTest {
         yield()
         val offer = assertNotNull(replacement.offer.value)
         assertEquals(pending, assertIs<SignOutState.Offer>(offer.warning).pending)
-        replacement.callbacks(offer).stay()
+        assertTrue(com.legitimateapps.dulcet.core.AndroidAccountData.removalInProgress(original.id))
+        pending = PendingChanges(setOf("later"), 0)
+        replacement.callbacks(offer).signOut()
+        yield()
+        val updated = assertNotNull(replacement.offer.value)
+        assertEquals(pending, assertIs<SignOutState.Offer>(updated.warning).pending)
+        replacement.callbacks(updated).stay()
         assertFalse(attempt.await())
+        assertFalse(com.legitimateapps.dulcet.core.AndroidAccountData.removalInProgress(original.id))
         assertEquals(original, store.load())
     }
 

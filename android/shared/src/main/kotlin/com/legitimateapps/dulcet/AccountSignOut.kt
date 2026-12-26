@@ -334,6 +334,14 @@ public class AccountSignOut(
         reset(SignOutState.Idle)
     }
 
+    private fun removing(chosen: Target, work: suspend () -> Unit) {
+        job = scope.launch {
+            AndroidAccountData.duringRemoval(chosen.id) {
+                if (playback.release()) work() else reset(SignOutState.Failed)
+            } ?: reset(SignOutState.Failed)
+        }
+    }
+
     /** Send what is owed — plays, and changes when there are any — then sign out if nothing is left. */
     public fun send() {
         val chosen = target ?: return
@@ -341,8 +349,7 @@ public class AccountSignOut(
         if (mutableState.value !is SignOutState.Offer) return
         val changes = (offered?.edits ?: 0L) > 0L
         mutableState.value = SignOutState.Sending
-        job = scope.launch {
-            if (!playback.release()) return@launch reset(SignOutState.Failed)
+        removing(chosen) {
             val remaining = readPendingChanges { accountData.send(stored, changes) }
             offered = remaining
             when {
@@ -360,8 +367,7 @@ public class AccountSignOut(
         val current = mutableState.value
         if (current !is SignOutState.Confirm && current !is SignOutState.Offer) return
         mutableState.value = SignOutState.Removing
-        job = scope.launch {
-            if (!playback.release()) return@launch reset(SignOutState.Failed)
+        removing(chosen) {
             val now = readPendingChanges { accountData.pendingChanges(stored) }
             val seen = offered ?: PendingChanges(emptySet(), 0)
             when {
@@ -380,8 +386,7 @@ public class AccountSignOut(
         val chosen = target ?: return
         if (mutableState.value !is SignOutState.Unknown) return
         mutableState.value = SignOutState.Removing
-        job = scope.launch {
-            if (!playback.release()) return@launch reset(SignOutState.Failed)
+        removing(chosen) {
             remove(chosen)
         }
     }

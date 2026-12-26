@@ -171,6 +171,7 @@ class PlaybackService : MediaLibraryService() {
     fun ensurePlayback(): AndroidPlaybackController? {
         val store = AndroidAccountCredentialStore(this)
         val activeId = store.activeAccountId()
+        if (activeId != null && AndroidAccountData.removalInProgress(activeId)) return null
         val account = try { store.load() }
         catch (_: CredentialStoreException) {
             if (playback != null) releasePlayback()

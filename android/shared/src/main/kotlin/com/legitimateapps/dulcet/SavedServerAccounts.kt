@@ -55,6 +55,12 @@ public class AndroidAccountReplacement(
         catch (failure: Exception) { throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed, failure) }
         val offer = AccountReplacementOffer(account.serverName, count)
         if (!ask(offer) || !stillWanted()) return false
+        return AndroidAccountData.duringRemoval(account.id) {
+            removeConfirmed(account, offer, stillWanted)
+        } ?: false
+    }
+
+    private suspend fun removeConfirmed(account: StoredAccount, offer: AccountReplacementOffer, stillWanted: () -> Boolean): Boolean {
         suspend fun warn(pending: PendingChanges?, released: Boolean): Boolean {
             val warning = when {
                 pending == null -> SignOutState.Unknown(released)
@@ -63,11 +69,16 @@ public class AndroidAccountReplacement(
             }
             return ask(offer.copy(warning = warning))
         }
-        val seen = readPendingChanges { data.pendingChanges(account) }
-        if (!warn(seen, false) || !stillWanted()) return false
-        if (!playback.release()) throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
-        val now = readPendingChanges { data.pendingChanges(account) }
-        if ((now == null && seen != null || now != null && (seen == null || now.exceeds(seen))) && !warn(now, true)) return false
+        var seen = readPendingChanges { data.pendingChanges(account) }
+        if (!warn(seen, false)) return false
+        while (stillWanted()) {
+            if (!playback.release()) throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
+            val now = readPendingChanges { data.pendingChanges(account) }
+            val covered = if (now == null) seen == null else seen != null && !now.exceeds(seen)
+            if (covered) break
+            if (!warn(now, true)) return false
+            seen = now
+        }
         if (!stillWanted() || account !in credentials.savedAccounts()) return false
         if (!journal.begin(account.id)) throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
         if (!journal.keyLeft(account.id)) {

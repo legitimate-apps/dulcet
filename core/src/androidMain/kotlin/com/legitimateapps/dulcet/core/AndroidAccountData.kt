@@ -158,6 +158,15 @@ public class AndroidAccountData internal constructor(
          */
         internal fun downloadRootFor(context: Context): File = File(context.noBackupFilesDir, "downloads")
 
+        private val removing = ConcurrentHashMap.newKeySet<String>()
+
+        public fun removalInProgress(serverId: String): Boolean = serverId in removing
+
+        public suspend fun <T> duringRemoval(serverId: String, work: suspend () -> T): T? {
+            if (!removing.add(serverId)) return null
+            return try { work() } finally { removing.remove(serverId) }
+        }
+
         /** Removed in this process; ids are random and never reused, so this never needs undoing. */
         private val removed: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
