@@ -1157,6 +1157,7 @@ internal class PlaylistEditor(
         val state = cache.listState(listKey) ?: return null
         if (state.coverage != CacheCoverage.Complete) return null
         val entries = cache.listRows(listKey).map { it.rawId }
+        // A server can count songs whose files are gone and leave them out: its positions are then not ours.
         return entries.takeIf { it.size == state.endLoadedOffset && it.size >= (cache.playlist(playlistId)?.record?.songCount ?: 0) }
     }
 

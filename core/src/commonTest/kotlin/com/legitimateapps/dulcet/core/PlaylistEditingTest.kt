@@ -99,7 +99,7 @@ class PlaylistEditingTest {
     }
 
     @Test
-    fun aShortAnswerCannotReplaceThePlaylistOrItsLastCompleteCopy() = playlistTest { env ->
+    fun aPlaylistWithAMissingFileOpensAndKeepsItsHiddenPlaces() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1", "song-2", "song-3"))
         val session = env.session()
         val detail = env.open(session, LibraryQuery.Playlist(p.id))
@@ -107,8 +107,9 @@ class PlaylistEditingTest {
         env.server.detail = { it.substringBeforeLast(",{") + "]}" }
         detail.handle.refresh()
         advanceUntilIdle()
-        assertEquals(p.entries, detail.last.items.map { it.rawId })
-        session.playlists.move(p.id, 0, 1, detail.last.items.map { it.rawId })
+        assertEquals(listOf("song-1", "song-2"), detail.last.items.map { it.rawId })
+        assertEquals(PlaylistEditRecord.NotCached, session.playlists.move(p.id, 0, 1, listOf("song-1", "song-2")))
+        assertEquals(PlaylistEditRecord.NotCached, session.playlists.remove(p.id, setOf(1), listOf("song-1", "song-2")))
         advanceUntilIdle()
         assertTrue(env.server.writes().isEmpty())
     }
