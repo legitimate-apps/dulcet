@@ -11,6 +11,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.time.ComparableTimeMark
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 internal enum class ArtworkSizeBucket(val pixels: Int) {
@@ -96,15 +98,30 @@ internal class ArtworkFetcher private constructor(
     internal constructor(transport: ArtworkEndpointTransport) : this({ transport })
 
     suspend fun fetchWhenReady(request: ArtworkFetchRequest, authorized: () -> Boolean = { true }): ArtworkFetchResult {
-        val queue = lock.withLock { queues.getOrPut(request.providerInstanceId) { ArtworkQueue() } }
-        return queue.load {
-            if (authorized()) fetch(request) else ArtworkFetchResult.Failed(DomainError.Transport.Cancelled)
+        val id = request.providerInstanceId
+        val entry = lock.withLock { queues.getOrPut(id) { Entry() }.also { it.users++ } }
+        try {
+            return entry.queue.load {
+                if (authorized()) fetch(request) else ArtworkFetchResult.Failed(DomainError.Transport.Cancelled)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock {
+                    entry.users -= 1
+                    if (entry.users == 0) queues.remove(id)
+                }
+            }
         }
+    }
+
+    private class Entry {
+        val queue = ArtworkQueue()
+        var users = 0
     }
 
     private companion object {
         val lock = Mutex()
-        val queues = mutableMapOf<String, ArtworkQueue>()
+        val queues = mutableMapOf<String, Entry>()
     }
 
     suspend fun fetch(request: ArtworkFetchRequest): ArtworkFetchResult {
@@ -166,31 +183,33 @@ internal class ArtworkQueue(private val clock: TimeSource.WithComparableMarks = 
     // A phone's screen of covers at once; more only meets a server that is already busy.
     private val slots = Semaphore(16)
     private val trial = Mutex()
-    private val until = MutableStateFlow<ComparableTimeMark?>(null)
+    private class Hold(val until: ComparableTimeMark, val floor: Duration)
+    private val hold = MutableStateFlow<Hold?>(null)
 
-    suspend fun load(fetch: suspend () -> ArtworkFetchResult): ArtworkFetchResult = slots.withPermit {
-        suspend fun attempt(hold: ComparableTimeMark?): ArtworkFetchResult? {
+    suspend fun load(fetch: suspend () -> ArtworkFetchResult): ArtworkFetchResult {
+        suspend fun attempt(expected: Hold?): ArtworkFetchResult? = slots.withPermit {
+            if (hold.value !== expected) return@withPermit null
             val result = fetch()
             val error = (result as? ArtworkFetchResult.Failed)?.error
             if (error !is DomainError.Server.Busy) {
-                if (hold != null && error != DomainError.Transport.Cancelled) until.compareAndSet(hold, null)
-                return result
+                if (expected != null && error == null) hold.compareAndSet(expected, null)
+                return@withPermit result
             }
-            val wait = (error.retryAfter ?: LIBRARY_BUSY_FLOOR).coerceIn(LIBRARY_BUSY_FLOOR, LIBRARY_BUSY_CAP)
-            val end = clock.markNow() + wait
-            until.update { maxOf(it ?: end, end) }
-            return null
+            // Only the trial doubles the pause. Late answers from the same burst can extend it.
+            val floor = expected?.let { (it.floor * 2).coerceAtMost(60.seconds) } ?: LIBRARY_BUSY_FLOOR
+            val end = clock.markNow() + (error.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
+            hold.update { old -> Hold(maxOf(old?.until ?: end, end), maxOf(old?.floor ?: floor, floor)) }
+            null
         }
 
-        var result: ArtworkFetchResult? = null
-        while (result == null) {
-            result = if (until.value == null) attempt(null) else trial.withLock {
-                val hold = until.value ?: return@withLock null
-                delay(-hold.elapsedNow())
-                if (until.value == hold) attempt(hold) else null
+        while (true) {
+            val result = if (hold.value == null) attempt(null) else trial.withLock {
+                val waiting = hold.value ?: return@withLock null
+                delay(-waiting.until.elapsedNow())
+                attempt(waiting)
             }
+            if (result != null) return result
         }
-        result
     }
 }
 
