@@ -3746,6 +3746,13 @@ Previous still move the queue by one entry. The entry is held for the server as 
 holds the same song, and a sleep timer set to the end of the queue does not take the dropout for that end. A saved
 account with no connection has nothing to wait for, and its queue finishes as before.
 
+**A song nobody chose doesn't wait while others are here (Apple, 2026-12-25).** Play on a list, Next or the end of a song can
+bring up a song before the app knows that its server is away. Once it knows, and if that song hasn't sounded, the next one
+that is on this device plays. A song tapped in a list or in Up Next stays: it waits for its server, or shows its failure with
+Try Again, and so does a queue with nothing on this device. Where the app keeps no downloads (Apple TV) nothing changes: a
+connection failure never moves the queue on.
+While the saved account is still signing in, a song waits for the answer first.
+
 A song chosen while the app is still signing in to its saved account waits for that sign-in. It is the
 queue's current song at once, shown as opening, and the song before it falls silent. Pause, a call or a
 lost output during the wait keeps it paused. It starts when the sign-in ends, or says why it cannot if
@@ -9042,6 +9049,12 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — Play on a list in a dead spot goes on with what is on the device (§14.5.1).** OBSERVED in the iPhone simulator
+with a playlist of 15 songs, some of them downloaded: pressed before the app had noticed that the server was silent, Play waited
+at the first song, which wasn't here, for as long as the dead spot lasted. It goes on now with the next song that is here, as it
+would have if the app had known. OBSERVED again with an album of eight songs, the third one downloaded: 21 s until the server
+counted as away, then the third song within 0.5 s.
 
 **2026-12-25 — "Try with Demo Music": a guest account for people without a server (§22.3).** The sign-in page and the
 signed-out Home offer it on iPhone, iPad and Mac. One tap sends `POST /guest` to the project's public demo server
