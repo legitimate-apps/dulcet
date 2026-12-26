@@ -158,10 +158,7 @@ class TvSearchActivity : ComponentActivity() {
                         }
                     }
                 }
-                val player = snapshot?.first?.let { key(it.providerInstanceId) { rememberPlaybackController() } }
                 val (account, servers) = snapshot ?: return@TvTheme
-                DisposableEffect(account?.providerInstanceId) { onDispose(mediaKeys::clear) }
-                SideEffect { mediaKeys.bind(account?.providerInstanceId, player) }
                 var adding by remember { mutableStateOf(false) }
                 var signingInAgain by remember { mutableStateOf(false) }
                 BackHandler(enabled = signingInAgain || adding && account != null) { signingInAgain = false; adding = false }
@@ -169,6 +166,9 @@ class TvSearchActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalTvHelping provides accountModel.helping) {
                 TvAccountHost(accountModel.signOut, account, servers,
                     selectServer = { adding = false; accountModel.switchServer(it) }, addServer = { adding = true }) {
+                    val player = account?.let { key(signedOut, connected, it.providerInstanceId) { rememberPlaybackController() } }
+                    DisposableEffect(account?.providerInstanceId) { onDispose(mediaKeys::clear) }
+                    SideEffect { mediaKeys.bind(account?.providerInstanceId, player) }
                     val current = account
                     if (current == null || adding || signingInAgain) {
                         val context = LocalContext.current

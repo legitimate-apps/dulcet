@@ -74,7 +74,7 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 val service = (binder as? PlaybackService.LocalBinder)?.service ?: return
                 loading?.cancel()
-                loading = scope.launch { controller = service.preparePlayback().await() }
+                loading = scope.launch { controller = service.preparePlayback().await()?.takeUnless { it.isClosed } }
             }
             override fun onServiceDisconnected(name: ComponentName?) { loading?.cancel(); controller = null }
         }
@@ -103,7 +103,7 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); unbind() }
     }
-    return controller
+    return controller?.takeUnless { it.isClosed }
 }
 
 internal const val OPENING_TIMEOUT_MS = 90_000L
@@ -129,6 +129,7 @@ internal class PlaybackStart(
 public class PlaybackBinding(context: Context? = null) {
     private val app = context?.applicationContext
     private var controller: AndroidPlaybackController? = null
+        get() = field?.takeUnless { it.isClosed }
     private var held: PlaybackStart? = null
 
     public val holding: Boolean get() = held?.controller?.isCompleted == false
@@ -171,7 +172,7 @@ public class PlaybackBinding(context: Context? = null) {
     }
 
     public fun bind(controller: AndroidPlaybackController?) {
-        this.controller = controller
+        this.controller = controller?.takeUnless { it.isClosed }
         val start = held ?: return
         if (controller != null && !controller.isClosed && PlaybackService.canBind(start, controller)) {
             start.controller.complete(controller)

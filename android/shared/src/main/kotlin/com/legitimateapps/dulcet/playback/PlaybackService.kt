@@ -920,7 +920,7 @@ class PlaybackService : MediaLibraryService() {
         internal fun request(start: PlaybackStart, bound: AndroidPlaybackController?) {
             val context = start.context ?: return
             val service = running
-            val player = service?.playback ?: bound?.takeUnless { it.isClosed }
+            val player = service?.playback?.takeUnless { it.isClosed } ?: bound?.takeUnless { it.isClosed }
             failedAccount = null
             if (player?.state?.value?.playWhenReady == true && player.providerInstanceId == start.accountId) {
                 if (service != null && service.installed() !== player) {
