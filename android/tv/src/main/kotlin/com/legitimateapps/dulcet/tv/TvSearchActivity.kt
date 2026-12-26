@@ -29,6 +29,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
@@ -124,10 +125,15 @@ class TvSearchActivity : ComponentActivity() {
         }
     }
 
-    private var controller: AndroidPlaybackController? = null
+    private val mediaKeys = TvMediaKeys()
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        controller?.mediaKey(event) == true || super.onKeyDown(keyCode, event)
+        mediaKeys.press(event) || super.onKeyDown(keyCode, event)
+
+    override fun onStop() {
+        mediaKeys.clear()
+        super.onStop()
+    }
 
     private val searchDependencies: SearchHostDependencies by lazy {
         (application as? SearchHostDependencyOwner)?.searchHostDependencies
@@ -153,8 +159,9 @@ class TvSearchActivity : ComponentActivity() {
                     }
                 }
                 val player = snapshot?.first?.let { key(it.providerInstanceId) { rememberPlaybackController() } }
-                controller = player
                 val (account, servers) = snapshot ?: return@TvTheme
+                DisposableEffect(account?.providerInstanceId) { onDispose(mediaKeys::clear) }
+                SideEffect { mediaKeys.bind(account?.providerInstanceId, player) }
                 var adding by remember { mutableStateOf(false) }
                 var signingInAgain by remember { mutableStateOf(false) }
                 BackHandler(enabled = signingInAgain || adding && account != null) { signingInAgain = false; adding = false }

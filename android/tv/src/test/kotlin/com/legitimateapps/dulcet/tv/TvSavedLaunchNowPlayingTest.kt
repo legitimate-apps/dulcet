@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.tv
 
 import android.content.Intent
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -63,6 +64,19 @@ class TvSavedLaunchNowPlayingTest {
         }
         server.close()
         context.deleteDatabase("dulcet.db")
+    }
+
+    @Test fun nextPressedWhileOpeningMovesOneSongWhenThePlayerArrives() {
+        val saved = AndroidAccountCredentialStore(context).save("Fixture", server.url, "u", "p", true)
+        leaveEarlierRun(context, saved.id, server.url, listOf("jazz-song-1", "jazz-song-2", "ambient-song-1"), emptyList())
+        val keys = TvMediaKeys()
+        assertTrue(keys.press(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT)))
+        val player = launch(SearchAccount(saved.id, server.url, "u", "p", true))
+        await("the saved songs") { player.state.value.queue.size == 3 }
+        keys.bind(saved.id, player)
+        keys.bind(saved.id, player)
+        await("the second song") { player.state.value.currentIndex == 1 }
+        assertFalse(player.state.value.playWhenReady)
     }
 
     @Test fun aColdNowPlayingOnASavedAccountSendsNothingUntilReconnectThenDeliversThePlay() {

@@ -62,6 +62,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -128,7 +129,7 @@ import com.legitimateapps.dulcet.ui.ArtworkEntity
 class TvPlaybackActivity : ComponentActivity() {
     private var accountRead: Job? = null
     private var loaded by mutableStateOf<Result<SearchAccount?>?>(null)
-    private var controller: AndroidPlaybackController? = null
+    private val mediaKeys = TvMediaKeys()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -137,7 +138,7 @@ class TvPlaybackActivity : ComponentActivity() {
             TvTheme {
                 val active = (loaded ?: return@TvTheme).getOrNull()
                 val playback = key(active?.providerInstanceId) { rememberPlaybackController() }
-                controller = playback
+                SideEffect { mediaKeys.bind(active?.providerInstanceId, playback) }
                 val state by key(playback) { remember { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
                     .collectAsStateWithLifecycle() }
                 // Whether anything plays is known once playback answers; until then the page says nothing.
@@ -166,7 +167,7 @@ class TvPlaybackActivity : ComponentActivity() {
     private fun reloadAccount() {
         accountRead?.cancel()
         loaded = null
-        controller = null
+        mediaKeys.clear()
         accountRead = lifecycleScope.launch {
             loaded = withContext(AndroidPlaybackStorage.dispatcher) {
                 runCatching { ProductionSearchHostDependencies.loadAccount(this@TvPlaybackActivity) }
@@ -180,23 +181,61 @@ class TvPlaybackActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        controller?.mediaKey(event) == true || super.onKeyDown(keyCode, event)
+        mediaKeys.press(event) || super.onKeyDown(keyCode, event)
+
+    override fun onStop() {
+        mediaKeys.clear()
+        super.onStop()
+    }
 }
 
-internal fun AndroidPlaybackController.mediaKey(event: KeyEvent): Boolean {
-    if (event.repeatCount > 0 && event.keyCode in immediatePlaybackKeys) return true
-    when (event.keyCode) {
-        KeyEvent.KEYCODE_MEDIA_PLAY -> if (!state.value.playWhenReady && !PlaybackService.opening(providerInstanceId)) playFromApp()
-        KeyEvent.KEYCODE_MEDIA_PAUSE -> pause()
-        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> toggleFromApp()
-        KeyEvent.KEYCODE_MEDIA_STOP -> stop()
-        KeyEvent.KEYCODE_MEDIA_NEXT -> next()
-        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> skipToPrevious()
-        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seekStep(SEEK_STEP_MILLISECONDS)
-        KeyEvent.KEYCODE_MEDIA_REWIND -> seekStep(-SEEK_STEP_MILLISECONDS)
-        else -> return false
+/** A remote can reach the activity before its local service binding answers. */
+internal class TvMediaKeys {
+    private var player: AndroidPlaybackController? = null
+    private val waiting = mutableListOf<AndroidPlaybackController.() -> Unit>()
+    private var choice = 0L
+    private var signedOut = false
+
+    fun clear() {
+        player = null
+        waiting.clear()
     }
-    return true
+
+    fun bind(accountId: String?, controller: AndroidPlaybackController?) {
+        signedOut = accountId == null
+        if (signedOut || controller != null && controller.providerInstanceId != accountId) return clear()
+        player = controller?.takeUnless { it.isClosed }
+        val ready = player ?: return
+        if (choice == AndroidPlaybackController.playbackChoice) waiting.forEach { it(ready) }
+        waiting.clear()
+    }
+
+    fun press(event: KeyEvent): Boolean {
+        if (signedOut) return false
+        if (event.repeatCount > 0 && event.keyCode in immediatePlaybackKeys) return true
+        val action: AndroidPlaybackController.() -> Unit = when (event.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                { if (!state.value.playWhenReady && !PlaybackService.opening(providerInstanceId)) playFromApp() }
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> AndroidPlaybackController::pause
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> AndroidPlaybackController::toggleFromApp
+            KeyEvent.KEYCODE_MEDIA_STOP -> AndroidPlaybackController::stop
+            KeyEvent.KEYCODE_MEDIA_NEXT -> AndroidPlaybackController::next
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> AndroidPlaybackController::skipToPrevious
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { { seekStep(SEEK_STEP_MILLISECONDS) } }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { { seekStep(-SEEK_STEP_MILLISECONDS) } }
+            else -> return false
+        }
+        val ready = player
+        if (ready != null) {
+            action(ready)
+        } else if (event.repeatCount == 0) {
+            if (choice != AndroidPlaybackController.playbackChoice) waiting.clear()
+            choice = AndroidPlaybackController.playbackChoice
+            waiting += action
+        }
+        return true
+    }
 }
 
 @Composable
