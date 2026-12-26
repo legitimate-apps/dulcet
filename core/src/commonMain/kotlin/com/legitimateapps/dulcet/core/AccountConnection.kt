@@ -755,6 +755,14 @@ public class AccountConnector internal constructor(
             routeScope = routeScope,
         )
         val extensionEnvelope = parseEnvelope(extensionResponse.body)
+        if (savedKey != null) {
+            if (extensionEnvelope?.status == "failed") {
+                return AccountConnectionResult.Failed(mapEnvelopeError(extensionEnvelope, extensionResponse.logicalRequestUrl))
+            }
+            if (extensionResponse.statusCode !in 200..299 || extensionEnvelope?.status != "ok") {
+                return AccountConnectionResult.Failed(statusWithoutEnvelope(extensionResponse.statusCode, extensionResponse.retryAfter))
+            }
+        }
         val extensionListUnavailable = extensionResponse.statusCode == 404 || extensionEnvelope == null
         val extensions = if (extensionEnvelope?.status == "ok") {
             extensionEnvelope.payload["openSubsonicExtensions"].toExtensionMapOrNull()
