@@ -20,6 +20,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import com.legitimateapps.dulcet.join.JoinLink
+import com.legitimateapps.dulcet.join.serverInstance
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -306,7 +307,7 @@ internal fun PhoneApp(
     val joining = LocalJoining.current
     LaunchedEffect(link, hint) {
         val services = link as? JoinLink.Services ?: return@LaunchedEffect
-        val here = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { serverInstance(context) }
+        val here = serverInstance(context, provider)
         if (services.server != null && services.server == here) {
             library.streamingServices.opened()
             hint.connecting = true
@@ -524,13 +525,6 @@ internal fun PhoneFrame(
         if (hint != null && library != null) ServiceHintServices(hint, library.streamingServices, account)
     } }
 }
-
-/** The instance the server says it is, out of its identity, `["dulcet","…"]`. */
-private fun serverInstance(context: android.content.Context): String? = runCatching {
-    val store = AndroidAccountCredentialStore(context)
-    val parts = store.load()?.let { org.json.JSONArray(store.acceptedServerIdentity(it)) }
-    if (parts?.length() == 2) parts.getString(1) else null
-}.getOrNull()
 
 private fun saveTab(preferences: android.content.SharedPreferences?, tab: PhoneTab) {
     runCatching { preferences?.edit()?.putString("tab", tab.name)?.apply() }

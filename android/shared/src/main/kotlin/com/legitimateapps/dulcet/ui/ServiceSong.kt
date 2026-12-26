@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.stringResource
 import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.core.DiscoverAvailability
 import com.legitimateapps.dulcet.core.DiscoverItem
@@ -26,6 +27,7 @@ import com.legitimateapps.dulcet.core.DiscoverTarget
 import com.legitimateapps.dulcet.core.WishFilter
 import com.legitimateapps.dulcet.core.WishRow
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
+import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -43,6 +45,13 @@ public fun streamingServiceName(id: String): String = serverNames[id] ?: when (i
     "qobuz" -> "Qobuz"
     "soundcloud" -> "SoundCloud"
     else -> id.split('_').joinToString(" ") { word -> word.replaceFirstChar(Char::uppercase) }
+}
+
+/** The first services by name, and whether there are more; null without any. */
+@Composable
+public fun serviceNames(services: List<String>, most: Int): String? {
+    val names = services.take(most).map(::streamingServiceName).ifEmpty { return null }.joinToString(", ")
+    return if (services.size > most) stringResource(R.string.streaming_hint_more, names) else names
 }
 
 /** Keeps the requests of [tracks] current while a player is on screen; asks nothing while no service plays any of them. */

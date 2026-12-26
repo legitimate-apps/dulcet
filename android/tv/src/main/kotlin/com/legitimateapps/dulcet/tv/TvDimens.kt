@@ -231,5 +231,12 @@ internal val TV_PANE_GAP = TvSpacing.xl
 /** The square code on a new television's first page, read from the couch by a phone's camera. */
 internal val TV_JOIN_SQUARE = 168.dp
 
+/** A phone scans this from across the room on the full Streaming Services page. */
+internal val TV_SERVICES_SQUARE = 272.dp
+
+/** Overlapping covers on the Streaming Services page and on the player. */
+internal const val TV_SERVICES_COVER = 80
+internal const val TV_HINT_COVER = 44
+
 /** The words and digits of Add a device: a line's length, not the page's. */
 internal val TV_JOIN_TEXT = 640.dp

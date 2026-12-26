@@ -53,7 +53,7 @@ import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 import com.legitimateapps.dulcet.ui.DulcetIcons
-import com.legitimateapps.dulcet.ui.streamingServiceName
+import com.legitimateapps.dulcet.ui.serviceNames
 
 /** Null where nothing plays from a server's stations. */
 internal val LocalServiceHint = compositionLocalOf<ServiceHint?> { null }
@@ -113,7 +113,7 @@ private fun OnCover(account: SearchAccount, hint: ServiceHint, width: Dp, height
                     val isWhole = (width - edge * 2 - DulcetSpacing.m * 2).value >= WHOLE_LABEL * scale
                     Text(if (isWhole) spoken else stringResource(R.string.connect), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (!low) names(hint.offered, 3)?.let {
+                if (!low) serviceNames(hint.offered, 3)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -152,7 +152,7 @@ internal fun ColumnScope.ServiceHintAbovePlayer(account: SearchAccount) {
 @Composable
 private fun Words(hint: ServiceHint, modifier: Modifier) = Column(modifier) {
     Text(stringResource(R.string.streaming_hint_title), style = MaterialTheme.typography.titleSmall)
-    names(hint.offered, 2)?.let {
+    serviceNames(hint.offered, 2)?.let {
         Text(stringResource(R.string.streaming_hint_with, it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -183,13 +183,6 @@ private fun Covers(account: SearchAccount, hint: ServiceHint, count: Int, large:
             }
         }
     }
-}
-
-/** The first services by name, and whether there are more; null without any. */
-@Composable
-private fun names(services: List<String>, most: Int): String? {
-    val names = services.take(most).map(::streamingServiceName).ifEmpty { return null }.joinToString(", ")
-    return if (services.size > most) stringResource(R.string.streaming_hint_more, names) else names
 }
 
 /** How many covers leave the words beside them enough of [width]. */
