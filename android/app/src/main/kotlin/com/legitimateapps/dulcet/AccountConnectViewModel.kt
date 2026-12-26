@@ -119,10 +119,12 @@ internal class AccountConnectViewModel internal constructor(
     }
     fun switchServer(id: String) {
         viewModelScope.launch {
-            if (selectSavedServer(id, credentialStore, playbackRelease)) {
-                mutableAdding.value = false
-                restoreSavedAccount()
+            if (!selectSavedServer(id, credentialStore, playbackRelease)) {
+                android.widget.Toast.makeText(getApplication<Application>(),
+                    com.legitimateapps.dulcet.shared.R.string.library_change_not_recorded, android.widget.Toast.LENGTH_LONG).show()
             }
+            mutableAdding.value = false
+            restoreSavedAccount()
         }
     }
 

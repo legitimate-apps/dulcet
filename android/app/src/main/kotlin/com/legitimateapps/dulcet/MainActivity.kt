@@ -177,7 +177,7 @@ internal fun AccountConnectScreen(
     }
     if (joining != null) JoinLinked(joining, viewModel, storedAccount?.normalizedBaseUrl, adding)
     if (storedAccount != null && !adding) {
-        val actions = remember(storedAccount) {
+        val actions = remember(storedAccount, accounts) {
             AccountActions(
                 serverName = runCatching { java.net.URI(storedAccount.normalizedBaseUrl).host }.getOrNull()
                     ?.takeIf { it.isNotBlank() } ?: storedAccount.normalizedBaseUrl,
@@ -190,7 +190,7 @@ internal fun AccountConnectScreen(
             )
         }
         CompositionLocalProvider(LocalAccountActions provides actions) {
-            androidx.compose.runtime.key(storedAccount.providerInstanceId) {
+            androidx.compose.runtime.key(accounts) {
                 PhoneApp(storedAccount, searchDependencies, requests, restoredAccount = true, streamingOwner = viewModel.streaming)
             }
         }

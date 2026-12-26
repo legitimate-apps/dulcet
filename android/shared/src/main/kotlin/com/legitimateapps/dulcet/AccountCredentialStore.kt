@@ -160,8 +160,12 @@ public class AndroidAccountCredentialStore public constructor(
     override fun activate(id: String): StoredAccount? {
         if (id !in savedAccountIds()) return null
         val account = load(id)
-        if (!preferences.edit().putString(ACTIVE_ACCOUNT_KEY, id).commit())
+        val previous = activeAccountId()
+        if (!preferences.edit().putString(ACTIVE_ACCOUNT_KEY, id).commit()) {
+            // Even a failed disk commit changes the in-process selection.
+            preferences.edit().putString(ACTIVE_ACCOUNT_KEY, previous).apply()
             throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
+        }
         return account
     }
 

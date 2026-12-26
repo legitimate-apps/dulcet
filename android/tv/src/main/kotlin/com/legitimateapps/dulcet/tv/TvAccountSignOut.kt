@@ -53,7 +53,10 @@ internal class TvAccountModel(application: Application) : AndroidViewModel(appli
     private val playback = ServicePlaybackRelease(application)
     fun savedAccounts() = runCatching { credentials.savedAccounts() }.getOrDefault(emptyList())
     fun switchServer(id: String) { viewModelScope.launch {
-        if (com.legitimateapps.dulcet.selectSavedServer(id, credentials, playback)) finished.value += 1
+        if (!com.legitimateapps.dulcet.selectSavedServer(id, credentials, playback)) {
+            notice.value = getApplication<Application>().getString(SharedR.string.library_change_not_recorded)
+        }
+        finished.value += 1
     } }
     val signOut = AccountSignOut(
         scope = viewModelScope,
