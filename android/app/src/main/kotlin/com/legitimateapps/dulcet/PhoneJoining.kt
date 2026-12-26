@@ -97,6 +97,7 @@ import com.legitimateapps.dulcet.join.JoinSecret
 import com.legitimateapps.dulcet.join.JoinSession
 import com.legitimateapps.dulcet.join.JoinTicket
 import com.legitimateapps.dulcet.join.NewDeviceHere
+import com.legitimateapps.dulcet.join.NewDevices
 import com.legitimateapps.dulcet.join.OwnDevices
 import com.legitimateapps.dulcet.join.here
 import com.legitimateapps.dulcet.join.isGood
@@ -123,6 +124,13 @@ internal class JoinViewModel(application: Application) : AndroidViewModel(applic
     val link = MutableStateFlow<JoinLink?>(null)
 
     val helping = HelpingHere(application, viewModelScope) { notice.value = it }
+
+    /** Others that were let in elsewhere as the person signed in here. */
+    val newDevices = NewDevices(application)
+
+    init {
+        viewModelScope.launch { helping.helping.step.collect { if (it is JoinHelping.Step.Ended && it.outcome == JoinSession.Outcome.SIGNED_IN) newDevices.letIn(it.name) } }
+    }
 
     /** This phone as a new device, from opening its page until that is left. */
     var newDevice by mutableStateOf<NewDeviceHere?>(null)

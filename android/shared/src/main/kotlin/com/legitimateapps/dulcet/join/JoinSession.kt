@@ -102,8 +102,10 @@ class JoinScreen internal constructor(private val by: Secret, private val now: (
     private var until = 0L
     private var wrong = 0
     private var wrongInAll = 0
+    private var typing = 0
 
-    private fun good() = now() < until && (by == Secret.QR || (wrong < TRIES_PER_CODE && wrongInAll < TRIES_IN_ALL))
+    private fun good() = now() < until + (if (by == Secret.CODE && typing > 0) LIFETIME else 0) &&
+        (by == Secret.QR || (wrong < TRIES_PER_CODE && wrongInAll < TRIES_IN_ALL))
 
     /** What the screen shows now, a new one when the old is used up. Null: too many wrong tries, quiet until [openedByPerson]. */
     @Synchronized
@@ -118,7 +120,7 @@ class JoinScreen internal constructor(private val by: Secret, private val now: (
 
     /** How long what is on the screen is still good for; 0 when nothing is. */
     @Synchronized
-    internal fun left(): Long = if (secret != null && good()) until - now() else 0
+    internal fun left(): Long = if (secret != null && good()) maxOf(0, until - now()) else 0
 
     /** What stood on the screen is worth nothing from now on. Wrong tries still count. */
     @Synchronized
@@ -130,6 +132,15 @@ class JoinScreen internal constructor(private val by: Secret, private val now: (
     @Synchronized
     fun openedByPerson() {
         wrongInAll = 0
+    }
+
+    /**
+     * Somebody was asked to type this code, and has done so or gone. It doesn't change under their fingers: it stays good for five
+     * more minutes at most.
+     */
+    @Synchronized
+    internal fun typing(begins: Boolean) {
+        typing += if (begins) 1 else -1
     }
 
     /**
@@ -360,12 +371,15 @@ class JoinSession(val role: Role, private val me: JoinDevice, private val app: S
         val side = side(secret)
         channel.reached(JoinStage.ASKED)
         send(Message("code", share = side.share.hex()))
-        val m = receive(PERSON)
-        if (m.t != "try") fail(Failure.NOT_UNDERSTOOD)
-        val share = understood(m.share?.bytes())
-        val tag = understood(m.tag?.bytes())
-        val (own, proven) = screen.attempt(secret) {
-            orNull { side.finish(share).let { it.tag to it.confirm(tag) } }
+        screen.typing(true)
+        val (own, proven) = try {
+            val m = receive(PERSON)
+            if (m.t != "try") fail(Failure.NOT_UNDERSTOOD)
+            val share = understood(m.share?.bytes())
+            val tag = understood(m.tag?.bytes())
+            screen.attempt(secret) { orNull { side.finish(share).let { it.tag to it.confirm(tag) } } }
+        } finally {
+            screen.typing(false)
         } ?: return false
         this.proven = true
         channel.reached(JoinStage.PROVEN)

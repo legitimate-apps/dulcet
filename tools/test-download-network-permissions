@@ -62,6 +62,7 @@ struct ApplePreparedDownloadDto {
     var discardedResumeData = false
     var acceptedServerIdentity: String? = "server-identity"
     func discardResumeData(downloadIdentifier: String) { discardedResumeData = true }
+    func canDispatchDownload(prepared: ApplePreparedDownloadDto) -> Bool { true }
     func isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Int64) -> Bool { true }
     func status(rawId: String) -> (errorKind: String?, state: String) { (nil, "downloading") }
     func releasePreparedDownload(downloadIdentifier: String) {}

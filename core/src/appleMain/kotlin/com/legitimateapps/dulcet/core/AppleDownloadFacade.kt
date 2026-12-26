@@ -244,8 +244,11 @@ public object AppleMediaBindingClient {
     } catch (_: Throwable) { -1L }
 
     /** The caller retires playback and every writer before invoking this account-scoped removal. */
-    public fun removeAccountData(databaseName: String, downloadRootPath: String, providerInstanceId: String): Boolean =
-        withPolicy(databaseName, downloadRootPath) { policy -> policy.removeAccountData(providerInstanceId); true }
+    public fun removeAccountData(databaseName: String, downloadRootPath: String, providerInstanceId: String,
+        timeoutMillis: Long): Boolean = withPolicy(databaseName, downloadRootPath) { policy ->
+        policy.removeAccountData(providerInstanceId, timeoutMillis.milliseconds)
+        true
+    }
 
     public fun acceptServerIdentity(databaseName: String, providerInstanceId: String, identity: String): Boolean = try {
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
@@ -1245,6 +1248,10 @@ public class AppleDownloadClient(
     public val connectionsEnrolled: Boolean
         get() = ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)
 
+    public fun canDispatchDownload(prepared: ApplePreparedDownloadDto): Boolean =
+        ConnectionRequestAuthorization.canStartDownload(account.normalizedBaseUrl, account.username,
+            prepared.routeBaseUrl, prepared.routeGeneration.takeIf { it >= 0 }, prepared.routeAttemptGeneration)
+
     public fun isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Long): Boolean =
         ConnectionRequestAuthorization.isCurrent(account.normalizedBaseUrl, account.username,
             routeBaseUrl, routeGeneration.takeIf { it >= 0 })
@@ -1697,10 +1704,12 @@ public class AppleDownloadClient(
         try { offline?.abortCacheWrite(writeId) } catch (_: Throwable) { }
     }
 
-    public fun removeAccountData(): AppleDownloadAccountRemovalOutcomeDto = try {
+    public fun removeAccountData(): AppleDownloadAccountRemovalOutcomeDto = removeAccountDataWithin(Long.MAX_VALUE)
+
+    public fun removeAccountDataWithin(timeoutMillis: Long): AppleDownloadAccountRemovalOutcomeDto = try {
         openPolicy()
         offline?.close()
-        requireNotNull(engine).removeAccountData(account.providerInstanceId)
+        requireNotNull(engine).removeAccountData(account.providerInstanceId, timeoutMillis.milliseconds)
         AppleDownloadAccountRemovalOutcomeDto(null)
     } catch (_: Throwable) {
         AppleDownloadAccountRemovalOutcomeDto("persistence")

@@ -2132,7 +2132,12 @@ private struct DulcetStateSurface: View {
 
     var body: some View {
         if asksForServer {
-            DulcetEmptyLibraryView(onConnect: openAccount)
+#if os(tvOS)
+            let offersDemo = false
+#else
+            let offersDemo = shown == .listenNow
+#endif
+            DulcetEmptyLibraryView(offersDemo: offersDemo, onConnect: openAccount)
                 .dulcetNavigationTitle(shown.windowTitle, keepsTVNavigationBar: true)
         } else {
             surface

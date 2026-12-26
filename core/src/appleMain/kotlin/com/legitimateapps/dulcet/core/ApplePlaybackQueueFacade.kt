@@ -8,6 +8,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okio.FileSystem
 import platform.Foundation.NSUUID
 import platform.posix.time
@@ -303,6 +306,7 @@ public class ApplePlaybackQueueClient private constructor(
     private val pendingEffects = ArrayDeque<PlaybackCoreEffect>()
     private val deliveryScope = CoroutineScope(SupervisorJob() + deliveryDispatcher)
     private val deliveryEvents = Channel<ApplePlaybackDeliveryEvent>(Channel.UNLIMITED)
+    private val nowPlayingSend = Mutex()
     private var delivery: ApplePlaybackDeliveryComposition? = null
     private var deliveryCounts = ApplePlaybackDeliveryCounts()
     private var lastKnownPending = 0L
@@ -412,6 +416,27 @@ public class ApplePlaybackQueueClient private constructor(
         if (availability?.online != available) localMediaChanged()
         availability?.online = available
         if (available && wasOffline) drainPendingPlays(clearTransportBackoff = true)
+    }
+
+    /**
+     * Stop queued events and retries before joining sends that already read their rows. A send on a dead line is
+     * left behind after a few seconds: its play is still there to be counted.
+     */
+    public fun retirePlayDelivery(providerInstanceId: String, completion: () -> Unit) {
+        val id = ServerId(providerInstanceId)
+        val retiring = delivery?.takeIf { it.serverId == id }
+        if (retiring != null) {
+            delivery = null
+            retiring.retry?.cancel()
+        }
+        deliveryScope.launch {
+            withTimeoutOrNull(8.seconds) {
+                awaitScrobbleDrain(id)
+                nowPlayingSend.withLock { }
+            }
+            retiring?.sender?.close()
+            completion()
+        }
     }
 
     /** Sends waiting plays once through this client's serialized delivery loop. */
@@ -586,7 +611,7 @@ public class ApplePlaybackQueueClient private constructor(
                 }
             },
         )
-        delivery = ApplePlaybackDeliveryComposition(sender, outbox, worker, retry, validateServerIdentity)
+        delivery = ApplePlaybackDeliveryComposition(sender, outbox, worker, retry, validateServerIdentity, serverId)
         val waiting = pendingEffects.toList()
         pendingEffects.clear()
         captureEffects(waiting)
@@ -1404,8 +1429,8 @@ public class ApplePlaybackQueueClient private constructor(
         val activeDelivery = delivery ?: return
         if (activeDelivery !== queued.delivery) return
         when (val event = queued.event) {
-            is RecordedPlaybackEvent.NowPlaying -> {
-                if (activeDelivery.validateServerIdentity() != null) return
+            is RecordedPlaybackEvent.NowPlaying -> nowPlayingSend.withLock {
+                if (activeDelivery.validateServerIdentity() != null || delivery !== activeDelivery) return
                 when (activeDelivery.sender?.send(ScrobbleEndpointRequest(event))) {
                     is ScrobbleSendResult.Sent -> updateDeliveryReport {
                         copy(nowPlayingSent = nowPlayingSent + 1)
@@ -1472,6 +1497,7 @@ private data class ApplePlaybackDeliveryComposition(
     val worker: ScrobbleOutboxDeliveryWorker?,
     val retry: ScrobbleOutboxRetryLoop?,
     val validateServerIdentity: suspend () -> DomainError? = { null },
+    val serverId: ServerId? = null,
 )
 
 private data class ApplePlaybackQueueCompositionResult(
