@@ -2921,7 +2921,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 #endif
     }
 
-#if os(iOS) || os(macOS)
     private func systemSelection(_ track: DulcetTrack?, snapshot: ApplePlaybackQueueSnapshotDto,
         session: ApplePlaybackCoreSessionDto, position: Int64) -> DulcetSystemNowPlayingState {
         DulcetSystemNowPlayingState(
@@ -2936,7 +2935,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             artworkImageData: track?.artwork.remoteReference.flatMap { cachedSystemArtwork?($0) }
         )
     }
-#endif
 
     private func prepare(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) {
         Self.startLog.notice("start stage prepare")
@@ -3277,7 +3275,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func waitForAutoplay(after session: ApplePlaybackCoreSessionDto, in snapshot: ApplePlaybackQueueSnapshotDto) {
-#if os(iOS) || os(macOS)
         let track = catalog[DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)]
         engine.presentWaitingSelection(systemSelection(track, snapshot: snapshot, session: session,
             position: max(session.durationMilliseconds, session.positionMilliseconds)), attemptID: .init(session.attemptId),
@@ -3288,7 +3285,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             guard !Task.isCancelled else { return }
             self?.stopWaitingForAutoplay()
         })
-#endif
     }
 
     private func endAutoplayWait(handingOver: Bool = false) {
@@ -3479,6 +3475,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         autoplayToken = nil
         autoplayKey = nil
         autoplayOperation = nil
+        guard routePlaybackWanted || queueClient.snapshot().snapshot?.currentSession != nil else {
+            queueClient.releaseAutoplayRequest(key: key)
+            return
+        }
         if let errorKind = outcome.errorKind {
             autoplayLog.append("failed")
             queueClient.releaseAutoplayRequest(key: key)
