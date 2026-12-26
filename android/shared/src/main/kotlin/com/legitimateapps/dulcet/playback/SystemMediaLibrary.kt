@@ -19,6 +19,14 @@ import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.*
 import com.legitimateapps.dulcet.library.toTrack as libraryTrack
 
+internal fun AndroidPlaybackState.resumeTitle(context: Context): String {
+    val track = queue.getOrNull(currentIndex ?: queue.lastIndex)?.track
+    return title.ifBlank { track?.title.orEmpty() }.ifBlank {
+        val saved = context.getSharedPreferences("dulcet.widget", Context.MODE_PRIVATE)
+        if (saved.getBoolean("hasSession", false)) saved.getString("title", null).orEmpty() else ""
+    }.ifBlank { context.getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) }
+}
+
 private typealias CarPlay = (AndroidPlaybackController) -> Unit
 
 /** A driver-safe projection of the same core reader as the native library. IDs carry no URLs. */
@@ -166,9 +174,7 @@ internal class SystemMediaLibrary(
         val track = entry.track
         val savedPrefs = context.getSharedPreferences("dulcet.widget", Context.MODE_PRIVATE)
         val hasSavedDisplay = savedPrefs.getBoolean("hasSession", false)
-        val title = state.title.ifBlank { track.title }.ifBlank {
-            if (hasSavedDisplay) savedPrefs.getString("title", null).orEmpty() else ""
-        }.ifBlank { context.getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) }
+        val title = state.resumeTitle(context)
         val artist = state.artist ?: track.artist ?: if (hasSavedDisplay) {
             savedPrefs.getString("subtitle", null)?.takeIf { it.isNotBlank() }
         } else null

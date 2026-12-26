@@ -49,6 +49,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -554,6 +555,28 @@ class PlaybackService : MediaLibraryService() {
         libraryCallback?.openConnectionForPlayback(controller)
     }
 
+    @OptIn(UnstableApi::class)
+    private fun resumeQueue(controller: AndroidPlaybackController) {
+        serviceScope.launch {
+            val start = PlaybackStart(this@PlaybackService, controller.providerInstanceId,
+                controller.state.value.resumeTitle(this@PlaybackService), coroutineContext.job)
+            try {
+                promote(start, start.generation)
+                if (!start.job.isActive) return@launch
+                controller.openQueue {
+                    openConnectionForSystemPlay()
+                    AndroidPlaybackController::play
+                }
+            } finally {
+                AndroidPlaybackController.finishChoice(start.job)
+                val opening = notice as? Opening
+                if (opening?.generation == start.generation) {
+                    if (controller.state.value.playWhenReady) handOver(opening) else restorePaused()
+                }
+            }
+        }
+    }
+
     // A foreground start can arrive after Pause, or after another tap replaced its notification.
     @OptIn(UnstableApi::class)
     private fun answerStart(): Boolean = try {
@@ -617,10 +640,8 @@ class PlaybackService : MediaLibraryService() {
                     val blocked = controller?.providerInstanceId?.let { it in SavedAccountConnection.waitingForReconnect.value } == true
                     if (answered && controller != null && controller.canStartFromMediaButton() &&
                         (!blocked || controller.state.value.playingDownload)) {
-                        notice = Opening(MEDIA_BUTTON, null)
-                        openConnectionForSystemPlay()
-                        controller.play()
-                        if (controller.state.value.playWhenReady) (notice as? Opening)?.let(::handOver)
+                        resumeQueue(controller)
+                        return START_NOT_STICKY
                     }
                 } else {
                     if (foreground) restorePaused()
