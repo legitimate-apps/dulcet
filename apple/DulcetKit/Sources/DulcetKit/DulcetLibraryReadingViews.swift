@@ -686,7 +686,8 @@ extension DulcetPresentationStore {
         let (passed, offset) = place(last)
         let list: DulcetLibraryQuery? = if case let .songs(query) = source { query } else { nil }
         queueFeeder.begin(source, named: sourceName, queued: run,
-                          endingAt: .init(passed: passed, offset: offset, of: list, in: session), in: session)
+                          endingAt: .init(passed: passed, offset: offset, of: list, in: session),
+                          inOrder: source == .myLibrary ? songs.map(\.id.rawID) : [], in: session)
     }
 
     /// An album's or a playlist's tracks, read from the reader, then played or queued.
