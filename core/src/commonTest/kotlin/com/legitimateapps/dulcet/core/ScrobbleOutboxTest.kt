@@ -881,6 +881,37 @@ class ScrobbleOutboxTest {
         fixture.close()
     }
 
+    @Test
+    fun threeLongRefusedPlaysDoNotHoldBackLaterPlaysEvenAfterRestart() = runTest {
+        val fixture = fixture()
+        val clock = OutboxMonotonicClock { testScheduler.currentTime.milliseconds }
+        val transport = recordingTransport(clock) { _, parameters ->
+            if (parameters["id"].orEmpty().startsWith("gone-")) notFound() else okResponse()
+        }
+        listOf("gone-1", "gone-2", "gone-3").forEachIndexed { i, id ->
+            fixture.outbox.persistForAtLeastOnceDelivery(play(id, i + 1L))
+        }
+        val firstLoop = retryLoop(fixture, transport, clock)
+        firstLoop.drainNow()
+        advanceTimeBy(1.hours.inWholeMilliseconds)
+        runCurrent()
+        firstLoop.cancel()
+        assertEquals(3, fixture.outbox.count())
+        assertTrue(fixture.outbox.pending(SERVER_ID).all { it.attemptCount >= 10 })
+
+        fixture.outbox.persistForAtLeastOnceDelivery(play("later", 99))
+        val restarted = retryLoop(fixture, transport, clock)
+        restarted.drainNow()
+        advanceTimeBy(15.minutes.inWholeMilliseconds)
+        runCurrent()
+        restarted.cancel()
+
+        assertEquals(1, transport.ids.count { it == "later" })
+        assertEquals(0, fixture.outbox.count())
+        assertEquals(3, fixture.diagnostics.events.count { it is ScrobbleOutboxDiagnosticEvent.RefusedDropped })
+        fixture.close()
+    }
+
     private fun TestScope.retryLoop(
         fixture: Fixture,
         transport: RecordingTransport,

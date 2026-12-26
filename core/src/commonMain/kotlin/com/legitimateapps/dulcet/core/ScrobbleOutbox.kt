@@ -243,6 +243,7 @@ internal const val OUTBOX_REFUSALS_BEFORE_DROP: Int = 3
  */
 internal const val OUTBOX_REFUSED_RUN_LIMIT: Int = 3
 private val FIRST_REFUSAL_WAIT: Duration = 1.minutes
+private val REFUSED_RUN_BACKOFF_CEILING: Duration = FIRST_REFUSAL_WAIT / 2
 
 private fun refusalWait(refusals: Int): Duration =
     if (refusals <= 1) FIRST_REFUSAL_WAIT else OUTBOX_RETRY_CEILING
@@ -346,7 +347,8 @@ internal class ScrobbleOutboxDeliveryWorker(
                 }
             }
             refused.keys.retainAll(pending.map { it.refusedKey() }.toSet())
-            pending.forEach { entry ->
+            // Try plays not yet refused first, then the ones waiting longest since their last refusal.
+            pending.sortedBy { refused[it.refusedKey()]?.retryAt }.forEach { entry ->
                 currentCoroutineContext().ensureActive()
                 val key = entry.refusedKey()
                 val waiting = refused[key]
@@ -419,7 +421,9 @@ internal class ScrobbleOutboxDeliveryWorker(
                             // A run of refusals with nothing accepted between them: back off as for
                             // any retryable failure instead of asking the rest of the queue.
                         }
-                        val delay = retryDelay(failed.attemptCount, sent)
+                        val delay = retryDelay(failed.attemptCount, sent).let {
+                            if (refusedCode != null) it.coerceAtMost(REFUSED_RUN_BACKOFF_CEILING) else it
+                        }
                         nextRetryAt = monotonicClock.now() + delay
                         nextRetryIsTransportOnly = sent.error is DomainError.Transport
                         diagnosticSink.record(
