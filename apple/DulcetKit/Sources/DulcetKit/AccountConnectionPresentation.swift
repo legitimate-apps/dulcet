@@ -839,7 +839,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// The saved account the open question is about.
     private var questionedServerID: String?
     private var preSubmissionSnapshot: DulcetSnapshot?
-    private var pendingHTTP: (request: DulcetAccountConnectRequest, passwordFrom: String?)?
+    private var pendingHTTP: (request: DulcetAccountConnectRequest, passwordFrom: String?, inPlace: Bool)?
     public var plainHTTPOffer: String? { pendingHTTP?.request.serverURL }
     private var replacementGeneration = 0
     private var replacementDownloadCount: Int?
@@ -1990,7 +1990,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         pendingHTTP = nil
         guard connect else { publishInPlace(status: currentSnapshot.accountConnection, form: currentSnapshot.accountForm); return }
         passwordFrom = offer.passwordFrom
-        submit(offer.request)
+        submit(offer.request, inPlace: offer.inPlace)
     }
 
     public func sendChangesThenConfirmReplacement() {
@@ -2273,16 +2273,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 return
             }
             if case let .failed(failure) = outcome, request.holdsDeviceKey, failure.kind.family != .transport, !self.reconnectWillRepeat { self.endDroppedKeys() }
-            if inPlace {
-                self.completeInPlace(outcome, request: request, automatic: automatic,
-                    savedAuthentication: savedAuthentication)
-                return
-            }
             if case let .failed(failure) = outcome, let address = failure.plainHTTPAddress {
                 let plain = DulcetAccountConnectRequest(serverURL: address, username: request.username,
                                                         password: request.password, allowLocalHTTP: true)
-                self.pendingHTTP = (plain, originID)
-                self.publishSavedAccountOrIdle(form: request)
+                self.pendingHTTP = (plain, originID, inPlace)
+                let status = self.savedServerName.map { DulcetAccountConnectionStatus.saved(serverName: $0) } ?? .idle
+                self.publishInPlace(status: self.addingServer ? .idle : status, form: request)
+                return
+            }
+            if inPlace {
+                self.completeInPlace(outcome, request: request, automatic: automatic,
+                    savedAuthentication: savedAuthentication)
                 return
             }
             switch outcome {
