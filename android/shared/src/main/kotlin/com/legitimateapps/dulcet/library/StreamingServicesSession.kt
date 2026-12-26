@@ -202,12 +202,8 @@ public class StreamingServicesSession internal constructor(
                     if (mutableState.value.step == null || missed >= 5) { giveUp(StreamingProblem.Unreachable); return@launch }
                 }
                 val id = mutableState.value.step?.id ?: return@launch
-                // Keep the form intact while checking whether another device took over.
-                val editing = now?.type == "form"
-                do {
-                    delay(if (editing) 6_000 else STEP_READ_MILLIS)
-                    next = read { services.step(id, it) }
-                } while (editing && next != null && next.type != "failed" && next.type != "done")
+                delay(if (now?.type == "form") 6_000 else STEP_READ_MILLIS)
+                next = read { services.step(id, it) }
             }
         }
     }

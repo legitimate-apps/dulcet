@@ -229,7 +229,7 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
                     step?.type == "open" || (step?.type == "form" && step.url != null && step.fields.any { it.cookie != null }) -> {
                         LaunchedEffect(step) { phone = true; services.cancel() }
                     }
-                    step?.type == "form" -> key(step) { TvServiceForm(services, step, state.sending, state.kinds[service]?.name ?: streamingServiceName(service)) }
+                    step?.type == "form" -> key(step.fields) { TvServiceForm(services, step, state.sending, state.kinds[service]?.name ?: streamingServiceName(service)) }
                     else -> Column(Modifier.widthIn(max = TV_JOIN_TEXT), verticalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
                         TvServiceTitle(account, service, state.kinds[service])
                         (step?.progress ?: step?.text ?: step?.title)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }

@@ -171,7 +171,7 @@ private struct TVServices: View {
             // A camera can't return the cookies of a sign-in page to the television.
             ProgressView().task { phone = true; services.cancel() }
         } else if let step, step.kind == .form {
-            TVServiceForm(services: services, step: step, name: services.name(of: service)).id(step)
+            TVServiceForm(services: services, step: step, name: services.name(of: service)).id(step.fields)
         } else {
             VStack(spacing: DulcetSpacing.lg) {
                 heading(service)

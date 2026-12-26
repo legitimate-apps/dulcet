@@ -364,12 +364,8 @@ public final class DulcetStreamingServices {
                     guard self.step != nil, missed < 5 else { self.cancel(); self.problem = DulcetStrings.serverProblemUnreachable; return }
                 }
                 guard let id = self.step?.id else { return }
-                // Keep the form intact while checking whether another device took over.
-                let editing = self.step?.kind == .form && !self.isSending
-                repeat {
-                    guard (try? await Task.sleep(for: .seconds(editing ? 6 : 2))) != nil else { return }
-                    next = await server.callStreamingStep(.read(id))
-                } while editing && next != nil && next?.kind != .failed && next?.kind != .done && !Task.isCancelled
+                guard (try? await Task.sleep(for: .seconds(self.step?.kind == .form ? 6 : 2))) != nil else { return }
+                next = await server.callStreamingStep(.read(id))
             }
         }
     }
@@ -384,14 +380,15 @@ public final class DulcetStreamingServices {
             return true
         case .failed:
             end()
-            problem = now.error ?? DulcetStrings.serverProblemRefused
+            problem = now.error ?? DulcetStrings.streamingEnded
             return true
         case .form, .wait:
-            step = now; isSending = false
+            if step != now { step = now }
+            isSending = false
             return false
         case .open:
             guard isNew else {
-                if step?.shortURL != now.shortURL { step = now }
+                if step != now { step = now }
                 return false
             }
             authorizing = now.id
