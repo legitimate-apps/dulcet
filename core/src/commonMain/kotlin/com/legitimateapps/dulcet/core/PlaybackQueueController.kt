@@ -341,38 +341,16 @@ internal class PlaybackQueueController(
                 albumRawId = item.albumRawId,
             )
         }
-        queues.replaceQueue(
-            QueueState(
-                serverId = serverId,
-                entries = entries,
-                currentIndex = null,
-                repeatMode = repeatMode,
-                shuffleState = QueueShuffleState.Disabled,
-                station = request.station,
-            ),
-        )
-        queues.activate(serverId)
-        val ordered = if (request.shuffle) {
-            val shuffled = queues.enableShuffle(serverId, shuffleRandom)
-            // Shuffle names no song, so one that can play now opens it rather than a probe.
-            val ready = shuffled.entries.indexOfFirst { canPlayItem(it.providerItemId) }
-            if (ready > 0) queues.move(serverId, shuffled.entries[ready].queueEntryId, 0) else shuffled
-        } else {
-            queues.load(serverId)
-        }
         val currentIndex = when {
             request.shuffle -> 0
             allowUnavailable -> selectedOriginalIndex
             else -> request.items.take(selectedOriginalIndex).count { canPlayItem(it.itemId) }
         }
-        val selected = if (request.shuffle) {
-            ordered.entries[currentIndex]
-        } else {
-            entries[currentIndex]
-        }
-        val persisted = ordered.entries.indexOfFirst { it.queueEntryId == selected.queueEntryId }
-        check(persisted >= 0)
-        queues.setCurrentIndex(serverId, persisted)
+        val selected = queues.start(
+            QueueState(serverId, entries, currentIndex, repeatMode,
+                if (request.shuffle) QueueShuffleState.Enabled else QueueShuffleState.Disabled, request.station),
+            shuffleRandom,
+        ) { canPlayItem(it.providerItemId) }
         return beginSession(selected, replacingQueue = true, allowUnavailableCurrent = allowUnavailable)
     }
 
@@ -398,24 +376,12 @@ internal class PlaybackQueueController(
                 albumRawId = item.albumRawId,
             )
         }
-        // Each PlayNext insert lands directly after the current entry, so inserting in reverse
-        // keeps the caller's order: the first item given is the first one heard.
-        // With no current entry every PlayNext insert appends, so reversing would reverse the batch.
-        val hasCurrent = queues.load(serverId).currentIndex != null
-        val ordered = if (insertion.mode == QueueInsertionMode.PlayNext && hasCurrent) {
-            entries.asReversed()
-        } else {
-            entries
-        }
         // Add to Queue appends to the person's own queue, which ends where AutoPlay begins: the
         // entries go in before the first upcoming AutoPlay entry, in the order given.
         val before = queues.load(serverId)
         val firstAutoplay = before.firstUpcomingAutoplayIndex()
             ?.takeIf { insertion.mode == QueueInsertionMode.Append }
-        ordered.forEachIndexed { offset, entry ->
-            queues.insert(serverId, entry, insertion.mode)
-            if (firstAutoplay != null) queues.move(serverId, entry.queueEntryId, firstAutoplay + offset)
-        }
+        queues.insert(serverId, entries, insertion.mode, firstAutoplay)
         return editedTransition()
     }
 
@@ -523,7 +489,7 @@ internal class PlaybackQueueController(
                 albumRawId = item.albumRawId,
             )
         }
-        entries.forEach { queues.insert(serverId, it, QueueInsertionMode.Append) }
+        queues.insert(serverId, entries, QueueInsertionMode.Append)
         return startAwaitedEntry(serverId, awaited) ?: editedTransition()
     }
 

@@ -315,53 +315,43 @@ internal class PersistentQueueStore(
         return load(serverId)
     }
 
-    fun insert(
-        serverId: ServerId,
-        entry: QueueEntry,
-        mode: QueueInsertionMode,
-    ): QueueState {
-        require(entry.providerItemId.providerInstanceId == serverId.value)
+    fun insert(serverId: ServerId, entry: QueueEntry, mode: QueueInsertionMode): QueueState =
+        insert(serverId, listOf(entry), mode)
+
+    fun insert(serverId: ServerId, entries: List<QueueEntry>, mode: QueueInsertionMode, before: Int? = null): QueueState {
         val state = load(serverId)
-        require(state.entries.none { it.queueEntryId == entry.queueEntryId })
-        val currentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId
-        val original = selectByOriginalPosition(serverId)
-        val insertedOriginal = if (state.shuffleState == QueueShuffleState.Disabled) {
-            val insertionIndex = insertionIndex(state.currentIndex, original.size, mode)
-            original.toMutableList().apply {
-                add(insertionIndex, StoredQueueEntry(entry, 0, 0))
-            }.mapIndexed { index, row ->
-                row.copy(originalPosition = index.toLong(), playbackPosition = index.toLong())
-            }
-        } else {
-            original + StoredQueueEntry(
-                entry = entry,
-                originalPosition = original.size.toLong(),
-                playbackPosition = -1,
-            )
+        if (entries.isEmpty()) return state
+        val at = before ?: insertionIndex(state.currentIndex, state.entries.size, mode)
+        val playback = state.entries.toMutableList().apply { addAll(at, entries) }
+        val original = if (state.shuffleState == QueueShuffleState.Disabled) playback else {
+            // Turning shuffle off has always exposed the order of individual insertions.
+            val added = if (mode == QueueInsertionMode.PlayNext && state.currentIndex != null) entries.asReversed() else entries
+            selectByOriginalPosition(serverId).map(StoredQueueEntry::entry) + added
         }
-        val rewritten = if (state.shuffleState == QueueShuffleState.Disabled) {
-            insertedOriginal
-        } else {
-            val playback = selectByPlaybackPosition(serverId).toMutableList()
-            playback.add(
-                insertionIndex(state.currentIndex, playback.size, mode),
-                insertedOriginal.last(),
-            )
-            val playbackPositions = playback.mapIndexed { index, row ->
-                row.entry.queueEntryId to index.toLong()
-            }.toMap()
-            insertedOriginal.map { row ->
-                row.copy(playbackPosition = checkNotNull(playbackPositions[row.entry.queueEntryId]))
-            }
-        }
-        rewriteQueue(
-            serverId,
-            rewritten,
-            currentEntryId,
-            state.repeatMode,
-            state.shuffleState,
-        )
+        rewriteQueue(serverId, rows(original, playback), state.currentIndex?.let(state.entries::get)?.queueEntryId,
+            state.repeatMode, state.shuffleState)
         return load(serverId)
+    }
+
+    private fun rows(original: List<QueueEntry>, playback: List<QueueEntry>): List<StoredQueueEntry> {
+        val positions = if (original === playback) null else playback.withIndex().associate { it.value.queueEntryId to it.index.toLong() }
+        return original.mapIndexed { index, entry ->
+            StoredQueueEntry(entry, index.toLong(), positions?.getValue(entry.queueEntryId) ?: index.toLong())
+        }
+    }
+
+    fun start(state: QueueState, random: Random, ready: (QueueEntry) -> Boolean): QueueEntry {
+        val playback = if (state.shuffleState == QueueShuffleState.Disabled) state.entries else {
+            state.entries.toMutableList().apply {
+                shuffle(random)
+                val first = indexOfFirst(ready)
+                if (first > 0) add(0, removeAt(first))
+            }
+        }
+        val selected = playback[checkNotNull(state.currentIndex)]
+        rewriteQueue(state.serverId, rows(state.entries, playback), selected.queueEntryId,
+            state.repeatMode, state.shuffleState, replacesStation = true, station = state.station, activate = true)
+        return selected
     }
 
     fun remove(serverId: ServerId, queueEntryId: QueueEntryId): QueueState {
@@ -552,6 +542,7 @@ internal class PersistentQueueStore(
         /** True when a different queue takes this one's place, with its own [station] or none. */
         replacesStation: Boolean = false,
         station: QueueStation? = null,
+        activate: Boolean = false,
     ) {
         val active = if (shuffleState == QueueShuffleState.Enabled) {
             stored.sortedBy(StoredQueueEntry::playbackPosition)
@@ -565,6 +556,7 @@ internal class PersistentQueueStore(
         write {
             database.transaction {
                 database.queueQueries.insertQueueStateIfMissing(serverId.value)
+                if (activate) database.queueQueries.activateQueue(serverId.value)
                 if (replacesStation) {
                     val repeatBefore = station?.let { repeatModeToCarry(serverId).storageValue }
                     database.queueQueries.setQueueStation(
