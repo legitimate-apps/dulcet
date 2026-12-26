@@ -276,7 +276,7 @@ class ApiUserData(private val ctx: ServerContext) {
             if(field=="library" && type=="playlist" && ctx.access.playlists.belongs(p.user.id,id)) return@write JsonObject(itemState(id,p)+j("applied" to true))
             val last=single("SELECT at FROM api_state_clock WHERE user_id=? AND item_id=? AND field=?",p.user.id,id,field) { it.long("at") }
             // Without a device time the writer orders the changes, even if the clock went back.
-            if(action!=null && last!=null && time<last) return@write JsonObject(itemState(id,p)+j("applied" to false))
+            if(action!=null && last!=null && time<last.coerceAtMost(received)) return@write JsonObject(itemState(id,p)+j("applied" to false))
             val legacy=legacyType(type)
             execute("INSERT INTO api_state_mutation VALUES (?,?)",p.user.id,id)
             execute("INSERT OR IGNORE INTO annotation(user_id,item_type,item_id) VALUES (?,?,?)",p.user.id,legacy,id)

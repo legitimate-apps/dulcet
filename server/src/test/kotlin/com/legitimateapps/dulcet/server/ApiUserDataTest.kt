@@ -87,7 +87,9 @@ class ApiUserDataTest {
             assertTrue(clocks.all { it in receipt })
             // The server clock is now behind every previous write.
             ctx.db.write { execute("UPDATE api_state_clock SET at=at+3600000") }
-            for(op in listOf("unfavorite","unrate","libraryRemove")) {
+            assertEquals(JsonPrimitive(false),data.change(p,"track","unfavorite",null,"2000-01-01T00:00:00Z")["applied"])
+            assertEquals(JsonPrimitive(true),data.change(p,"track","unfavorite",null,future)["applied"])
+            for(op in listOf("unrate","libraryRemove")) {
                 assertEquals(JsonPrimitive(true),data.change(p,"track",op,null,null)["applied"])
             }
             val state=data.itemState("track",p)
