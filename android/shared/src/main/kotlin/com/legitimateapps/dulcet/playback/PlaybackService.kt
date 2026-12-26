@@ -494,6 +494,11 @@ class PlaybackService : MediaLibraryService() {
         try {
             val opening = Opening(generation, start?.title)
             startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification(opening))
+            // A bound controller may disconnect as soon as we answer. Promotion alone
+            // doesn't keep the service started. We're already foreground, so a normal start suffices.
+            if (start != null && !start.fromApp) {
+                checkNotNull(startService(Intent(this, PlaybackService::class.java).setAction(KEEP_PLAYING)))
+            }
             promoted = generation
             notice = opening
         } catch (_: RuntimeException) {
@@ -624,7 +629,7 @@ class PlaybackService : MediaLibraryService() {
         notice = Media3
         stopForeground(if (mediaNotification == null) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
         triggerNotificationUpdate()
-        if (mediaNotification == null && startId != 0) stopSelfResult(startId)
+        if (startId != 0) stopSelfResult(startId)
     }
 
     @OptIn(UnstableApi::class)
@@ -634,6 +639,10 @@ class PlaybackService : MediaLibraryService() {
         val generation = intent.getLongExtra(GENERATION, -1L)
         val start = pending
         when (intent.action) {
+            KEEP_PLAYING -> {
+                // The lookup can finish or be cancelled before Android delivers the start.
+                if (start == null && playback?.state?.value?.playWhenReady != true) stopSelfResult(startId)
+            }
             PAUSE_SELECTION -> {
                 // Next and Previous change the choice without replacing the opening notification.
                 if (generation == (notice as? Opening)?.generation ||
@@ -715,6 +724,7 @@ class PlaybackService : MediaLibraryService() {
 
     companion object {
         private const val MEDIA_BUTTON = -2L
+        private const val KEEP_PLAYING = "com.legitimateapps.dulcet.playback.KEEP_PLAYING"
         private const val START_SELECTION = "com.legitimateapps.dulcet.playback.START_SELECTION"
         private const val PAUSE_SELECTION = "com.legitimateapps.dulcet.playback.PAUSE_SELECTION"
         private const val GENERATION = "generation"

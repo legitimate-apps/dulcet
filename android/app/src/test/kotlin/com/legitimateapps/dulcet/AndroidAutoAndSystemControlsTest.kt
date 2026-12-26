@@ -99,6 +99,24 @@ class AndroidAutoAndSystemControlsTest {
         assertEquals(1, player.state.value.droppedAdditions?.trackCount)
     }
 
+    @Test fun aColdCarChoiceOutlivesTheBrowserUntilPause() {
+        val (service, client) = startCar()
+        val player = assertNotNull(service.playback)
+        val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
+        await("open contact") { warm.isDone }
+        client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        await("song lookup") { server.songRequested }
+        client.release()
+        browser = null
+        val request = assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStartedService)
+        assertEquals(PlaybackService::class.java.name, request.component?.className)
+        service.onStartCommand(request, 0, 7)
+        assertTrue(PlaybackService.opening(player.providerInstanceId))
+        assertNotEquals(7, shadowOf(service).stopSelfResultId)
+        player.pause()
+        await("release the start") { shadowOf(service).stopSelfResultId == 7 }
+    }
+
     @Test fun aBackgroundCarChoiceMustReachTheForegroundBeforeAskingForFocus() {
         val (service, client) = startCar()
         val player = assertNotNull(service.playback)
