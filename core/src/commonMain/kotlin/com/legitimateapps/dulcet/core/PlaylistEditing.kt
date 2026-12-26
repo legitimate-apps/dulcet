@@ -1885,7 +1885,18 @@ internal class PlaylistEditor(
         } ?: return
         tally.sent += 1
         writeChecked(attempted, "updatePlaylist", listOf("playlistId" to row.playlistId) + toSend.map { (field, change) -> field.wireName to change.value })
-        reader.readPlaylistDetail(row.playlistId, reader.sessionEpoch)
+        try {
+            reader.readPlaylistDetail(row.playlistId, reader.sessionEpoch)
+        } catch (thrown: LibraryRequestFailure) {
+            // An admin taking somebody else's playlist out of the server library cannot read it back.
+            if (thrown.error.isNotFound() && toSend.size == 1 && toSend[PlaylistDetailField.Public]?.value == "false" && !isThisAccount(cached?.record?.owner)) {
+                cache.markPlaylistNotFound(cache.issue(), row.playlistId)
+                finish(attempted, PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Details), tally)
+                reader.rereadList(LibraryQuery.Playlists)
+                return
+            }
+            throw thrown
+        }
         val readBack = serverDetails(row.playlistId)
         finish(
             attempted,

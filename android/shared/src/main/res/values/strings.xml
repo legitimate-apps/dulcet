@@ -183,6 +183,7 @@
     <string name="playlist_smart">Smart Playlist</string>
     <string name="playlist_publish">Add to Server Library</string>
     <string name="playlist_unpublish">Remove from Server Library</string>
+    <string name="playlist_unpublished">Removed from Server Library.</string>
     <string name="playlist_read_only">Read-only</string>
     <string name="playlist_read_only_owner">%1$s\'s playlist</string>
     <string name="playlist_edit_invalid">That change can\'t be made.</string>
