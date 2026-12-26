@@ -969,7 +969,8 @@ public final class DulcetPresentationStore {
 
     func submitDemo(_ request: DulcetAccountConnectRequest) {
         // Keep the previous form intact in the submission snapshot in case the guest cancels.
-        source.send(.submitAccountConnection(request))
+        if let account = source as? DulcetAccountDataSource { account.submitDemo(request) }
+        else { source.send(.submitAccountConnection(request)) }
     }
 
     public func submitAccountConnection() {
