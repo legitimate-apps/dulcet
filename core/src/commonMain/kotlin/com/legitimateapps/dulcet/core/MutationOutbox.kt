@@ -987,6 +987,7 @@ internal class LibraryReaderSession(
     identityAuthorization: () -> Long? = { 0L },
 ) {
     val outbox = MutationOutbox(database, cache)
+    val watchReports = PersistentScrobbleOutbox(database, OutboxWallClock { cache.now() })
     private val discoverDatabase=database
     private val discoverStore=DiscoverStore(database,cache.serverId)
     private var discoverAccountRef:DiscoverAccount?=null

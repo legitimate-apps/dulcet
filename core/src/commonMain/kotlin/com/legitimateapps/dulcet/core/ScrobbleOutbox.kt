@@ -118,6 +118,32 @@ internal class PersistentScrobbleOutbox(
         )
     }
 
+    /** A watch sends each account's reports in sequence, retaining them until acknowledged.
+     * Keep the cursor even after delivery deletes the play. Account removal clears both. */
+    fun acceptWatchReport(
+        item: ProviderItemId, source: String, sequence: Long, beganMillis: Long,
+        heardMillis: Long, durationMillis: Long, heart: Int, setHeart: (Boolean) -> Boolean,
+    ): Boolean = database.transactionWithResult {
+        val entries = database.libraryDepthQueries
+        val server = item.providerInstanceId
+        val last = entries.selectEntry(server, "watch.receipt", source).executeAsOneOrNull()?.toLong() ?: 0L
+        if (sequence <= last) return@transactionWithResult true
+        if (sequence != last + 1) return@transactionWithResult false
+        when (heart) {
+            0, 1 -> check(setHeart(heart == 1))
+            -1 -> {
+                require(beganMillis > 0 && durationMillis > 0 && heardMillis >= 0)
+                val threshold = ScrobbleAccumulator.thresholdFor(durationMillis.milliseconds)
+                if (threshold != null && heardMillis.milliseconds >= threshold) {
+                    persistSynchronously(RecordedPlaybackEvent.SubmittedPlay(item, PlaybackWallClockTime(beganMillis)))
+                }
+            }
+            else -> error("Invalid heart")
+        }
+        entries.putEntry(server, "watch.receipt", source, sequence.toString(), 0L)
+        true
+    }
+
     fun pending(serverId: ServerId): List<ScrobbleOutboxEntry> =
         database.scrobbleOutboxQueries.selectPendingForServer(serverId.value, ::mapEntry)
             .executeAsList()

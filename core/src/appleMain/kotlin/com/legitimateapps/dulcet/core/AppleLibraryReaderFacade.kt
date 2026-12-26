@@ -352,6 +352,24 @@ public class AppleLibraryReaderClient internal constructor(
         return subscription
     }
 
+    /** Null acknowledges durable ingestion, including a duplicate or a short listen. */
+    public fun acceptWatchReport(
+        providerInstanceId: String, rawId: String, source: String, sequence: Long,
+        beganMillis: Long, heardMillis: Long, durationMillis: Long, heart: Int,
+        completion: (String?) -> Unit,
+    ): AppleLibraryReaderOperation = operation<String?>(completion, failed = { it }) { session ->
+        if (identityAuthorizationToken == null || providerInstanceId != session.reader.cache.serverId ||
+            rawId.isBlank() || source.isBlank() || sequence <= 0
+        ) return@operation "invalid"
+        val accepted = session.watchReports.acceptWatchReport(
+            ProviderItemId(providerInstanceId, rawId), source, sequence, beganMillis, heardMillis, durationMillis, heart,
+        ) { value ->
+            session.favourites.setFavourite(LibraryEntityRef(LibraryEntityKind.Track, rawId), value) !in
+                listOf(MutationRecord.NotRecorded, MutationRecord.Invalid)
+        }
+        if (accepted) null else "missingReport"
+    }
+
     // ---- Favourites and ratings ----------------------------------------------------------------------------
 
     /**

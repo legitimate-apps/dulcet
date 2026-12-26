@@ -22,6 +22,34 @@ import kotlin.time.Duration.Companion.seconds
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ScrobbleOutboxTest {
     @Test
+    fun watchRetryAfterDeliveryKeepsOnePlayAtItsOriginalTimeAndOneHeart() {
+        val driver = createTestDriver()
+        try {
+            val db = DulcetDatabaseStore.open(driver).database
+            val outbox = PersistentScrobbleOutbox(db, OutboxWallClock { SESSION_START + 86_400_000 })
+            var hearts = 0
+            fun report(sequence: Long, heard: Long, heart: Int = -1) =
+                outbox.acceptWatchReport(EVENT.itemId, "watch", sequence, SESSION_START, heard, 120_000, heart) {
+                    hearts++
+                    it
+                }
+            assertTrue(!report(2, 60_000))
+            assertTrue(report(1, 59_999))
+            assertEquals(0, outbox.count())
+            assertTrue(report(2, 60_000))
+            val play = outbox.pending(SERVER_ID).single()
+            assertEquals(EVENT.sessionStartWallClock, play.sessionStartWallClock)
+            outbox.delete(play)
+            assertTrue(report(2, 60_000))
+            assertEquals(0, outbox.count())
+            repeat(2) { assertTrue(report(3, 0, 1)) }
+            assertEquals(1, hearts)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun sliceTwoSeamPersistsAcrossStoreRecreationBeforeDelivery() = runTest {
         val driver = createTestDriver()
         val firstOutbox = PersistentScrobbleOutbox(
