@@ -1846,8 +1846,14 @@ public final class DulcetPresentationStore {
                 }
             }
         }
-        let destination = requestedBrowse && snapshot.selectedDestination == .library
+        var destination = requestedBrowse && snapshot.selectedDestination == .library
             ? .browse : snapshot.selectedDestination
+#if os(macOS)
+        // Settings has the form for another sign-in. The window stays on its page.
+        if destination == .settings, readerOwnsLibrary, (source as? DulcetAccountDataSource)?.hasAccountBehindForm == true {
+            destination = selectedDestination
+        }
+#endif
         if destination != selectedDestination {
             // A destination change the source makes on its own -- playback moving the app to Now
             // Playing -- saves and restores the reader's stacks exactly as a choice on the bar

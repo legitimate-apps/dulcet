@@ -846,6 +846,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         var pageIsClosed = false
     }
     private var accountBehindForm: AccountBehindForm?
+    var hasAccountBehindForm: Bool { accountBehindForm != nil }
     /// What covers and downloads go by, whatever is being typed on the account page.
     private var openAccount: (form: DulcetAccountConnectRequest, status: DulcetAccountConnectionStatus) {
         accountBehindForm.map { ($0.form, $0.status) } ?? (currentSnapshot.accountForm, currentSnapshot.accountConnection)
