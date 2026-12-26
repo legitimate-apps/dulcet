@@ -239,7 +239,10 @@ struct Snapshot {
         currentSnapshot.accountConnection = status
     }
     // Ending the player gives up its writer; a removal that failed makes it again.
-    final class Playback { func disconnect() {} }
+    @MainActor final class Playback {
+        func disconnect() {}
+        func retirePlayDelivery(serverID: String) async {}
+    }
     var playbackController: Playback? = Playback()
     func configurePlayback(account: String, request: String) { configureDownloads(account: account, request: request) }
     var removeSavedAccountData: (@MainActor (String, @MainActor () -> Int64) async -> Bool)?

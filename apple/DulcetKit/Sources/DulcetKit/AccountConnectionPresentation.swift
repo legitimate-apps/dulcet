@@ -3452,6 +3452,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     }
                 }
                 guard let self, self.accountRemovalID == removalID, !Task.isCancelled else { return }
+                if let removedServerID, let playback = self.playbackController {
+                    self.watchRemovalStep("plays", id: removalID)
+                    await playback.retirePlayDelivery(serverID: removedServerID)
+                    guard self.accountRemovalID == removalID, !Task.isCancelled else { return }
+                }
                 if let removedServerID, let countChanges { latest = countChanges(removedServerID) }
                 if let agreed, latest.map({ $0 > agreed }) ?? true {
                     self.recoverAccount(askingAgain: true)

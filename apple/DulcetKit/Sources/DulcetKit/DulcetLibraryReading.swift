@@ -173,7 +173,8 @@ public extension DulcetLibraryReading {
     func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
     func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
-        reconnect(completion: completion)
+        completion(.init(epochKnown: false, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: "internalFailure"))
+        return DulcetTaskCancellable(nil)
     }
 }
 
@@ -238,9 +239,9 @@ public final class DulcetTaskDelayScheduler: DulcetDelayScheduling {
 
 @MainActor
 private final class DulcetTaskCancellable: DulcetLibraryReaderCancellable {
-    private let task: Task<Void, Never>
-    init(_ task: Task<Void, Never>) { self.task = task }
-    func cancel() { task.cancel() }
+    private let task: Task<Void, Never>?
+    init(_ task: Task<Void, Never>?) { self.task = task }
+    func cancel() { task?.cancel() }
 }
 
 /// Optional capability of a data source: the library reader session its Library and Search
@@ -1671,15 +1672,14 @@ public final class DulcetLibrarySession {
         reader.pendingChangeCount(completion: completion)
     }
 
-    /// Sends what can be sent before signing out: a reconnect flushes the outboxes first. The
-    /// completion says whether the server was reached.
+    /// An outbox flush says nothing about the catalog epoch or the open screens.
     public func submitPendingChanges(completion: @escaping @MainActor (Bool) -> Void) {
         guard mode == .connected, let reader else {
             completion(false)
             return
         }
-        observeConnection(start: reader.submitPendingChanges) { connection in
-            completion(connection.epochKnown)
+        reader.submitPendingChanges { connection in
+            completion(connection.error == nil)
         }
     }
 

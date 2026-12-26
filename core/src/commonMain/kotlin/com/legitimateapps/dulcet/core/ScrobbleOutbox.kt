@@ -265,6 +265,11 @@ private object ScrobbleDrainGates {
     }
 }
 
+/** After the owner disables new drains, wait for any sender already holding the account. */
+internal suspend fun awaitScrobbleDrain(serverId: ServerId) {
+    ScrobbleDrainGates.forServer(serverId).withLock { }
+}
+
 /** Serial durable delivery entry point for platform foreground, reachability, and timer callbacks. */
 internal class ScrobbleOutboxDeliveryWorker(
     private val serverId: ServerId,

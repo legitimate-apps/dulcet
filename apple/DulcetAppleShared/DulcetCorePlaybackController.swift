@@ -1407,6 +1407,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         serviceAutoplay()
     }
 
+    func retirePlayDelivery(serverID: String) async {
+        await withCheckedContinuation { done in
+            queueClient.retirePlayDelivery(providerInstanceId: serverID) { done.resume() }
+        }
+    }
+
     func drainPendingPlays() {
         guard hasIdentityAuthority, networkAvailable, wireClient != nil else { return }
         queueClient.drainPendingPlays(clearTransportBackoff: false)

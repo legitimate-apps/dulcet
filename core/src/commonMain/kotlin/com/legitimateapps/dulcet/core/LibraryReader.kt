@@ -1848,6 +1848,14 @@ internal class LibraryReader(
         return null
     }
 
+    internal suspend fun flushBeforeSignOut(): DomainError? {
+        checkConfined()
+        val failure = validateIdentity()
+        currentCoroutineContext().ensureActive()
+        if (failure == null) flushOutboxes()
+        return failure
+    }
+
     private suspend fun flushOutboxes() {
         retryOutboxes = false
         try {
