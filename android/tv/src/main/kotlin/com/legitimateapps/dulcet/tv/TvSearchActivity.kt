@@ -4,6 +4,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import android.content.Context
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -29,6 +30,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -74,6 +76,7 @@ import com.legitimateapps.dulcet.library.searchScopeLabel
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
+import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.SearchActivation
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
@@ -94,6 +97,11 @@ import com.legitimateapps.dulcet.ui.rememberTypedText
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
 class TvSearchActivity : ComponentActivity() {
+    private var controller: AndroidPlaybackController? = null
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        controller?.mediaKey(event) == true || super.onKeyDown(keyCode, event)
+
     private val searchDependencies: SearchHostDependencies by lazy {
         (application as? SearchHostDependencyOwner)?.searchHostDependencies
             ?: ProductionSearchHostDependencies
@@ -108,6 +116,8 @@ class TvSearchActivity : ComponentActivity() {
             // A 10-foot app is dark: the room's display is the couch's, day or night.
             TvTheme {
                 var account by remember { mutableStateOf(loadAccount()) }
+                val player = account?.let { key(it.providerInstanceId) { rememberPlaybackController() } }
+                controller = player
                 val signedOut by accountModel.signedOut.collectAsStateWithLifecycle()
                 LaunchedEffect(signedOut) { if (signedOut > 0) account = loadAccount() }
                 var adding by remember { mutableStateOf(false) }
@@ -136,7 +146,7 @@ class TvSearchActivity : ComponentActivity() {
                     } else {
                         libraryState.SaveableStateProvider(current.providerInstanceId) {
                             val presenter = rememberSearchPresenter(current, searchDependencies)
-                            TvLibraryEntry(current, restoredAccount = true, onSignInAgain = { signingInAgain = true }) { navigator, playback ->
+                            TvLibraryEntry(current, player, restoredAccount = true, onSignInAgain = { signingInAgain = true }) { navigator, playback ->
                                 TvSearchScreen(presenter, account = current, onActivate = rememberSearchActivation(navigator, playback),
                                     playback = playback)
                             }

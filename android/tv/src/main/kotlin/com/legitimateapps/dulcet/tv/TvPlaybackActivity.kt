@@ -164,21 +164,24 @@ class TvPlaybackActivity : ComponentActivity() {
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val playback = controller ?: return super.onKeyDown(keyCode, event)
-        when (keyCode) {
-            KeyEvent.KEYCODE_MEDIA_PLAY -> playback.play()
-            KeyEvent.KEYCODE_MEDIA_PAUSE -> playback.pause()
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> playback.togglePlayPause()
-            KeyEvent.KEYCODE_MEDIA_STOP -> playback.stop()
-            KeyEvent.KEYCODE_MEDIA_NEXT -> playback.next()
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> playback.skipToPrevious()
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> playback.seekStep(SEEK_STEP_MILLISECONDS)
-            KeyEvent.KEYCODE_MEDIA_REWIND -> playback.seekStep(-SEEK_STEP_MILLISECONDS)
-            else -> return super.onKeyDown(keyCode, event)
-        }
-        return true
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        controller?.mediaKey(event) == true || super.onKeyDown(keyCode, event)
+}
+
+internal fun AndroidPlaybackController.mediaKey(event: KeyEvent): Boolean {
+    if (event.repeatCount > 0 && event.keyCode in immediatePlaybackKeys) return true
+    when (event.keyCode) {
+        KeyEvent.KEYCODE_MEDIA_PLAY -> if (!state.value.playWhenReady && !PlaybackService.opening(providerInstanceId)) playFromApp()
+        KeyEvent.KEYCODE_MEDIA_PAUSE -> pause()
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> toggleFromApp()
+        KeyEvent.KEYCODE_MEDIA_STOP -> stop()
+        KeyEvent.KEYCODE_MEDIA_NEXT -> next()
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> skipToPrevious()
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seekStep(SEEK_STEP_MILLISECONDS)
+        KeyEvent.KEYCODE_MEDIA_REWIND -> seekStep(-SEEK_STEP_MILLISECONDS)
+        else -> return false
     }
+    return true
 }
 
 @Composable
