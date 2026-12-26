@@ -65,6 +65,8 @@ import com.legitimateapps.dulcet.library.playPlaylist
 import com.legitimateapps.dulcet.library.queuePlaylistTrack
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.rememberServiceHint
+import com.legitimateapps.dulcet.library.ServiceHint
 import com.legitimateapps.dulcet.library.StreamingServicesOwner
 import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.isReading
@@ -299,8 +301,7 @@ internal fun PhoneApp(
         startStation(context, library.radio, AndroidRadioStation.ofArtist(artist, title), plays, first)
     }.takeIf { connected.isReading }
     val goTo: (String) -> Unit = { page -> playerOpen = false; if (routes.lastOrNull() != page) routes += page }
-    val hint = remember(library) { ServiceHint(library.streamingServices, preferences, account.providerInstanceId) }
-    ServiceHintWatch(hint, library.streamingServices, playbackState, foreground, connected is LibraryConnectionState.Online, playback)
+    val hint = rememberServiceHint(library.streamingServices, preferences, provider, playbackState, connected is LibraryConnectionState.Online, playback)
     // The square of a television: Streaming services when both are at the same server, and the account's page otherwise.
     val joining = LocalJoining.current
     LaunchedEffect(link, hint) {
