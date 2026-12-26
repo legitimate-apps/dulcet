@@ -224,6 +224,21 @@ import Testing
         #expect(link.queue.state.current == "B" && link.waiting == .missing("B"))
     }
 
+    @MainActor @Test func bothSkipButtonsCountTheMissingSong() async throws {
+        let player = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let link = DulcetListenLink(me: Self.b, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        let songs = [DulcetListenEntry(id: "a", track("A"), serverToken: "t"), song("B"),
+                     DulcetListenEntry(id: "c", track("C"), serverToken: "t")]
+        link.receive(started(songs, [Self.a])[0].state)
+        link.step(forward: true, plays: true)
+        for _ in 0..<100 where link.missing == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(link.missing?.title == "B" && link.queue.state.current == songs[1].id)
+        link.step(forward: true, plays: false)
+        #expect(player.listenRows?.current == "shared1" && player.listenRows?.plays == true)
+        link.step(forward: false, plays: true)
+        #expect(link.missing?.title == "B" && link.queue.state.current == songs[1].id)
+    }
+
     @MainActor private final class Player: DulcetListenPlaying {
         var listenAccount = UUID()
         var listenProvider: String? { "p" }

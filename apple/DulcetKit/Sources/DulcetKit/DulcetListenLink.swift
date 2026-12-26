@@ -56,6 +56,9 @@ public enum DulcetListenWait: Equatable, Sendable {
 @MainActor public protocol DulcetListenObserving: AnyObject {
     var waiting: DulcetListenWait? { get }
     func accountEnding()
+    var hasNext: Bool { get }
+    var hasPrevious: Bool { get }
+    func step(forward: Bool, plays: Bool)
     func pickedQueue()
     func pickedEntry()
     func queueChanged()
@@ -168,6 +171,19 @@ public enum DulcetListenWait: Equatable, Sendable {
         if let duration = current.seconds, seconds + 1 < duration { return songFailed() }
         guard let next = state.upcoming.first else { return }
         advance(to: next, plays: true, ended: true)
+    }
+
+    var hasNext: Bool { !queue.state.upcoming.isEmpty }
+    private var previous: DulcetListenEntry? {
+        let state = queue.state
+        guard let now = state.entries.firstIndex(where: { $0.id == state.current }), now > 0 else { return nil }
+        return state.entries[now - 1]
+    }
+    var hasPrevious: Bool { previous != nil }
+
+    func step(forward: Bool, plays: Bool) {
+        guard active, let entry = forward ? queue.state.upcoming.first : previous else { return }
+        advance(to: entry, plays: waiting == nil ? plays : queue.state.playing, ended: false)
     }
 
     private func advance(to entry: DulcetListenEntry, plays: Bool, ended: Bool) {

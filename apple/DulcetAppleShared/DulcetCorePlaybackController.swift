@@ -1763,7 +1763,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func send(_ intent: DulcetPlaybackControlIntent) {
-        if listenLink?.waiting != nil, intent != .next, intent != .previous { return }
+        if let listenLink {
+            if intent == .next || intent == .previous {
+                listenLink.step(forward: intent == .next, plays: skipKeepsPlaying)
+                return
+            }
+            if listenLink.waiting != nil { return }
+        }
         // A failed offline setup leaves no account, even if the core retains an old session.
         guard account != nil else { return publishFailure() }
         guard let snapshot = queueClient.snapshot().snapshot else { return }
@@ -1909,9 +1915,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 pendingSeek = nil
                 startOrStop(queueClient.previousForSession(playbackSessionId: sessionID,
                     shouldAutoPlay: skipKeepsPlaying), asksServer: true)
-            case "replay" where listenLink != nil:
-                // Back to its start for everyone, which the session carries as a jump.
-                seek(to: .zero, session: session)
             case "replay":
                 pendingSeek = nil
                 startOrStop(queueClient.replayCurrent(shouldAutoPlay: skipKeepsPlaying))
@@ -1944,6 +1947,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// Whether Next has an entry to go to: one follows the current entry, or repeat-all wraps to
     /// the first. The same predicate decides the presentation's `canGoNext` without a session.
     private func hasEntryAfterCurrent(_ snapshot: ApplePlaybackQueueSnapshotDto) -> Bool {
+        if let listenLink { return listenLink.hasNext }
         let index = Int(snapshot.currentIndex), entries = presentedQueue(snapshot).all
         guard entries.indices.contains(index) else { return false }
         return index + 1 < entries.count
@@ -4833,10 +4837,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             progressBegan: progressBegan,
             repeatMode: repeatMode,
             shuffleEnabled: snapshot.shuffleEnabled,
-            canGoNext: index >= 0 && (
-                index + 1 < queue.all.count || repeatMode == .all
-            ),
-            canGoPrevious: previousAction(for: session) != "none",
+            canGoNext: listenLink?.hasNext ?? (index >= 0 && (index + 1 < queue.all.count || repeatMode == .all)),
+            canGoPrevious: listenLink?.hasPrevious ?? (previousAction(for: session) != "none"),
             queueEntries: queue.entries,
             currentEntryIndex: queue.currentEntryIndex,
             autoplayActive: snapshot.autoplayActive,
@@ -4995,7 +4997,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 repeatMode: repeatMode,
                 shuffleEnabled: snapshot.shuffleEnabled,
                 canGoNext: hasEntryAfterCurrent(snapshot),
-                canGoPrevious: snapshot.currentSession.map { previousAction(for: $0) != "none" } ?? true,
+                canGoPrevious: listenLink?.hasPrevious ?? snapshot.currentSession.map { previousAction(for: $0) != "none" } ?? true,
                 queueEntries: queue.entries,
                 currentEntryIndex: queue.currentEntryIndex,
                 autoplayActive: snapshot.autoplayActive,
@@ -5432,7 +5434,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // The core's answer (spec §12.12), published with the queue, so the shell never
             // computes a second one. Skip asks it forward; an automatic skip asks the same core
             // function in its direction of travel.
-            canSkip: snapshot.canSkipPastCurrent,
+            canSkip: listenLink?.hasNext ?? snapshot.canSkipPastCurrent,
             canRetry: true,
             stoppedPartway: snapshot.currentSession?.failure == "afterPartial",
             retryLimitReached: retryLimitReachedForCurrentTrack,
@@ -5449,7 +5451,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let entry = snapshot.entries[Int(snapshot.currentIndex)]
         emitPresentation(.init(status: .failed, nowPlaying: nil, failure: DulcetFailedPlayback(
             track: catalog[DulcetProviderItemID(providerInstanceID: entry.providerInstanceId, rawID: entry.rawId)],
-            canSkip: snapshot.canSkipPastCurrent, canRetry: true, queueEntryID: entry.queueEntryId)))
+            canSkip: listenLink?.hasNext ?? snapshot.canSkipPastCurrent, canRetry: true, queueEntryID: entry.queueEntryId)))
     }
 
     private func handleRemoteCommand(_ command: DulcetRemotePlaybackCommand) -> Bool {
@@ -5480,7 +5482,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case .next: intent = .next
         case .previous:
             guard let session = queueClient.snapshot().snapshot?.currentSession,
-                  previousAction(for: session) != "none" else { return false }
+                  listenLink?.hasPrevious ?? (previousAction(for: session) != "none") else { return false }
             intent = .previous
         case let .seek(_, position):
             send(.seek(.milliseconds(position.playbackMilliseconds)))
@@ -5538,7 +5540,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func remoteCapabilities(_ snapshot: ApplePlaybackQueueSnapshotDto,
                                     session: ApplePlaybackCoreSessionDto) -> DulcetRemoteCommandCapabilities {
         .init(seekableAttempt: session.seekability.presentationSeekability == .seekable ? .init(session.attemptId) : nil,
-              allowsNext: hasEntryAfterCurrent(snapshot), allowsPrevious: previousAction(for: session) != "none")
+              allowsNext: hasEntryAfterCurrent(snapshot), allowsPrevious: listenLink?.hasPrevious ?? (previousAction(for: session) != "none"))
     }
 
     private func commandID(_ purpose: String) -> DulcetPlaybackCommandID {
