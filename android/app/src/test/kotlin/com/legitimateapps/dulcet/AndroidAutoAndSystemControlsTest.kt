@@ -217,6 +217,7 @@ class AndroidAutoAndSystemControlsTest {
             assertNull(service.playback)
             service.releasePlayback()
         } finally { PlaybackService.releaseBindings.decrementAndGet() }
+        kotlinx.coroutines.runBlocking { PlaybackWidgetState.drain() }
         val prefs = context.getSharedPreferences("dulcet.widget", Context.MODE_PRIVATE)
         assertFalse(prefs.getBoolean("hasSession", true))
         assertNotEquals("Last Song", prefs.getString("title", null))

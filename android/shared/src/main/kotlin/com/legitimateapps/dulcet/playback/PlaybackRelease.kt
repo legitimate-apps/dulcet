@@ -24,7 +24,10 @@ public suspend fun releasePlaybackForSignOut(context: Context): Boolean {
     // Counted before the bind, so a service this bind creates builds no controller (see onBind).
     PlaybackService.releaseBindings.incrementAndGet()
     return try {
-        bindAndRelease(context).also { if (it) com.legitimateapps.dulcet.core.AndroidPlaybackStorage.drain() }
+        if (!bindAndRelease(context)) return false
+        com.legitimateapps.dulcet.core.AndroidPlaybackStorage.drain()
+        PlaybackWidgetState.drain()
+        true
     } finally {
         PlaybackService.releaseBindings.decrementAndGet()
     }
