@@ -1760,6 +1760,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// And up to where in it the music was here without a gap.
     public var loadedUntil: TimeInterval { room.withLock { $0.loadedUntil } }
 
+    /// The song prepared behind the one that plays needs nothing more from the link.
+    public var isNextHere: Bool { nextHere.withLock { $0 } }
+    private let nextHere = OSAllocatedUnfairLock(initialState: false)
+
     private let spares = OSAllocatedUnfairLock<@Sendable () -> Bool>(initialState: { false })
     /// While `wanted` says so, or in Low Data Mode, no more of the next song is read in advance than its beginning.
     public func spareLink(while wanted: @escaping @Sendable () -> Bool) { spares.withLock { $0 = wanted } }
@@ -1791,6 +1795,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// the wait is an event, so ``emit(_:)`` settles this each time.
     private func settlePreparation() {
         settleMetadataRefills()
+        nextHere.withLock { $0 = preloaded?.loader.isWhole == true }
         guard let preloaded else {
             current?.loader.stepAside(false)
             return

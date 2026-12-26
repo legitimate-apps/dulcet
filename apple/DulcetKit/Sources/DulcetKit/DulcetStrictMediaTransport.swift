@@ -97,6 +97,8 @@ private final class MediaConnection: @unchecked Sendable {
     func keep() {
         guard !isOutdated else { close(); return }
         reader = nil
+        // A piece that was under way when the app was suspended completes as it wakes, so its connection counts as new
+        // however long the app slept. If that one is dead, the song's next piece waits out one silent read.
         keptAt = Date()
         socket.stateUpdateHandler = { [weak self] state in if state != .ready { self?.dropIfKept() } }
         Self.kept.append(self)
