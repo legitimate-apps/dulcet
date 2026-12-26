@@ -134,8 +134,11 @@ WIDGET_SETTINGS = SIGNING_SETTINGS | {
 }
 WIDGET_TWINS = {"DulcetIOSWidgetsRelease": "DulcetIOSWidgets", "DulcetMacWidgetsRelease": "DulcetMacWidgets"}
 
+WATCH_TWINS = {"DulcetWatchRelease": "DulcetWatch"}
+
+
 def canonical_widget(value: str) -> str:
-    for prod, dev in WIDGET_TWINS.items():
+    for prod, dev in (WIDGET_TWINS | WATCH_TWINS).items():
         value = value.replace(prod, dev)
     return value
 
@@ -204,7 +207,7 @@ _XCODEGEN_PROJECT_COMMON = {
     "GCC_WARN_UNDECLARED_SELECTOR", "GCC_WARN_UNINITIALIZED_AUTOS", "GCC_WARN_UNUSED_FUNCTION",
     "GCC_WARN_UNUSED_VARIABLE", "IPHONEOS_DEPLOYMENT_TARGET", "MACOSX_DEPLOYMENT_TARGET",
     "MTL_ENABLE_DEBUG_INFO", "MTL_FAST_MATH", "PRODUCT_NAME", "SWIFT_OPTIMIZATION_LEVEL",
-    "TVOS_DEPLOYMENT_TARGET",
+    "TVOS_DEPLOYMENT_TARGET", "WATCHOS_DEPLOYMENT_TARGET",
 } | PROJECT_SETTINGS
 XCODEGEN_PROJECT_SETTINGS = {
     "Debug": _XCODEGEN_PROJECT_COMMON | {
@@ -971,9 +974,41 @@ def check_project_objects(errors: list[str], lines: list[str], root: dict) -> se
             if config.get("PRODUCT_BUNDLE_IDENTIFIER") != expected_id:
                 errors.append("Widget bundle identifier does not match its channel")
 
+    for prod_name, dev_name in WATCH_TWINS.items():
+        if prod_name not in targets or dev_name not in targets:
+            errors.append("Missing watch companion pair")
+            continue
+        for target_name, host, dev in ((dev_name, "DulcetiOS", True), (prod_name, "DulcetiOSRelease", False)):
+            bundle = "com.legitimateapps.dulcet" + (".dev" if dev else "")
+            target = targets[target_name]
+            embedded = [objects.get(objects.get(file, {}).get("fileRef"), {}).get("path")
+                        for phase in targets.get(host, {}).get("buildPhases", [])
+                        if objects[phase].get("name") == "Embed Watch Content" for file in objects[phase]["files"]]
+            if embedded != [target_name + ".app"]:
+                errors.append(f"{host} must embed its own watch companion")
+            check_generated(errors, lines, target_name, configurations(target))
+            for settings in configurations(target).values():
+                required = {"ARCHS": "$(ARCHS_STANDARD)", "OTHER_LDFLAGS": "", "FRAMEWORK_SEARCH_PATHS": "",
+                            "TARGETED_DEVICE_FAMILY": "4", "SDKROOT": "watchos", "SKIP_INSTALL": "YES",
+                            "INFOPLIST_FILE": f"{target_name}/Info.plist",
+                            "PRODUCT_BUNDLE_IDENTIFIER": bundle + ".watchkitapp",
+                            "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIconDev" if dev else "AppIcon"}
+                if settings != required:
+                    errors.append(f"{target_name} must use its channel's watch settings")
+                document, problems = declared_plist(settings)
+                errors.extend(problems)
+                if (set(document) - BUNDLE_KEYS - {"WKCompanionAppBundleIdentifier", "WKApplication", "UIBackgroundModes"}
+                        or document.get("WKCompanionAppBundleIdentifier") != bundle or holds_url(document)
+                        or document.get("WKApplication") is not True or document.get("UIBackgroundModes") != ["audio"]
+                        or document.get("CFBundleDisplayName") != ("Dulcet DEV" if dev else "Dulcet")):
+                    errors.append(f"{target_name} must identify its companion and enable only background audio")
+        check_twins(errors, objects, prod_name, targets[prod_name], configurations(targets[prod_name])["Release"],
+                    dev_name, targets[dev_name], configurations(targets[dev_name])["Release"],
+                    Path("apple/DulcetWatchRelease/Info.plist"))
+
     dev_only = set()
     for item in targets.values():
-        if item.get("productType") == "com.apple.product-type.application" and item["name"] not in PROD_TARGETS:
+        if item.get("productType") == "com.apple.product-type.application" and item["name"] not in PROD_TARGETS | WATCH_TWINS:
             for settings in configurations(item).values():
                 if settings.get("INFOPLIST_FILE"):
                     dev_only.add(Path("apple") / settings["INFOPLIST_FILE"])
@@ -1036,6 +1071,10 @@ def check_twins(errors: list[str], objects: dict, name: str, prod: dict, prod_se
     dev_plist, problems = declared_plist(dev_settings)
     prod_document, prod_problems = declared_plist(prod_settings)
     errors.extend(problems + prod_problems)
+    if name in WATCH_TWINS:
+        # Already checked against each channel's exact iPhone identifier.
+        dev_plist.pop("WKCompanionAppBundleIdentifier", None)
+        prod_document.pop("WKCompanionAppBundleIdentifier", None)
     for key in sorted((set(dev_plist) | set(prod_document)) - IMPLICIT_PLIST_KEYS - CHANNEL_PLIST_KEYS):
         if dev_plist.get(key) != prod_document.get(key):
             side = f"{dev_name} lacks it" if key not in dev_plist else \
@@ -1123,7 +1162,8 @@ def check_twins(errors: list[str], objects: dict, name: str, prod: dict, prod_se
                     build_file["productRef"] = package(build_file["productRef"])
                 reference = objects.get(build_file.get("fileRef"), {})
                 path = reference.get("path", "")
-                if path in {target + ".appex" for target in (*WIDGET_TWINS, *WIDGET_TWINS.values())}:
+                if (path in {target + ".appex" for target in (*WIDGET_TWINS, *WIDGET_TWINS.values())}
+                        or path in {"DulcetWatch.app", "DulcetWatchRelease.app"}):
                     build_file["fileRef"] = canonical_widget(path)
                 members.append(str(sorted((key, str(value)) for key, value in build_file.items())))
             phases.append((phase.get("isa"), phase.get("dstSubfolderSpec"), phase.get("dstPath"), tuple(sorted(members))))

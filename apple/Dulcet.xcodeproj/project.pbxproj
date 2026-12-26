@@ -418,7 +418,6 @@
 		DAEC526296EF1D0C4EE616AA /* DulcetKit in Frameworks */ = {isa = PBXBuildFile; productRef = BCF207739462B00BB245C6C8 /* DulcetKit */; };
 		DB44FDBDF60CAEA19C6AB69E /* DulcetCoreServerAdministration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08DDEB04721CED9DC4976EC2 /* DulcetCoreServerAdministration.swift */; };
 		DC12EA3F464BB1C30F843F4D /* DulcetSignedDeviceAccountProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = C98707413BC7E6EE8345C7CE /* DulcetSignedDeviceAccountProbe.swift */; };
-		DCB924C838445A6A7D993E86 /* Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 2AB7CEB71D747C32A913D7CA /* Info.plist */; };
 		DCBBC8800FCB1ACFF7289940 /* DulcetCoreJoining.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39B94DA87D65ED1B9ACB2E97 /* DulcetCoreJoining.swift */; };
 		DCCCA5DB11FDE3E8E6C19684 /* RedirectedKeyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B2024F19AAA0276F2C2B6CD /* RedirectedKeyTests.swift */; };
 		DD685926BE1BD52D46908648 /* DulcetCatalogIndexTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4047EC000A18035AD63A6DD1 /* DulcetCatalogIndexTests.swift */; };
@@ -694,7 +693,6 @@
 		22ED479F9A02BD779D206FCE /* AVPlayerEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVPlayerEngineTests.swift; sourceTree = "<group>"; };
 		242048BE14735231ECAD3763 /* DulcetWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DulcetWatchApp.swift; sourceTree = "<group>"; };
 		24B75E50328D01AA3A47D275 /* DulcetKitTVOSTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = DulcetKitTVOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		2AB7CEB71D747C32A913D7CA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		2EF8FE2A3669DA723ED1A62C /* EqualizerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerTests.swift; sourceTree = "<group>"; };
 		32C57C7DD02906D31F5E33C5 /* DulcetKitIOSRenderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DulcetKitIOSRenderTests.swift; sourceTree = "<group>"; };
 		3309680298081D9B1DFF990E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -1280,7 +1278,6 @@
 			children = (
 				4A78E61E910FAF0B94FA129F /* Assets.xcassets */,
 				242048BE14735231ECAD3763 /* DulcetWatchApp.swift */,
-				2AB7CEB71D747C32A913D7CA /* Info.plist */,
 				DB6B286F24C5A686FC4472C5 /* WatchPlayer.swift */,
 				BD323BE792D875BF86EA92FE /* WatchSync.swift */,
 			);
@@ -2221,7 +2218,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				1F77EA6C6BC5AA01BB00296A /* Assets.xcassets in Resources */,
-				DCB924C838445A6A7D993E86 /* Info.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

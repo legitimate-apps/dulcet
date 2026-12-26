@@ -277,11 +277,14 @@ targets:
     type: application
     platform: watchOS
     sources:
-      - DulcetWatch
+      - path: DulcetWatch
+        excludes:
+          - Info.plist
       - DulcetKit/Sources/DulcetKit/Watch
       - DulcetKit/Sources/DulcetKit/DulcetStrings.swift
     settings:
       base:
+        TARGETED_DEVICE_FAMILY: "4"
         ARCHS: "$(ARCHS_STANDARD)"
         OTHER_LDFLAGS: ""
         FRAMEWORK_SEARCH_PATHS: ""
@@ -302,11 +305,14 @@ targets:
     type: application
     platform: watchOS
     sources:
-      - DulcetWatch
+      - path: DulcetWatch
+        excludes:
+          - Info.plist
       - DulcetKit/Sources/DulcetKit/Watch
       - DulcetKit/Sources/DulcetKit/DulcetStrings.swift
     settings:
       base:
+        TARGETED_DEVICE_FAMILY: "4"
         ARCHS: "$(ARCHS_STANDARD)"
         OTHER_LDFLAGS: ""
         FRAMEWORK_SEARCH_PATHS: ""
