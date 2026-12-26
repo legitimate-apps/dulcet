@@ -545,7 +545,8 @@ extension PlaybackResourceLoadingTests {
             Issue.record("a short network loss was not ridden out: \(outcome)")
             return
         }
-        #expect(log.observed == ["bytes=0-2"] + Array(repeating: "bytes=100-195", count: 4))
+        // The last answer broke off after three bytes: only the rest is asked for.
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=100-195", "bytes=100-195", "bytes=103-195"])
         // Nothing was retired: the resource keeps answering.
         guard case .loaded = await load(resource, range: .init(start: 196, endInclusive: 291)) else {
             Issue.record("the resource was retired by a loss it rode out")
