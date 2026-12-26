@@ -342,6 +342,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
 
     /** The song, opened by the first who asks; whoever asks while it opens waits for the same one. */
     private suspend fun open(song: ServiceSong, ahead: Boolean = false): OpenSong? {
+        if (ahead && song.service in WAIT_FOR_PLAY) return null
         val it = opening.withLock {
             // Asked for last, so last to be let go.
             val held = playing.remove(song.id)?.let { held -> if (held.broken) null.also { close(held) } else held }
@@ -560,6 +561,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         private const val MAX_BYTES = 200_000_000L
         /** A song nobody reads any more is gone after this long; a paused one is fetched again from where it stopped. */
         private const val IDLE_NANOS = 600_000_000_000L
+        // An extra stream can interrupt playback on TIDAL and Spotify or count as a listen on Deezer and Qobuz.
+        private val WAIT_FOR_PLAY = setOf("tidal", "spotify", "deezer", "qobuz")
         private const val AHEAD = 2
         private const val FIRST = 5
         /** With this many new songs Discovery opens while more are looked for. */
