@@ -1207,10 +1207,10 @@ public final class DulcetPresentationStore {
     }
 
     /// Whether the now-playing bar shows: something is queued, opening or failed -- and a
-    /// failure has not been dismissed.
-    public var showsNowPlayingBar: Bool {
-        playbackFailed ? !playbackFailureDismissed : hasPlayer
-    }
+    /// failure has not been dismissed -- or a group listens, which one can leave there.
+    public var showsNowPlayingBar: Bool { showsOwnPlayer || isListeningTogether }
+
+    var showsOwnPlayer: Bool { playbackFailed ? !playbackFailureDismissed : hasPlayer }
 
     /// Whether `target`'s music is what is sounding now, so its Play button shows Pause. Nil names no
     /// page (a source with no id), and nothing matches it.

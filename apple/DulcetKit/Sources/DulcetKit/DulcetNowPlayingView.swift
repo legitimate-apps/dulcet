@@ -1906,7 +1906,9 @@ struct DulcetNowPlayingSheet: View {
             // A Group distributes it to its child: short AutoPlay tracks repeatedly replace
             // the close control while moving between the player and Preparing playback.
             ZStack {
-                if store.snapshot.playbackFailed {
+                if let wait = store.groupWait {
+                    DulcetGroupWaitPage(wait: wait)
+                } else if store.snapshot.playbackFailed {
                     DulcetPlaybackFailedView(
                         failure: store.snapshot.playbackFailure,
                         onControl: store.sendPlaybackControl

@@ -68,7 +68,6 @@ private struct ListenPart: Codable, Sendable {
     public private(set) var waiting: DulcetListenWait?
     /// The song everyone else hears now and this library doesn't have.
     public private(set) var missingTitle: String?
-    public private(set) var rejoinsWithNext = true
 
     @ObservationIgnored private let player: any DulcetListenPlaying
     @ObservationIgnored private let account: () -> (providerInstanceID: String, serverIdentity: String)?
@@ -105,11 +104,20 @@ private struct ListenPart: Codable, Sendable {
             }
         }
         #if DEBUG
-        // Shows the player's line without a session: `-dulcet-debug-listening 3` people, or a missing song's title.
+        // Shows the group without a session: `-dulcet-debug-listening 3` people, `queue`, `looking:TITLE`, `server:TITLE`, or a
+        // missing song's title.
         if let shown = UserDefaults.standard.string(forKey: "dulcet-debug-listening") {
             isOn = true
             listeners = Int(shown) ?? 2
-            missingTitle = Int(shown) == nil ? shown : nil
+            let title = shown.split(separator: ":", maxSplits: 1).last.map(String.init) ?? shown
+            waiting = switch shown {
+            case "queue": .queue
+            case _ where shown.hasPrefix("looking:"): .lookingForSong(title)
+            case _ where shown.hasPrefix("server:"): .server(title)
+            case _ where Int(shown) == nil: .missing(title)
+            default: nil
+            }
+            if case .missing = waiting { missingTitle = title }
         }
         #endif
     }
@@ -184,10 +192,7 @@ private struct ListenPart: Codable, Sendable {
         }
         waiting = link.waiting
         link.onWait = { [weak self] in self?.waiting = $0 }
-        link.onMissing = { [weak self] in
-            self?.missingTitle = $0?.title
-            self?.rejoinsWithNext = $0?.hasNext ?? false
-        }
+        link.onMissing = { [weak self] in self?.missingTitle = $0?.title }
         link.onOwnChange = { [weak session] in
             guard let session else { return }
             session.showNotice(GroupSessionEvent(originator: session.localParticipant, action: $0.action, url: nil))

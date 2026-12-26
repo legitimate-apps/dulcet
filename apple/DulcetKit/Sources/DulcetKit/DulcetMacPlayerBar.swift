@@ -224,7 +224,8 @@ private struct DulcetMacPlayerBarSong: View {
     private var player: DulcetNowPlaying? { store.snapshot.playbackFailed ? nil : store.snapshot.nowPlaying }
 
     var body: some View {
-        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : store.playbackFailureReason)
+        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : store.playbackFailureReason,
+                                             group: store.groupWait)
         let showsTimes = player != nil && (isHovering || isScrubbing)
         HStack(spacing: DulcetSpacing.xs) {
             if showsCover {
@@ -262,6 +263,7 @@ private struct DulcetMacPlayerBarSong: View {
                     DulcetMacPlayerBarProgress(store: store, player: player, showsTimes: showsTimes, isScrubbing: $isScrubbing)
                 }
             }
+            if store.groupWait != nil { DulcetLeaveGroupButton(store: store) }
             if showsMenu, let player {
                 let menu = DulcetNowPlayingMoreMenu(player: player, onNavigate: {}).equatable()
                 if player.current.streamed == nil { menu } else {
@@ -286,7 +288,9 @@ private struct DulcetMacPlayerBarSong: View {
 
     @ViewBuilder private var cover: some View {
         let size = DulcetMetrics.macPlayerBarArtworkSize
-        if let player {
+        if let wait = store.groupWait {
+            DulcetGroupWaitCover(wait: wait, size: size)
+        } else if let player {
             DulcetPlayerTrackArtwork(artwork: player.current.artwork, size: size)
                 .overlay {
                     if isBuffering {

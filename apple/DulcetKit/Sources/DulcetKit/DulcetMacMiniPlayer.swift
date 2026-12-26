@@ -69,7 +69,7 @@ public struct DulcetMacMiniPlayer: View {
     // MARK: The song
 
     private var song: some View {
-        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot, waitsFor: store.playbackFailureReason)
+        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot, waitsFor: store.playbackFailureReason, group: store.groupWait)
         return VStack(spacing: DulcetSpacing.xs) {
             HStack(spacing: DulcetSpacing.sm) {
                 if !showsLargeCover { cover(size: DulcetMetrics.macMiniPlayerCoverSize) }
@@ -82,6 +82,7 @@ public struct DulcetMacMiniPlayer: View {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(tooltip(words))
+                if store.groupWait != nil { DulcetLeaveGroupButton(store: store) }
                 if let player {
                     DulcetNowPlayingMoreMenu(player: player) { showMainWindow() }.equatable()
                 }

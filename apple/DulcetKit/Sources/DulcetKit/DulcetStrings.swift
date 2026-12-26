@@ -1178,8 +1178,9 @@ extension DulcetStrings {
     static let listenTogether = String(localized: "listen.together", defaultValue: "Listen Together", bundle: .module)
     static let stopListening = String(localized: "listen.together.leave", defaultValue: "Leave SharePlay", bundle: .module)
     static let listenAlone = String(localized: "listen.together.waiting", defaultValue: "Waiting for others", bundle: .module)
-    static let listenRejoins = String(
-        localized: "listen.together.missing.next", defaultValue: "You\u{2019}ll be back with the next song", bundle: .module)
+    static let leaveListening = String(localized: "listen.together.leave.short", defaultValue: "Leave", bundle: .module)
+    static let listenNotHere = String(localized: "listen.together.missing.short", defaultValue: "Not in your music", bundle: .module)
+    static let listenNoAnswer = String(localized: "listen.together.server", defaultValue: "Waiting for your server", bundle: .module)
 
     static func listening(withOthers count: Int) -> String {
         count == 1

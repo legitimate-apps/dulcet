@@ -2130,6 +2130,22 @@ private struct DulcetStateSurface: View {
 #endif
     }
 
+    @ViewBuilder
+    private var playerWithoutSong: some View {
+        if snapshot.state == .nowPlayingPreparing {
+            DulcetPlaybackPreparingView()
+        } else if snapshot.state == .nowPlayingFailed {
+            DulcetPlaybackFailedView(
+                failure: snapshot.playbackFailure,
+                onControl: store.sendPlaybackControl
+            )
+            .dulcetNavigationTitle(DulcetSidebarDestination.nowPlaying.windowTitle)
+        } else {
+            DulcetNothingPlayingView(store: store)
+                .dulcetNavigationTitle(DulcetSidebarDestination.nowPlaying.windowTitle)
+        }
+    }
+
     var body: some View {
         if asksForServer {
 #if os(tvOS)
@@ -2189,17 +2205,12 @@ private struct DulcetStateSurface: View {
                 // Outside the toolbar, or its arrow has no list to read.
                 .dulcetSongRequests(for: [player.current])
 #endif
-            } else if snapshot.state == .nowPlayingPreparing {
-                DulcetPlaybackPreparingView()
-            } else if snapshot.state == .nowPlayingFailed {
-                DulcetPlaybackFailedView(
-                    failure: snapshot.playbackFailure,
-                    onControl: store.sendPlaybackControl
-                )
-                .dulcetNavigationTitle(DulcetSidebarDestination.nowPlaying.windowTitle)
             } else {
-                DulcetNothingPlayingView(store: store)
-                    .dulcetNavigationTitle(DulcetSidebarDestination.nowPlaying.windowTitle)
+#if os(iOS) || os(macOS)
+                if let wait = store.groupWait { DulcetGroupWaitPage(wait: wait) } else { playerWithoutSong }
+#else
+                playerWithoutSong
+#endif
             }
         }
     }

@@ -95,7 +95,9 @@ struct DulcetNowPlayingBar: View {
     private func bar(inline: Bool) -> some View {
         HStack(spacing: DulcetSpacing.sm) {
             openButton(inline: inline)
-            if store.snapshot.playbackFailed {
+            if store.groupWait != nil {
+                DulcetLeaveGroupButton(store: store)
+            } else if store.snapshot.playbackFailed {
                 failureActions
             } else {
                 transport(inline: inline)
@@ -196,7 +198,9 @@ struct DulcetNowPlayingBar: View {
         // The bar is drawn before Home.
         let _ = store.librarySession?.playerCover?.bring(to: store)
 #endif
-        if !store.snapshot.playbackFailed, let player = store.snapshot.nowPlaying {
+        if let wait = store.groupWait {
+            DulcetGroupWaitCover(wait: wait, size: size)
+        } else if !store.snapshot.playbackFailed, let player = store.snapshot.nowPlaying {
             DulcetPlayerTrackArtwork(artwork: player.current.artwork, size: size)
                 .id(store.playerCoverArrivals)
                 .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
@@ -361,7 +365,7 @@ struct DulcetNowPlayingBar: View {
     }
 
     private var words: DulcetNowPlayingBarWords {
-        .init(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : store.playbackFailureReason)
+        .init(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : store.playbackFailureReason, group: store.groupWait)
     }
 
 #if os(iOS)
@@ -621,11 +625,15 @@ struct DulcetNowPlayingBarWords {
     private let reason: String?
 
     /// `waitsFor`: why a song goes on waiting for its sound, or failed, once that is known.
-    init(snapshot: DulcetSnapshot, waitsFor: String? = nil) {
+    /// `group`: what a group waits for, while there is no song to name.
+    init(snapshot: DulcetSnapshot, waitsFor: String? = nil, group: DulcetGroupWait? = nil) {
         reason = waitsFor
-        failed = snapshot.playbackFailed
+        failed = snapshot.playbackFailed && group == nil
         failure = failed ? snapshot.playbackFailure : nil
-        if failed {
+        if let group {
+            title = group.title
+            subtitle = group.line
+        } else if failed {
             title = failure?.track?.title ?? DulcetStrings.playbackFailedShort
             subtitle = waitsFor ?? (failure?.track == nil ? nil : failure.map(DulcetNowPlayingBar.failureLine(for:)))
         } else {
