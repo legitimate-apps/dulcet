@@ -3168,11 +3168,10 @@ func aTimerRetryIsDrawnAsTheSavedAccountUntilReconnectReplacesIt() {
     let delays = ManualDelays()
     let saved = DulcetAccountConnectRequest(serverURL: readerAccount.normalizedServerURL,
         username: readerAccount.username, password: readerAccount.password, allowLocalHTTP: false)
-    let store = DulcetPresentationStore(source: DulcetAccountDataSource(
-        connector: connector,
-        credentialStore: ReaderTestCredentials(persisted: saved, providerInstanceID: "provider-reader"),
-        reconnectDelays: delays
-    ))
+    let (store, _, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader",
+        factory: RecordingReaderFactory(), connector: connector, delays: delays)
+    /// The line above every page.
+    var line: DulcetConnectionIndicator.Cause? { store.readerConnectionIndicator()?.cause }
     func failTransiently() {
         connector.complete(.failed(DulcetAccountFailurePresentation(kind: .transportUnreachable,
             serverName: "Music", title: "Offline", message: "Offline", recovery: "Reconnect",
@@ -3180,12 +3179,13 @@ func aTimerRetryIsDrawnAsTheSavedAccountUntilReconnectReplacesIt() {
     }
     #expect(store.snapshot.accountConnection == .connecting)
     #expect(store.quietReconnectServerName == nil, "the launch attempt is shown as connecting")
+    #expect(line == .connecting)
     failTransiently()
-    #expect(store.quietReconnectServerName == nil)
+    #expect(store.quietReconnectServerName == nil && line == .serverUnreachable)
     delays.advance(by: .seconds(2))
     #expect(connector.requests.count == 2)
     #expect(store.snapshot.accountConnection == .connecting)
-    #expect(store.quietReconnectServerName == "music.example.invalid")
+    #expect(store.quietReconnectServerName == "music.example.invalid" && line == .serverUnreachable, "Try Again stays there")
     failTransiently()
     #expect(store.snapshot.accountConnection == .saved(serverName: "music.example.invalid"))
     #expect(store.quietReconnectServerName == nil)
@@ -3196,7 +3196,7 @@ func aTimerRetryIsDrawnAsTheSavedAccountUntilReconnectReplacesIt() {
     store.submitAccountConnection()
     #expect(connector.requests.count == 4, "Reconnect replaces the retry rather than joining it")
     #expect(store.snapshot.accountConnection == .connecting)
-    #expect(store.quietReconnectServerName == nil, "the person's attempt is shown as connecting")
+    #expect(store.quietReconnectServerName == nil && line == .connecting, "the person's attempt is shown as connecting")
     failTransiently()
     guard case .failed = store.snapshot.accountConnection else {
         Issue.record("A Reconnect the person pressed tells its failure: \(store.snapshot.accountConnection)")
