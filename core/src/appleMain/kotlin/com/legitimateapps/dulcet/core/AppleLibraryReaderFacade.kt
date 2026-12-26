@@ -1131,6 +1131,10 @@ public class AppleLibraryWindowSubscription internal constructor(
         call { it.loadMore() }
     }
 
+    public fun setCovered(value: Boolean) {
+        call { it.setCovered(value) }
+    }
+
     /**
      * Reads the page before a window that starts below the top (after a rebase, §16.12). Owed when
      * not made, as [loadMore] is.

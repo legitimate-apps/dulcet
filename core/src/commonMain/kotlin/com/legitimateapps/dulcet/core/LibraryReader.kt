@@ -1575,6 +1575,12 @@ internal class LibraryReader(
         return LibraryHomeHandle(windows)
     }
 
+    internal fun show(handle: ReaderHandle) {
+        handles += handle
+        handle.start()
+        if (!foreground && reachable && !online && reconnectRetry == null) startReconnect(onlyCar = true)
+    }
+
     internal fun closed(handle: ReaderHandle) {
         handles -= handle
     }
@@ -2569,6 +2575,7 @@ internal sealed interface LibraryItem {
 // ---- Handles ------------------------------------------------------------------------------------------
 
 internal interface LibraryWindowHandle {
+    fun setCovered(value: Boolean)
     val query: LibraryQuery
 
     /**

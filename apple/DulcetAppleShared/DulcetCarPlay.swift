@@ -182,7 +182,11 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         lists[ObjectIdentifier(selectedTemplate)]?.appeared()
     }
 
-    func templateWillAppear(_ template: CPTemplate, animated: Bool) { lists[ObjectIdentifier(template)]?.appeared() }
+    func templateWillAppear(_ template: CPTemplate, animated: Bool) {
+        let shown = (template as? CPTabBarTemplate)?.selectedTemplate ?? template
+        for (id, list) in lists where id != ObjectIdentifier(shown) { list.disappeared() }
+        lists[ObjectIdentifier(shown)]?.appeared()
+    }
 
     func templateDidDisappear(_ template: CPTemplate, animated: Bool) {
         // Up Next was left with Back: every song change would go on drawing it.
@@ -591,7 +595,6 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private let covers = DulcetCarPlayCovers()
     private var pictures: [(CPListItem, DulcetArtwork, Bool)] = []
     private var closed = false
-    private let isTab: Bool
     /// A page is on screen from the moment it is pushed; a tab only once it is chosen.
     private var visible: Bool
     /// The row the page starts with, and where a page still being read will start.
@@ -616,7 +619,6 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         self.cover = cover
         self.local = local
         self.folder = folder
-        self.isTab = isTab
         self.visible = !isTab
         self.owner = owner
         model = DulcetLibraryWindowModel(query: query, forCar: true)
@@ -645,28 +647,19 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     func appeared() {
         guard !visible else { return }
         visible = true
-        if !isTab { readAgain() }
         observe()
         loadPictures()
     }
     func disappeared() {
+        guard visible else { return }
         visible = false
         covers.cancel()
         patience.end()
-        if isTab { model.close() }
+        model.coverInCar()
     }
     func mark(playing: DulcetNowPlaying?) { for (id, item) in tracks where item.isPlaying != (id == playing?.current.id) { item.isPlaying = id == playing?.current.id } }
 
     private func loadPictures() { if visible { covers.load(pictures, scale: owner?.controller?.carTraitCollection.displayScale) } }
-
-    /// A list looked at again may have changed: a new playlist, a song added. Its rows stand until the
-    /// answer is there. One that was paged through or left at a letter keeps its place instead.
-    private func readAgain() {
-        guard !closed, let session = DulcetSystemActions.shared.store?.librarySession, session.account != nil, localItems(session) == nil,
-              model.window?.leadingOffset == 0, shown == nil || shown?.first == 0 else { return }
-        model.close()
-        model.open(in: session)
-    }
 
     private let observation = DulcetCarPlayObservation()
 
