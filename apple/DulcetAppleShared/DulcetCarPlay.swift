@@ -617,6 +617,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private var wantedFirst: Int?
     private var answeredLetter = 0
     private var letter: String?
+    private var sortedLocal: (source: [DulcetReaderItem], items: [DulcetReaderItem])?
     private var shown: Shown?
     private var latest: (items: [DulcetReaderItem], window: DulcetLibraryWindow?)?
     private let patience = DulcetCarPlayPatience()
@@ -652,6 +653,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         wantedFirst = nil
         answeredLetter = 0
         letter = nil
+        sortedLocal = nil
         tracks = [:]
         pictures = []
         covers.cancel()
@@ -704,7 +706,10 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private func localItems(_ session: DulcetLibrarySession) -> [DulcetReaderItem]? {
         guard let local, session.myLibrary.availability == .available else { return nil }
         let items = session.myLibrary[keyPath: local]
-        return Self.byName(items)
+        if let sortedLocal, sortedLocal.source == items { return sortedLocal.items }
+        let sorted = Self.byName(items)
+        sortedLocal = (items, sorted)
+        return sorted
     }
 
     private static func byName(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {

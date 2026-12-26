@@ -147,15 +147,15 @@ public final class DulcetSystemActions {
             store.playSong(track, in: window, of: query, sourceName: header?.displayTitle ?? name, at: index, limit: 500)
             return
         }
-        let picked = index.map { items.playableStarting(at: $0) }
-        var tracks = picked?.tracks ?? items.compactMap(\.playableTrack).filter { $0.availability == .playable }
-        var resolved = picked?.startIndex ?? tracks.firstIndex(where: { $0.id == track.id })
-        if let position = resolved {
-            let run = tracks.songsRun(aroundIndex: position)
-            tracks = Array(run.tracks.prefix(500))
-            resolved = run.startIndex
+        guard let position = index ?? items.firstIndex(where: { $0.id == track.id && !$0.isUnavailableOffline }) else {
+            throw Failure.unavailable
         }
-        guard let start = resolved else { throw Failure.unavailable }
+        // Keep the same 100 preceding playable songs without converting the whole library on a tap.
+        let before = items[..<position].reversed().lazy.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack).prefix(100)
+        var tracks = Array(before.reversed())
+        let start = tracks.count
+        tracks.append(track)
+        tracks += items.dropFirst(position + 1).lazy.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack).prefix(499 - start)
         let kind: DulcetPlaybackQueueSourceKind = switch header?.kind {
         case .album: .album
         case .playlist: .playlist
