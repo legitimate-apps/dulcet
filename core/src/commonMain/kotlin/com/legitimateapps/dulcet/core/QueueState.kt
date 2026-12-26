@@ -173,6 +173,24 @@ internal class QueueWriteCountingDriver(private val delegate: SqlDriver) : SqlDr
 internal class PersistentQueueStore(
     private val database: DulcetDatabase,
 ) : ActiveQueuePersistence {
+    // A single owner can keep the committed row layout between edits. Only immutable values
+    // cross to its writer, which also orders the next owner's first read after the last write.
+    private class Session(
+        var state: QueueState,
+        var original: List<StoredQueueEntry>,
+        var repeatBefore: QueueRepeatMode?,
+        val submit: (() -> Unit) -> Unit,
+    )
+    private var owner: Session? = null
+
+    fun prepare(serverId: ServerId, submit: (() -> Unit) -> Unit) {
+        check(owner == null)
+        val state = load(serverId)
+        val original = if (state.shuffleState == QueueShuffleState.Enabled) selectByOriginalPosition(serverId)
+            else rows(state.entries, state.entries)
+        owner = Session(state, original, state.station?.let { repeatModeToCarry(serverId) }, submit)
+    }
+
     private class ActiveRead(val writes: Long, val state: QueueState?)
 
     @Volatile
@@ -186,6 +204,7 @@ internal class PersistentQueueStore(
      * again.
      */
     fun loadActive(): QueueState? {
+        owner?.let { return it.state }
         val writes = QueueTableWrites.current()
         activeRead?.takeIf { it.writes == writes }?.let { return it.state }
         val state = activeServerId()?.let(::load)
@@ -193,10 +212,11 @@ internal class PersistentQueueStore(
         return state
     }
 
-    private inline fun <T> write(block: () -> T): T = try {
-        block()
-    } finally {
-        QueueTableWrites.record()
+    private fun write(block: () -> Unit) {
+        val commit = {
+            try { block() } finally { QueueTableWrites.record() }
+        }
+        owner?.submit?.invoke(commit) ?: commit()
     }
 
     fun replaceQueue(state: QueueState) {
@@ -217,7 +237,7 @@ internal class PersistentQueueStore(
 
     /** The repeat mode to carry into the next queue: a station plays straight through without changing it. */
     fun repeatModeToCarry(serverId: ServerId): QueueRepeatMode =
-        database.queueQueries.selectRepeatBeforeStation(serverId.value).executeAsOneOrNull()
+        owner?.let { it.repeatBefore ?: it.state.repeatMode } ?: database.queueQueries.selectRepeatBeforeStation(serverId.value).executeAsOneOrNull()
             ?.station_repeat_before?.let(::queueRepeatMode) ?: load(serverId).repeatMode
 
     /**
@@ -226,9 +246,14 @@ internal class PersistentQueueStore(
      */
     fun appendStationPage(serverId: ServerId, entries: List<QueueEntry>, session: String, nextOffset: Int): QueueState {
         require(entries.all { it.providerItemId.providerInstanceId == serverId.value })
+        val start = selectByOriginalPosition(serverId).size.toLong()
+        owner?.let {
+            it.state = it.state.copy(entries = it.state.entries + entries,
+                station = it.state.station?.copy(session = session, nextOffset = nextOffset))
+            it.original = rows(it.state.entries, it.state.entries)
+        }
         write {
             database.transaction {
-                val start = selectByOriginalPosition(serverId).size.toLong()
                 entries.forEachIndexed { offset, entry -> insertEntry(serverId, entry, start + offset, start + offset) }
                 database.queueQueries.advanceQueueStation(session, nextOffset.toLong(), serverId.value)
             }
@@ -266,9 +291,11 @@ internal class PersistentQueueStore(
     /** The queue stops being a station and keeps its entries. */
     fun endStation(serverId: ServerId): QueueState {
         val repeatMode = repeatModeToCarry(serverId)
+        val updated = load(serverId).copy(repeatMode = repeatMode, station = null)
+        owner?.let { it.state = updated; it.repeatBefore = null }
         write {
             database.transaction {
-                updateState(load(serverId).copy(repeatMode = repeatMode))
+                updateState(updated)
                 database.queueQueries.setQueueStation(null, null, null, null, null, null, serverId.value)
             }
         }
@@ -460,29 +487,25 @@ internal class PersistentQueueStore(
         return load(serverId)
     }
 
-    fun setCurrentIndex(serverId: ServerId, currentIndex: Int?): QueueState {
-        val updated = load(serverId).copy(currentIndex = currentIndex)
-        write {
-            database.transaction {
-                database.queueQueries.insertQueueStateIfMissing(serverId.value)
-                updateState(updated)
-            }
-        }
-        return load(serverId)
-    }
+    fun setCurrentIndex(serverId: ServerId, currentIndex: Int?): QueueState =
+        saveState(load(serverId).copy(currentIndex = currentIndex))
 
-    fun setRepeatMode(serverId: ServerId, repeatMode: QueueRepeatMode): QueueState {
-        val updated = load(serverId).copy(repeatMode = repeatMode)
+    fun setRepeatMode(serverId: ServerId, repeatMode: QueueRepeatMode): QueueState =
+        saveState(load(serverId).copy(repeatMode = repeatMode))
+
+    private fun saveState(updated: QueueState): QueueState {
+        owner?.state = updated
         write {
             database.transaction {
-                database.queueQueries.insertQueueStateIfMissing(serverId.value)
+                database.queueQueries.insertQueueStateIfMissing(updated.serverId.value)
                 updateState(updated)
             }
         }
-        return load(serverId)
+        return updated
     }
 
     override fun load(serverId: ServerId): QueueState {
+        owner?.let { check(it.state.serverId == serverId); return it.state }
         val metadata = database.queueQueries.selectQueueState(serverId.value).executeAsOneOrNull()
             ?: return QueueState.empty(serverId)
         val shuffled = metadata.shuffle_enabled != 0L
@@ -515,7 +538,7 @@ internal class PersistentQueueStore(
     }
 
     override fun activeServerId(): ServerId? =
-        database.queueQueries.selectActiveServerId().executeAsOneOrNull()?.let(::ServerId)
+        owner?.state?.serverId ?: database.queueQueries.selectActiveServerId().executeAsOneOrNull()?.let(::ServerId)
 
     override fun activate(serverId: ServerId) = write {
         database.transaction {
@@ -553,15 +576,23 @@ internal class PersistentQueueStore(
             active.indexOfFirst { it.entry.queueEntryId == id }
                 .takeIf { it >= 0 }
         }
+        val updated = QueueState(serverId, active.map(StoredQueueEntry::entry), currentIndex, repeatMode, shuffleState,
+            if (replacesStation) station else owner?.state?.station)
+        val repeatBefore = station?.let { repeatModeToCarry(serverId) }
+        owner?.let {
+            check(it.state.serverId == serverId)
+            it.state = updated
+            it.original = stored
+            if (replacesStation) it.repeatBefore = repeatBefore
+        }
         write {
             database.transaction {
                 database.queueQueries.insertQueueStateIfMissing(serverId.value)
                 if (activate) database.queueQueries.activateQueue(serverId.value)
                 if (replacesStation) {
-                    val repeatBefore = station?.let { repeatModeToCarry(serverId).storageValue }
                     database.queueQueries.setQueueStation(
                         station?.source?.storageValue, station?.id, station?.title, station?.session,
-                        station?.nextOffset?.toLong(), repeatBefore, serverId.value,
+                        station?.nextOffset?.toLong(), repeatBefore?.storageValue, serverId.value,
                     )
                 }
                 database.queueQueries.deleteQueueEntries(serverId.value)
@@ -573,15 +604,7 @@ internal class PersistentQueueStore(
                         row.playbackPosition,
                     )
                 }
-                updateState(
-                    QueueState(
-                        serverId = serverId,
-                        entries = active.map(StoredQueueEntry::entry),
-                        currentIndex = currentIndex,
-                        repeatMode = repeatMode,
-                        shuffleState = shuffleState,
-                    ),
-                )
+                updateState(updated)
             }
         }
     }
@@ -608,11 +631,11 @@ internal class PersistentQueueStore(
     }
 
     private fun selectByOriginalPosition(serverId: ServerId): List<StoredQueueEntry> =
-        database.queueQueries.selectQueueEntriesByOriginalPosition(serverId.value, mapper(serverId))
+        owner?.original ?: database.queueQueries.selectQueueEntriesByOriginalPosition(serverId.value, mapper(serverId))
             .executeAsList()
 
     private fun selectByPlaybackPosition(serverId: ServerId): List<StoredQueueEntry> =
-        database.queueQueries.selectQueueEntriesByPlaybackPosition(serverId.value, mapper(serverId))
+        owner?.original?.sortedBy(StoredQueueEntry::playbackPosition) ?: database.queueQueries.selectQueueEntriesByPlaybackPosition(serverId.value, mapper(serverId))
             .executeAsList()
 
     private fun mapper(serverId: ServerId) =

@@ -226,6 +226,7 @@ public class AndroidPlaybackController internal constructor(
     private val localPlans: AndroidLocalPlaybackSource? = boundaries?.localPlans,
     /** Null: the server may always be contacted, as for an account connected in this process. */
     private val serverContact: AndroidServerContact? = null,
+    private val storage: AndroidPlaybackStorage? = null,
 ) : AutoCloseable {
     init { require(MediaBindingIdentity.isValidAccount(account)) { "Invalid media binding" } }
 
@@ -238,6 +239,11 @@ public class AndroidPlaybackController internal constructor(
         localPlans: AndroidLocalPlaybackSource?,
         serverContact: AndroidServerContact?,
     ) : this(context, account, boundaries = null, localPlans = localPlans, serverContact = serverContact)
+    public constructor(
+        context: Context, account: PlaybackEndpointAccount, localPlans: AndroidLocalPlaybackSource,
+        serverContact: AndroidServerContact, storage: AndroidPlaybackStorage,
+    ) : this(context, account, null, localPlans, serverContact, storage)
+
     private val untitledTitle = context.getString(R.string.playback_untitled)
     private val preferences = context.applicationContext.getSharedPreferences("listening-session", Context.MODE_PRIVATE)
     private val soundCheckPreferences = context.applicationContext.getSharedPreferences(SoundCheck.PREFERENCES_NAME, Context.MODE_PRIVATE)
@@ -268,15 +274,15 @@ public class AndroidPlaybackController internal constructor(
         }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val store = boundaries?.store ?: DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
-    private val resumes = PersistentResumePositionStore(store.database)
+    private val store = storage?.store ?: boundaries?.store ?: DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
+    private val resumes = storage?.resumes ?: PersistentResumePositionStore(store.database)
     @Volatile private var serverAvailable = AndroidLibraryReader.currentFor(account.providerInstanceId)?.serverAvailableForPlayback ?: true
     private var remoteRetryAttempt: AttemptId? = null
     // Only the explicit remote selection being held for contact may admit unavailable entries.
     // Ordinary offline queues that can start locally still filter out remote-only tracks.
     private var heldQueueAuthorization: Long? = null
     private var networkAvailable = true
-    private val queue = PlaybackQueueController(PersistentQueueStore(store.database), resumes,
+    private val queue = PlaybackQueueController(storage?.queues ?: PersistentQueueStore(store.database), resumes,
         PlaybackIdentitySource { "$it:${UUID.randomUUID()}" }, canPlayItem = { item ->
             playsFromServer() || localPlans?.isLocallyPlayable(item.rawId) == true || item == preloadPlan?.androidItemId
         }, deviceSongs = CachedDeviceAutoplaySource(store.database))
@@ -357,7 +363,9 @@ public class AndroidPlaybackController internal constructor(
         data class Barrier(val pending: CompletableDeferred<Int>) : DeliveryWork
     }
     private val deliveries = Channel<DeliveryWork>(Channel.UNLIMITED)
-    private val retryDelivery = ScrobbleOutboxRetryLoop(scope, { worker.onForeground() })
+    private val retryDelivery = ScrobbleOutboxRetryLoop(scope, {
+        if (storage == null) worker.onForeground() else withContext(AndroidPlaybackStorage.dispatcher) { worker.onForeground() }
+    })
     private var resolution: Job? = null
     private var startJob: Job? = null
     private var routeRecoveryJob: Job? = null
@@ -648,6 +656,7 @@ public class AndroidPlaybackController internal constructor(
         check(Looper.myLooper() == Looper.getMainLooper())
         instances += this
         scope.launch(Dispatchers.IO) { pruneStalePrefetchFiles(prefetchDir) }
+        storage?.activate(account)
         queue.selectAccount(account.providerInstanceId)
         queue.waitsForServer = true
         if (ownsActiveQueue() || queue.activeServerId() == null) {
@@ -755,7 +764,9 @@ public class AndroidPlaybackController internal constructor(
         }
         scope.launch {
             for (work in deliveries) when (work) {
-                is DeliveryWork.Barrier -> work.pending.complete(outbox.pending(ServerId(account.providerInstanceId)).size)
+                is DeliveryWork.Barrier -> work.pending.complete(withContext(AndroidPlaybackStorage.dispatcher) {
+                    outbox.pending(ServerId(account.providerInstanceId)).size
+                })
                 is DeliveryWork.Event -> when (val event = work.event) {
                     // Saved and not connected (§13.1): a downloaded song playing is not announced,
                     // and a finished play waits in the outbox, where capture() already put it.
@@ -2562,7 +2573,10 @@ public class AndroidPlaybackController internal constructor(
     private fun capture(effects: List<PlaybackCoreEffect>) {
         for (effect in effects) when (effect) {
             is PlaybackCoreEffect.RecordPlaybackEvent -> {
-                if (effect.event is RecordedPlaybackEvent.SubmittedPlay) outbox.persistSynchronously(effect.event)
+                if (effect.event is RecordedPlaybackEvent.SubmittedPlay) {
+                    if (storage == null) outbox.persistSynchronously(effect.event)
+                    else AndroidPlaybackStorage.submit { outbox.persistSynchronously(effect.event) }
+                }
                 if (boundaries?.enqueueDelivery != null) boundaries.enqueueDelivery.invoke(effect.event)
                 else check(deliveries.trySend(DeliveryWork.Event(effect.event)).isSuccess)
             }
@@ -2896,10 +2910,22 @@ public class AndroidPlaybackController internal constructor(
         }
     }
 
+    public suspend fun refreshSavedAccount(expected: PlaybackEndpointAccount): Boolean {
+        val previous = account
+        if (closed || !withContext(AndroidPlaybackStorage.dispatcher) {
+                AndroidMediaBindingIdentity.sameAccount(store, previous, expected)
+            }) return false
+        return !closed && account == previous && installAccount(expected)
+    }
+
     /** Refresh future requests without replacing the current item, prepared item or their resources. */
     public fun refreshAccount(expected: PlaybackEndpointAccount): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (closed || !MediaBindingIdentity.isValidAccount(expected) || !AndroidMediaBindingIdentity.sameAccount(store, account, expected)) return false
+        return installAccount(expected)
+    }
+
+    private fun installAccount(expected: PlaybackEndpointAccount): Boolean {
         if (account == expected) {
             sender.invalidateCapabilities()
             autoplayAuthenticationRefused = false
@@ -2959,7 +2985,8 @@ public class AndroidPlaybackController internal constructor(
         autoplayTransport?.close()
         retiredNetworkClients.forEach { it() }
         retiredNetworkClients.clear()
-        sender.close(); scrobbleRequests.close(); requests.close(); wire.close(); store.close()
+        sender.close(); scrobbleRequests.close(); requests.close(); wire.close()
+        storage?.close() ?: store.close()
     }
 
     public companion object {
