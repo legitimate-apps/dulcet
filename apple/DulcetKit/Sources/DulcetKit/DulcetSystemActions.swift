@@ -43,7 +43,7 @@ public final class DulcetSystemActions {
     }
 
     public func transport(_ command: DulcetPlaybackControlIntent) async throws {
-        _ = try await readySession()
+        _ = try await readyForPlayback()
         guard let store else { throw Failure.connect }
         guard store.snapshot.nowPlaying != nil else { throw Failure.nothingPlaying }
         store.sendPlaybackControl(command)
@@ -90,10 +90,12 @@ public final class DulcetSystemActions {
     }
 
     public func playPinned(provider: String, rawID: String, kind: String) async throws {
+        let choice = store?.notePlaybackChoice()
         let session = try await readySession()
         guard provider == session.account?.providerInstanceID else { throw Failure.changedAccount }
         let generation = session.readerGeneration
         let publication = try await window(.pinned)
+        if let choice, store?.playbackChoice != choice { throw CancellationError() }
         guard generation == session.readerGeneration else { throw Failure.changedAccount }
         guard let item = publication.items.first(where: {
             $0.id.providerInstanceID == provider && $0.id.rawID == rawID && $0.kind.rawValue == kind
@@ -185,7 +187,7 @@ public final class DulcetSystemActions {
 
     public func shuffleLibrary(next: Bool? = nil) async throws {
         let choice = next == nil ? store?.notePlaybackChoice() : nil
-        let session = try await readySession()
+        let session = try await readyForPlayback()
         let sameQueue = store?.currentQueueCheck()
         let generation = session.readerGeneration
         for _ in 0..<100 where session.myLibrary.availability == .unknown {
@@ -220,7 +222,7 @@ public final class DulcetSystemActions {
 
     /// Starts a station, or goes on with it where it is the one that is paused.
     public func play(_ station: DulcetRadioStation) async throws {
-        _ = try await readySession()
+        _ = try await readyForPlayback()
         guard let store else { throw Failure.connect }
         if let player = store.snapshot.nowPlaying, player.stationID == station.key {
             if !player.isPlaying { store.sendPlaybackControl(.play) }
@@ -235,7 +237,7 @@ public final class DulcetSystemActions {
 
     public func playFavourites(shuffle: Bool = false, next: Bool? = nil) async throws {
         let choice = next == nil ? store?.notePlaybackChoice() : nil
-        let session = try await readySession()
+        let session = try await readyForPlayback()
         let sameQueue = store?.currentQueueCheck()
         let publication = try await window(.favourites, in: session)
         guard !publication.items.isEmpty else { throw Failure.noFavourites }
@@ -263,6 +265,13 @@ public final class DulcetSystemActions {
             try await Task.sleep(for: .milliseconds(50))
         }
         throw Failure.unavailable
+    }
+
+    func readyForPlayback(patience: Int? = nil) async throws -> DulcetLibrarySession {
+        let choice = store?.playbackChoice
+        let session = try await readySession(patience: patience)
+        if let choice, store?.playbackChoice != choice { throw CancellationError() }
+        return session
     }
 
     /// With a `patience` the session is handed over once that is over, connected or not: what is on the device plays without the server.

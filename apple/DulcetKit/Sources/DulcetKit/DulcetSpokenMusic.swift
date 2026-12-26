@@ -377,7 +377,7 @@ extension DulcetSystemActions {
         case .similar: try await playSimilar(next: next)
         case let .music(requests):
             if let next {
-                let session = try await readySession(patience: 0)
+                let session = try await readyForPlayback(patience: 0)
                 guard let store else { throw Failure.unavailable }
                 let sameQueue = store.currentQueueCheck()
                 guard let match = try await searchMusic(requests, in: session) else { throw Failure.notFound }
@@ -537,7 +537,7 @@ extension DulcetSystemActions {
 
     /// "Play Hurt next."
     public func add(_ match: DulcetSpokenMatch, next: Bool) async throws {
-        let session = try await readySession(patience: 0)
+        let session = try await readyForPlayback(patience: 0)
         guard let store else { throw Failure.unavailable }
         try await add(match, next: next, in: session, into: store.currentQueueCheck())
     }
@@ -627,14 +627,14 @@ extension DulcetSystemActions {
 
     /// Goes on where the music stopped, or shuffles the library where nothing did.
     public func playSomething() async throws {
-        _ = try await readySession(patience: 40)
+        _ = try await readyForPlayback(patience: 40)
         guard let store else { throw Failure.connect }
         if store.snapshot.nowPlaying != nil { store.sendPlaybackControl(.play) } else { try await shuffleLibrary() }
     }
 
     /// A station from the song that plays.
     public func playSimilar(next: Bool? = nil) async throws {
-        _ = try await readySession()
+        _ = try await readyForPlayback()
         guard let store else { throw Failure.connect }
         guard let track = store.snapshot.nowPlaying?.current else { throw Failure.nothingPlaying }
         let choice = next == nil ? store.notePlaybackChoice() : nil, sameQueue = store.currentQueueCheck()
