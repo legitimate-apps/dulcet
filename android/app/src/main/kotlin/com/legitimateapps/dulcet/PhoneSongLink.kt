@@ -6,13 +6,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +38,7 @@ import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.shared.R as SharedR
 import java.text.Normalizer
 import kotlin.math.abs
+import kotlinx.coroutines.delay
 
 /** A separate search leaves the person's search field, results and history alone. */
 @Composable
@@ -152,7 +155,9 @@ private fun MissingAlbum(link: SongLink, library: LibrarySession, query: String,
         val earlier = remember(session, query) { session.publication.value?.query }
         DisposableEffect(session, query) { onDispose { if (earlier != null) session.setQuery(earlier) } }
         val missing = rememberSearchMissing(PhoneSearchElsewhere(session, {}, open), query)
-        if (missing?.settled != true) return CollectionNotice(link, close, looking = true)
+        var expired by remember(session, query) { mutableStateOf(false) }
+        LaunchedEffect(session, query) { delay(30_000); expired = true }
+        if (missing?.settled != true) return CollectionNotice(link, close, looking = !expired)
         missing.items.firstOrNull { it.kind == "album" && link.matches(it.title, listOfNotNull(it.artist)) }?.target?.mbid
     }
     if (id == null) CollectionNotice(link, close)
