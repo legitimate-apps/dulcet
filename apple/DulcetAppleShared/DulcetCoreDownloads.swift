@@ -386,10 +386,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    retryStoppedAtLaunch()
-                    clearFramingCutOffWaits()
-                    if let boundary = retryNotBeforeWallClock, boundary <= Date().downloadWallClockMilliseconds {
-                        wakeDownloads()
+                    self.retryStoppedAtLaunch()
+                    self.clearFramingCutOffWaits()
+                    if let boundary = self.retryNotBeforeWallClock, boundary <= Date().downloadWallClockMilliseconds {
+                        self.wakeDownloads()
                     }
                 }
             }
