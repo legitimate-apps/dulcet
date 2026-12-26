@@ -86,7 +86,7 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
         val ids = withTimeoutOrNull(WAIT_MILLIS) { held.work.await().also { if (it == null) albums.remove(key, held) } }
             ?: return Answer(emptyList(), asked.map { it.key }, emptyList())
         if (ids.isEmpty()) return Answer(emptyList(), emptyList(), emptyList(), albumFound = false)
-        val there = songs.byId(userId, ids.filterNotNull())
+        val there = songs.byId(userId, ids.filterNotNull()).filterValues { songs.works(userId, it.instance) }
         val found = asked.zip(ids).mapNotNull { (row, id) -> there[id]?.let { row.key to it } }
         // A single-song search can return a recording already on this edition.
         val lacking = asked.filter { row -> found.none { it.first == row.key } }
@@ -120,7 +120,7 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
         }
         if (waits) withTimeoutOrNull(WAIT_MILLIS) { all.first().second.id.await() }
         val ids = all.filter { it.second.id.isCompleted && !it.second.failed }.associate { (song, look) -> song.key to look.id.getCompleted() }
-        val there = songs.byId(userId, ids.values.filterNotNull())
+        val there = songs.byId(userId, ids.values.filterNotNull()).filterValues { songs.works(userId, it.instance) }
         return Answer(
             all.mapNotNull { (song) -> ids[song.key]?.let(there::get)?.let { song.key to it } },
             all.map { it.first.key }.filter { it !in ids },

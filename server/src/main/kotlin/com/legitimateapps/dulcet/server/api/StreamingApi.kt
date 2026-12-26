@@ -47,11 +47,8 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
     }
     fun step(call: Call, value: JsonObject) = extensionReply("dulcetStreamingStep", JsonObject(value + person(call)))
     /** This server as the person's device reaches it. A sign-in never crosses the internet unprotected. */
-    fun origin(call: Call): String {
-        val direct = Players.fromHome(call.ktor) && !ctx.config.clientAddresses.isTrustedProxy(call.ktor.request.local.remoteAddress)
-        val address = call.ktor.origin(usePublicUrl = !direct)
-        if (!address.startsWith("https://") && !direct) throw SubsonicError(0, "Connect at home or use the server's HTTPS address.", "https-required")
-        return address
+    fun origin(call: Call) = call.ktor.origin().also {
+        if (!it.startsWith("https://") && !Players.fromHome(call.ktor)) throw SubsonicError(0, "Connect at home or use the server's HTTPS address.", "https-required")
     }
     return mapOf(
         "getDulcetStreaming" to handler { c -> answer(c) },

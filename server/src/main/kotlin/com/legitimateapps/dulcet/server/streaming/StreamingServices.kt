@@ -820,7 +820,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             val (flow, visit) = page
             val person = personName(flow.userId) ?: return@handle call.respondText("", status = HttpStatusCode.NotFound)
             val nonce = secret(18)
-            call.response.header("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; sandbox allow-top-navigation-by-user-activation")
+            call.response.header("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
             call.response.header("X-Content-Type-Options", "nosniff")
             call.respondText(connectPage(flow.service, person, visit, nonce), ContentType.Text.Html)
         } }

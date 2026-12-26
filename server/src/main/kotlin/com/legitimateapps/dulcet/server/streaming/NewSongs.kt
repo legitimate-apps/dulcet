@@ -272,7 +272,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         for (some in candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).chunked(if (first) FIRST_AT_ONCE else 1)) {
             songs.letPlay()
             val there = coroutineScope {
-                some.map { candidate -> async { known[candidate.row.id] ?: resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row)?.let(songs::keep) } }.awaitAll()
+                some.map { candidate -> async { known[candidate.row.id] ?: quietly(search) { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) } }.awaitAll()
             }
             for ((candidate, id) in some.zip(there)) {
                 kept.add((id ?: continue) to candidate.weight)
@@ -378,9 +378,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         track["provider_mappings"].objects().firstOrNull { it.text("provider_instance") == source.instance && it.text("available") != "false" }?.text("item_id")
 
     private suspend fun resolve(userId: String, row: OpenSongRow, source: StreamingServices.Source, isMeant: Boolean): ServiceSong? {
-        val found = ((services.ask(userId, "music/search") {
+        val answer = services.ask(userId, "music/search") {
             put("search_query", "${row.artist} ${row.title}"); putJsonArray("media_types") { add("track") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
-        } as JsonObject).getValue("tracks") as JsonArray).objects().filter { at(it, source) != null }
+        }
+        val found = ((answer as? JsonObject)?.get("tracks") as? JsonArray ?: throw MusicAssistantFailure(502, "music/search: no list of tracks")).objects().filter { at(it, source) != null }
         val track = same(found, row) ?: return null
         val album = track["album"] as? JsonObject
         if (!isMeant && CHRISTMAS.containsMatchIn(album?.text("name").orEmpty())) return null
@@ -401,15 +402,17 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     private fun seconds(track: JsonObject) = (track["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
 
     private fun same(found: List<JsonObject>, row: OpenSongRow, position: AskedSong? = null): JsonObject? {
-        val byArtist = found.filter { track -> track["artists"].objects().any { SongTitles.sameArtist(name(it), row.artist) } }
-        if (row.isrc != null) byArtist.firstOrNull { isrc(it).equals(row.isrc, true) }?.let { return it }
+        if (row.isrc != null) found.firstOrNull { isrc(it).equals(row.isrc, true) }?.let { return it }
         fun fits(track: JsonObject, key: String, wanted: Int?) =
             wanted == null || (track[key] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }?.let { it == wanted } != false
-        return byArtist.filter { track ->
+        // On an album the title and the place say which one it is; the length only tells two of them apart.
+        val titled = found.filter { track ->
             SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(title(track), row.title) &&
-                (position != null && (row.seconds == 0 || seconds(track) == 0.0) || abs(seconds(track) - row.seconds) <= 4) &&
+                (position != null || abs(seconds(track) - row.seconds) <= 4) &&
                 fits(track, "disc_number", position?.disc) && fits(track, "track_number", position?.track)
-        }.minByOrNull { if (row.seconds == 0) 0.0 else abs(seconds(it) - row.seconds) }
+        }
+        val theirs = titled.filter { track -> track["artists"].objects().any { SongTitles.sameArtist(name(it), row.artist) } }
+        return theirs.ifEmpty { titled.takeIf { position?.track != null && it.size == 1 }.orEmpty() }.minByOrNull { if (row.seconds == 0) 0.0 else abs(seconds(it) - row.seconds) }
     }
 
     /** The songs of one album, each at the first service whose edition has it, for each of [rows] its own or null; nothing where no service has the album. */

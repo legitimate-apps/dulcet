@@ -178,9 +178,10 @@ internal class Players(private val assistant: MusicAssistant, private val settin
 
     // ---- what Music Assistant asks of a player ---------------------------------------------------
 
-    fun install(route: Route, addresses: com.legitimateapps.dulcet.server.auth.ClientAddresses) = route.route("$path/{player}/{rest...}") {
+    fun install(route: Route) = route.route("$path/{player}/{rest...}") {
         handle {
-            if (addresses.isTrustedProxy(call.request.local.remoteAddress) || !fromAssistant(call)) return@handle call.respondText("", status = HttpStatusCode.NotFound)
+            // Reached from anywhere this server is, but meant for Music Assistant alone.
+            if (!fromAssistant(call)) return@handle call.respondText("", status = HttpStatusCode.NotFound)
             val player = call.parameters["player"]?.toIntOrNull()?.let { all.getOrNull(it - 1) }
             val rest = call.parameters.getAll("rest").orEmpty().joinToString("/")
             when {
@@ -204,7 +205,8 @@ internal class Players(private val assistant: MusicAssistant, private val settin
      */
     private fun fromAssistant(call: RoutingCall): Boolean {
         val peer = call.request.local.remoteAddress.substringBefore('%')
-        val ok = callback(call) && fromHome(call) &&
+        // Music Assistant can stand in the same network as a trusted proxy, so its address alone says nothing.
+        val ok = fromHome(call) &&
             call.request.headers.getAll("Host")?.singleOrNull()?.equals(authority, ignoreCase = true) == true &&
             call.request.headers.names().none { it.startsWith("X-Forwarded-", ignoreCase = true) }
         if (!ok && refused.size < 20 && refused.add(peer)) log.warn("refused a call to this server's players from outside the home network or through a proxy")

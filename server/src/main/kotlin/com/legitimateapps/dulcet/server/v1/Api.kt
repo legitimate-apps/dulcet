@@ -381,9 +381,9 @@ class DulcetApi(private val ctx: ServerContext) {
     }
     private fun serverInfo() = j("name" to "Dulcet Server","version" to com.legitimateapps.dulcet.server.SERVER_VERSION,"instanceId" to ctx.journal.serverId)
 }
-fun ApplicationCall.origin(usePublicUrl: Boolean = true): String {
+fun ApplicationCall.origin(): String {
     configuredRoute()?.let { return it.base }
-    if (usePublicUrl) attributes.getOrNull(contextKey)?.config?.publicUrl?.let { return it }
+    attributes.getOrNull(contextKey)?.config?.publicUrl?.let { return it }
     val host=request.headers[HttpHeaders.Host] ?: "localhost"
     if(host.any { it=='\r'||it=='\n'||it=='/'||it=='\\' }) throw ApiProblem(400,"invalid-request")
     return "${request.local.scheme}://$host"
