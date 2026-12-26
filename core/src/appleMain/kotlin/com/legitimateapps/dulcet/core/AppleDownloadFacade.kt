@@ -567,6 +567,18 @@ public class AppleDownloadClient(
 
     private var identityUnavailable = false
 
+    public fun prepareServerCheck(completion: (String?, String?) -> Unit): AppleDownloadOperation =
+        AppleDownloadOperationImpl(scope) {
+            val base = selectedDownloadRoute ?: account.normalizedBaseUrl
+            val target = try {
+                LocalHttpConnectionPolicy(systemHostResolver()).targetFor(
+                    "${base.trimEnd('/')}/.well-known/dulcet", account.allowLocalHttp,
+                )
+            } catch (_: Throwable) { null }
+            currentCoroutineContext().ensureActive()
+            try { completion(target?.url, target?.hostHeader) } catch (_: Throwable) { }
+        }
+
     public fun checkServerNow() {
         serverNotBefore = 0
     }
