@@ -711,9 +711,10 @@ class PlaybackService : MediaLibraryService() {
 
         internal fun takeOver(start: PlaybackStart) {
             val service = running ?: return
-            if (service.notice !is Opening) return
+            if (service.notice !is Opening && service.playback?.state?.value?.playWhenReady == true) return
             pending = start
-            service.promote(start, start.generation)
+            if (service.notice is Opening) service.promote(start, start.generation)
+            else service.notice = Media3
             if (start.job.isActive) service.surfacePlayer?.show(start)
         }
 
@@ -779,12 +780,12 @@ class PlaybackService : MediaLibraryService() {
             if (pending !== start) return
             pending = null
             if (service == null) return
-            val opening = service.notice as? Opening ?: return
-            if (opening.generation != start.generation) return
+            val opening = service.notice as? Opening
+            if (opening != null && opening.generation != start.generation) return
             val accepted = service.playback?.state?.value?.playWhenReady == true
-            if (!accepted) service.removeStart()
+            if (opening != null && !accepted) service.removeStart()
             service.surfacePlayer?.show(null)
-            if (accepted) service.handOver(opening)
+            if (opening != null && accepted) service.handOver(opening)
         }
 
         fun showWidgetPaused(context: Context) = PlaybackWidgetState.markStopped(context)

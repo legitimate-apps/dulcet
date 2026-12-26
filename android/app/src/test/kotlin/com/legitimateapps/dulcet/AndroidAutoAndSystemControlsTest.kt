@@ -90,11 +90,13 @@ class AndroidAutoAndSystemControlsTest {
             val item = androidx.media3.common.MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build()
             val result = callback.onSetMediaItems(service.sessions.single(), caller, mutableListOf(item), 0, 0L)
             assertFalse(result.isDone)
+            assertTrue(PlaybackService.opening(player.providerInstanceId))
             assertFalse(player.additionStartsPlayback)
             player.addToQueue(listOf(AndroidTrack(player.providerInstanceId, "next", "Next")),
                 AndroidQueueInsertion.PlayNext, AndroidQueueSource.Library, "Songs")
-            player.pause()
+            PlaybackService.pauseOpening(player.providerInstanceId)
             assertTrue(result.isCancelled)
+            assertFalse(PlaybackService.opening(player.providerInstanceId))
             assertEquals(1, player.state.value.droppedAdditions?.trackCount)
         } finally {
             callback.close()
