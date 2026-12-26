@@ -1275,8 +1275,7 @@ public class AndroidPlaybackController internal constructor(
         if (snapshot.entries.isEmpty()) return false
         if (activePlan != null || startJob?.isActive == true || resolution?.isActive == true) return true
         if (heldStart != null && !contactOpen()) return networkAvailable && !isServerIdentityRejected
-        val index = (snapshot.currentIndex ?: snapshot.entries.lastIndex).coerceIn(0, snapshot.entries.lastIndex)
-        return networkAvailable || localPlans?.isLocallyPlayable(snapshot.entries[index].itemId.rawId) == true
+        return snapshot.currentIndex != null
     }
 
     /**
@@ -1366,14 +1365,14 @@ public class AndroidPlaybackController internal constructor(
                 queue.retryCurrentForRouteRecovery(true).takeIf { it.startDirective != null } else null
             val retry = routeRecovery ?: if (failed) queue.retryCurrent(allowUnavailableCurrent = allowRemoteRetry)
                 else queue.restartCurrent(ServerId(account.providerInstanceId))
-            remoteRetryAttempt = retry.startDirective?.attemptId?.takeIf { failed && allowRemoteRetry }
-            if (failed && retry.startDirective == null) {
+            remoteRetryAttempt = retry.startDirective?.attemptId?.takeIf { allowRemoteRetry }
+            if (retry.startDirective == null) {
                 wantsPlay = false
                 if (!contactOpen()) needsReconnect = true
                 publish()
                 return
             }
-            transition(retry, preserveRouteRecovery = routeRecovery != null, boundaryRecovery = routeRecovery != null)
+            transition(retry, preserveRouteRecovery = routeRecovery != null, boundaryRecovery = !failed || routeRecovery != null)
         } else {
             wantsPlay = true
             syncDataSourcePaused()

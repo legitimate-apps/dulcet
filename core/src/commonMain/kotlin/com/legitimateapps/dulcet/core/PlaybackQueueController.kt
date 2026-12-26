@@ -1016,7 +1016,7 @@ internal class PlaybackQueueController(
         if (queues.activeServerId() != serverId) return emptyTransition()
         val state = queues.load(serverId)
         val entry = state.currentIndex?.let(state.entries::get) ?: return emptyTransition()
-        return beginSession(entry, replacingQueue = false, resume = true)
+        return beginSession(entry, replacingQueue = false, resume = true, allowUnavailableCurrent = waitsForServer)
     }
 
     /**

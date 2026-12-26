@@ -861,6 +861,31 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun playAfterStopWaitsForReceptionUntilPauseOrTheOutageLimit() {
+        for (until in listOf("reception", "pause", "timeout")) Fixture().use { f ->
+            val player = f.controller.sessionPlayer
+            f.controller.playSong(OWNER, "a", "A")
+            player.stop()
+            f.controller.setNetworkAvailable(false)
+            assertTrue(f.controller.canStartFromMediaButton())
+            player.play()
+            assertTrue(f.controller.state.value.playWhenReady)
+            assertEquals("Buffering", f.controller.state.value.phase)
+            assertFalse(f.probe.requested)
+            if (until == "pause") player.pause()
+            if (until == "timeout") {
+                val limit = AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(limit))
+                mainScheduler.advanceTimeBy(limit + 1)
+                assertEquals(DomainError.Transport.Unreachable, f.controller.state.value.error)
+            }
+            f.controller.setNetworkAvailable(true)
+            assertEquals(until == "reception", f.probe.requested)
+            assertEquals(until == "reception", f.controller.state.value.playWhenReady)
+            assertEquals(if (until == "reception") 2 else 1, f.prepared.size)
+        }
+    }
+
     @Test fun stopThenPlayPreservesRestoredQueueAndRestartsTheCurrentSelection() {
         Fixture(savedOwner = OWNER, savedSongs = listOf("A", "B", "C")).use { f ->
             val queues = PersistentQueueStore(f.store.database)
