@@ -194,16 +194,24 @@ internal class TvMediaKeys {
     private var player: AndroidPlaybackController? = null
     private val waiting = mutableListOf<AndroidPlaybackController.() -> Unit>()
     private var choice = 0L
+    private var account: String? = null
     private var signedOut = false
 
     fun clear() {
+        account = null
+        signedOut = false
         player = null
         waiting.clear()
     }
 
     fun bind(accountId: String?, controller: AndroidPlaybackController?) {
-        signedOut = accountId == null
-        if (signedOut || controller != null && controller.providerInstanceId != accountId) return clear()
+        if (accountId == null || controller != null && controller.providerInstanceId != accountId) {
+            clear()
+            signedOut = true
+            return
+        }
+        if (account != null && account != accountId) waiting.clear()
+        account = accountId
         player = controller?.takeUnless { it.isClosed }
         val ready = player ?: return
         if (choice == AndroidPlaybackController.playbackChoice) waiting.forEach { it(ready) }
@@ -226,7 +234,11 @@ internal class TvMediaKeys {
             KeyEvent.KEYCODE_MEDIA_REWIND -> { { seekStep(-SEEK_STEP_MILLISECONDS) } }
             else -> return false
         }
-        val ready = player
+        val ready = player?.takeUnless { it.isClosed }
+        if (ready == null && (event.keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE || event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP)) {
+            waiting.clear()
+            return PlaybackService.interruptPlayback(account, stop = event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP)
+        }
         if (ready != null) {
             action(ready)
         } else if (event.repeatCount == 0) {

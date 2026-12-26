@@ -66,6 +66,20 @@ class TvSavedLaunchNowPlayingTest {
         context.deleteDatabase("dulcet.db")
     }
 
+    @Test fun pauseThenBackCancelsTheSongBeforeThePlayerArrives() {
+        var played = false
+        val choice = com.legitimateapps.dulcet.playback.PlaybackBinding(context).prepare("saved", "Opening") { { played = true } }
+        val intent = checkNotNull(shadowOf(context).nextStartedService)
+        val keys = TvMediaKeys()
+        assertTrue(keys.press(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)))
+        keys.clear()
+        assertTrue(choice.isCancelled)
+        service = Robolectric.buildService(PlaybackService::class.java).create()
+        service!!.get().onStartCommand(intent, 0, 1)
+        assertFalse(played)
+        assertFalse(PlaybackService.opening("saved"))
+    }
+
     @Test fun nextPressedWhileOpeningMovesOneSongWhenThePlayerArrives() {
         val saved = AndroidAccountCredentialStore(context).save("Fixture", server.url, "u", "p", true)
         leaveEarlierRun(context, saved.id, server.url, listOf("jazz-song-1", "jazz-song-2", "ambient-song-1"), emptyList())

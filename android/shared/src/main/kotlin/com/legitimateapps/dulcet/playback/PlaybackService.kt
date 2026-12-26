@@ -891,8 +891,17 @@ class PlaybackService : MediaLibraryService() {
         public fun openingTitle(accountId: String): String? = pending?.takeIf { it.accountId == accountId }?.title
 
         public fun pauseOpening(accountId: String) {
-            val start = pending?.takeIf { it.accountId == accountId } ?: return
-            running?.playback?.takeIf { it.providerInstanceId == accountId }?.pause() ?: start.job.cancel()
+            if (pending?.accountId == accountId) interruptPlayback(accountId, stop = false)
+        }
+
+        /** A remote can reach the foreground activity before either its account or its player arrives. */
+        public fun interruptPlayback(accountId: String?, stop: Boolean): Boolean {
+            val start = pending ?: running?.delivered
+            val owner = start?.accountId ?: running?.installed()?.providerInstanceId ?: return false
+            if (accountId != null && accountId != owner) return false
+            val player = running?.playback?.takeIf { !it.isClosed && it.providerInstanceId == owner }
+            if (player == null) start?.job?.cancel() else if (stop) player.stop() else player.pause()
+            return true
         }
 
         internal fun takeOver(start: PlaybackStart) {
