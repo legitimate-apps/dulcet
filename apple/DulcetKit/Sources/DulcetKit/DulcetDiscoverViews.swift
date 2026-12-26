@@ -174,7 +174,7 @@ struct DulcetDiscoverDetailView: View {
         }
         .dulcetPageBarItem(.more, isShown: item?.kind == "album" && !albumReferences.isEmpty) { albumMore }
         .dulcetServiceSongs()
-        .task(id: lacking.isEmpty ? nil : lacking.map(\.id)) {
+        .task(id: lacking.isEmpty ? nil : lacking.map(\.id) + ["\(service?.turn ?? 0)"]) {
             // One question for all of them, as the page opens. The songs it finds turn black.
             if let item, let service, !lacking.isEmpty { service.askAgain(lacking); await service.find(lacking, on: item, tracks: songCount) }
         }
@@ -230,6 +230,20 @@ struct DulcetDiscoverDetailView: View {
     private var lacking: [DulcetDiscoverItem] {
         guard service != nil, item?.kind == "album" else { return [] }
         return (detail.album?.tracks.items ?? []).filter { model.references(for: $0).isEmpty }
+    }
+
+    /// Play and Shuffle. Whether songs are missing shows only with the album's list, so a tap before it waits a little.
+    private func playAlbum(_ ref: DulcetDiscoverLibraryRef?, title: String, shuffle: Bool = false) {
+        guard let presentationStore else { return }
+        let play = { @MainActor in
+            if lacking.isEmpty, let ref { presentationStore.playDiscoverAlbum(ref, title: title, shuffle: shuffle) } else { playAll(shuffle: shuffle) }
+        }
+        guard service != nil, detail.album == nil, detail.loading else { return play() }
+        let choice = presentationStore.notePlaybackChoice(), began = ContinuousClock.now
+        Task {
+            while detail.album == nil, detail.loading, ContinuousClock.now - began < .seconds(5) { try? await Task.sleep(for: .milliseconds(100)) }
+            if presentationStore.playbackChoice == choice { play() }
+        }
     }
 
     /// The whole album in its order, from `song`: what is here and what a service plays.
@@ -352,16 +366,14 @@ struct DulcetDiscoverDetailView: View {
             lacking.contains { presentationStore?.isPlayingOutside($0) == true } ? presentationStore?.nowPlayingStreamed.map { .song($0.id) } : nil
         }
         return DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: presentationStore?.playsTarget(target) == true) {
-            presentationStore?.pressPlay(target) {
-                if lacking.isEmpty, let ref { presentationStore?.playDiscoverAlbum(ref, title: title) } else { playAll() }
-            }
+            presentationStore?.pressPlay(target) { playAlbum(ref, title: title) }
         }
         .accessibilityIdentifier("discover.album.play")
     }
 
     private func shuffleButton(_ ref: DulcetDiscoverLibraryRef?, title: String) -> some View {
         DulcetHeaderShuffleAction(isEnabled: true) {
-            if lacking.isEmpty, let ref { presentationStore?.playDiscoverAlbum(ref, title: title, shuffle: true) } else { playAll(shuffle: true) }
+            playAlbum(ref, title: title, shuffle: true)
         }
         .accessibilityIdentifier("discover.album.shuffle")
     }
