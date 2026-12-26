@@ -18,25 +18,30 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** A song as an app shows it. [key] is the app's own, to know it again. */
-class AskedSong(val key: String, val artist: String, val title: String, val seconds: Int?, val isrc: String?) {
+data class AskedSong(val key: String, val artist: String, val title: String, val seconds: Int?, val isrc: String?, val disc: Int? = null, val track: Int? = null) {
+    fun row() = OpenSongRow("", title, artist, seconds ?: 0, isrc, false, null, 0)
+
     companion object {
         fun of(said: JsonObject): AskedSong {
             fun text(name: String) = (said[name] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
+            fun position(name: String) = (said[name] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
+            fun duration(name: String) = (said[name] as? JsonPrimitive)?.doubleOrNull?.takeIf { it in 1.0..86_400.0 }?.roundToInt()
             return AskedSong(
                 text("key")!!.also { require(it.length <= 300) }, text("artist")!!.also { require(it.length <= 300) }, text("title")!!.also { require(it.length <= 500) },
-                (said["seconds"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it in 1.0..86_400.0 }?.roundToInt(), text("isrc")?.takeIf { it.length <= 20 },
+                duration("duration") ?: duration("seconds"), text("isrc")?.takeIf { it.length <= 20 }, position("disc"), position("track"),
             )
         }
     }
 }
 
 /** The album an app shows, whose songs are asked for together. */
-class AskedAlbum(val title: String, val artist: String, val tracks: Int?) {
+data class AskedAlbum(val title: String, val artist: String, val tracks: Int?) {
     companion object {
         fun of(said: JsonObject): AskedAlbum {
             fun text(name: String) = (said[name] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }!!.also { require(it.length <= 500) }
@@ -60,39 +65,36 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
 
     fun forget(userId: String) { looks.keys.removeIf { it.userId == userId }; albums.keys.removeIf { it.first == userId } }
 
-    private class Album(val began: Long, val work: Deferred<Boolean?>)
-    private val albums = ConcurrentHashMap<Pair<String, String>, Album>()
+    private class Album(val began: Long, val work: Deferred<List<String?>?>)
+    private val albums = ConcurrentHashMap<Triple<String, AskedAlbum, List<AskedSong>>, Album>()
 
     /** Two calls to a service instead of one for each song. Without the album there nothing is said of the songs. */
     suspend fun look(userId: String, album: AskedAlbum, asked: List<AskedSong>, now: Long = System.currentTimeMillis()): Answer {
         if (services.of(userId).none { it.working }) return Answer(emptyList(), asked.map { it.key }, emptyList())
-        // Its album was here already, and the ones it lacked are looked for one by one.
-        if (asked.all { song -> looks[key(userId, song)]?.let { !it.id.isCompleted || it.id.getCompleted() != null } == true }) return look(userId, asked, now).let { Answer(it.found, it.waiting, it.missing, albumFound = true) }
         if (albums.size > MOST) albums.entries.removeIf { it.value.work.isCompleted }
-        val key = userId to listOf(album.artist, album.title, album.tracks?.toString().orEmpty(), *asked.map { "${it.title} ${it.seconds} ${it.isrc}" }.toTypedArray()).joinToString("\n")
+        val key = Triple(userId, album, asked)
         val held = albums.compute(key) { _, held ->
             held?.takeIf { now - it.began < ALBUM_MILLIS } ?: Album(now, scope.async(Dispatchers.IO) {
                 turns.computeIfAbsent(userId) { Semaphore(1) }.withPermit {
                     try {
-                        val found = finder.album(userId, album.title, album.artist, album.tracks, asked.map { OpenSongRow("", it.title, it.artist, it.seconds ?: 0, it.isrc, false, null, 0) })
-                        found?.forEachIndexed { n, song -> if (song != null) looks[key(userId, asked[n])] = Look(now).also { it.id.complete(songs.keep(song)) } }
-                        found != null
+                        finder.album(userId, album.title, album.artist, album.tracks, asked)?.map { it?.let(songs::keep) }.orEmpty()
                     } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
                 }
             })
         }!!
         // Null, too, when Music Assistant is away: the next one who asks looks again.
-        val isThere = withTimeoutOrNull(WAIT_MILLIS) { held.work.await().also { if (it == null) albums.remove(key, held) } }
-        if (isThere == null) return Answer(emptyList(), asked.map { it.key }, emptyList())
-        if (!isThere) return Answer(emptyList(), emptyList(), emptyList(), albumFound = false)
-        // One this edition lacks can be elsewhere: that is looked for while the others play.
-        val lacking = asked.filter { looks[key(userId, it)]?.id?.let { id -> id.isCompleted && id.getCompleted() != null } != true }
-        val rest = if (lacking.isEmpty()) null else look(userId, lacking, now, waits = false)
-        val ids = asked.associate { it.key to looks[key(userId, it)]?.id?.takeIf { id -> id.isCompleted }?.getCompleted() }
-        val there = songs.byId(userId, ids.values.filterNotNull())
-        val found = asked.mapNotNull { song -> ids[song.key]?.let(there::get)?.let { song.key to it } }
-        val missing = rest?.missing.orEmpty()
-        return Answer(found, asked.map { it.key }.filter { key -> key !in missing && found.none { it.first == key } }, missing, albumFound = true)
+        val ids = withTimeoutOrNull(WAIT_MILLIS) { held.work.await().also { if (it == null) albums.remove(key, held) } }
+            ?: return Answer(emptyList(), asked.map { it.key }, emptyList())
+        if (ids.isEmpty()) return Answer(emptyList(), emptyList(), emptyList(), albumFound = false)
+        val there = songs.byId(userId, ids.filterNotNull())
+        val found = asked.zip(ids).mapNotNull { (row, id) -> there[id]?.let { row.key to it } }
+        // A single-song search can return a recording already on this edition.
+        val lacking = asked.filter { row -> found.none { it.first == row.key } }
+        if (lacking.isEmpty()) return Answer(found, emptyList(), emptyList(), albumFound = true)
+        val rest = look(userId, lacking, now, waits = false)
+        val all = (found + rest.found).distinctBy { it.second.id }.distinctBy { it.second.recording }.toMap()
+        return Answer(asked.mapNotNull { row -> all[row.key]?.let { row.key to it } }, rest.waiting,
+            asked.map { it.key }.filter { it !in all && it !in rest.waiting }, albumFound = true)
     }
 
     private fun key(userId: String, song: AskedSong) = Key(userId, song.artist, song.title, song.seconds, song.isrc)
@@ -136,7 +138,7 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
         val row = when {
             known != null -> OpenSongRow(known.id, asked.title, asked.artist, asked.seconds ?: known.seconds, asked.isrc ?: known.isrc, known.explicit, known.preview, known.rank, known.cover)
             // Without a length or a recording's number, a title alone could be any version.
-            asked.seconds != null || asked.isrc != null -> OpenSongRow("", asked.title, asked.artist, asked.seconds ?: 0, asked.isrc, false, null, 0)
+            asked.seconds != null || asked.isrc != null -> asked.row()
             else -> return null
         }
         return finder.resolve(userId, row, isMeant = true)

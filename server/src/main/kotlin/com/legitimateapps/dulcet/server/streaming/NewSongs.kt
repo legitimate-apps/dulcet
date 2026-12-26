@@ -388,23 +388,25 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         .mapNotNull { it as? kotlinx.serialization.json.JsonArray }.firstOrNull { (it.firstOrNull() as? JsonPrimitive)?.content == "isrc" }?.let { (it[1] as JsonPrimitive).content }
     private fun seconds(track: JsonObject) = (track["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
 
-    /** The one of [found] that is [row]: the same recording by its number, else the same title and version, as long and by the artist. */
-    private fun same(found: List<JsonObject>, row: OpenSongRow) = found.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
-        ?: found.firstOrNull { track ->
-            SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(title(track), row.title) && abs(seconds(track) - row.seconds) <= 4 &&
-                track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
-        }
-
-    /** The one of an album's [songs] that is [row]. Its title says which it is there; the length only tells two of one title apart. */
-    private fun onAlbum(songs: List<JsonObject>, row: OpenSongRow) = songs.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
-        ?: songs.filter { SongTitles.work(name(it)) == SongTitles.work(row.title) && SongTitles.sameVersion(title(it), row.title) }.minByOrNull { abs(seconds(it) - row.seconds) }
+    private fun same(found: List<JsonObject>, row: OpenSongRow, position: AskedSong? = null): JsonObject? {
+        val byArtist = found.filter { track -> track["artists"].objects().any { SongTitles.sameArtist(name(it), row.artist) } }
+        if (row.isrc != null) byArtist.firstOrNull { isrc(it).equals(row.isrc, true) }?.let { return it }
+        fun fits(track: JsonObject, key: String, wanted: Int?) =
+            wanted == null || (track[key] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }?.let { it == wanted } != false
+        return byArtist.filter { track ->
+            SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(title(track), row.title) &&
+                (position != null && (row.seconds == 0 || seconds(track) == 0.0) || abs(seconds(track) - row.seconds) <= 4) &&
+                fits(track, "disc_number", position?.disc) && fits(track, "track_number", position?.track)
+        }.minByOrNull { if (row.seconds == 0) 0.0 else abs(seconds(it) - row.seconds) }
+    }
 
     /** The songs of one album, each at the first service whose edition has it, for each of [rows] its own or null; nothing where no service has the album. */
-    internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>): List<ServiceSong?>? {
+    internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<AskedSong>): List<ServiceSong?>? {
         val all = arrayOfNulls<ServiceSong>(rows.size)
+        val used = HashSet<String>()
         try {
             services.of(userId).filter { it.working }.also { check(it.isNotEmpty()) }.firstAnswer { source ->
-                album(userId, title, artist, tracks, rows, source)?.forEachIndexed { n, song -> if (all[n] == null) all[n] = song }
+                album(userId, title, artist, tracks, rows, source)?.forEachIndexed { n, song -> if (all[n] == null && song != null && used.add(song.recording)) all[n] = song }
                 all.takeIf { found -> found.all { it != null } }
             }
         } catch (error: CancellationException) { throw error } catch (error: Exception) {
@@ -414,7 +416,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         return all.asList().takeIf { found -> found.any { it != null } }
     }
 
-    private suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>, source: StreamingServices.Source): List<ServiceSong?>? {
+    private suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<AskedSong>, source: StreamingServices.Source): List<ServiceSong?>? {
         val albums = ((services.ask(userId, "music/search") {
             put("search_query", "$artist $title"); putJsonArray("media_types") { add("album") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
         } as JsonObject).getValue("albums") as JsonArray).objects().filter { album ->
@@ -423,7 +425,14 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         // Editions of one name: the one that holds most of what is asked for.
         return albums.take(EDITIONS).firstNotNullOfOrNull { album ->
             val on = (services.ask(userId, "music/albums/album_tracks") { put("item_id", at(album, source)); put("provider_instance_id_or_domain", source.instance) } as JsonArray).objects().filter { at(it, source) != null }
-            val matched = rows.map { row -> onAlbum(on, row)?.let { song(userId, row, it, source, album) } }
+            val remaining = on.toMutableList()
+            val matched = rows.map { asked ->
+                val row = asked.row()
+                same(remaining, row, asked)?.let { track ->
+                    remaining.removeAll { at(it, source) == at(track, source) }
+                    song(userId, row, track, source, album)
+                }
+            }
             matched.takeIf { found -> found.any { it != null } && (found.all { it != null } || tracks == null || on.size >= tracks || album === albums.last()) }
         }
     }

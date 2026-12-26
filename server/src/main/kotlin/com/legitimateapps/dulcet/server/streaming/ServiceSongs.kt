@@ -62,6 +62,7 @@ class ServiceSong(
 ) {
     /** The connection it comes from, by its name at Music Assistant. */
     val instance get() = uri.substringBefore("://")
+    internal val recording get() = isrc?.takeIf { it.isNotBlank() }?.uppercase() ?: "$service:${uri.substringAfter("://")}"
 }
 
 /**

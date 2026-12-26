@@ -1,7 +1,10 @@
 package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.streaming.AskedAlbum
+import com.legitimateapps.dulcet.server.streaming.AskedSong
 import com.legitimateapps.dulcet.server.streaming.ServiceSong
+import com.legitimateapps.dulcet.server.v1.j
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -41,6 +44,19 @@ class ServiceSongsTest {
                 } }
             }
         } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun `two performers on a compilation get their own recordings of the same title`() = station {
+        fun item(id: String, artist: String, track: Int) = j("name" to "Home", "artists" to listOf(j("name" to artist)),
+            "provider_mappings" to listOf(j("provider_instance" to "tidal-a", "item_id" to id)), "track_number" to track)
+        assistant.setup = { command, _ -> when (command) {
+            "music/search" -> 200 to j("albums" to listOf(item("album", "Various", 0))).toString()
+            "music/albums/album_tracks" -> 200 to listOf(item("a", "First", 1), item("b", "Second", 2), item("c", "First", 3)).toString()
+            else -> null
+        } }
+        val rows = listOf(AskedSong("two", "Second", "Home", null, null), AskedSong("three", "First", "Home", null, null, track = 3))
+        val answer = ctx.serviceSongs.look(user, rows, AskedAlbum("Home", "Various", 3))
+        assertEquals(listOf("b", "c"), answer.found.map { it.second.uri.substringAfterLast('/') })
     }
 
     @Test fun `a late library count cannot bring back listening history after disconnect`() = station {

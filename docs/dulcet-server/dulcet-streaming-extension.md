@@ -51,8 +51,9 @@ not played. Once a service is connected the same songs are looked for there firs
 within eight seconds. A new `session` of that station then opens with it.
 
 **One particular song.** `findDulcetStreamingSongs` takes `songs`, in the body of a POST, a JSON array of up to 25 the library
-lacks, in the order they would play: `key`, the app's own to know the song again, `artist`, `title`, and where known `seconds` and
-`isrc`. It answers as soon as the first of them is settled, within eight seconds: `found[]` with `key` and the `song`, which plays
+lacks, in the order they would play: `key`, the app's own to know the song again, `artist`, `title`, and where known `isrc`, `disc` and
+`track` (positive integers, starting at 1), and `duration` in seconds (also accepted as `seconds`).
+Album matches require the track artist and use each recording only once. It answers as soon as the first of them is settled, within eight seconds: `found[]` with `key` and the `song`, which plays
 like one of Radio's; `waiting[]`, the keys still being looked for, to be asked for again; and `missing[]`, those no connected
 service has. With `album` beside them, a JSON object with `title`, `artist` and
 optionally `tracks`, the album is looked for and the songs on it, which asks a service twice instead of once for each song.
