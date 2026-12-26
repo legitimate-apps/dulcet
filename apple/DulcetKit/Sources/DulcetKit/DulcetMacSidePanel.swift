@@ -146,6 +146,7 @@ struct DulcetMacPanelContent: View {
                     track: player.current,
                     elapsed: elapsed,
                     isPlaying: player.isPlaying,
+                    progressing: player.phase == .progressing,
                     lineColor: .primaryTextOnWindow,
                     canSeek: player.seekability == .seekable,
                     onSeek: { store.sendPlaybackControl(.seek($0)) }

@@ -932,10 +932,20 @@ internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<Cach
 internal fun parseReaderStarred(body: String): CacheEntities {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val starred = payload["starred2"] as? JsonObject ?: malformed()
+    // Membership is explicit even on servers that omit the starred timestamp.
     return CacheEntities(
-        artists = starred.arrayOrEmpty("artist").map { (it as? JsonObject ?: malformed()).readerArtist() },
-        albums = starred.arrayOrEmpty("album").map { (it as? JsonObject ?: malformed()).readerAlbum() },
-        tracks = starred.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) },
+        artists = starred.arrayOrEmpty("artist").map {
+            val artist = (it as? JsonObject ?: malformed()).readerArtist()
+            artist.copy(userState = artist.userState.copy(starred = true))
+        },
+        albums = starred.arrayOrEmpty("album").map {
+            val album = (it as? JsonObject ?: malformed()).readerAlbum()
+            album.copy(userState = album.userState.copy(starred = true))
+        },
+        tracks = starred.arrayOrEmpty("song").map {
+            val track = (it as? JsonObject ?: malformed()).readerTrack(null)
+            track.copy(userState = track.userState.copy(starred = true))
+        },
     )
 }
 

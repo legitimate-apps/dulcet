@@ -372,7 +372,8 @@ extension DulcetSystemActions {
     public func play(_ wish: DulcetSpokenWish, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil, next: Bool? = nil) async throws {
         switch wish {
         case .anything where next == nil: try await playSomething()
-        case .anything, .library: try await shuffleLibrary(next: next)
+        case .anything: try await shuffleLibrary(next: next, allowServerFallback: true)
+        case .library: try await shuffleLibrary(next: next)
         case .favourites: try await playFavourites(shuffle: shuffle, next: next)
         case .similar: try await playSimilar(next: next)
         case let .music(requests):
@@ -604,7 +605,7 @@ extension DulcetSystemActions {
         if !session.isDeviceOffline {
             if let top = try? await window(.artistTopSongs(rawID: raw), patience: 40, in: session).playableTracks, !top.isEmpty { return .init(first: top) }
         }
-        let own = of(session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack))
+        let own = of(session.myLibrary.unfilteredSongs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack))
         if !own.isEmpty { return .init(first: own) }
         await untilConnected(session)
         guard session.serverAnswers else { return .init(first: of(try await window(.downloaded, patience: 60, in: session).playableTracks)) }
@@ -627,7 +628,7 @@ extension DulcetSystemActions {
     public func playSomething() async throws {
         _ = try await readySession(patience: 40)
         guard let store else { throw Failure.connect }
-        if store.snapshot.nowPlaying != nil { store.sendPlaybackControl(.play) } else { try await shuffleLibrary() }
+        if store.snapshot.nowPlaying != nil { store.sendPlaybackControl(.play) } else { try await shuffleLibrary(allowServerFallback: true) }
     }
 
     /// A station from the song that plays.

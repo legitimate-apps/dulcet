@@ -1612,10 +1612,25 @@ class MyLibraryTest {
         assertEquals(1, env.database.database.protectedReservedDataQueries.selectPendingMutations(SessionEnv.BINDING.serverId).executeAsList().size)
     }
 
+    @Test
+    fun removingASongAlsoChecksArtistsChangedElsewhere() = sessionTest { env ->
+        val server = albumSongsServer()
+        server.serverAdd("artist", "artist-2")
+        server.serverAdd("song", song(3, 1))
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        server.serverRemove("artist", "artist-2")
+        server.serverAdd("artist", "artist-1")
+        session.myLibrary.remove(track(3, 1))
+        advanceUntilIdle()
+        assertEquals(listOf("artist-1"), session.library().artists.filter { it.explicitlyAdded }.map { it.record.rawId })
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
+    }
+
     /**
      * Downloaded-album rechecks, missing artist pictures and full-catalog Songs walks wait for an
      * unmetered network; a stamp-less server skips periodic album rechecks; and removing one song
-     * avoids a full library re-read when the probe totals and songSet still fit.
+     * avoids a full library re-read when the incremental read accounts for all members.
      */
     @Test
     fun bulkWalksWaitForUnmeteredNetworkAndSingleSongRemovalAvoidsFullRead() = sessionTest { env ->
@@ -1655,14 +1670,14 @@ class MyLibraryTest {
         advanceUntilIdle()
         assertEquals(albumsBeforeNoEpoch, server.count("getAlbum"), "stamp-less server skips periodic album recheck")
 
-        // Removing one song updates locally and verifies via the size=1 probe without reading everything again.
+        // Removing one song updates locally and verifies changes since the previous read without reading everything again.
         server.inner.base.lastScan = "2026-09-25T10:00:00Z"
         val beforeRemove = server.requests.size
         session.myLibrary.remove(track(3, 1))
         advanceUntilIdle()
         val libraryAfter = server.requests.drop(beforeRemove).filter { it.endpoint == "getDulcetLibrary" }
         assertTrue(libraryAfter.isNotEmpty(), "fixture: probe ran after removal")
-        assertTrue(libraryAfter.all { it.parameters["size"] == "1" }, "single-song removal must not trigger a full walk: $libraryAfter")
+        assertTrue(libraryAfter.all { it.parameters["size"] == "1" || "since" in it.parameters }, "single-song removal must not trigger a full walk: $libraryAfter")
         assertEquals(setOf(song(3, 0), song(3, 2)), session.library().songIds().toSet())
         assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
     }

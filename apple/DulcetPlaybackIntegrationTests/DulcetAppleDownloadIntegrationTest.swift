@@ -16,6 +16,29 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
     private let fixtureUsername = "dulcet-admin"
     private let fixturePassword = "dulcet-ci-canary-password"
 
+    func testEmptyDownloadQueueStaysQuietThroughRecovery() async throws {
+        let server = try ProductionPathLoopbackServer(audio: Data(), answersIdentity: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let database = "quiet-downloads-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: database, downloadRootURL: root,
+                                                      sessionConfiguration: .ephemeral)
+        defer {
+            controller.disconnect()
+            server.stop()
+            removeAdapterTestDatabase(database)
+            try? FileManager.default.removeItem(at: root)
+        }
+        controller.configure(account: DulcetPlaybackAccount(providerInstanceID: providerInstanceID,
+            normalizedServerURL: server.baseURL.absoluteString, username: fixtureUsername, password: fixturePassword,
+            allowLocalHTTP: true, credentialGeneration: 1))
+        try await waitUntil(timeout: .seconds(5), failureMessage: "membership never started") {
+            controller.myLibraryPlansStarted > 0
+        }
+        controller.serverAnswersAgain()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(server.requestPaths.isEmpty)
+    }
+
     func testChunkedStreamsRequireTheTerminatingChunkBeforeCachePromotion() async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
@@ -973,9 +996,8 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
             removeAdapterTestDatabase(databaseName)
         }
         controller.configure(account: account)
-        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile during validation") {
-            controller.offlineLibraryStorage.cacheBudgetBytes > 0 &&
-                server.requestPaths.contains { $0.contains("ping") }
+        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile") {
+            controller.offlineLibraryStorage.cacheBudgetBytes > 0
         }
 
         let track = DulcetTrack(
@@ -993,6 +1015,9 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(controller.status(for: track.id), .queued,
             "A manual download queued while validation is pending must report .queued rather than vanishing")
 
+        try await waitUntil(timeout: .seconds(5), failureMessage: "queued download did not start validation") {
+            server.hasHeldIdentityAnswer
+        }
         // The path returning supersedes any validation from the previous path.
         controller.networkPathChanged(reachable: false, restricted: false)
         controller.networkPathChanged(reachable: true, restricted: false)
@@ -4133,6 +4158,10 @@ final class BindingSavedCredentials: DulcetProviderInstanceCredentialStoring {
     func save(_ request: DulcetAccountConnectRequest, providerInstanceID: String) throws {
         self.providerInstanceID = providerInstanceID
         self.request = request
+    }
+    func stageReplacement(_ request: DulcetAccountConnectRequest, id: String, serverIdentity: String,
+                          replacing old: String) throws -> @MainActor (Bool) -> Void {
+        { [self] committed in if committed { try? save(request, providerInstanceID: id) } }
     }
     func delete() throws { request = nil }
 }

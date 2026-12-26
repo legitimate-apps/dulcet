@@ -1179,6 +1179,27 @@ class ReaderCurrentOrOfflineTest {
         detailHandle.close()
     }
 
+    @Test
+    fun aDownloadedSongOpensItsAlbumWithoutAnAlbumRecord() = sessionTest { env ->
+        val cache = env.cache()
+        cache.writeEntities(CacheWriteStamp(cache.issue(), 1_000, "e1"), CacheEntitySource.Search, CacheEntities(tracks = listOf(
+            CacheTrackRecord("one", "album", "One", albumTitle = "Release"),
+            CacheTrackRecord("two", "album", "Two", albumTitle = "Release"),
+        )))
+        assertNull(cache.album("album"))
+        val session = LibraryReaderSession(env.database.database, cache, env.server, env.scope, LibraryReaderConfig(),
+            downloads = DownloadedTrackSource { setOf("two") }, formPost = false, foreground = false)
+        session.setOnline(false)
+        advanceUntilIdle()
+        val page = Recorder<LibraryPublication>(env.server)
+        val handle = session.reader.open(LibraryQuery.Album("album", downloadedOnly = true), page)
+        advanceUntilIdle()
+        assertEquals("Release", (page.last.header as LibraryItem.Album).title)
+        assertEquals(listOf("two"), page.last.items.map { it.rawId })
+        assertEquals(LibraryPlayability.Downloaded, (page.last.items.single() as LibraryItem.Track).playability)
+        handle.close()
+    }
+
     /**
      * Downloaded lists an album whose page was never opened: its summary came from a list, its
      * songs were downloaded from a playlist or a search, so the cache holds no album detail. Its

@@ -644,8 +644,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
         fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
         await fixture.waitFor { reply != nil }
+        let handOvers = fixture.engine.handOvers.count
         fixture.controller.send(.next)
         let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [true])
         XCTAssertTrue(lookup.cancelled)
         try XCTUnwrap(reply)(hidden)
         await Task.yield()
@@ -2822,6 +2824,37 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.playbackProgressBegan(attemptID: preload.attempt, wallClock: Date(), mediaPosition: 1))
         _ = try await fixture.waitForPreload(rawID: "c")
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "preload" }?.container, .mp3)
+    }
+
+    func testFirstUnlockRestoresOnlySettingsLeftAloneSinceLaunch() throws {
+        let suite = "dulcet.tests.unlock.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        for changed in [false, true] {
+            defaults.removePersistentDomain(forName: suite)
+            let streaming = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+            let quality = DulcetCoreDownloadQuality(defaults: defaults)
+            let downloads = DulcetCoreDownloadController(databaseName: suite, downloadRootURL: root,
+                                                         sessionConfiguration: .ephemeral, defaults: defaults)
+            if changed {
+                streaming.setPreference(.init(unmetered: .original, metered: .kbps96))
+                quality.setQuality(.kbps256)
+                downloads.setAutomaticDownloadsOnCellular(false)
+            }
+            defaults.set("unmetered=original;metered=128", forKey: DulcetCoreStreamingQuality.defaultsKey)
+            defaults.set("192", forKey: DulcetCoreDownloadQuality.defaultsKey)
+            defaults.set(true, forKey: "dulcet.offline.automaticDownloadsOnCellular")
+            streaming.restorePreference()
+            quality.restoreQuality()
+            downloads.restoreDownloadSettings()
+            XCTAssertEqual(streaming.preference, .init(unmetered: .original, metered: changed ? .kbps96 : .kbps128))
+            XCTAssertEqual(quality.quality, changed ? .kbps256 : .kbps192)
+            XCTAssertEqual(downloads.automaticDownloadsOnCellular, !changed)
+        }
     }
 
     func testAutomaticIsOnlyTheAppleDefaultForAnUnsavedDevice() throws {
@@ -6293,6 +6326,36 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.engine.count("preload") == 2 }
         XCTAssertNil(fixture.engine.commands.last { $0.kind == "preload" }?.gain)
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
+    }
+
+    func testPasswordRefreshReopensAnUnresolvedSongWithTheLastPlayChoice() async throws {
+        for play in [false, true] {
+            let fixture = makeFixture(tracks: ["a"])
+            var replies: [() -> Void] = []
+            fixture.controller.resolvePlayback = { client, request, completion in
+                client.startResolve(request: request) { outcome in
+                    Task { @MainActor in replies.append { completion(outcome) } }
+                }
+            }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            await fixture.waitFor { replies.count == 1 }
+            fixture.controller.send(.pause)
+            if play { fixture.controller.send(.play) }
+            let original = account(provider)
+            fixture.controller.configure(account: .init(providerInstanceID: provider,
+                normalizedServerURL: original.normalizedServerURL, username: original.username,
+                password: "refreshed-password", allowLocalHTTP: true))
+            await fixture.waitFor { replies.count == 2 }
+            try XCTUnwrap(replies.first)()
+            await Task.yield()
+            XCTAssertEqual(fixture.engine.count("prepare"), 0)
+            try XCTUnwrap(replies.dropFirst().first)()
+            let attempt = try await fixture.waitForPrepare(rawID: "a")
+            XCTAssertEqual(fixture.engine.handOvers, play ? [true] : [])
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Ready" }
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, play)
+        }
     }
 
     func testPasswordRefreshKeepsInstalledCurrentAndPreloadedLocalPlans() async throws {

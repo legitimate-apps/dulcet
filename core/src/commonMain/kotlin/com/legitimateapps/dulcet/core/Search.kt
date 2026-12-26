@@ -412,6 +412,7 @@ internal class LibrarySearchSession(
     private var serverJob: Job? = null
     private var issuedOnPath: Long? = null
     private var busyUntil: ComparableTimeMark? = null
+    private var lyricsOwed = false
     private val authorized = reader.captureRequestAuthorization()
 
     /** Says `deviceServerFailed(timeout)` if [serverJob]'s answer is not in by the deadline. */
@@ -469,6 +470,7 @@ internal class LibrarySearchSession(
         checkCurrent()
         generation += 1
         cancelServerRead()
+        lyricsOwed = false
         text = value
         val trimmed = value.trim()
         val mine = library()
@@ -677,7 +679,7 @@ internal class LibrarySearchSession(
     internal fun retryOnForeground() {
         if (closed || serverJob?.isActive == true || searchedLibrary != null || !authorized()) return
         val error = (scope as? SearchScope.DeviceServerFailed)?.error
-        if (error?.automaticRetryFloorMillis() != null || (scope is SearchScope.DeviceOffline && serverUnreachable)) {
+        if (lyricsOwed || error?.automaticRetryFloorMillis() != null || (scope is SearchScope.DeviceOffline && serverUnreachable)) {
             reReadQuietly(foregroundRetry = true)
         }
     }
@@ -803,7 +805,7 @@ internal class LibrarySearchSession(
         if (!authorized() || (retry && !reader.foreground)) return@coroutineScope
         val lyrics = if (config.searchLyrics && query.splitToSequence(' ', '\t', '\n', '\r')
                 .filter { word -> word.any(Char::isLetterOrDigit) }.take(3).count() == 3
-        ) async { readLyrics(query) } else null
+        ) async { readLyrics(query, submitted) } else null
         var outcome = readServer(query, retry)
         var floor = LIBRARY_BUSY_FLOOR
         while (submitted == generation && !closed) {
@@ -811,13 +813,8 @@ internal class LibrarySearchSession(
             if (error !is DomainError.Server.Busy && !error.isGatewayFailure) break
             deadlineJob?.cancel()
             accept(outcome)
-            val wait = ((error as? DomainError.Server.Busy)?.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
-            if (error is DomainError.Server.Busy) busyUntil = reader.config.monotonic.markNow() + wait
             publish()
-            if (!reader.foreground || !authorized()) throw CancellationException("This search is over")
-            delay(wait)
-            if (closed || submitted != generation || !reader.foreground || !authorized()) throw CancellationException("This search is over")
-            floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
+            floor = waitForRetry(error, floor, submitted)
             outcome = readServer(query, retry = true)
         }
         if (submitted != generation || closed) return@coroutineScope
@@ -844,22 +841,42 @@ internal class LibrarySearchSession(
         publish()
     }
 
-    private suspend fun readLyrics(query: String): Map<SearchResultItem, String> {
-        try {
-            if (1 !in reader.readOpenSubsonicExtensions()["dulcetLyricsSearch"].orEmpty()) return emptyMap()
-            val epoch = reader.sessionEpoch?.key
-            val sent = reader.sendChecked("searchDulcetLyrics", mapOf("query" to query, "count" to "20", "offset" to "0"))
-            val songs = parseReaderLyricsSearch(sent.response.body)
-            if (songs.isEmpty()) return emptyMap()
-            val tracks = songs.map { completeSearchTrack(it.first) }
-            cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), epoch), CacheEntitySource.Search, CacheEntities(tracks = tracks))
-            cache.evictIfNeeded()
-            return tracks.indices.associate { tracks[it].toSearchResult(cache.serverId) to songs[it].second }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            return emptyMap()
+    private suspend fun waitForRetry(error: DomainError, floor: Duration, submitted: Long): Duration {
+        val wait = ((error as? DomainError.Server.Busy)?.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
+        val until = reader.config.monotonic.markNow() + wait
+        if (error is DomainError.Server.Busy) busyUntil = maxOf(busyUntil ?: until, until)
+        if (closed || submitted != generation || !reader.foreground || !authorized()) throw CancellationException("This search is over")
+        delay(wait)
+        // The other half of this search may have been given a longer wait.
+        busyUntil?.let { delay(-it.elapsedNow()) }
+        if (closed || submitted != generation || !reader.foreground || !authorized()) throw CancellationException("This search is over")
+        return (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
+    }
+
+    private suspend fun readLyrics(query: String, submitted: Long): Map<SearchResultItem, String> {
+        var floor = LIBRARY_BUSY_FLOOR
+        while (submitted == generation && !closed) {
+            try {
+                lyricsOwed = false
+                if (1 !in reader.readOpenSubsonicExtensions()["dulcetLyricsSearch"].orEmpty()) return emptyMap()
+                val epoch = reader.sessionEpoch?.key
+                val sent = reader.sendChecked("searchDulcetLyrics", mapOf("query" to query, "count" to "20", "offset" to "0"))
+                val songs = parseReaderLyricsSearch(sent.response.body)
+                if (songs.isEmpty()) return emptyMap()
+                val tracks = songs.map { completeSearchTrack(it.first) }
+                cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), epoch), CacheEntitySource.Search, CacheEntities(tracks = tracks))
+                cache.evictIfNeeded()
+                return tracks.indices.associate { tracks[it].toSearchResult(cache.serverId) to songs[it].second }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                val error = (failure as? LibraryRequestFailure)?.error ?: return emptyMap()
+                if (submitted != generation || (error !is DomainError.Server.Busy && !error.isGatewayFailure)) return emptyMap()
+                lyricsOwed = true
+                floor = waitForRetry(error, floor, submitted)
+            }
         }
+        return emptyMap()
     }
 
     private suspend fun readServer(query: String, retry: Boolean): ServerOutcome {

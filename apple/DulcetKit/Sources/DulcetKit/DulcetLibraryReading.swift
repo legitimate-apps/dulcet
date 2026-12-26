@@ -21,10 +21,12 @@ public protocol DulcetLibraryWindowSubscribing: AnyObject {
     func jumpToPositions(first: Int, last: Int)
     /// Indexes into the latest publication this subscription delivered.
     func setViewport(first: Int, last: Int)
+    func setCovered(_ covered: Bool)
     func close()
 }
 
 public extension DulcetLibraryWindowSubscribing {
+    func setCovered(_ covered: Bool) {}
     func jumpToLetter(_ letter: String) {}
     func jumpToPositions(first: Int, last: Int) {}
 }
@@ -359,6 +361,7 @@ public final class DulcetLibrarySession {
 
     private var serverIdentityRejected = false
     public private(set) var reader: (any DulcetLibraryReading)?
+    public internal(set) var waitingForFirstUnlock = false
     /// CarPlay retains even hidden templates. Clear them before the next reader can publish.
     @ObservationIgnored public var onCarAccountChange: (() -> Void)?
     public private(set) var account: DulcetLibraryReaderAccount? {
@@ -720,7 +723,7 @@ public final class DulcetLibrarySession {
         made.observeServerAnswers { [weak self] in
             guard let self, self.readerGeneration == generation, !self.serverIdentityRejected else { return }
             // The reconnect's own answer comes once every open screen has been read again.
-            self.onServerConnectionChanged?(true)
+            self.noteFreshServerAnswer(notifyAlways: true)
             self.smartPlaylists?.look()
         }
         serverIsAway = false
@@ -805,12 +808,7 @@ public final class DulcetLibrarySession {
         guard let reader else {
             account = nil
             mode = .none
-            if closesPending == 0 {
-                completion()
-            } else {
-                // The previous reader is still stopping; the rows may go only after it has.
-                closesInFlight.append(completion)
-            }
+            waitForDetachedReaders(completion)
             return
         }
         detachReader()
@@ -838,6 +836,11 @@ public final class DulcetLibrarySession {
             window.readerChanged()
         }
         closeDetachedReader(reader, completion: completion)
+    }
+
+    /// An inactive account may still have a reader finishing its last write.
+    func waitForDetachedReaders(_ completion: @escaping @MainActor () -> Void) {
+        if closesPending == 0 { completion() } else { closesInFlight.append(completion) }
     }
 
     private func detachReader() {
@@ -984,7 +987,7 @@ public final class DulcetLibrarySession {
         let surfaceFailure = surfaceFailureRevision
         _ = start { [weak self] connection in
             if let self, self.readerGeneration == generation, self.connectionAttempt == attempt,
-               connection.error?.isTransportFailure != true || self.serverAnswerRevision == serverAnswer {
+               (connection.error?.isTransportFailure != true && connection.error != .serverBusy) || self.serverAnswerRevision == serverAnswer {
                 self.receive(connection, surfaceFailedDuringAttempt: self.surfaceFailureRevision != surfaceFailure)
             }
             completion?(connection)
@@ -1207,13 +1210,11 @@ public final class DulcetLibrarySession {
         failingSurfaces = [:]
     }
 
-    /// A new server answer retires transport failures from older connection attempts.
-    func noteFreshServerAnswer() {
+    func noteFreshServerAnswer(notifyAlways: Bool = false) {
         serverAnswerRevision += 1
-        if connectionFailure?.isTransportFailure == true {
-            connectionFailure = nil
-            onServerConnectionChanged?(true)
-        }
+        let recovered = connectionFailure?.isTransportFailure == true || connectionFailure == .serverBusy
+        if recovered { connectionFailure = nil }
+        if recovered || notifyAlways { onServerConnectionChanged?(true) }
     }
 
     private func canRetryConnection() -> Bool {
@@ -1275,9 +1276,8 @@ public final class DulcetLibrarySession {
             rejectServerIdentity()
             onServerIdentityChanged?()
         }
-        // Start My Library detection on the first successful connection of each reader, and
-        // refresh again on reconnect unless the server is already known to lack My Library (§29.9).
-        if connection.error == nil,
+        // Initial connection and car-only reconnects skip the reader's normal surface refresh.
+        if connection.error == nil, !connection.revalidatesMyLibrary,
            foreground || (isInFrontInCar && !refreshedMyLibraryInCar),
            !requestedInitialMyLibraryRefresh || myLibrary.availability != .unavailable,
            let library = reader as? any DulcetMyLibraryReading {
@@ -1783,6 +1783,7 @@ public struct DulcetListAnchorRequest: Sendable, Equatable {
 public final class DulcetLibraryWindowModel {
     public let query: DulcetLibraryQuery
     public let forCar: Bool
+    @ObservationIgnored private var coveredInCar = false
     public private(set) var window: DulcetLibraryWindow?
     /// Set by each publication that asks the list to move: to a letter, or to hold its place when
     /// rows arrive above what is on screen (§16.12's rebase).
@@ -1829,6 +1830,10 @@ public final class DulcetLibraryWindowModel {
         startWhereLeft(in: session)
 #endif
         subscribe()
+        if coveredInCar {
+            coveredInCar = false
+            subscription?.setCovered(false)
+        }
         showPlayed(session.playedAlbums)
     }
 
@@ -1863,6 +1868,13 @@ public final class DulcetLibraryWindowModel {
         showsLeftContent = true
     }
 #endif
+
+    public func coverInCar() {
+        guard forCar else { return }
+        coveredInCar = true
+        session?.unregister(self)
+        subscription?.setCovered(true)
+    }
 
     /// Closes the subscription and keeps the last publication.
     public func close() {
@@ -1953,7 +1965,7 @@ public final class DulcetLibraryWindowModel {
         // A list left at a letter is still stored from there on. A page opened again starts at the top,
         // which is being read; until then it is loading, not a list that begins at P.
         if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
-        if window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
+        if !coveredInCar, window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
             session?.noteWindowTransportFailure(self)
         } else if window.freshness.isRefusedSignIn {
             if self.window?.freshness.isRefusedSignIn != true { session?.onSignInRefused?() }

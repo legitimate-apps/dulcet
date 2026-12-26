@@ -1680,7 +1680,7 @@ internal class PlaylistEditor(
         if (row.attempted && inDoubt != null && sent != null) {
             val onto = sent.subList(0, sent.size - inDoubt.size)
             val landed = when {
-                server == sent -> true
+                server.size >= sent.size && server.subList(0, sent.size) == sent -> true
                 // Still the list it was sent onto: it never arrived (sending it again is harmless
                 // even if it did and the server dropped every id).
                 server == onto -> false
@@ -1692,6 +1692,11 @@ internal class PlaylistEditor(
                 // ASSUMED (§18.6): the list also changed elsewhere, and a list that ends with the
                 // songs that request appended ends with this device's own songs.
                 server.endsWith(inDoubt) -> true
+                // Another editor may have rearranged the tail. Prefer a missed addition to a duplicate.
+                server.size >= sent.size -> {
+                    val tail = server.subList(onto.size, server.size).groupingBy { it }.eachCount()
+                    inDoubt.groupingBy { it }.eachCount().all { (id, count) -> (tail[id] ?: 0) >= count }
+                }
                 else -> false
             }
             if (landed) appended += inDoubt.size

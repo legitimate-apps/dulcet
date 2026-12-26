@@ -66,7 +66,9 @@ final class DulcetCoreJoining: DulcetJoinServing {
         func offeredBy() async throws -> String {
             try await withCheckedThrowingContinuation { done in client.offeredBy { done.resume(with: result($0) { $0 as String }) } }
         }
-        func check() async throws { try await finished { client.check(completion: $0) } }
+        func check() async throws -> String {
+            try await withCheckedThrowingContinuation { done in client.check { done.resume(with: result($0) { $0 as String }) } }
+        }
         func asking(code: String) async throws -> (name: String, kind: String) {
             try await withCheckedThrowingContinuation { done in client.asking(code: code) { done.resume(with: result($0) { ($0.name, $0.kind) }) } }
         }
@@ -78,7 +80,7 @@ final class DulcetCoreJoining: DulcetJoinServing {
                 client.devices { outcome in
                     done.resume(with: result(outcome) { list in
                         (list as? [AppleOwnDeviceDto] ?? []).map {
-                            DulcetOwnDevice(id: $0.id, name: $0.name, kind: JoinKind(rawValue: $0.kind), letInBy: $0.letInBy,
+                            DulcetOwnDevice(id: $0.id, name: $0.name, kind: JoinKind(rawValue: $0.kind), letInBy: $0.letInBy, letInByID: $0.letInById,
                                             added: Self.date($0.addedAt), lastUsed: Self.date($0.lastUsedAt), isThisOne: $0.isThisOne)
                         }
                     })
