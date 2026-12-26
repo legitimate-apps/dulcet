@@ -475,6 +475,15 @@ internal fun AndroidLibraryHomeRow.toCore(): LibraryHomeRow = when (this) {
     AndroidLibraryHomeRow.Favourites -> LibraryHomeRow.Favourites
 }
 
+/** A large window already owns an immutable snapshot. Convert just the rows the shell reads. */
+private fun List<LibraryItem>.androidRows(): List<AndroidLibraryItem> {
+    if (size <= 1024) return map(LibraryItem::toAndroid)
+    return object : AbstractList<AndroidLibraryItem>() {
+        override val size: Int get() = this@androidRows.size
+        override fun get(index: Int): AndroidLibraryItem = this@androidRows[index].toAndroid()
+    }
+}
+
 internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublication = AndroidLibraryPublication(
     sequence = sequence,
     freshness = freshness.toAndroid(),
@@ -482,7 +491,7 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     total = total,
     leadingOffset = leadingOffset,
     header = header?.toAndroid(),
-    items = items.map(LibraryItem::toAndroid),
+    items = items.androidRows(),
     itemsState = when (itemsState) {
         LibraryItemsState.Present -> AndroidLibraryItemsState.Present
         LibraryItemsState.Loading -> AndroidLibraryItemsState.Loading

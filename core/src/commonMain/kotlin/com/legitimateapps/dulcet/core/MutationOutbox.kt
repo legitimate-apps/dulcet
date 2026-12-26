@@ -1082,6 +1082,11 @@ internal class LibraryReaderSession(
 
     private val searches = mutableListOf<LibrarySearchSession>()
 
+    fun recordSearch(text: String) {
+        searches.toList().forEach { it.submit(text) }
+        reader.changeLibraryDepth { it.cache.recordSearch(text) }
+    }
+
     /**
      * For the sign-out offer of §14.7: every change of this account that has not reached the
      * server — favourites and ratings, and playlist edits — or null when either outbox cannot be

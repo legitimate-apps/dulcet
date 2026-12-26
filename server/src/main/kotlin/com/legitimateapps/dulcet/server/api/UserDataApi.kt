@@ -7,7 +7,6 @@ import com.legitimateapps.dulcet.server.auth.PlaylistAnswer
 import com.legitimateapps.dulcet.server.auth.namesAmong
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.PlaylistEntry
-import com.legitimateapps.dulcet.server.v1.currentEntries
 import com.legitimateapps.dulcet.server.v1.matchEntries
 import com.legitimateapps.dulcet.server.v1.playlistEntries
 import com.legitimateapps.dulcet.server.v1.savePlaylistEntries
@@ -153,7 +152,23 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     // getPlaylist showed this caller; rows it hid keep their place (spec §18.6).
                     if (songIds.isNotEmpty()) {
                         val rows = playlistTrackRows(ctx, call.user.id, existingId)
-                        savePlaylistEntries(existingId, replaceVisibleRows(rows, readableSongIds, call.user.id))
+                        val base = call.params("dulcetBaseEntryId")
+                        val positions = call.params("dulcetEntryPosition")
+                        if (base.isEmpty() && positions.isEmpty()) {
+                            savePlaylistEntries(existingId, replaceVisibleRows(rows, readableSongIds, call.user.id))
+                        } else {
+                            val visible = rows.filter { it.visible }.map { it.entry }
+                            if (base != visible.map { it.id } || positions.size != songIds.size || readableSongIds != songIds)
+                                throw SubsonicError(0, "Playlist changed")
+                            val used = HashSet<Int>()
+                            val next = positions.mapIndexed { at, value ->
+                                val position = value.toIntOrNull() ?: throw SubsonicError(0, "Invalid position")
+                                if (position < 0) PlaylistEntry.new(songIds[at], call.user.id)
+                                else visible.getOrNull(position)?.takeIf { used.add(position) && it.track == songIds[at] }
+                                    ?: throw SubsonicError(0, "Invalid entry")
+                            }
+                            savePlaylistEntries(existingId, keepHiddenRows(rows, next))
+                        }
                     }
                     execute("UPDATE playlist SET changed = ? WHERE id = ?", now, existingId)
                     existingId
@@ -182,8 +197,9 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 val public = call.bool("public", row.public).takeIf { it != row.public }
                 val add = call.params("songIdToAdd").filter(String::isNotEmpty)
                 val remove = call.params("songIndexToRemove").mapNotNull { it.toIntOrNull() }.toSet()
+                val removeIds = call.params("dulcetEntryIdToRemove").toSet()
                 val asked = buildSet {
-                    if (add.isNotEmpty() || remove.isNotEmpty()) add(PlaylistAction.ChangeSongs)
+                    if (add.isNotEmpty() || remove.isNotEmpty() || removeIds.isNotEmpty()) add(PlaylistAction.ChangeSongs)
                     if (name != null || comment != null) add(PlaylistAction.ChangeDetails)
                     if (public != null) add(if (public) PlaylistAction.Publish else PlaylistAction.Withdraw)
                 }
@@ -194,12 +210,15 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 name?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, id) }
                 comment?.let { execute("UPDATE playlist SET comment = ? WHERE id = ?", it, id) }
                 public?.let { execute("UPDATE playlist SET public = ? WHERE id = ?", it, id) }
-                if (readableAdd.isNotEmpty() || remove.isNotEmpty()) {
+                if (readableAdd.isNotEmpty() || remove.isNotEmpty() || removeIds.isNotEmpty()) {
                     // songIndexToRemove counts the entries getPlaylist showed this caller, in that order.
                     // Rows it hid (a track no longer in the catalog, or one outside the caller's folders)
                     // are never removed by index and keep their place (spec §18.6).
                     var visibleIndex = 0
-                    val kept = playlistTrackRows(ctx, call.user.id, id).filter { row -> !row.visible || visibleIndex++ !in remove }
+                    val rows = playlistTrackRows(ctx, call.user.id, id)
+                    if (removeIds.isNotEmpty() && (remove.isNotEmpty() || rows.count { it.visible && it.entry.id in removeIds } != removeIds.size))
+                        throw SubsonicError(0, "Playlist changed")
+                    val kept = rows.filter { row -> !row.visible || (visibleIndex++ !in remove && row.entry.id !in removeIds) }
                     savePlaylistEntries(id, kept.map { it.entry } + readableAdd.map { PlaylistEntry.new(it, call.user.id) })
                 }
                 execute("UPDATE playlist SET changed = ? WHERE id = ?", System.currentTimeMillis(), id)
@@ -462,6 +481,10 @@ internal fun Db.Session.playlistTrackRows(ctx: ServerContext, userId: String, pl
  */
 internal fun replaceVisibleRows(rows: List<PlaylistTrackRow>, visibleTrackIds: List<String>, userId: String): List<PlaylistEntry> {
     val next = matchEntries(rows.filter { it.visible }.map { it.entry }, visibleTrackIds) { PlaylistEntry.new(it, userId) }
+    return keepHiddenRows(rows, next)
+}
+
+private fun keepHiddenRows(rows: List<PlaylistTrackRow>, next: List<PlaylistEntry>): List<PlaylistEntry> {
     val surviving = next.mapTo(HashSet()) { it.id }
     val leading = ArrayList<PlaylistEntry>()
     val after = HashMap<String, MutableList<PlaylistEntry>>()
@@ -474,7 +497,7 @@ internal fun replaceVisibleRows(rows: List<PlaylistTrackRow>, visibleTrackIds: L
 }
 
 internal fun playlistWithEntries(ctx: ServerContext, call: Call, row: PlaylistRow): Node = ctx.db.read {
-    val entries = currentEntries(row.id)
+    val entries = playlistEntries(row.id)
     // Who added what is between the people of the playlist, not for everyone who may read it.
     val names = if (!ctx.access.playlists.belongs(call.user.id, row.id)) emptyMap() else query(
         "SELECT u.id, COALESCE(p.display_name, u.name) AS name FROM user u LEFT JOIN api_profile p ON p.user_id = u.id WHERE u.id IN (SELECT user_id FROM api_playlist_adder WHERE playlist_id = ?)", row.id,
@@ -482,6 +505,7 @@ internal fun playlistWithEntries(ctx: ServerContext, call: Call, row: PlaylistRo
     val songs = ctx.catalog.songsById(call.user.id, entries.map { it.track }.distinct(), "entry").associateBy { it["id"] }
     playlistNode(row, call.user.id, ctx).apply {
         for (entry in entries) add((songs[entry.track] ?: continue).copy().apply {
+            this["dulcetEntryId"] = entry.id
             names[entry.addedBy]?.let { this["dulcetAddedBy"] = it; this["dulcetAddedById"] = entry.addedBy; if (entry.addedBy == call.user.id) this["dulcetAddedByMe"] = true }
         })
     }

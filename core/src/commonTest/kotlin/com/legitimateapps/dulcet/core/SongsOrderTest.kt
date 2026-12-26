@@ -224,6 +224,15 @@ class SongsOrderTest {
         assertFalse(env.pages().drop(4).any { it == "6+1" || it == "0+3" })
     }
 
+    @Test fun aSavedFavoritesFilterSurvivesTheFirstSizeProbe() = readerTest { env ->
+        env.serveSongs({ added })
+        val reader = env.reader(config = whole.copy(wholeSongsLimit = 6))
+        reader.cache.setLibraryCategory("songs", "title", "favorites")
+        val (_, pubs) = open(env, reader)
+        assertEquals(listOf("s5", "s2"), pubs.ids())
+        assertEquals(1, env.server.count("getStarred2"))
+    }
+
     @Test fun favoritesAndDownloadsOfTooManySongsAreAllOfThem() = readerTest { env ->
         env.serveSongs({ added })
         val reader = env.reader(config = whole.copy(wholeSongsLimit = 6), downloads = DownloadedTrackSource { setOf("s1") })

@@ -51,91 +51,111 @@ public class AppleLibraryReaderCredit internal constructor(
  * `AdtsAac` (the same words the other facades use), or null when unknown.
  */
 public class AppleLibraryReaderItem internal constructor(
-    public val kind: String,
+    private val item: LibraryItem,
     public val providerInstanceId: String,
-    public val rawId: String,
+) {
+    private val album get() = item as? LibraryItem.Album
+    private val artist get() = item as? LibraryItem.Artist
+    private val track get() = item as? LibraryItem.Track
+    private val playlist get() = item as? LibraryItem.Playlist
+
+    public val kind: String get() = when (item) {
+        is LibraryItem.Album -> "album"
+        is LibraryItem.Artist -> "artist"
+        is LibraryItem.Track -> "track"
+        is LibraryItem.Playlist -> "playlist"
+        is LibraryItem.Genre -> "genre"
+    }
+    public val rawId: String get() = item.rawId
     /** An album's or track's title, an artist's or playlist's name, a genre's name. */
-    public val title: String?,
-    public val artistName: String?,
-    public val artistRawId: String?,
-    public val albumTitle: String?,
-    public val albumRawId: String?,
-    public val year: Int?,
-    public val genre: String?,
-    public val durationMilliseconds: Long?,
-    public val songCount: Int?,
-    public val albumCount: Int?,
-    public val discNumber: Int?,
-    public val trackNumber: Int?,
-    public val sourceContainer: String?,
-    public val artworkKey: String?,
-    public val owner: String?,
-    public val favourite: Boolean?,
-    public val rating: Int?,
-    public val playCount: Long?,
-    public val playability: String?,
+    public val title: String? get() = when (item) {
+        is LibraryItem.Album -> item.title
+        is LibraryItem.Artist -> item.name
+        is LibraryItem.Track -> item.title
+        is LibraryItem.Playlist -> item.name
+        is LibraryItem.Genre -> item.rawId
+    }
+    public val artistName: String? get() = track?.artistName ?: album?.artistName
+    public val artistRawId: String? get() = track?.artistRawId ?: album?.artistRawId
+    public val albumTitle: String? get() = track?.albumTitle
+    public val albumRawId: String? get() = track?.albumRawId
+    public val year: Int? get() = album?.year
+    public val genre: String? get() = track?.genre ?: album?.genre
+    public val durationMilliseconds: Long? get() = track?.durationMilliseconds ?: album?.durationMilliseconds ?: playlist?.durationMilliseconds
+    public val songCount: Int? get() = album?.songCount ?: playlist?.songCount
+    public val albumCount: Int? get() = artist?.albumCount
+    public val discNumber: Int? get() = track?.discNumber
+    public val trackNumber: Int? get() = track?.trackNumber
+    public val sourceContainer: String? get() = track?.sourceContainer?.appleKind()
+    public val artworkKey: String? get() = album?.artworkKey ?: artist?.artworkKey ?: track?.artworkKey ?: playlist?.artworkKey
+    public val owner: String? get() = playlist?.owner
+    public val favourite: Boolean? get() = album?.starred ?: artist?.starred ?: track?.starred
+    public val rating: Int? get() = album?.userRating ?: artist?.userRating ?: track?.userRating
+    public val playCount: Long? get() = track?.playCount ?: album?.playCount
+    public val playability: String? get() = track?.playability?.appleKind()
     /** An album's track list has been read, so an empty one means no tracks (§16.11). */
-    public val detailComplete: Boolean,
+    public val detailComplete: Boolean get() = album?.detailComplete == true
     /** A track known only by id (a playlist entry whose metadata was never read). */
-    public val metadataMissing: Boolean,
+    public val metadataMissing: Boolean get() = track?.metadataMissing == true
     /**
      * A playlist only (§18.6): this account may edit it — the server said `readonly: false`, or,
      * for a server that does not say, the account owns it. False for every other kind, and for
      * another user's playlist, which a shell presents read-only with its [owner] shown.
      */
-    public val editable: Boolean = false,
+    public val editable: Boolean get() = playlist?.editable == true
     /** A playlist only: edits made on this device that the server has not confirmed are shown. */
-    public val pendingChanges: Boolean = false,
+    public val pendingChanges: Boolean get() = playlist?.pendingChanges == true
     /** A playlist only: created on this device and not yet on the server; its id is local. */
-    public val local: Boolean = false,
+    public val local: Boolean get() = playlist?.local == true
     /** A playlist's comment, as the server (or a pending edit) has it. */
-    public val comment: String? = null,
+    public val comment: String? get() = playlist?.comment
     /** A playlist's visibility; null when the server did not say. */
-    public val isPublic: Boolean? = null,
+    public val isPublic: Boolean? get() = playlist?.isPublic
     /** A playlist only: its maker's name as people know them; [owner] is the account's. */
-    public val ownerName: String? = null,
+    public val ownerName: String? get() = playlist?.ownerName
     /** A playlist only: the person signed in made it. */
-    public val own: Boolean = false,
+    public val own: Boolean get() = playlist?.own == true
     /** A playlist only: whose library it is in (§29.9). Where the server has one list, every playlist is in My Library. */
-    public val inMyLibrary: Boolean = false,
-    public val inServerLibrary: Boolean = false,
+    public val inMyLibrary: Boolean get() = playlist?.inMyLibrary == true
+    public val inServerLibrary: Boolean get() = playlist?.inServerLibrary == true
     /** A playlist only: somebody else's, which the person can keep in My Library and let go again. */
-    public val keepable: Boolean = false,
-    public val mayRename: Boolean = false,
+    public val keepable: Boolean get() = playlist?.keepable == true
+    public val mayRename: Boolean get() = playlist?.mayRename == true
     /** A playlist only: may be put in the Server Library, or taken out if it is there. */
-    public val mayPublish: Boolean = false,
-    public val mayDelete: Boolean = false,
+    public val mayPublish: Boolean get() = playlist?.mayPublish == true
+    public val mayDelete: Boolean get() = playlist?.mayDelete == true
     /** A playlist only: how many people are in it, from two up; 0 for one nobody shares. */
-    public val people: Int = 0,
+    public val people: Int get() = playlist?.people ?: 0
     /** A playlist only: the first of them, the maker first, as account id, name and `me` or nothing in turn. */
-    public val peopleNames: List<String> = emptyList(),
+    public val peopleNames: List<String> get() = playlist?.peopleNames.orEmpty().flatMap { listOf(it.id, it.name, if (it.me) "me" else "") }
     /** A playlist only: somebody shared it with the person, who hasn't opened it yet. */
-    public val isNew: Boolean = false,
+    public val isNew: Boolean get() = playlist?.isNew == true
     /** A playlist only: the server keeps its songs to rules, which the person signed in may change or not. */
-    public val smart: Boolean = false,
-    public val mayEditRules: Boolean = false,
+    public val smart: Boolean get() = playlist?.smart == true
+    public val mayEditRules: Boolean get() = playlist?.mayEditRules == true
     /** A song of a playlist several people share: who put it in, by name and account id. Empty where unknown. */
-    public val addedByName: String = "",
-    public val addedById: String = "",
+    public val addedByName: String get() = track?.addedBy?.name.orEmpty()
+    public val addedById: String get() = track?.addedBy?.id.orEmpty()
     /** The person signed in put it in. */
-    public val addedByMe: Boolean = false,
+    public val addedByMe: Boolean get() = track?.addedBy?.me == true
     /** A playlist only: the songs whose covers make its picture, as track id, album id and artwork key in turn, each empty where unknown. */
-    public val covers: List<String> = emptyList(),
-    public val releaseTypes: String = "",
-    public val originalReleaseDate: String? = null,
-    public val discographyGroup: String = "albums",
+    public val covers: List<String> get() = playlist?.covers.orEmpty().flatMap { listOf(it.trackRawId, it.albumRawId.orEmpty(), it.artworkKey.orEmpty()) }
+    public val releaseTypes: String get() = album?.releaseTypes?.joinToString(",").orEmpty()
+    public val originalReleaseDate: String? get() = album?.originalReleaseDate
+    public val discographyGroup: String get() = album?.discographyGroup ?: "albums"
     /** An album only: the release date of this edition, as `YYYY-MM-DD` when the server knows the day. */
-    public val releaseDate: String? = null,
-    public val atmos: Boolean = false,
-    public val trackGainDb: Double? = null,
-    public val trackPeak: Double? = null,
+    public val releaseDate: String? get() = album?.releaseDate
+    public val atmos: Boolean get() = track?.atmos == true
+    public val trackGainDb: Double? get() = track?.trackGainDb
+    public val trackPeak: Double? get() = track?.trackPeak
     /** A track only: when this account last played it, in milliseconds since 1970. */
-    public val playedAtMilliseconds: Long? = null,
+    public val playedAtMilliseconds: Long? get() = track?.played?.let(::parseIsoInstantMillis)
     /** A track only: the streaming service that plays it, and its recording code, for a song the server does not have. */
-    public val service: String? = null,
-    public val isrc: String? = null,
-    public val mayPreload: Boolean = false,
-)
+    public val service: String? get() = track?.service
+    public val isrc: String? get() = track?.isrc
+    /** Its next song may be fetched before the person asks to play it. */
+    public val mayPreload: Boolean get() = track?.mayPreload == true
+}
 
 /**
  * One publication of a window (§16.18). A window publishes many times — cached, live, after a
@@ -425,61 +445,8 @@ internal fun DomainError.readerErrorKind(): String = when (this) {
     is DomainError.CapabilityUnsupported -> "capability"
 }
 
-internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReaderItem = when (this) {
-    is LibraryItem.Album -> AppleLibraryReaderItem(
-        kind = "album", providerInstanceId = providerInstanceId, rawId = rawId, title = title,
-        artistName = artistName, artistRawId = artistRawId, albumTitle = null, albumRawId = null,
-        year = year, genre = genre, durationMilliseconds = durationMilliseconds, songCount = songCount,
-        albumCount = null, discNumber = null, trackNumber = null, sourceContainer = null,
-        artworkKey = artworkKey, owner = null, favourite = starred, rating = userRating,
-        playCount = playCount, playability = null, detailComplete = detailComplete, metadataMissing = false,
-        releaseTypes = releaseTypes.joinToString(","), originalReleaseDate = originalReleaseDate, discographyGroup = discographyGroup,
-        releaseDate = releaseDate,
-    )
-    is LibraryItem.Artist -> AppleLibraryReaderItem(
-        kind = "artist", providerInstanceId = providerInstanceId, rawId = rawId, title = name,
-        artistName = null, artistRawId = null, albumTitle = null, albumRawId = null,
-        year = null, genre = null, durationMilliseconds = null, songCount = null,
-        albumCount = albumCount, discNumber = null, trackNumber = null, sourceContainer = null,
-        artworkKey = artworkKey, owner = null, favourite = starred, rating = userRating,
-        playCount = null, playability = null, detailComplete = false, metadataMissing = false,
-    )
-    is LibraryItem.Track -> AppleLibraryReaderItem(
-        kind = "track", providerInstanceId = providerInstanceId, rawId = rawId, title = title,
-        artistName = artistName, artistRawId = artistRawId, albumTitle = albumTitle, albumRawId = albumRawId,
-        year = null, genre = genre, durationMilliseconds = durationMilliseconds, songCount = null,
-        playedAtMilliseconds = played?.let(::parseIsoInstantMillis),
-        service = service, isrc = isrc, mayPreload = mayPreload,
-        albumCount = null, discNumber = discNumber, trackNumber = trackNumber,
-        atmos = atmos,
-        trackGainDb = trackGainDb, trackPeak = trackPeak, sourceContainer = sourceContainer?.appleKind(), artworkKey = artworkKey, owner = null,
-        favourite = starred, rating = userRating, playCount = playCount,
-        playability = playability.appleKind(), detailComplete = false, metadataMissing = metadataMissing,
-        addedByName = addedBy?.name.orEmpty(), addedById = addedBy?.id.orEmpty(), addedByMe = addedBy?.me == true,
-    )
-    is LibraryItem.Playlist -> AppleLibraryReaderItem(
-        kind = "playlist", providerInstanceId = providerInstanceId, rawId = rawId, title = name,
-        artistName = null, artistRawId = null, albumTitle = null, albumRawId = null,
-        year = null, genre = null, durationMilliseconds = durationMilliseconds, songCount = songCount,
-        albumCount = null, discNumber = null, trackNumber = null, sourceContainer = null,
-        artworkKey = artworkKey, owner = owner, favourite = null, rating = null,
-        playCount = null, playability = null, detailComplete = false, metadataMissing = false,
-        editable = editable, pendingChanges = pendingChanges, local = local, comment = comment, isPublic = isPublic,
-        ownerName = ownerName, own = own, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
-        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete, people = people ?: 0,
-        peopleNames = peopleNames.flatMap { listOf(it.id, it.name, if (it.me) "me" else "") }, isNew = isNew,
-        smart = smart, mayEditRules = mayEditRules,
-        covers = covers.flatMap { listOf(it.trackRawId, it.albumRawId.orEmpty(), it.artworkKey.orEmpty()) },
-    )
-    is LibraryItem.Genre -> AppleLibraryReaderItem(
-        kind = "genre", providerInstanceId = providerInstanceId, rawId = rawId, title = rawId,
-        artistName = null, artistRawId = null, albumTitle = null, albumRawId = null,
-        year = null, genre = null, durationMilliseconds = null, songCount = null,
-        albumCount = null, discNumber = null, trackNumber = null, sourceContainer = null,
-        artworkKey = null, owner = null, favourite = null, rating = null,
-        playCount = null, playability = null, detailComplete = false, metadataMissing = false,
-    )
-}
+internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReaderItem =
+    AppleLibraryReaderItem(this, providerInstanceId)
 
 /**
  * One screen's rows as last published, and their Apple copies. A download or a favorite changes one

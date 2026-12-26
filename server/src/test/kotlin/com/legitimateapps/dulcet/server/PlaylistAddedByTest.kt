@@ -63,7 +63,10 @@ class PlaylistAddedByTest {
         api(maker, HttpMethod.Patch, "$id/items/${entries[4]}", """{"beforeEntryId":"${entries[0]}"}""")
         assertEquals(listOf("three member", "two maker", "four maker", "one maker", "one member"), seen(maker))
         // Of the two equal songs, the one that is taken out goes with its person.
-        rest(member, "updatePlaylist", "playlistId" to id, "songIndexToRemove" to "3")
+        val visible = rest(member, "getPlaylist", "id" to id)["playlist"]!!.jsonObject["entry"]!!.jsonArray
+        val first = visible[3].jsonObject.getValue("dulcetEntryId").jsonPrimitive.content
+        api(maker, HttpMethod.Patch, "$id/items/$first", """{"beforeEntryId":"${entries[4]}"}""")
+        rest(member, "updatePlaylist", "playlistId" to id, "dulcetEntryIdToRemove" to first)
         assertEquals(listOf("three member", "two maker", "four maker", "one member"), seen(maker))
         mcpAdd(maker, id, "one")
         api(maker, HttpMethod.Delete, "$id/items/${items(maker)[3]["entryId"]!!.jsonPrimitive.content}")

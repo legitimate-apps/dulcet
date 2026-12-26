@@ -284,7 +284,7 @@ public class AppleLibraryReaderClient internal constructor(
     public fun setLibraryPin(kind: String, rawId: String, pinned: Boolean): Boolean = depthChange {
         it.cache.setLibraryPin(kind, rawId, pinned)
     }
-    public fun recordSearch(text: String): Boolean = depthChange { it.cache.recordSearch(text) }
+    public fun recordSearch(text: String): Boolean = onSession { it.recordSearch(text) }
     public fun recordSearched(kind: String, rawId: String): Boolean = depthChange { it.cache.recordSearched(kind, rawId) }
     public fun clearRecentSearches(): Boolean = depthChange { it.cache.clearRecentSearches() }
     private fun depthChange(work: (LibraryReader) -> Unit): Boolean = onSession { session ->

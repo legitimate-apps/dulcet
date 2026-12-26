@@ -351,7 +351,7 @@ internal data class LibrarySearchPublication(
  *
  * - **Local first, synchronously.** Every keystroke publishes the seen-cache's ranked matches
  *   before [updateQuery] returns — from the first character, and with no request issued.
- * - **Server after a pause.** `search3` is issued only for two or more characters, and only after
+ * - **Server after a pause.** Short queries normally stay local until submitted. Typing waits for
  *   [LibrarySearchConfig.debounceMillis] without another keystroke; a keystroke cancels the pending
  *   or in-flight server request, and an answer to an older query is never published.
  * - **No flicker when the server answers.** The server's rows replace the device's rows of the same
@@ -408,6 +408,7 @@ internal class LibrarySearchSession(
     /** Dulcet Server answers one letter with the best-known names that begin with it; others with whatever holds it. */
     private val minimumServerQueryLength: Int get() = if (reader.listsSongsByTitle) 1 else config.minimumServerQueryLength
     private var text = ""
+    private var explicit = false
     private var generation = 0L
     private var serverJob: Job? = null
     private var issuedOnPath: Long? = null
@@ -471,6 +472,7 @@ internal class LibrarySearchSession(
         generation += 1
         cancelServerRead()
         lyricsOwed = false
+        if (text.trim() != value.trim()) explicit = false
         text = value
         val trimmed = value.trim()
         val mine = library()
@@ -514,7 +516,23 @@ internal class LibrarySearchSession(
         }
     }
 
-    private fun asksServer(trimmed: String) = normalizeSearchText(trimmed).isNotEmpty() && trimmed.length >= minimumServerQueryLength
+    private fun asksServer(trimmed: String): Boolean {
+        if (explicit) return trimmed.isNotEmpty()
+        if (normalizeSearchText(trimmed).isEmpty()) return false
+        if (trimmed.length >= minimumServerQueryLength) return true
+        return when (trimmed.singleOrNull()?.code ?: return false) {
+            in 0x3040..0x30ff, in 0x3100..0x312f, in 0x31f0..0x31ff, in 0x3400..0x9fff,
+            in 0xac00..0xd7af, in 0xf900..0xfaff, in 0xff66..0xff9f -> true
+            else -> false
+        }
+    }
+
+    fun submit(value: String) {
+        val trimmed = value.trim()
+        if (closed || trimmed.isEmpty() || trimmed != text.trim() || asksServer(trimmed)) return
+        explicit = true
+        updateQuery(text)
+    }
 
     private fun cancelServerRead() {
         serverJob?.cancel()
@@ -1011,7 +1029,12 @@ internal class LibrarySearchSession(
             ?: rows.indexOfFirst { it.lyricLine != null }.takeIf { it >= 0 }
         checkCurrent()
         sequence += 1
-        listener(LibrarySearchPublication(text, sequence, scope, rows, top, serverPending = scope == SearchScope.DeviceWhileServerPending && asksServer(text.trim())))
+        val serverPending = scope == SearchScope.DeviceWhileServerPending && asksServer(text.trim())
+        // Both shells use the device-only empty state for a search confined to the cache.
+        val shown = if (rows.isEmpty() && text.isNotBlank() && scope == SearchScope.DeviceWhileServerPending && !serverPending) {
+            SearchScope.DeviceOffline(this.local.counts())
+        } else scope
+        listener(LibrarySearchPublication(text, sequence, shown, rows, top, serverPending = serverPending))
     }
 
     private fun SearchResultItem.member(): CacheListMember = CacheListMember(

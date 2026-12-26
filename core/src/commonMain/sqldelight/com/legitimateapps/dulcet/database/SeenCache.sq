@@ -575,6 +575,14 @@ INSERT OR REPLACE INTO cache_list_member(server_id, list_key, position, item_kin
 SELECT server_id, :to_list, position, item_kind, raw_id FROM cache_list_member
 WHERE server_id = :server_id AND list_key = :from_list;
 
+membersOutsidePage:
+SELECT raw_id FROM cache_list_member
+WHERE server_id = ? AND item_kind = ? AND raw_id IN ? AND list_key = ?
+  AND (position < ? OR position >= ?);
+
+countMembersInPage:
+SELECT count(*) FROM cache_list_member WHERE server_id = ? AND list_key = ? AND position >= ? AND position < ?;
+
 selectListMembers:
 SELECT position, item_kind, raw_id FROM cache_list_member
 WHERE server_id = ? AND list_key = ?
@@ -634,7 +642,7 @@ SELECT * FROM cache_track WHERE server_id = ? AND starred = 1 AND gone = 0 AND i
 selectListAlbumRows:
 SELECT m.position, a.* FROM cache_list_member AS m
 JOIN cache_album AS a ON a.server_id = m.server_id AND a.raw_id = m.raw_id
-WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'album' AND a.gone = 0
+WHERE m.server_id = ? AND m.list_key = ? AND m.position >= ? AND m.position < ? AND m.item_kind = 'album' AND a.gone = 0
 ORDER BY m.position;
 
 -- Same sibling the album list uses, for one song opening its album art from the device.
@@ -654,19 +662,19 @@ SELECT m.raw_id AS album_raw_id, (
 ) AS artwork_key
 FROM cache_list_member AS m
 JOIN cache_album AS a ON a.server_id = m.server_id AND a.raw_id = m.raw_id
-WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'album'
+WHERE m.server_id = ? AND m.list_key = ? AND m.position >= ? AND m.position < ? AND m.item_kind = 'album'
   AND a.gone = 0 AND a.artwork_key IS NULL;
 
 selectListArtistRows:
 SELECT m.position, r.* FROM cache_list_member AS m
 JOIN cache_artist AS r ON r.server_id = m.server_id AND r.raw_id = m.raw_id
-WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'artist' AND r.gone = 0
+WHERE m.server_id = ? AND m.list_key = ? AND m.position >= ? AND m.position < ? AND m.item_kind = 'artist' AND r.gone = 0
 ORDER BY m.position;
 
 selectListTrackRows:
 SELECT m.position, t.* FROM cache_list_member AS m
 JOIN cache_track AS t ON t.server_id = m.server_id AND t.raw_id = m.raw_id
-WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'track' AND t.gone = 0
+WHERE m.server_id = ? AND m.list_key = ? AND m.position >= ? AND m.position < ? AND m.item_kind = 'track' AND t.gone = 0
 ORDER BY m.position;
 
 -- What the pictures of lists can be made of: their first songs, with the albums they are on.
@@ -679,12 +687,12 @@ ORDER BY m.list_key, m.position;
 selectListPlaylistRows:
 SELECT m.position, p.* FROM cache_list_member AS m
 JOIN cache_playlist AS p ON p.server_id = m.server_id AND p.raw_id = m.raw_id
-WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'playlist' AND p.gone = 0
+WHERE m.server_id = ? AND m.list_key = ? AND m.position >= ? AND m.position < ? AND m.item_kind = 'playlist' AND p.gone = 0
 ORDER BY m.position;
 
 selectListGenreRows:
 SELECT position, raw_id FROM cache_list_member
-WHERE server_id = ? AND list_key = ? AND item_kind = 'genre'
+WHERE server_id = ? AND list_key = ? AND position >= ? AND position < ? AND item_kind = 'genre'
 ORDER BY position;
 
 -- Pins --------------------------------------------------------------------------------------------
@@ -718,10 +726,12 @@ SELECT count(*) FROM cache_track WHERE server_id = ?;
 countArtists:
 SELECT count(*) FROM cache_artist WHERE server_id = ?;
 
-selectLeastRecentlyAccessedList:
+listsByLastAccess:
 SELECT list_key FROM cache_list WHERE server_id = ?
-ORDER BY last_access_wall, list_key
-LIMIT 1;
+ORDER BY last_access_wall, list_key;
+
+listsHoldingKind:
+SELECT DISTINCT list_key FROM cache_list_member WHERE server_id = ? AND item_kind = ?;
 
 -- Candidates are computed against UNCORRELATED sets (pinned ids, window members, albums of
 -- pinned tracks), which SQLite materialises once per statement. The previous correlated form

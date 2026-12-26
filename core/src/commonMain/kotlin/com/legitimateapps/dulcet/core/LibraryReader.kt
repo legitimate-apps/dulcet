@@ -107,6 +107,10 @@ internal class LibraryReader(
 
     private val permits = Semaphore(config.serverConcurrency)
     private val handles = mutableListOf<ReaderHandle>()
+    init {
+        cache.openLists = { buildSet { handles.forEach { it.keepLists(this) } } }
+        cache.openAlbums = { handles.mapNotNullTo(mutableSetOf()) { (it as? AlbumDetailWindow)?.openAlbumId } }
+    }
     internal val lookAhead = DetailLookAhead(this)
     internal val wholeAlbums = WholeAlbumList(this)
 
