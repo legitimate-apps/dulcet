@@ -253,6 +253,50 @@ class AndroidAutomaticQualityTest {
     }
 
     /**
+     * A next song that looks kept on the device, but whose copy is gone or too light, waits for a
+     * free line like any other: it takes nothing from a song that has little in hand.
+     */
+    @Test fun aNextSongWhoseKeptCopyDoesNotServeLeavesTheLineToThePlayingSong() {
+        val refused = AtomicInteger(0)
+        val kept = object : AndroidLocalPlaybackSource {
+            override suspend fun localPlan(rawId: String): LocalPlaybackPlan? { if (rawId == "s2") refused.incrementAndGet(); return null }
+            override fun isLocallyPlayable(rawId: String) = rawId == "s2"
+        }
+        ThrottledServer(
+            mp3ByRate = mapOf(
+                256 to syntheticMp3(durationSeconds = 60, bitrateKbps = 256),
+                128 to syntheticMp3(durationSeconds = 60, bitrateKbps = 128),
+            ),
+            durationSeconds = 60,
+            sourceBitRateKbps = 1411,
+            advertisesMp3Ranges = false,
+            initialKbps = 780,
+        ).use { server ->
+            Fixture(server.url, localPlans = kept).use { f ->
+                val c = f.controller
+                c.setAutoplay(false); c.setCrossfade(0)
+                c.setStreamingQuality(StreamingQualityPreference(StreamingQuality.Automatic, StreamingQuality.Automatic))
+                c.setNetworkCostClass(NetworkCostClass.Unmetered)
+                awaitUntil(5_000L) { server.extensionsFetched.get() > 0 }
+                c.playQueue(listOf("s1", "s2").map {
+                    AndroidTrack(OWNER, it, it, "Artist", "Album", durationMilliseconds = 60_000L, albumRawId = "alb-1")
+                }, 0, AndroidQueueSource.Album, "Album", "alb-1")
+                awaitUntil(15_000L, { "reqs=${server.streamRequests()}" }) { server.streamRequests().any { it.id == "s1" } }
+                server.throttleKbps.set(240)
+                awaitUntil(15_000L, { "refused=${refused.get()} phase=${c.state.value.phase} reqs=${server.streamRequests()}" }) { refused.get() > 0 }
+                val until = System.currentTimeMillis() + 2_000L
+                while (System.currentTimeMillis() < until) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+                    Thread.sleep(10)
+                }
+                assertFalse(server.streamRequests().any { it.id == "s2" }, "The next song took the line: ${server.streamRequests()}")
+                server.throttleKbps.set(0)
+                awaitUntil(15_000L, { "phase=${c.state.value.phase} reqs=${server.streamRequests()}" }) { server.streamRequests().any { it.id == "s2" } }
+            }
+        }
+    }
+
+    /**
      * Proof for mid-song swap integrity: every MP3 frame carries its sequential index. Promotes
      * BEFORE the tail opens (as the app does), reads ahead.open(...) directly in small 4 KiB
      * reads, and releases a racing background chunk after the upstream tail has opened. Every
@@ -963,6 +1007,7 @@ class AndroidAutomaticQualityTest {
     private class Fixture(
         baseUrl: String,
         onDelivery: ((RecordedPlaybackEvent) -> Unit)? = {},
+        localPlans: AndroidLocalPlaybackSource? = null,
     ) : AutoCloseable {
         private val context = RuntimeEnvironment.getApplication()
         private val dbName = "automatic-${UUID.randomUUID()}.db"
@@ -984,6 +1029,7 @@ class AndroidAutomaticQualityTest {
                 },
                 resolve = null,
                 enqueueDelivery = onDelivery,
+                localPlans = localPlans,
             ),
             serverContact = serverContact,
         )
