@@ -236,6 +236,25 @@ public class AndroidDownloadController internal constructor(
         }
     }
 
+    /** Only a successful sign-in releases these holds, never an ordinary controller lookup. */
+    public fun resumeAfterSignIn() {
+        scope.launch {
+            if (!awaitReconciled()) return@launch
+            whileBound {
+                val now = wall()
+                store.database.transaction {
+                    // A missing file has zero attempts. Exhausted retries also wait indefinitely.
+                    engine.records(account.providerInstanceId).filter {
+                        it.state == DownloadState.Interrupted && it.retryNotBeforeWallClock == Long.MAX_VALUE &&
+                            it.retryAttempt in 1L until MAX_AUTOMATIC_RETRY_ATTEMPTS
+                    }.forEach { engine.prepareManualRetryIfNeeded(it.identity, now) }
+                }
+            }
+            publish()
+            scheduleNext()
+        }
+    }
+
     /** True once [close] has run; a closed controller runs and schedules nothing. */
     public val isClosed: Boolean get() = closed
 
@@ -867,6 +886,7 @@ public class AndroidDownloadController internal constructor(
         if (!allowDownloadsOnCurrentNetwork && !allowMetered) {
             return pauseForWiFi(id, publishNow = true)
         }
+        val startedWith = account
         if (validateIdentityBeforeTransfer) {
             val identityError = AndroidServerIdentity.validate(account.providerInstanceId) {
                 ServerIdentityGate(store.database, account.providerInstanceId, AccountConnectionRequest(
@@ -883,7 +903,7 @@ public class AndroidDownloadController internal constructor(
                 // the queue without spending attempts (429 Retry-After as the minimum).
                 val retryRecorded = whileBound {
                     if (AndroidServerIdentity.isRejected(account.providerInstanceId)) false
-                    else if (identityError is DomainError.Auth) recordFailureLocked(id, identityError, wall(), serverAnswered = true)
+                    else if (identityError is DomainError.Auth) recordFailureLocked(id, identityError, wall(), true, startedWith)
                     else recordServerAwayLocked(id, identityError, wall())
                 }
                 if (retryRecorded != true) return AndroidDownloadRunOutcome.NotRunnable
@@ -964,7 +984,7 @@ public class AndroidDownloadController internal constructor(
                     if (closed || authorization == null || authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) || !engine.isMediaBindingCurrent())
                         return@withContext AndroidDownloadRunOutcome.NotRunnable
                     if (!failure.keepsPartialFile()) temporary.delete()
-                    if (recordFailureLocked(id, error, wall(), serverAnswered)) AndroidDownloadRunOutcome.WillRetry
+                    if (recordFailureLocked(id, error, wall(), serverAnswered, startedWith)) AndroidDownloadRunOutcome.WillRetry
                     else AndroidDownloadRunOutcome.NotRunnable
                 }
             }
@@ -995,9 +1015,14 @@ public class AndroidDownloadController internal constructor(
         return AndroidDownloadRunOutcome.PausedForWiFi
     }
 
-    private fun recordFailureLocked(id: DownloadId, error: DomainError, now: Long, serverAnswered: Boolean): Boolean {
+    private fun recordFailureLocked(
+        id: DownloadId, error: DomainError, now: Long, serverAnswered: Boolean, startedWith: PlaybackEndpointAccount,
+    ): Boolean {
         val row = engine.record(id) ?: return false
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return false
+        if (error is DomainError.Auth && account != startedWith) {
+            return engine.pauseForUnmeteredNetwork(id, null, now) != null
+        }
         if (!serverAnswered && error is DomainError.Transport) {
             return recordServerAwayLocked(id, error, now)
         }

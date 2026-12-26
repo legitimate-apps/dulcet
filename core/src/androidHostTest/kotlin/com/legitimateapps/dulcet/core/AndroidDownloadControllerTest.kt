@@ -780,6 +780,29 @@ class AndroidDownloadControllerTest {
         }
     }
 
+    @Test fun signingBackInRestartsAnAuthenticationHoldFromAnEarlierRun() = runBlocking {
+        var refused = true
+        WireServer { if (refused) WireReply(401, byteArrayOf()) else WireReply(200, AUDIO) }.use { server ->
+            val first = RecordingTasks()
+            val before = controller(server, first)
+            before.download(listOf(AndroidDownloadItem(RAW_ID, AudioContainer.Wav, null)))
+            val id = first.started.single()
+            assertEquals(AndroidDownloadRunOutcome.WillRetry, before.runTask(id))
+            assertTrue(before.statuses.value.getValue(RAW_ID).needsAttention)
+            before.close()
+
+            val tasks = RecordingTasks()
+            val after = controller(server, tasks)
+            after.awaitBackgroundWorkForTest()
+            assertTrue(tasks.started.isEmpty())
+            refused = false
+            after.resumeAfterSignIn()
+            after.awaitBackgroundWorkForTest()
+            assertEquals(listOf(id), tasks.started)
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, after.runTask(id))
+        }
+    }
+
     @Test fun serverRefusalsAreRecordedWithTheirRetryBoundary() = runBlocking {
         WireServer { WireReply(429, byteArrayOf(), retryAfter = "30") }.use { server ->
             var now = NOW
