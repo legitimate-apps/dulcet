@@ -1080,6 +1080,21 @@ class Scanner(
             execute("INSERT INTO api_journal(type,id,op,at) VALUES(?,?,'upsert',?)",type,id,now)
     }
 
+    private class Pictures(val scan: String, val folders: Map<String, String>, val artists: Map<String, String>)
+    @Volatile private var pictures: Pictures? = null
+
+    // The scan writes both maps and its new id in the same transaction.
+    private fun pictures(): Pictures? = db.read {
+        val scan = string("SELECT value FROM meta WHERE key='discover_scan_stamp'") ?: return@read null
+        pictures?.takeIf { it.scan == scan } ?: Pictures(scan, sourceStamps(FOLDER_ART_SOURCES), sourceStamps(ARTIST_ART_SOURCES)).also { pictures = it }
+    }
+
+    internal fun folderPicture(path: String): String? = pictures()?.folders?.get(path.substringBeforeLast('/', ""))
+        ?.takeIf { it.substringBeforeLast(':') == path.substringAfterLast('/') }?.substringAfterLast(':')
+
+    internal fun artistPicture(artist: String, folder: String): String? = pictures()?.artists?.get(artist)
+        ?.lineSequence()?.firstOrNull { it.substringBeforeLast(':') == folder }?.substringAfterLast(':')
+
     internal fun pictureFiles(): Set<String> = db.read {
         val stamps = sourceStamps(FOLDER_ART_SOURCES).values.mapTo(HashSet()) { it.substringAfterLast(':') }
         sourceStamps(ARTIST_ART_SOURCES).values.forEach { sources ->

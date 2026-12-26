@@ -58,6 +58,27 @@ class ArtworkMetadataRegressionTest {
         println("GENERATED_ART_METADATA expectedTypes=${expected.map {it.first}} counts="+events.groupingBy {it.first+":"+it.third}.eachCount())
         for((type,id) in expected)assertTrue(Triple(type,id,"upsert") in events,"Changed $type artwork must notify cursor clients")
     }
+    @Test fun finishedSizeNeedsOnlyTheScanAndChangesWithTheCover() {
+        Catalog().use { c ->
+            c.populate()
+            val cover = c.files.first().resolveSibling("cover.png")
+            fun paint(rgb: Int) {
+                val image = BufferedImage(300, 300, BufferedImage.TYPE_INT_RGB)
+                for (x in 0 until 300) for (y in 0 until 300) image.setRGB(x, y, rgb)
+                assertTrue(ImageIO.write(image, "png", cover.toFile()))
+                c.ctx.scanner.scan()
+            }
+            paint(0xff0000)
+            val album = c.ids(1).single { it.first == "album" }
+            val first = c.image(album, 160)
+            assertEquals(256, ImageIO.read(first.inputStream()).width)
+            Files.delete(cover)
+            assertContentEquals(first, c.image(album, 256))
+            paint(0x0000ff)
+            blue(c.image(album, 160))
+        }
+    }
+
     @Test fun sameSizeAndMtimeFolderCoverReplacementPublishesInheritedArtwork() {
         Catalog().use { c->
             c.populate();val cover=c.files[0].resolveSibling("cover.png")
