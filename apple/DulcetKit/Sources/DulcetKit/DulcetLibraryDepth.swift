@@ -699,6 +699,88 @@ enum DulcetArtistTopSongs {
     }
 }
 
+#if !os(tvOS)
+/// What stands under the photo comes at once with Top Songs, which would push the albums down if they came after them.
+/// Songs that take longer are not waited for.
+struct DulcetArrivesTogether<Content: View>: View {
+    let isReady: Bool
+    @ViewBuilder let content: () -> Content
+    @State private var hasCome = false
+
+    var body: some View {
+        if isReady || hasCome {
+            content().onAppear { hasCome = true }
+        } else {
+            Color.clear.frame(height: 0).task {
+                if (try? await Task.sleep(for: .milliseconds(500))) != nil { hasCome = true }
+            }
+        }
+    }
+}
+
+private struct DulcetTakesLatePartsKey: EnvironmentKey { static let defaultValue = true }
+
+private extension EnvironmentValues {
+    /// The page rests, and its top, where a late part goes, is on the screen.
+    var dulcetTakesLateParts: Bool {
+        get { self[DulcetTakesLatePartsKey.self] }
+        set { self[DulcetTakesLatePartsKey.self] = newValue }
+    }
+}
+
+/// Goes on a page's scroll view. Earlier systems don't say when it moves; there it counts as resting.
+struct DulcetTakesLateParts: ViewModifier {
+    let topIsShown: Bool
+    @State private var isMoving = false
+
+    func body(content: Content) -> some View {
+        reading(content).environment(\.dulcetTakesLateParts, topIsShown && !isMoving)
+    }
+
+    @ViewBuilder private func reading(_ content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content.onScrollPhaseChange { _, phase in isMoving = phase != .idle }
+        } else { content }
+    }
+}
+
+/// A part of the page that can come later than what stands below it, on a slow line or when the connection is back. Then it
+/// joins softly, and only where it moves nothing under a finger and nothing away that is being read.
+struct DulcetJoinsLate<Late: View, Rest: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let hasCome: Bool
+    private let late: () -> Late
+    private let rest: () -> Rest
+    @State private var isShown: Bool
+
+    init(hasCome: Bool, @ViewBuilder late: @escaping () -> Late, @ViewBuilder rest: @escaping () -> Rest) {
+        self.hasCome = hasCome
+        self.late = late
+        self.rest = rest
+        _isShown = State(initialValue: hasCome)
+    }
+
+    var body: some View {
+        if isShown, hasCome { late().transition(.opacity) }
+        rest().background {
+            if hasCome, !isShown {
+                DulcetLatePartWaits { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { isShown = true } }
+            }
+        }
+    }
+}
+
+/// The only view that hears of every start and stop of the page's scrolling, and it is there only while a part waits.
+private struct DulcetLatePartWaits: View {
+    @Environment(\.dulcetTakesLateParts) private var takesLateParts
+    let join: () -> Void
+
+    var body: some View {
+        Color.clear.onChange(of: takesLateParts, initial: true) { _, takes in if takes { join() } }
+    }
+}
+#endif
+
 /// Top Songs drawn from a subscription the page already holds.
 struct DulcetArtistTopSongsSection: View {
     @Environment(DulcetPresentationStore.self) private var store
