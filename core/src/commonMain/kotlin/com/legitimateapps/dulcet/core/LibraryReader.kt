@@ -233,7 +233,8 @@ internal class LibraryReader(
             } catch (_: ReaderSendRefused) {
                 return@launch
             } catch (_: LibraryRequestFailure) {
-                null
+                // No answer changes nothing.
+                return@launch
             }
             currentCoroutineContext().ensureActive()
             if (!online || identityIsRejected) return@launch
