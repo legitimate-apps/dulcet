@@ -112,6 +112,7 @@ internal class ConnectionEnrollmentStore(
         verifiedRouteIds: Set<String>, verifiedWall: Long, expectedOwnership: ConnectionOwnershipFence? = null,
         explicitReAddBase: String? = null,
         expectedTransport: ConnectionTransportFence? = null,
+        busyRouteIds: Set<String> = emptySet(),
     ): ConnectionSnapshot {
         database.transaction {
             expectedOwnership?.checkCurrent(database, anchor)
@@ -131,18 +132,26 @@ internal class ConnectionEnrollmentStore(
             if (previous[source.id]?.removed == true && explicitTarget?.id != source.id) {
                 throw ConnectionEnrollmentFailure(DomainError.Transport.Unreachable)
             }
+            val admitted = verifiedRouteIds.toMutableSet()
             database.connectionsQueries.disableRoutes(anchor.accountId)
             directory.routes.forEach { route ->
                 val old = previous[route.id]
                 // A changed address needs a new successful probe; tombstones are persistent.
-                val verified = route.id in verifiedRouteIds
                 val removed = old?.removed == true && route.id != explicitTarget?.id
+                val verifiedAt = when {
+                    route.id in verifiedRouteIds -> verifiedWall
+                    route.id in busyRouteIds && old?.verifiedAtEnrollment == true && old.baseUrl == route.baseUrl && !old.removed -> {
+                        admitted += route.id
+                        before.checks[route.id]?.checkedAtEpochMilliseconds
+                    }
+                    else -> null
+                }
                 database.connectionsQueries.putRoute(anchor.accountId, route.id, route.baseUrl, route.label,
-                    route.role, route.priority.toLong(), if (verified && !removed) 1L else 0L,
-                    if (removed) 1L else 0L, directory.revision, if (verified) verifiedWall else null)
+                    route.role, route.priority.toLong(), if (route.id in admitted && !removed) 1L else 0L,
+                    if (removed) 1L else 0L, directory.revision, verifiedAt)
             }
             val selected = explicitTarget?.id ?: before.selectedRouteId?.takeIf { id ->
-                directory.routes.any { it.id == id && id in verifiedRouteIds && previous[id]?.removed != true }
+                directory.routes.any { it.id == id && id in admitted && previous[id]?.removed != true }
             } ?: source.id.takeIf { !before.enrolled }
             database.connectionsQueries.putEnrollment(anchor.accountId, normalizedAnchor, anchor.username,
                 anchor.serverIdentity, directory.principalId, directory.revision,
@@ -266,6 +275,12 @@ internal fun interface ConnectionCandidateProbe {
     suspend fun verify(baseUrl: String, expectedInstance: String): DomainError?
 }
 
+internal fun discoveryFailure(status: Int, retryAfter: String?): DomainError? = when {
+    status == 200 -> null
+    status == 429 || status.isGatewayStatus -> DomainError.Server.Busy(parseRetryAfterSeconds(retryAfter))
+    else -> DomainError.Transport.Unreachable
+}
+
 internal class TlsConnectionCandidateProbe(
     private val transport: AccountClientTransport = AccountClientTransport.Default(),
 ) : ConnectionCandidateProbe {
@@ -277,7 +292,7 @@ internal class TlsConnectionCandidateProbe(
         return try {
             val base = canonicalConnectionBase(baseUrl)
             client.prepareGet("$base/.well-known/dulcet").execute { response ->
-                if (response.status.value != 200) return@execute DomainError.Transport.Unreachable
+                discoveryFailure(response.status.value, response.headers[HttpHeaders.RetryAfter])?.let { return@execute it }
                 val limit = ConnectionDirectoryParser.MAX_BYTES
                 if ((response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) > limit) return@execute DomainError.Protocol.TooLarge
                 val bytes = ByteArray(limit + 1); var size = 0
@@ -409,13 +424,19 @@ internal class ConnectionEnrollmentService(
         val source = directory.routes.singleOrNull { it.baseUrl == base }
             ?: throw ConnectionEnrollmentFailure(DomainError.Protocol.ServerIdentityChanged)
         val verified = mutableSetOf(source.id)
+        val busy = mutableSetOf<String>()
         val removedRouteIds = before.routes.filter { it.removed }.mapTo(mutableSetOf()) { it.id }
         // Removal forbids every dial, including the credential-free admission probe. Only
         // the person's explicit Add of that chosen address may probe its tombstoned route.
         directory.routes.filter { it.id != source.id &&
             (it.id !in removedRouteIds || (request.explicitAdd && it.baseUrl == chosen))
         }.forEach { route ->
-            if (probe.verify(route.baseUrl, expectedInstance) == null) verified += route.id
+            val error = probe.verify(route.baseUrl, expectedInstance)
+            if (error == null) verified += route.id
+            else if (error is DomainError.Server.Busy || error.isGatewayFailure) {
+                if (request.explicitAdd && route.baseUrl == chosen) throw ConnectionEnrollmentFailure(error)
+                busy += route.id
+            }
         }
         if (request.explicitAdd) {
             val target = directory.routes.singleOrNull { it.baseUrl == chosen && it.id in verified }
@@ -432,7 +453,7 @@ internal class ConnectionEnrollmentService(
             }
         }
         ConnectionEnrollmentResult.Enrolled(store.commit(anchor, directory, base, verified, nowEpochMilliseconds(), ownership,
-            explicitReAddBase = chosen.takeIf { request.explicitAdd }, expectedTransport = transport))
+            explicitReAddBase = chosen.takeIf { request.explicitAdd }, expectedTransport = transport, busyRouteIds = busy))
     } catch (failure: ConnectionEnrollmentFailure) { ConnectionEnrollmentResult.Failed(failure.error) }
     catch (failure: LibraryRequestFailure) { ConnectionEnrollmentResult.Failed(failure.error) }
     catch (failure: AuthenticatedEndpointFailure) { ConnectionEnrollmentResult.Failed(failure.error) }
