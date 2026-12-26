@@ -776,6 +776,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         }
         let retryID = UUID()
         let retrying = RetryingPlaybackLoadOperation(
+            budget: transportRetry.budget,
             onStall: { [weak self, isProgressive = progressive != nil] retrying in
                 guard !isProgressive else { return }
                 _ = self?.checkForSilence(request, progressive: nil, retrying: retrying, silence: 1)
@@ -907,7 +908,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             wireRequest,
             progressive: progressive,
             prefix: prefix,
-            busy: PlaybackCapacity(owner: retrying, generation: generation, budget: transportRetry.budget),
+            busy: PlaybackCapacity(owner: retrying, generation: generation),
             isRetryAttempt: isRetryAttempt,
             isCurrent: { [weak retrying] in retrying?.isCurrent(generation: generation) == true },
             onProgress: { [weak retrying] receivedBytes in
@@ -1846,7 +1847,6 @@ private final class CompositePlaybackLoadOperation: DulcetPlaybackResourceLoadOp
 private struct PlaybackCapacity: Sendable {
     weak var owner: RetryingPlaybackLoadOperation?
     let generation: UInt64
-    let budget: TimeInterval
 
     func deferIfBusy(_ start: @escaping @Sendable () -> Void) -> Bool {
         guard let deadline = owner?.retryNotBefore else { return false }
@@ -1857,7 +1857,7 @@ private struct PlaybackCapacity: Sendable {
     func record(_ response: HTTPURLResponse, confirmed: Bool) {
         let delay = TimeInterval.parsedRetryAfter(response.value(forHTTPHeaderField: "Retry-After"), now: Date())
         guard response.statusCode == 429 || delay != nil else { return }
-        owner?.waitForCapacity(after: delay, budget: budget, generation: generation, confirmed: confirmed)
+        owner?.waitForCapacity(after: delay, generation: generation, confirmed: confirmed)
     }
 }
 
@@ -1868,6 +1868,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     @unchecked Sendable {
     private let lock = NSLock()
     private var completion: PlaybackLoadCompletion?
+    private let budget: TimeInterval
     private let onStall: @Sendable (RetryingPlaybackLoadOperation) -> Void
     private var onFinish: (@Sendable () -> Void)?
     private var inner: (any DulcetPlaybackResourceLoadOperation)?
@@ -1906,10 +1907,12 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     }
 
     init(
+        budget: TimeInterval,
         onStall: @escaping @Sendable (RetryingPlaybackLoadOperation) -> Void,
         onFinish: @escaping @Sendable () -> Void,
         completion: @escaping PlaybackLoadCompletion
     ) {
+        self.budget = budget
         self.onStall = onStall
         self.onFinish = onFinish
         self.completion = completion
@@ -2083,7 +2086,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         }
     }
 
-    func waitForCapacity(after requested: TimeInterval?, budget: TimeInterval, generation: UInt64, confirmed: Bool) {
+    func waitForCapacity(after requested: TimeInterval?, generation: UInt64, confirmed: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         guard !cancelled, completion != nil, attemptGeneration == generation || beside?.generation == generation,
@@ -2108,11 +2111,6 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
             return
         }
         let remaining = max(0, until - now)
-        guard max(0, (pausedAt ?? now) - (firstLoss ?? now)) + remaining <= budget else {
-            lock.unlock()
-            completeAttempt(.failed(error: .serverBusy(retryAfter: remaining.rounded(.up)), refreshReason: nil), generation: generation)
-            return
-        }
         savedPrefix = (inner as? CompositePlaybackLoadOperation)?.prefix ?? savedPrefix
         inner = nil
         let deadline = DispatchTime.now() + remaining
@@ -2142,6 +2140,18 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     }
 
     private func scheduleLocked(deadline: DispatchTime, generation: UInt64, _ work: @escaping @Sendable () -> Void) {
+        // The policy checked the ordinary delay. The later of that and every refusal must
+        // fit, including on Play after firstLoss has been adjusted for the pause.
+        let now = ProcessInfo.processInfo.systemUptime
+        if let firstLoss, let until = refusals.values.max(), until > now, until - min(now, firstLoss) > budget {
+            let remaining = (until - now).rounded(.up)
+            // Play can be holding the resource lock that completion takes.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.completeAttempt(.failed(error: .serverBusy(retryAfter: remaining), refreshReason: nil),
+                                      generation: generation)
+            }
+            return
+        }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lock.lock()
