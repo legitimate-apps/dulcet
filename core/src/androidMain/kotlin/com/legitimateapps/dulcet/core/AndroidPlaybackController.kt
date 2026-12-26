@@ -373,6 +373,10 @@ public class AndroidPlaybackController internal constructor(
     private var preloadDataSourceFactory: AndroidPlaybackDataSourceFactory? = null
     private var activePlan: PlaybackPlan? = null
     private var wantsPlay = false
+        set(value) {
+            field = value
+            if (!value) waitingGuard.release()
+        }
     /**
      * The entry the core started while the server could not be contacted (spec §13.1): selected and
      * paused, nothing requested for it. Prepared, still paused, once the person connects.
@@ -496,7 +500,6 @@ public class AndroidPlaybackController internal constructor(
             if (!wanted) {
                 if (queueLoading()) choosePlayback()
                 routeRecoveryJob?.cancel(); routeRecoveryJob = null
-                waitingGuard.release()
             }
             publish()
         }
@@ -712,7 +715,6 @@ public class AndroidPlaybackController internal constructor(
                 failed || transition.startDirective != null) activePlan = null
             if (failed && transition.startDirective == null && !recoveringRoute) {
                 wantsPlay = false
-                waitingGuard.release()
             }
             if (recoveringRoute) {
                 heldRouteFailureAttempt = event.attemptId
@@ -723,7 +725,7 @@ public class AndroidPlaybackController internal constructor(
                 scheduleRouteRecovery(event.attemptId, checkNotNull(routeError), immediate = restartImmediate)
             }
             if (event is PlaybackEngineEvent.EndedNaturally && !engine.isAdvancingOverlap && transition.startDirective == null)
-                waitingGuard.release()
+                wantsPlay = false
             if ((failed || event is PlaybackEngineEvent.EndedNaturally) && !waitingGuard.isActive &&
                 lookupChoice()?.output?.requestFocus() == false) pause()
             if (event is PlaybackEngineEvent.EndedNaturally && transition.startDirective != null && wantsPlay) {
@@ -966,6 +968,7 @@ public class AndroidPlaybackController internal constructor(
                 if (!ready.isCompleted && selection === resolution && !closed) {
                     requestGeneration++
                     selection.cancel()
+                    if (activePlan == null) wantsPlay = false
                     dropHeldAdditions()
                     publish()
                 }
@@ -1159,18 +1162,14 @@ public class AndroidPlaybackController internal constructor(
                     android.util.Log.d("DulcetPlayQueue", "refused before-metadata contact=${contactOpen()} authorizationPresent=${authorization != null} epochMatches=${authorization != null && authorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)} generation=$generation")
                     // Saved and not connected (§13.1): the song needs the server, so nothing is
                     // sent and the queue stays as it was; the surface offers Reconnect.
-                    if (generation == requestGeneration) {
-                        dropHeldAdditions(); wantsPlay = false; needsReconnect = true; publish()
-                    }
+                    needsReconnect = true
                     return@launch
                 }
                 val knownOffline = !networkAvailable || (!serverAvailable && localPlans != null && !recoveredRawContact)
                 var lineLost = checkedDuringTap && knownOffline
                 if (!downloaded && knownOffline && !shuffle && !lineLost) {
                     android.util.Log.d("DulcetPlayQueue", "refused offline generation=$generation")
-                    if (generation == requestGeneration) {
-                        dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish()
-                    }
+                    failure = DomainError.Transport.Unreachable
                     return@launch
                 }
                 val song = if (downloaded || knownOffline) null else {
@@ -1210,7 +1209,7 @@ public class AndroidPlaybackController internal constructor(
                 if (!downloaded && !authorizesRemoteReply(authorization) && holdSelectionForContact()) return@launch
                 if (!downloaded && !authorizesRemoteReply(authorization)) {
                     android.util.Log.d("DulcetPlayQueue", "refused after-metadata contact=${contactOpen()} authorizationPresent=${authorization != null} epochMatches=${authorization != null && authorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)} generation=$generation")
-                    dropHeldAdditions(); wantsPlay = false; needsReconnect = true; publish()
+                    needsReconnect = true
                     return@launch
                 }
                 // Carry only this recovered selection through the reader's lagging outage hint.
@@ -1232,25 +1231,20 @@ public class AndroidPlaybackController internal constructor(
                 android.util.Log.d("DulcetPlayQueue", "cancelled current=${generation == requestGeneration} contact=${contactOpen()}")
                 if (!superseded() && !contactOpen()) {
                     if (coroutineContext.isActive && holdSelectionForContact()) return@launch
-                    dropHeldAdditions(); wantsPlay = false; needsReconnect = true; publish()
+                    needsReconnect = true
                 }
                 throw cancelled
-            }
-            // A queue that never came to be takes what was added to it along with it. Cancellation
-            // drops nothing here: whoever cancelled -- a new play or Stop -- has dropped them already.
-            // Nor does a read that fails after this resolution was superseded -- a read that ignores
-            // cancellation does exactly that: what is held then is the newer queue's, and the failure
-            // is of a queue nobody is waiting for.
-            catch (error: AndroidPlaybackIOException) {
+            } catch (error: AndroidPlaybackIOException) {
                 android.util.Log.d("DulcetPlayQueue", "failed playback-io current=${generation == requestGeneration}")
-                if (!superseded()) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = error.error; publish() }
+                if (!superseded()) failure = error.error
             } catch (_: Exception) {
                 android.util.Log.d("DulcetPlayQueue", "failed unexpected current=${generation == requestGeneration}")
-                if (!superseded()) { dropHeldAdditions(); wantsPlay = wantsPlay && previousWantsPlay; failure = DomainError.Transport.Unreachable; publish() }
+                if (!superseded()) failure = DomainError.Transport.Unreachable
             } finally {
-                if (!closed && generation == requestGeneration && choice != playbackChoice && installedChoice != choice) {
+                if (!closed && generation == requestGeneration && installedChoice != choice) {
                     dropHeldAdditions()
-                    wantsPlay = wantsPlay && previousWantsPlay
+                    // The previous start and recovery were cancelled. Only a prepared player can continue.
+                    wantsPlay = wantsPlay && previousWantsPlay && activePlan != null
                     publish()
                 }
                 pending?.complete(Unit)
@@ -1300,7 +1294,6 @@ public class AndroidPlaybackController internal constructor(
         wantsPlay = false
         needsReconnect = true
         if (error != null) failure = error
-        waitingGuard.release()
         publish()
     }
 
@@ -1382,7 +1375,6 @@ public class AndroidPlaybackController internal constructor(
             command(PlaybackCommand.Play(id()))
             waitingGuard.releaseWakeLock()
         } else {
-            if (!wantsPlay) waitingGuard.release()
             command(PlaybackCommand.Pause(id()))
         }
     }
@@ -1402,7 +1394,6 @@ public class AndroidPlaybackController internal constructor(
         wantsPlay = false
         syncDataSourcePaused()
         routeRecoveryJob?.cancel(); routeRecoveryJob = null
-        waitingGuard.release()
         // Always to the engine, even with no attempt in progress: one that is over, or one of a
         // queue that has ended, would otherwise go on asking to play, and the media session would
         // report it. An engine holding nothing refuses the Pause, which is not a failure.
@@ -1429,7 +1420,6 @@ public class AndroidPlaybackController internal constructor(
     public fun stop() {
         if (!live()) return
         choosePlayback()
-        waitingGuard.release()
         resetRouteRecovery()
         requestGeneration++; resolution?.cancel(); startJob?.cancel(); wantsPlay = false
         heldStart = null; heldQueueAuthorization = null; needsReconnect = false
@@ -2154,7 +2144,6 @@ public class AndroidPlaybackController internal constructor(
         if (contactOpen()) return false
         heldStart = directive
         if (wantsPlay) { wantsPlay = false; needsReconnect = true }
-        waitingGuard.release()
         publish()
         return true
     }
@@ -2164,7 +2153,7 @@ public class AndroidPlaybackController internal constructor(
         knownSong: Song? = null,
         authorization: Long? = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId),
     ) {
-        if (!directive.shouldAutoPlay) { wantsPlay = false; waitingGuard.release() }
+        if (!directive.shouldAutoPlay) wantsPlay = false
         // The last line of defence: nothing is requested for another account's song.
         if (directive.itemId.providerInstanceId != account.providerInstanceId) {
             failure = DomainError.Auth.Forbidden; publish(); return
@@ -2211,7 +2200,6 @@ public class AndroidPlaybackController internal constructor(
                                 queue.snapshot().currentSession?.playbackSessionId != session) return false
                             if (authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) {
                                 wantsPlay = false
-                                waitingGuard.release()
                                 failure = DomainError.Protocol.ServerIdentityChanged
                                 android.util.Log.d("DulcetPlayQueue", "refused held-authorization generation=$generation")
                                 publish()
@@ -2390,7 +2378,6 @@ public class AndroidPlaybackController internal constructor(
             // Stopped on the entry, as for an engine's connection failure: Play retries it.
             if (transition.startDirective == null && !recoveringRoute) {
                 wantsPlay = false
-                waitingGuard.release()
             }
             if (recoveringRoute) {
                 heldRouteFailureAttempt = directive.attemptId
@@ -2466,7 +2453,7 @@ public class AndroidPlaybackController internal constructor(
                     it.first == entryId && routeRecoveryPositionMs - it.third <= 30_000L
                 }?.let { it.second + 1 } ?: 1
                 if (restartCount > ROUTE_RECOVERY_RESTART_LIMIT) {
-                    wantsPlay = false; failure = error; waitingGuard.release(); publish(); return
+                    wantsPlay = false; failure = error; publish(); return
                 }
                 routeRecoveryRestarts = Triple(entryId, restartCount, routeRecoveryPositionMs)
             }
@@ -2484,7 +2471,6 @@ public class AndroidPlaybackController internal constructor(
         if (delayMs == null) {
             wantsPlay = false; failure = error
             routeRecoveryStartedAt = null; routeRecoveryAttemptCount = 0
-            waitingGuard.release()
             publish()
             return
         }
@@ -2501,7 +2487,7 @@ public class AndroidPlaybackController internal constructor(
             val retry = queue.retryCurrentForRouteRecovery(wantsPlay)
             remoteRetryAttempt = retry.startDirective?.attemptId
             if (retry.startDirective == null) {
-                wantsPlay = false; waitingGuard.release(); publish(); return@launch
+                wantsPlay = false; publish(); return@launch
             }
             transition(retry, preserveRouteRecovery = true)
         }
@@ -2561,7 +2547,6 @@ public class AndroidPlaybackController internal constructor(
                 failure = DomainError.Protocol.UnexpectedBinary
             if (command is PlaybackCommand.Play) {
                 wantsPlay = false
-                waitingGuard.release()
             }
             if (command is PlaybackCommand.Prepare || command is PlaybackCommand.ReplaceCurrent) {
                 activePlan?.androidAttemptId?.let { localLeases.remove(it)?.close() }

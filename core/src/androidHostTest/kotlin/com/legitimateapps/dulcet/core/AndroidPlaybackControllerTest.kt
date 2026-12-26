@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import android.media.AudioManager
 import android.os.Looper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -1820,6 +1821,19 @@ class AndroidPlaybackControllerTest {
                 f.controller.play()
                 assertTrue(f.probe.requested, "Explicit Play brings playback back")
             }
+        }
+    }
+
+    @Test fun failedReplacementOfAnUnpreparedSongReleasesFocus() {
+        Fixture(loadSong = { if (it == "b") missingSong() else song(it) },
+            resolve = { kotlinx.coroutines.awaitCancellation() }).use { f ->
+            val audio = shadowOf(f.controller.playbackContext.getSystemService(AudioManager::class.java)!!)
+            f.controller.playSong(OWNER, "a", "A")
+            val focus = assertNotNull(audio.lastAudioFocusRequest).audioFocusRequest
+            f.controller.playSong(OWNER, "b", "B")
+            assertNotNull(f.controller.state.value.error)
+            assertFalse(f.controller.state.value.playWhenReady)
+            assertSame(focus, audio.lastAbandonedAudioFocusRequest)
         }
     }
 
