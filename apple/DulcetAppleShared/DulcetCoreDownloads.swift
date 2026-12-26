@@ -1589,6 +1589,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         if outcome.hasChanges { refreshArtworkBudget(); notifyDownloadStateChanged() }
     }
 
+    /// Not when the listener has switched the streaming cache off.
+    var keepsStreamedSongs: Bool { (client?.offlineLibraryStorage().cacheBudgetBytes ?? 0) > 0 }
+
     /// A cache tap belongs to this playback resource, including preload/crossfade reuse. The
     /// core protects every currently retained local profile for its item until the resource dies.
     func cachingResource(_ resource: any DulcetPlaybackResourceLoading, track: DulcetTrack,
@@ -1624,23 +1627,46 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 let previous = self.cacheWriteTails[token]
                 let step = Task { @MainActor [weak self] in
                     await previous?.value
-                    // A same-binding credential refresh may keep this resource playing. A
-                    // rebind clears its unique token, so an old account cannot publish a release.
-                    guard let self, self.protectedPlayback[token] == track.id.rawID else { return }
-                    if let write = self.cacheWrites.removeValue(forKey: token) { self.client?.abortStreamingCache(writeId: write.identifier) }
-                    self.cacheWriteTails[token] = nil
-                    self.protectedPlayback[token] = nil
-                    // Frees what the cache holds over its budget. This runs while the next song's page is
-                    // still moving, so what My Library follows is planned off the main thread.
-                    self.updatePlaybackProtection()
-                    self.requestMyLibraryReconcile()
-                    self.refreshArtworkBudget()
-                    self.notifyDownloadStateChanged()
+                    self?.endKeeping(token, rawID: track.id.rawID)
                 }
                 self.cacheWriteTails[token] = step
                 await step.value
             }
         })
+    }
+
+    /// For a song brought here ahead of its turn (spec §12.8): each piece is kept before the next one is asked for.
+    func keepSongAhead(_ track: DulcetTrack, expectedContainer: DulcetAudioContainer, qualityWireName: String,
+                       kept: @escaping @MainActor @Sendable () -> Void) -> DulcetSongKeeper {
+        let token = UUID(), generation = reconciliationGeneration
+        protectedPlayback[token] = track.id.rawID
+        updatePlaybackProtection()
+        return DulcetSongKeeper(keep: { [weak self] request, data, information in
+            guard let self, generation == reconciliationGeneration else { return false }
+            if cacheWrites[token] == nil {
+                await reconcileArtworkCache?(track.id.providerInstanceID, .reconcile(reservationBytes: information.contentLength, budgetBytesOverride: nil))
+                guard generation == reconciliationGeneration else { return false }
+            }
+            guard await cacheValidatedBytes(token: token, track: track, expectedContainer: expectedContainer,
+                qualityWireName: qualityWireName, request: request, data: data, information: information) else { return false }
+            kept()
+            return true
+        }, end: { [weak self] in self?.endKeeping(token, rawID: track.id.rawID) })
+    }
+
+    private func endKeeping(_ token: UUID, rawID: String) {
+        // A same-binding credential refresh may keep this resource playing. A
+        // rebind clears its unique token, so an old account cannot publish a release.
+        guard protectedPlayback[token] == rawID else { return }
+        if let write = cacheWrites.removeValue(forKey: token) { client?.abortStreamingCache(writeId: write.identifier) }
+        cacheWriteTails[token] = nil
+        protectedPlayback[token] = nil
+        // Frees what the cache holds over its budget. This runs while the next song's page is
+        // still moving, so what My Library follows is planned off the main thread.
+        updatePlaybackProtection()
+        requestMyLibraryReconcile()
+        refreshArtworkBudget()
+        notifyDownloadStateChanged()
     }
     private func updatePlaybackProtection() {
         client?.protectPlaybackItems(rawIds: Array(Set(protectedPlayback.values)))
@@ -1650,12 +1676,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         actual == expected ? requested : StreamingQuality.original.wireName
     }
 
-    private func cacheValidatedBytes(token: UUID, track: DulcetTrack, expectedContainer: DulcetAudioContainer,
+    /// Whether they are kept.
+    @discardableResult private func cacheValidatedBytes(token: UUID, track: DulcetTrack, expectedContainer: DulcetAudioContainer,
                                      qualityWireName: String,
                                      request: DulcetPlaybackResourceLoadRequest, data: Data,
-                                     information: DulcetPlaybackContentInformation) async {
+                                     information: DulcetPlaybackContentInformation) async -> Bool {
         guard reconciled, track.streamed == nil, protectedPlayback[token] == track.id.rawID,
-              track.id.providerInstanceID == account?.providerInstanceID, let client else { return }
+              track.id.providerInstanceID == account?.providerInstanceID, let client else { return false }
         let container = information.container ?? expectedContainer
         let generation = reconciliationGeneration
         func reconcileCoverRelease(reservingAdditionalBytes bytes: Int64) async -> Bool {
@@ -1682,14 +1709,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 // the same bytes again after the disk executor has freed any orphaned cover.
                 let revision = client.artworkOwnershipRevision
                 guard client.needsArtworkRefresh, await reconcileCoverRelease(reservingAdditionalBytes: information.contentLength),
-                      !client.needsArtworkRefresh || client.artworkOwnershipRevision != revision else { return }
+                      !client.needsArtworkRefresh || client.artworkOwnershipRevision != revision else { return false }
             }
         }
-        guard let write = cacheWrites[token] else { return }
+        guard let write = cacheWrites[token] else { return false }
         guard information.contentLength == write.totalLength, container == write.container else {
             client.abortStreamingCache(writeId: write.identifier)
             cacheWrites[token] = nil
-            return
+            return false
         }
         // AVFoundation reads metadata tails and seeks out of order. The common disk writer
         // merges absolute interval coverage, including overlaps, without issuing refill requests.
@@ -1704,7 +1731,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 client.abortStreamingCache(writeId: write.identifier)
                 cacheWrites[token] = nil
             }
-            return
+            return false
         }
         if client.isStreamingCacheWriteComplete(writeId: write.identifier) {
             let promoted = client.finishStreamingCache(writeId: write.identifier, totalLength: write.totalLength,
@@ -1712,7 +1739,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             cacheWrites[token] = nil
             refreshArtworkBudget()
             if promoted { notifyDownloadStateChanged() }
+            return promoted
         }
+        return true
     }
 
     /// A planner for one artwork trim. What its plans read from the database -- the budget, the

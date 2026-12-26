@@ -152,6 +152,7 @@ enum DulcetCorePlaybackPlanFactory {
         fixtureRequestOrigin: String? = nil,
         qualityRead: DulcetQualityRead? = nil,
         prefetch: Bool = false,
+        aside: Bool = false,
         onResource: (DulcetURLSessionPlaybackResource) -> Void = { _ in },
         wrapResource: (@MainActor (any DulcetPlaybackResourceLoading, DulcetAudioContainer) -> any DulcetPlaybackResourceLoading)? = nil
     ) -> DulcetPlaybackPlan {
@@ -178,6 +179,7 @@ enum DulcetCorePlaybackPlanFactory {
             automaticMP3: qualityRead.map { $0.quality != .original } == true && corePlan.isTranscoded,
             openingLength: qualityRead?.openingLength,
             prefetch: prefetch,
+            aside: aside,
             sample: qualityRead?.sample,
             delivery: qualityRead?.delivery
         )
@@ -210,6 +212,7 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
         automaticMP3: Bool,
         openingLength: Int64?,
         prefetch: Bool,
+        aside: Bool,
         sample: (@Sendable (Double, Int64) -> Void)?,
         delivery: DulcetPlaybackDelivery?
     ) {
@@ -228,8 +231,10 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
             isPrefetch: prefetch,
             throughputSample: sample,
             delivery: delivery,
-            // A short network loss mid-song is ridden out from the buffer (spec §12.9).
-            transportRetry: .playback
+            // A short network loss mid-song is ridden out from the buffer (spec §12.9). A song nobody waits for yet is
+            // simply asked for again later, and never fills the memory.
+            transportRetry: aside ? .none : .playback,
+            mostInOneAnswer: aside ? DulcetURLSessionPlaybackResource.mostAhead : nil
         )
     }
 
