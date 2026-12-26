@@ -3041,8 +3041,8 @@ no audio passes between them.
   else makes them a guest for the rest of the session. Guests use a temporary queue and get their own back
   paused at its saved place on leaving, session end, account switch or relaunch. During restoration the saved
   place stands until a seek succeeds or playback progresses, even across another stop or switch.
-  List feeding, station paging,
-  AutoPlay and crossfade rest while together and resume with the personal queue.
+  At the last shared song's natural end, Play starts it again in a new turn. The inviter's station
+  or AutoPlay can supply the next songs for everyone then. List feeding and crossfade rest while together.
 - **Not in it.** Apple TV and Android.
 
 ---

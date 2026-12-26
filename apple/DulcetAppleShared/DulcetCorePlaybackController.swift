@@ -1790,6 +1790,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             case .play, .toggle:
                 let transition = queueClient.startCurrent()
                 guard transition.errorKind == nil else { return publishFailure() }
+                if transition.startDirective != nil { listenLink?.pickedEntry() }
                 startSelected(transition, in: snapshot)
             case .previous:
                 let transition = queueClient.replayCurrent(shouldAutoPlay: skipKeepsPlaying)
@@ -2235,10 +2236,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func applyEdit(_ transition: ApplePlaybackQueueTransitionDto) -> Bool {
         guard transition.errorKind == nil else { return false }
         handleDiscardedPreload(transition.discardedPreloadAttemptId)
+        // An awaited station page or AutoPlay answer starts the next shared turn.
+        if transition.startDirective != nil { listenLink?.pickedEntry() }
         publish(transition)
         if let directive = transition.startDirective {
-            // The edit discarded a preload the core had held a natural end for: the next entry
-            // starts now, or nothing ever would.
             start(directive, continuingAtBoundary: true)
             return true
         }
@@ -2291,7 +2292,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard beginSharing(hosts: hosts) else { return false }
         listenWaitsForPlay = false
         listenLink = link
-        cancelAutoplay(clearRetry: true)
         let session = queueClient.snapshot().snapshot?.currentSession
         let name = session.flatMap { link.audioName(of: $0.queueEntryId, next: false) }
         let joined = engine.joinGroup(currentName: name, connect)
@@ -2312,6 +2312,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard started.errorKind == nil else { return false }
         queueGeneration += 1
         handleDiscardedPreload(started.discardedPreloadAttemptId)
+        cancelAutoplay(clearRetry: true)
         if !hosts {
             retireStart()
             engine.stopForAccountChange()
@@ -3211,8 +3212,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 if !holdingForPreload { publish(transition) }
                 if current.durationMilliseconds > 0, seconds + 1 < Double(current.durationMilliseconds) / 1_000 {
                     listenLink.songFailed()
-                } else {
-                    listenLink.songEnded(at: seconds)
+                } else if listenLink.songEnded(at: seconds) {
+                    let finished = queueClient.finishSharedQueue(attemptId: current.attemptId)
+                    if let snapshot = finished.snapshot, snapshot.awaitingAutoplay, routePlaybackWanted, !autoplayAccessRefused {
+                        waitForAutoplay(after: current, in: snapshot)
+                    }
+                    publish(finished)
                 }
                 return
             }
@@ -3348,7 +3353,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// Hands the settings to the queue. AutoPlay switched off removes what it queued; the
     /// crossfade length applies from the next boundary.
     private func applyListeningPreference() {
-        // The core suspends requests while sharing. Switching AutoPlay off would remove its songs.
+        // The inviter keeps the setting for the end of the shared list.
         if listenLink != nil {
             applyEdit(queueClient.setCrossfadeSeconds(seconds: 0))
             return
@@ -3431,7 +3436,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// server, never anywhere else. Where the server can't be asked, songs on this device carry on;
     /// with none here, the request waits.
     private func serviceAutoplay() {
-        guard listenLink == nil else { return }
         if answerAutoplayFromDevice() { return }
         guard !autoplayAccessRefused, autoplayToken == nil, routePlaybackWanted,
               networkAvailable, wireClient != nil, let account,
@@ -3511,7 +3515,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func addAutoplayFromDevice(serverDidNotAnswer: Bool) -> Bool {
-        guard listenLink == nil, hasIdentityAuthority, autoplayToken == nil, let account,
+        guard hasIdentityAuthority, autoplayToken == nil, let account,
               let transition = queueClient.answerAutoplayFromDevice(serverDidNotAnswer: serverDidNotAnswer) else { return false }
         nameQueueFromDevice(account)
         return applyEdit(transition)
@@ -3564,7 +3568,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func receiveAutoplay(key: String, token: UUID, _ outcome: AutoplayAnswer) {
-        guard listenLink == nil, hasIdentityAuthority, autoplayToken == token, autoplayKey == key else { return }
+        guard hasIdentityAuthority, autoplayToken == token, autoplayKey == key else { return }
         autoplayToken = nil
         autoplayKey = nil
         autoplayOperation = nil

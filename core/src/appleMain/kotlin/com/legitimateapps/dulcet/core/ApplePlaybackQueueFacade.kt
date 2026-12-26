@@ -378,6 +378,10 @@ public class ApplePlaybackQueueClient private constructor(
         }
     }
 
+    public fun finishSharedQueue(attemptId: String): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().finishSharedQueue(AttemptId(attemptId))
+    }
+
     public fun reopenForSharing(): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().reopenForSharing()
     }

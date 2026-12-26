@@ -742,13 +742,16 @@ internal class PlaybackQueueController(
         return (from until entries.size).firstOrNull { entries[it].addedBy == QueueAddedBy.Autoplay }
     }
 
+    private val canContinueQueue: Boolean
+        get() = !sharing || (queues === ownQueues && playback.currentSession == null)
+
     private fun QueueState.autoplayIsActive(): Boolean =
-        !sharing && station == null && autoplayEnabled && repeatMode == QueueRepeatMode.Off &&
+        canContinueQueue && station == null && autoplayEnabled && repeatMode == QueueRepeatMode.Off &&
             shuffleState == QueueShuffleState.Disabled
 
     /** The key of the AutoPlay request or station page this queue wants, or null when it wants none. */
     private fun QueueState.autoplayKey(forAnswer: Boolean = false): String? {
-        if (sharing || stopPoint == PlaybackStopPoint.EndOfQueue) return null
+        if (!canContinueQueue || stopPoint == PlaybackStopPoint.EndOfQueue) return null
         val current = currentIndex ?: return null
         if (station != null) {
             if (!forAnswer && entries.size - 1 - current >= STATION_LOW_WATER) return null
@@ -1484,6 +1487,22 @@ internal class PlaybackQueueController(
         endHeldForPreload = false
         val finalization = playback.clearQueue()
         return PlaybackQueueTransition(snapshot(), null, priorEffects + finalization.effects)
+    }
+
+    /** Only the shared order can confirm that there is no handover or missing successor. */
+    fun finishSharedQueue(attemptId: AttemptId): PlaybackQueueTransition {
+        val session = playback.currentSession ?: return emptyTransition()
+        if (!sharing || session.currentAttempt.attemptId != attemptId ||
+            session.terminalOutcomes.lastOrNull() != PlaybackTerminalOutcome.EndedNaturally(attemptId)
+        ) return emptyTransition()
+        skippedPastFailures.clear()
+        val finished = finishQueue(emptyList())
+        if (stopPoint != null) {
+            stopPoint = null
+            return finished.copy(snapshot = snapshot(), stopPointReached = true)
+        }
+        finishedAwaitingAutoplayKey = queues.loadActive()?.autoplayKey()
+        return finished.copy(snapshot = snapshot())
     }
 
     private fun upcomingEntry(state: QueueState, sharedNext: QueueEntryId? = null): QueueEntry? {

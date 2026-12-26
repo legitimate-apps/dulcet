@@ -69,7 +69,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     func moved(_ ids: [String])
     func songFailed()
     func preloadAdvanced()
-    func songEnded(at seconds: Double)
+    @discardableResult func songEnded(at seconds: Double) -> Bool
     /// The name of a song's audio on every device; nil for one that is only this device's.
     func audioName(of id: String, next: Bool) -> String?
 }
@@ -179,14 +179,20 @@ public enum DulcetListenWait: Equatable, Sendable {
         show()
     }
 
-    func songEnded(at seconds: Double) {
-        let state = queue.state
-        guard active, waiting == nil, let current = state.entries.first(where: { $0.id == state.current }),
-              player?.listenRows?.current.map(shared) == current.id else { return }
+    /// True only when this device reached the end of the shared list.
+    @discardableResult func songEnded(at seconds: Double) -> Bool {
+        guard active, waiting == nil, let rows = player?.listenRows,
+              let current = queue.state.entries.first(where: { $0.id == queue.state.current }),
+              rows.current.map(shared) == current.id else { return false }
         // Servers often give whole seconds. A shorter copy finishing here cannot end the others' song.
-        if let duration = current.seconds, seconds + 1 < duration { return songFailed() }
-        guard let next = state.upcoming.first else { return }
+        if let duration = current.seconds, seconds + 1 < duration {
+            songFailed()
+            return false
+        }
+        if !hasNext { refill(rows) }
+        guard let next = queue.state.upcoming.first else { return true }
         advance(to: next, plays: true, ended: true)
+        return false
     }
 
     func preloadAdvanced() {
