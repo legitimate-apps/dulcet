@@ -678,7 +678,7 @@ private const val QUEUE_READS = 5
 internal data class ParsedList(val members: List<CacheListMember>, val entities: CacheEntities)
 
 /** A page read, bracketed by its two readings. */
-private data class PageRead(
+internal data class PageRead(
     val offset: Int,
     val requested: Int,
     val parsed: ParsedList,
@@ -688,6 +688,32 @@ private data class PageRead(
     val afterError: DomainError?,
     val issueSeq: Long,
 )
+
+/** A short answer can be a server limit. Fill a connected range by advancing only past rows received. */
+internal suspend fun LibraryReader.listPage(spec: ListRequestSpec, offset: Int, size: Int, fill: Boolean): PageRead {
+    val members = mutableListOf<CacheListMember>()
+    val entities = mutableListOf<CacheEntities>()
+    var total: Int? = null
+    var before: ScanStatusReading? = null
+    while (true) {
+        val at = offset + members.size
+        val remaining = size - members.size
+        val parameters = spec.parameters + (spec.sizeParameter!! to remaining.toString()) + (spec.offsetParameter to at.toString())
+        val sent = sendChecked(spec.endpoint, parameters)
+        if (members.isEmpty()) before = sent.before
+        val page = spec.parse(sent.response.body)
+        total = sent.response.totalCount ?: total
+        if (page.members.size > remaining || (page.members.isEmpty() && total != null && at < total)) {
+            throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
+        }
+        members += page.members
+        entities += page.entities
+        if (!fill || page.members.isEmpty() || members.size == size || (total != null && offset + members.size >= total)) {
+            val parsed = if (entities.size == 1) page else ParsedList(members, entities.merge())
+            return PageRead(offset, size, parsed, total, before, null, null, sent.issueSeq)
+        }
+    }
+}
 
 /** Every song, as far as it has been read under one stamp: what the pages so far held (§16.9). */
 internal class SongsPartRead(val epochKey: String?, val startedAt: Long, val step: Int, val total: Int?) {
@@ -1342,7 +1368,7 @@ internal class ListWindow(
     private suspend fun revalidateViewport(epoch: CatalogEpoch) {
         for (offset in viewportPageOffsets()) {
             val gen = generation
-            val read = readPage(offset) ?: return
+            val read = readPage(offset, fill = true) ?: return
             if (gen != generation || closed) return
             when (checkPage(epoch.stamp, read.before, read.after)) {
                 PageCheck.Unread -> {
@@ -1378,7 +1404,7 @@ internal class ListWindow(
         val gen = generation
         val serial = viewportSerial
         val offsets = viewportPageOffsets()
-        val reads = coroutineScope { offsets.map { offset -> async { readPage(offset) } }.awaitAll() }
+        val reads = coroutineScope { offsets.map { offset -> async { readPage(offset, fill = offsets.size > 1 || viewport.first > offset) } }.awaitAll() }
         if (gen != generation || closed) return false
         val pages = reads.filterNotNull().sortedBy { it.offset }
         if (pages.size != reads.size) return false
@@ -1472,15 +1498,14 @@ internal class ListWindow(
         fail: (DomainError) -> Unit = { failure = it },
         /** False for one page of several bracketed together: its caller makes the *after* reading. */
         bracketed: Boolean = true,
+        fill: Boolean = false,
     ): PageRead? {
-        val sizeParameter = spec.sizeParameter ?: return null
         if (!reader.online) {
             owe()
             return null
         }
-        val parameters = spec.parameters + (sizeParameter to size.toString()) + (spec.offsetParameter to offset.toString())
-        val sent = try {
-            reader.sendChecked(spec.endpoint, parameters)
+        val page = try {
+            reader.listPage(spec, offset, size, fill)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (thrown: Throwable) {
@@ -1493,16 +1518,9 @@ internal class ListWindow(
             }
             return null
         }
-        val parsed = try {
-            spec.parse(sent.response.body)
-        } catch (thrown: LibraryRequestFailure) {
-            fail(thrown.error)
-            return null
-        }
-        if (!bracketed) return PageRead(offset, size, parsed, sent.response.totalCount, sent.before, null, null, sent.issueSeq)
-        // The *after* reading is issued only once the page's response has arrived (§16.12).
+        if (!bracketed) return page
         val after = readAfter(owe) ?: return null
-        return PageRead(offset, size, parsed, sent.response.totalCount, sent.before, after.reading, after.error, sent.issueSeq)
+        return page.copy(after = after.reading, afterError = after.error)
     }
 
     private class AfterReading(val reading: ScanStatusReading?, val error: DomainError?)
@@ -1686,8 +1704,14 @@ internal class ListWindow(
         val result = live {
             val gen = generation
             // The extend's own failure is its own ([extendFailures]), never the window's.
-            val read = readPage(offset, owe = { owedExtends += mode }, fail = { extendFailures[mode] = it })
+            val before = mode == PageMode.Prepend
+            val size = if (before) state.firstLoadedOffset - offset else pageSize
+            val read = readPage(offset, size, owe = { owedExtends += mode }, fail = { extendFailures[mode] = it }, fill = before)
                 ?: return@live ExtendResult.NotMade
+            if (before && read.parsed.members.size != size) {
+                extendFailures[mode] = DomainError.Protocol.MalformedEnvelope
+                return@live ExtendResult.NotMade
+            }
             if (gen != generation || closed) return@live ExtendResult.NotMade
             val unguardedWindow = state.coverage != CacheCoverage.Open && state.coverage != CacheCoverage.Complete
             when (checkPage(windowStamp(state), read.before, read.after)) {

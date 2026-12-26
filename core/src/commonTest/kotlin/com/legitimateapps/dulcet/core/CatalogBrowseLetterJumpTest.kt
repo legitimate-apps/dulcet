@@ -499,6 +499,28 @@ class CatalogBrowseLetterJumpTest {
     }
 
     @Test
+    fun aSmallerPageLimitLeavesNoGapBeforeAJumpOrInTheOfflineCopy() = readerTest { env ->
+        env.server.albumPageLimit = 50
+        val reader = env.reader(noLookAhead.copy(keepsWholeAlbumList = true))
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(WholeAlbumList.QUERY, pubs)
+        advanceUntilIdle()
+        handle.jumpToPositions(200, 210)
+        advanceUntilIdle()
+        assertEquals(200, pubs.last.leadingOffset)
+        handle.setViewport(0, 5)
+        handle.loadBefore()
+        advanceUntilIdle()
+        val all = env.server.albums.map { it.id }
+        assertEquals(all.drop(100), pubs.ids())
+        reader.setOnline(false)
+        advanceUntilIdle()
+        assertEquals(all, pubs.ids())
+        assertEquals(LibraryCoverage.Complete, pubs.last.coverage)
+    }
+
+    @Test
     fun albumsOverBudgetAreOnlyReadForTheOpenPage() = readerTest(
         SeenCacheCeilings.DEFAULT.copy(albums = 10),
     ) { env ->

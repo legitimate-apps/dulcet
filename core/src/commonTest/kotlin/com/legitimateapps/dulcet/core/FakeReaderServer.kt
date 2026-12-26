@@ -28,6 +28,7 @@ internal class FakeReaderServer(albumCount: Int = 250, tracksPerAlbum: Int = 2) 
     var scanning = false
     var folders = listOf("folder-1")
     var sendTotalCount = true
+    var albumPageLimit = Int.MAX_VALUE
     var artists = listOf("artist-1" to "Artist One", "artist-2" to "Artist Two")
     var playlists = listOf("playlist-1" to listOf("album-0000-track-0", "album-0000-track-0"))
 
@@ -133,7 +134,7 @@ internal class FakeReaderServer(albumCount: Int = 250, tracksPerAlbum: Int = 2) 
         }
         val size = p.getValue("size").toInt()
         val offset = p["offset"]?.toInt() ?: 0
-        val page = listed.drop(offset).take(size)
+        val page = listed.drop(offset).take(minOf(size, albumPageLimit))
         return envelope(
             """"albumList2":{"album":[${page.joinToString(",") { albumJson(it) }}]}""",
             total = if (sendTotalCount) listed.size else null,

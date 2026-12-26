@@ -90,16 +90,11 @@ internal class WholeAlbumList(private val reader: LibraryReader) {
         val held = reader.cache.listState(LIST_KEY)
         var offset = if (held?.windowEpoch == edition) held.endLoadedOffset else 0
         while (mayRead() && offset < count) {
-            val sent = try {
-                reader.sendChecked(spec.endpoint, spec.parameters + (spec.sizeParameter!! to "$size") + (spec.offsetParameter to "$offset"))
+            val page = try {
+                reader.listPage(spec, offset, size, fill = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
-                return
-            }
-            val page = try {
-                spec.parse(sent.response.body)
-            } catch (_: LibraryRequestFailure) {
                 return
             }
             // The albums changed under this page: its places may be others by now.
@@ -109,20 +104,20 @@ internal class WholeAlbumList(private val reader: LibraryReader) {
                 return
             }
             val now = reader.cache.now()
-            val end = offset + page.members.size
-            if (end <= offset || end > count || (sent.response.totalCount != null && sent.response.totalCount != count)) return
+            val end = offset + page.parsed.members.size
+            if (end <= offset || end > count || (page.totalCount != null && page.totalCount != count)) return
             val ends = end == count
             reader.cache.writeWindowPage(
-                CacheWriteStamp(sent.issueSeq, now, reader.sessionEpoch?.key),
+                CacheWriteStamp(page.issueSeq, now, reader.sessionEpoch?.key),
                 CacheEntitySource.ListPage,
                 CachedListState(
                     LIST_KEY, edition, null, 0, end, count,
-                    if (ends) CacheCoverage.Complete else CacheCoverage.Open, now, now, sent.issueSeq,
+                    if (ends) CacheCoverage.Complete else CacheCoverage.Open, now, now, page.issueSeq,
                 ),
                 pageStart = offset,
                 replacedEnd = offset + size,
-                members = page.members,
-                entities = page.entities,
+                members = page.parsed.members,
+                entities = page.parsed.entities,
             )
             reader.cache.evictIfNeeded()
             if (reader.cache.listState(LIST_KEY)?.endLoadedOffset != end) {
