@@ -376,8 +376,6 @@ enum DulcetAppleProduction {
                     connectedUrl: newURL, confirmedUsername: newUser)
             }, isReplacement: { old, new in
                 SavedServerPolicy.shared.isServerReplacement(savedServerIdentity: old, connectedServerIdentity: new)
-            }, canSendSavedPassword: { saved, address, identity in
-                SavedServerPolicy.shared.canSendSavedPassword(savedUrl: saved, address: address, identity: identity)
             }, joinedAddress: { saved, identity, joined in
                 DulcetJoinedAddress(rawValue: SavedServerPolicy.shared.joinedAddress(savedUrl: saved.serverURL, savedUsername: saved.username,
                     savedServerIdentity: identity, joinedUrl: joined.serverURL, username: joined.username, deviceKey: joined.password).name) ?? .another

@@ -46,11 +46,6 @@ public object SavedServerPolicy {
         connectedUrl: String, confirmedUsername: String): Boolean =
         savedUsername == confirmedUsername && savedServerEndpointMatches(savedUrl, connectedUrl)
 
-    // A different address must prove its instance before authentication. Only plain routes do that.
-    public fun canSendSavedPassword(savedUrl: String, address: String, identity: String): Boolean =
-        savedUrl == address || savedServerEndpointMatches(savedUrl, address) ||
-            (isPlain(address) && ConnectionEnrollmentStore.lineage(identity).isNotBlank())
-
     public fun isServerReplacement(savedServerIdentity: String, connectedServerIdentity: String): Boolean =
         ServerIdentityPolicy.isReplacement(savedServerIdentity, connectedServerIdentity)
 

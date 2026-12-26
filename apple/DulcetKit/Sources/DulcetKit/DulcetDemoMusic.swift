@@ -46,7 +46,7 @@ extension DulcetPresentationStore {
     /// The guest's name and our address were never typed here, so an attempt that came to nothing leaves the fields empty.
     func emptyDemoFields() {
         guard formIsGuest, !savedIsGuest else { return }
-        fillIn(DulcetAccountConnectRequest(serverURL: "", username: "", password: "", allowLocalHTTP: false))
+        fillIn(DulcetAccountConnectRequest.empty)
     }
 
     /// Nobody is signed in and nothing is on its way.
