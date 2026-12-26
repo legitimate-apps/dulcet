@@ -3200,8 +3200,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // Resolution can merely construct a URL. Remote playback progress, unlike a local
             // retry or a stale/preloaded event, demonstrates a successful current wire attempt.
             if currentRemoteAttemptID == attemptID.rawValue, session.phase == Self.progressingPhase,
-               networkAvailable, wireClient != nil, !serverAvailable {
-                setServerAvailable(true)
+               networkAvailable, wireClient != nil {
+                downloadController?.serverAnswered()
+                if !serverAvailable { setServerAvailable(true) }
             }
             resetRouteRecovery()
             noteRecoveryProgress(attemptID: attemptID, mediaPosition: mediaPosition, entryID: session.queueEntryId, beganProgress: true)

@@ -429,6 +429,7 @@ public final class DulcetLibrarySession {
     @ObservationIgnored public var onServerConnectionChanged: (@MainActor (Bool) -> Void)?
     /// The server didn't take this account's sign-in, for the connection or for a page.
     @ObservationIgnored public var onSignInRefused: (@MainActor () -> Void)?
+    @ObservationIgnored var onFreshServerAnswer: (@MainActor () -> Void)?
     /// The server was away and answers again.
     @ObservationIgnored public var onServerAnswersAgain: (@MainActor () -> Void)?
     @ObservationIgnored public var wantsPlaybackConnectionRecovery: (@MainActor () -> Bool)?
@@ -1215,6 +1216,7 @@ public final class DulcetLibrarySession {
         let recovered = connectionFailure?.isTransportFailure == true || connectionFailure == .serverBusy
         if recovered { connectionFailure = nil }
         if recovered || notifyAlways { onServerConnectionChanged?(true) }
+        else { onFreshServerAnswer?() }
     }
 
     private func canRetryConnection() -> Bool {

@@ -1079,6 +1079,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         downloadController?.setServerIdentityChangedHandler { [weak self] in self?.handleServerIdentityChanged() }
         librarySession?.onServerConnectionChanged = { [weak self] available in
             self?.playbackController?.setServerAvailable(available)
+            if available { self?.downloadController?.serverAnswered() }
+        }
+        librarySession?.onFreshServerAnswer = { [weak self] in
+            self?.downloadController?.serverAnswered()
         }
         librarySession?.onServerAnswersAgain = { [weak self] in
             self?.playbackController?.serverAnswersAgain()
@@ -4937,6 +4941,13 @@ extension DulcetAccountConnectRequest {
 
 
 extension DulcetAccountDataSource: DulcetOfflineLibraryControlling {
+    public var hasStoppedDownloads: Bool {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.hasStoppedDownloads == true
+    }
+    public func retryStoppedDownloads() {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.retryStoppedDownloads()
+        downloadStateChangeHandler?()
+    }
     public var downloadsLackSpace: Bool {
         (downloadController as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true
     }

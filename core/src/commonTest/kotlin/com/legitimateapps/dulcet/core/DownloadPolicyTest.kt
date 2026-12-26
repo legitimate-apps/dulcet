@@ -1007,6 +1007,29 @@ class DownloadPolicyTest {
     }
 
     @Test
+    fun aNewRoundOnlyResetsStoppedSongs() = withFixture { fixture ->
+        val engine = fixture.engine
+        engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val stopped = engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "stopped", "original")))
+        val waiting = engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "waiting", "original")))
+        repeat(5) { engine.recordFailure(stopped.downloadId, DomainError.Server.Known(70), NOW) }
+        engine.recordFailure(waiting.downloadId, DomainError.Server.Known(70), NOW)
+        val before = engine.record(waiting.downloadId)
+        assertEquals(listOf(stopped.downloadId), engine.retryStoppedDownloads(SERVER_ID, NOW))
+        assertEquals(before, engine.record(waiting.downloadId))
+        assertEquals(0L, engine.record(stopped.downloadId)?.retryAttempt)
+        assertEquals(DownloadState.Queued, engine.record(stopped.downloadId)?.state)
+        assertTrue(engine.retryStoppedDownloads(SERVER_ID, NOW).isEmpty())
+    }
+
+    @Test
+    fun serverWaitsGrowToFifteenMinutes() {
+        val error = DomainError.Transport.Timeout
+        assertEquals(listOf(5L, 10L, 20L, 640L, 900L, 900L),
+            listOf(1, 2, 3, 8, 9, 100).map { (serverRetryAt(NOW, it, error) - NOW) / 1000 })
+    }
+
+    @Test
     fun busyAndServiceUnavailableResponsesWaitWithoutSpendingRetries() = withFixture { fixture ->
         fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
         val row = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "busy-track", "original")))
