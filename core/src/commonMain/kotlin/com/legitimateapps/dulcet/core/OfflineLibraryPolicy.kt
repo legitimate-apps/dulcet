@@ -429,7 +429,7 @@ internal class OfflineLibraryPolicy(
      * Removes explicit downloads for [rawIds] through the core ownership model (spec §14.5.1–§14.5.2):
      * - If an item is also owned by Automatic Downloads or a downloaded playlist, explicit ownership
      *   is released and the file remains retained under automatic ownership.
-     * - If an item is currently protected by active playback or preload, explicit ownership is cleared
+     * - If an installed file is protected by active playback or preload, explicit ownership is cleared
      *   immediately and file deletion is deferred until [setProtectedIdentities] releases it.
      * - Otherwise the file and database row are deleted immediately.
      */
@@ -449,7 +449,7 @@ internal class OfflineLibraryPolicy(
                         engine.releaseExplicitDownload(identity)
                         retainedByAutomatic += rawId
                     }
-                    identity in protected -> {
+                    identity in protected && (row.state == DownloadState.Complete || row.state == DownloadState.Stale) -> {
                         queries.upsertRetention(
                             identity.serverId,
                             identity.rawId,

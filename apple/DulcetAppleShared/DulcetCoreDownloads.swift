@@ -2212,7 +2212,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             return
         }
         if let prepared = outcome.prepared,
-           client?.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) == true,
            let url = URL(string: prepared.url),
            let account {
             // In the last room one song starts as another ends; two in a row mean there is room again.
@@ -2234,6 +2233,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 request: request
             )
             return
+        }
+        if let prepared = outcome.prepared {
+            client?.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
         }
         let targetItemID = fallbackItemID ?? outcome.failedRawId.flatMap { rawID in
             account.map { DulcetProviderItemID(providerInstanceID: $0.providerInstanceID, rawID: rawID) }
@@ -2371,8 +2373,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         itemID: DulcetProviderItemID,
         request: URLRequest
     ) {
-        guard remoteEligible, !identityRejected, let client,
-              client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else { return }
+        guard let client else { return }
+        guard remoteEligible, !identityRejected,
+              client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
+            client.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
+            scheduleNextDownload()
+            return
+        }
         // A secured OS delivery may have promoted while preparation was suspended in identity
         // validation or URL resolution. Its committed bytes win over the stale prepared URL.
         let current = client.status(rawId: itemID.rawID)
@@ -2386,6 +2393,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         missingFileRawIDs.remove(itemID.rawID)
         pendingMissingNoticeRawIDs.remove(itemID.rawID)
         guard client.canStartDownload(downloadIdentifier: prepared.downloadIdentifier) else {
+            client.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
             scheduleNextDownload()
             return
         }
@@ -2448,7 +2456,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         authorizedTaskGenerations[task.taskIdentifier] = reconciliationGeneration
         guard client.canStartDownload(downloadIdentifier: prepared.downloadIdentifier),
               client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
-            task.cancel(); return
+            removedTaskIdentifiers.insert(task.taskIdentifier)
+            client.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
+            task.cancel()
+            return
         }
         task.resume()
         probe("task-started download=\(prepared.downloadIdentifier) item=\(itemID.rawID)")

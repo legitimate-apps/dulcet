@@ -438,6 +438,16 @@ public class AppleDownloadClient(
             row.state == DownloadState.Downloading && !policy.isCacheOnly(row.identity)
     } catch (_: Throwable) { false }
 
+    public fun releasePreparedDownload(downloadIdentifier: String) {
+        try {
+            val policy = requireNotNull(engine)
+            val row = policy.record(DownloadId(downloadIdentifier)) ?: return
+            if (row.identity.serverId == account.providerInstanceId && row.state == DownloadState.Downloading) {
+                policy.pauseForUnmeteredNetwork(row.downloadId, null, row.updatedAtWallClock)
+            }
+        } catch (_: Throwable) { }
+    }
+
     public fun ownsDownloadTask(downloadIdentifier: String): Boolean = try {
         database?.database?.downloadsQueries?.selectDownloadById(downloadIdentifier)
             ?.executeAsOneOrNull()?.server_id == account.providerInstanceId
