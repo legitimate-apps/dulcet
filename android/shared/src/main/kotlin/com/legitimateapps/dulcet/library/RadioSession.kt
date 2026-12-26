@@ -55,7 +55,7 @@ public class RadioSession internal constructor(reader: AndroidLibraryReader) : A
     public fun start(station: AndroidRadioStation, playback: PlaybackBinding, first: AndroidTrack? = null, ended: (RadioStartFailure) -> Unit) {
         if (closed) return
         val mine = ++starts
-        val choice = playback.choices
+        val choice = playback.noteChoice()
         mutableStarting.value = station.key
         radio.start(station, FIRST_PAGE, first) { outcome ->
             if (closed || mine != starts) return@start

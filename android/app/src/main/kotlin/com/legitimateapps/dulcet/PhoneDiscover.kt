@@ -195,7 +195,7 @@ internal fun rememberDiscoverCover(session: DiscoverWishlistSession, id: String?
 }
 
 private fun DiscoverItem.canChangeWish(wish: WishRow?, access: DiscoverFeatureAccess?): Boolean =
-    if (wish != null) access?.canRemoveWish == true else access?.canAddWish == true && wishable && target != null
+    if (wish != null) access?.canRemoveWish == true else access?.canAddWish == true && wishable && target != null && availability.status != "held"
 
 @Composable
 internal fun DiscoverItemActions(session: DiscoverWishlistSession, item: DiscoverItem, index: Int, source: WishSource,

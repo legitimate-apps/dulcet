@@ -78,9 +78,10 @@ public class StreamingServicesSession internal constructor(
     /** Moves the connection at [from] to [to] in the order they are asked. */
     public fun move(from: Int, to: Int) {
         val next = mutableState.value.connections.toMutableList()
-        if (from !in next.indices || to !in next.indices) return
+        if (from !in next.indices || to !in next.indices || from == to) return
         next.add(to, next.removeAt(from))
         mutableState.value = mutableState.value.copy(connections = next)
+        songs.forget()
         services.order(next.map { it.id }) { if (it.page == null) refresh() else take(it.page) }
     }
 

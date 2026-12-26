@@ -14,7 +14,9 @@ import com.legitimateapps.dulcet.core.StreamingWanted
 import com.legitimateapps.dulcet.core.StreamingWantedAlbum
 import com.legitimateapps.dulcet.playback.PlaybackBinding
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -94,22 +96,39 @@ public class ServiceSongs internal constructor(
         }
     }
 
+    /** An album's songs on their way; whoever joins reads the same answers. */
+    private class AlbumSearch {
+        val asked = mutableSetOf<String>()
+        var isAbsent = false
+        var done = false
+        var job: Job? = null
+        val answers = MutableStateFlow(0)
+        fun notifyAnswer() { answers.value += 1 }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(State())
     public val state: StateFlow<State> = mutableState.asStateFlow()
 
     private val missing = mutableSetOf<String>()
-    private val albums = mutableMapOf<String, Job>()
+    private val albums = mutableMapOf<String, AlbumSearch>()
+    /** Counts changes to the services: answers from before a change are discarded. */
+    private var turn = 0L
     private var playingJob: Job? = null
+    private var limitJob: Job? = null
     private var fillingJob: Job? = null
     private var playGeneration = 0L
 
-    /** The services changed, and with them what they have. */
+    /** The services changed, and with them what they have. Running plays and fillings keep going and ask anew. */
     public fun forget() {
-        albums.values.toList().forEach { it.cancel() }
+        turn++
+        val active = albums.values.toList()
         albums.clear()
-        playingJob?.cancel(); playingJob = null
-        fillingJob?.cancel(); fillingJob = null
+        for (search in active) {
+            search.done = true
+            search.notifyAnswer()
+            search.job?.cancel()
+        }
         missing.clear()
         mutableState.value = State()
     }
@@ -122,20 +141,26 @@ public class ServiceSongs internal constructor(
     }
 
     /**
-     * Asks once for an album's missing songs when the album page opens. Does nothing without a
-     * connected service or when no song is missing.
+     * Asks once for an album's missing songs when the album page opens, and for any songs that load
+     * on a later page. Does nothing without a connected service or when no song is missing.
      */
-    public fun findAlbum(items: List<DiscoverItem>, album: DiscoverItem, trackCount: Int?) {
+    public fun findAlbum(
+        items: List<DiscoverItem>,
+        album: DiscoverItem,
+        trackCount: Int?,
+        askAgain: List<DiscoverItem> = items,
+    ) {
         if (!canPlay() || items.isEmpty()) return
-        val artist = album.artist?.takeIf { it.isNotBlank() } ?: return
-        askAgain(items)
-        launchAlbumFind(items, album, artist, trackCount)
+        if (album.artist.isNullOrBlank()) return
+        val existing = albums[albumKey(items, album)]
+        askAgain(if (existing == null) askAgain else askAgain.filter { it.id !in existing.asked })
+        scope.launch { findOnAlbum(items, album, trackCount) { true } }
     }
 
     /**
      * Plays [songs] from [start] as soon as that song is known, and puts the rest into the queue at
      * their place as they arrive. [otherwise] runs when a single tapped song isn't on the service;
-     * without it, the next song is tried and [onNothingPlayable] runs if nothing is found in 30 s.
+     * without it, the next song is tried and [onNothingPlayable] runs if nothing is found before [timeoutMillis].
      */
     public fun play(
         songs: List<OutsideSong>,
@@ -146,6 +171,7 @@ public class ServiceSongs internal constructor(
         source: AndroidQueueSource = AndroidQueueSource.Library,
         sourceRawId: String? = null,
         name: String,
+        timeoutMillis: Long = FIRST_SONG_TIMEOUT_MILLIS,
         onStarted: () -> Unit = {},
         otherwise: (() -> Unit)? = null,
         onNothingPlayable: () -> Unit = {},
@@ -153,17 +179,24 @@ public class ServiceSongs internal constructor(
         if (start !in songs.indices) return
         stopPlaybackWork()
         val myPlay = ++playGeneration
-        val servicesActive = canPlay()
-        if (servicesActive) askAgain(songs.filter { it.isLacking }.map { it.item })
+        if (canPlay()) askAgain(songs.filter { it.isLacking }.map { it.item })
         val choice = playback.noteChoice()
+        val deadline = clockMillis() + timeoutMillis
         val initialController = playback.boundController
         val initialEpoch = initialController?.queueEpoch?.value
         val looked = mutableMapOf<Int, AndroidTrack>()
         val queued = mutableSetOf<Int>()
         var isSilent = false
+        var reportedNothing = false
+
+        fun reportNothingPlayable() {
+            if (reportedNothing) return
+            reportedNothing = true
+            onNothingPlayable()
+        }
 
         fun trackAt(at: Int): AndroidTrack? =
-            songs[at].track ?: looked[at] ?: if (songs[at].ref == null && servicesActive) mutableState.value.found[songs[at].item.id] else null
+            songs[at].track ?: looked[at] ?: if (songs[at].ref == null && canPlay()) mutableState.value.found[songs[at].item.id] else null
 
         fun take(onlyHere: Boolean = false): List<Pair<Int, AndroidTrack>> {
             val fresh = songs.indices.mapNotNull { at ->
@@ -186,18 +219,24 @@ public class ServiceSongs internal constructor(
         suspend fun findFirst(orderSlice: List<Int>) {
             val at = orderSlice.firstOrNull() ?: return
             if (songs[at].ref != null) { lookUp(at); return }
-            if (!servicesActive || isSilent) return
+            if (!canPlay() || isSilent || clockMillis() >= deadline) return
             mutableState.update { it.copy(looking = songs[at].item.id) }
             try {
                 val lacking = orderSlice.filter { songs[it].isLacking }.map { songs[it].item }
                 if (album != null) {
                     val lackingIds = lacking.mapTo(HashSet()) { it.id }
                     val earlier = songs.filter { it.isLacking && it.item.id !in lackingIds }.map { it.item }
-                    findOnAlbum(lacking + earlier, album.item, album.trackCount) { trackAt(at) == null }
+                    // The page may be looking for other songs first; after 5 s ask for this one by itself.
+                    val joinDeadline = minOf(clockMillis() + JOIN_WAIT_MILLIS, deadline)
+                    findOnAlbum(lacking + earlier, album.item, album.trackCount, joinDeadlineMillis = joinDeadline) {
+                        trackAt(at) == null && clockMillis() < joinDeadline
+                    }
                 }
+                if (clockMillis() >= deadline) return
                 if (trackAt(at) == null) find(lacking, album = null, filling = false) { false }
+                if (clockMillis() >= deadline) return
                 // The first answer can be about songs behind it.
-                if (trackAt(at) == null) isSilent = !find(listOf(songs[at].item), album = null, filling = false) { true }
+                if (trackAt(at) == null) isSilent = !find(listOf(songs[at].item), album = null, filling = false) { clockMillis() < deadline }
             } finally {
                 mutableState.update { if (it.looking == songs[at].item.id) it.copy(looking = null) else it }
             }
@@ -235,12 +274,12 @@ public class ServiceSongs internal constructor(
                             }
                             flush()
                         }
-                        if (servicesActive) launch {
+                        if (canPlay()) launch {
                             // Those that come next are looked for first.
                             val orderFromStart = (from until songs.size) + (0 until from)
                             val lacking = orderFromStart.filter { songs[it].isLacking }.map { songs[it].item }
                             if (album != null) {
-                                findOnAlbum(lacking, album.item, album.trackCount) { flush(); true }
+                                findOnAlbum(lacking, album.item, album.trackCount, filling = true) { flush(); true }
                                 flush()
                             }
                             find(lacking, album = null, filling = true) { flush(); true }
@@ -256,7 +295,18 @@ public class ServiceSongs internal constructor(
             fillingJob = fill
         }
 
-        val job = scope.launch {
+        var job: Job? = null
+        val limit = scope.launch(start = CoroutineStart.LAZY) {
+            waitMillis(timeoutMillis)
+            if (playGeneration != myPlay || playback.choices != choice) return@launch
+            if (initialController != null && initialEpoch != null && initialController.queueEpoch.value != initialEpoch) return@launch
+            job?.cancel()
+            mutableState.update { it.copy(looking = null) }
+            if (otherwise == null) reportNothingPlayable()
+        }
+        limitJob = limit
+
+        job = scope.launch {
             val parent = coroutineContext[Job]
             val watchChoices = launch {
                 playback.choiceFlow.first { it != choice }
@@ -279,15 +329,15 @@ public class ServiceSongs internal constructor(
                 } else {
                     (start until songs.size).toList()
                 }
-                val began = clockMillis()
                 for (place in order.indices) {
-                    // A service that has hardly any of them would keep the listener waiting for minutes.
-                    if (clockMillis() - began > FIRST_SONG_TIMEOUT_MILLIS) break
+                    if (clockMillis() >= deadline) break
                     val at = order[place]
                     if (trackAt(at) == null) findFirst(order.subList(place, order.size))
                     currentCoroutineContext().ensureActive()
                     if (playGeneration != myPlay || playback.choices != choice) return@launch
                     if (initialController != null && initialEpoch != null && initialController.queueEpoch.value != initialEpoch) return@launch
+                    // The device may have slept in between.
+                    if (clockMillis() >= deadline) break
                     val first = trackAt(at)
                     if (first != null) {
                         // When shuffling and a server song is ready, start with server songs so the
@@ -295,6 +345,7 @@ public class ServiceSongs internal constructor(
                         val initial = take(onlyHere = shuffle && !songs[at].isLacking)
                         val startIndex = initial.indexOfFirst { it.first == at }.coerceAtLeast(0)
                         val tracks = initial.map { it.second }
+                        limit.cancel()
                         watchChoices.cancel()
                         watchEpoch?.cancel()
                         playback.play { controller ->
@@ -308,28 +359,34 @@ public class ServiceSongs internal constructor(
                         return@launch
                     }
                     if (otherwise != null && !isSilent) {
+                        limit.cancel()
                         otherwise()
                         return@launch
                     }
                     if (otherwise != null) break
                 }
-                onNothingPlayable()
+                limit.cancel()
+                if (otherwise == null || (isSilent && clockMillis() < deadline)) reportNothingPlayable()
             } finally {
+                limit.cancel()
                 watchChoices.cancel()
                 watchEpoch?.cancel()
             }
         }
         playingJob = job
+        if (job.isActive) limit.start() else limit.cancel()
     }
 
     /** Stops any looking or filling currently in flight. */
     public fun stopPlaybackWork() {
+        limitJob?.cancel(); limitJob = null
         playingJob?.cancel(); playingJob = null
         fillingJob?.cancel(); fillingJob = null
         if (mutableState.value.looking != null) mutableState.update { it.copy(looking = null) }
     }
 
     override fun close() {
+        stopPlaybackWork()
         forget()
         scope.cancel()
     }
@@ -340,45 +397,85 @@ public class ServiceSongs internal constructor(
     private fun albumKey(items: List<DiscoverItem>, album: DiscoverItem): String =
         album.id + "#" + (items.minOfOrNull { it.id } ?: "")
 
-    private fun launchAlbumFind(items: List<DiscoverItem>, album: DiscoverItem, artist: String, trackCount: Int?): Job {
-        val key = albumKey(items, album)
-        albums[key]?.takeIf { it.isActive }?.let { return it }
-        val job = scope.launch {
-            try {
-                find(items, StreamingWantedAlbum(album.title, artist, trackCount), filling = false) { true }
-            } finally {
-                if (albums[key] === coroutineContext[Job]) albums.remove(key)
-            }
-        }
-        albums[key] = job
-        return job
-    }
-
     /**
-     * Looks for an album's songs; whoever comes meanwhile waits for the same answer. An album the
+     * Looks for an album's songs; whoever comes meanwhile takes from the same answers. An album the
      * service doesn't have says nothing of its songs, so each can still be looked for by itself.
      */
-    private suspend fun findOnAlbum(items: List<DiscoverItem>, album: DiscoverItem, trackCount: Int?, goesOn: () -> Boolean) {
+    private suspend fun findOnAlbum(
+        items: List<DiscoverItem>,
+        album: DiscoverItem,
+        trackCount: Int?,
+        filling: Boolean = false,
+        joinDeadlineMillis: Long? = null,
+        goesOn: () -> Boolean,
+    ) {
         val key = albumKey(items, album)
-        val existing = albums[key]?.takeIf { it.isActive }
-        if (existing != null) {
-            existing.join()
-            return
-        }
-        val artist = album.artist?.takeIf { it.isNotBlank() } ?: return
-        val job = scope.launch {
-            try {
-                find(items, StreamingWantedAlbum(album.title, artist, trackCount), filling = false, goesOn = goesOn)
-            } finally {
-                if (albums[key] === coroutineContext[Job]) albums.remove(key)
+        var remaining = items
+        while (true) {
+            val search = albums[key] ?: break
+            val joinTurn = turn
+            var seen = search.answers.value
+            while (albums[key] === search && !search.done) {
+                currentCoroutineContext().ensureActive()
+                if (!goesOn()) return
+                val waitRemaining = joinDeadlineMillis?.let { it - clockMillis() }
+                if (waitRemaining != null && waitRemaining <= 0L) return
+                awaitSearchTick(search, seen, waitRemaining)
+                seen = search.answers.value
+            }
+            currentCoroutineContext().ensureActive()
+            if (!goesOn()) return
+            if (turn == joinTurn) {
+                if (search.isAbsent) return
+                remaining = remaining.filter { it.id !in search.asked }
             }
         }
-        albums[key] = job
+        if (!canPlay() || remaining.none(::isOpen)) return
+        val artist = album.artist?.takeIf { it.isNotBlank() } ?: return
+        val search = AlbumSearch()
+        val songs = remaining
+        albums[key] = search
+        val job = scope.launch {
+            try {
+                find(songs, StreamingWantedAlbum(album.title, artist, trackCount), search = search, filling = filling, goesOn = goesOn)
+            } finally {
+                search.done = true
+                search.notifyAnswer()
+                if (albums[key] === search) albums.remove(key)
+            }
+        }
+        search.job = job
         try {
             job.join()
         } catch (cancelled: CancellationException) {
             job.cancel()
             throw cancelled
+        }
+    }
+
+    private suspend fun awaitSearchTick(search: AlbumSearch, seen: Int, remainingWaitMillis: Long?) {
+        if (search.done || search.answers.value != seen) return
+        if (remainingWaitMillis == null) {
+            search.answers.first { it != seen || search.done }
+            return
+        }
+        if (remainingWaitMillis <= 0L) return
+        coroutineScope {
+            val done = CompletableDeferred<Unit>()
+            val onAnswer = launch {
+                search.answers.first { it != seen || search.done }
+                done.complete(Unit)
+            }
+            val onTimeout = launch {
+                waitMillis(remainingWaitMillis)
+                done.complete(Unit)
+            }
+            try {
+                done.await()
+            } finally {
+                onAnswer.cancel()
+                onTimeout.cancel()
+            }
         }
     }
 
@@ -389,21 +486,26 @@ public class ServiceSongs internal constructor(
     private suspend fun find(
         items: List<DiscoverItem>,
         album: StreamingWantedAlbum?,
+        search: AlbumSearch? = null,
         filling: Boolean,
         goesOn: () -> Boolean,
     ): Boolean {
         var stalled = 0
         var silent = 0
-        val silentLimit = if (filling) LONG_PATIENCE else PATIENCE
-        while (currentCoroutineContext().isActive && stalled < PATIENCE && silent < silentLimit) {
+        val limit = if (filling) LONG_PATIENCE else PATIENCE
+        while (currentCoroutineContext().isActive && canPlay() && stalled < limit && silent < limit) {
             val asked = HashSet<String>()
             val next = items.filter { isOpen(it) && asked.add(it.id) }.take(MOST)
             if (next.isEmpty()) return true
             val wanted = next.map { item ->
                 StreamingWanted(item.id, item.artist.orEmpty(), item.title, item.serviceIsrc())
             }
+            search?.asked?.addAll(next.map { it.id })
+            val beforeTurn = turn
+            val began = clockMillis()
             val answer = findSongs(wanted, album)
             currentCoroutineContext().ensureActive()
+            if (turn != beforeTurn) continue
             if (answer != null && (answer.songs.isNotEmpty() || answer.missing.isNotEmpty())) {
                 stalled = 0
                 silent = 0
@@ -416,9 +518,15 @@ public class ServiceSongs internal constructor(
             } else {
                 silent++
             }
+            if (answer?.albumFound == false) search?.isAbsent = true
+            search?.notifyAnswer()
             if (answer?.albumFound == false || !goesOn()) return answer != null
-            // No answer at all comes back at once; one that found nothing yet has waited on the server.
-            if (answer == null) waitMillis(if (silent <= PATIENCE) SILENT_SHORT_MILLIS else SILENT_LONG_MILLIS)
+            // One that found nothing yet has mostly waited on the server; no answer at all, or a service that is out, comes back at once.
+            if (answer == null) {
+                waitMillis(if (silent <= PATIENCE) SILENT_SHORT_MILLIS else SILENT_LONG_MILLIS)
+            } else if (stalled > 0 && clockMillis() - began < SILENT_SHORT_MILLIS) {
+                waitMillis(SILENT_SHORT_MILLIS)
+            }
         }
         return false
     }
@@ -430,6 +538,7 @@ public class ServiceSongs internal constructor(
         const val LONG_PATIENCE = 24
         const val SILENT_SHORT_MILLIS = 1_000L
         const val SILENT_LONG_MILLIS = 30_000L
+        const val JOIN_WAIT_MILLIS = 5_000L
         const val FIRST_SONG_TIMEOUT_MILLIS = 30_000L
         const val LOOKUP_BATCH = 20
     }

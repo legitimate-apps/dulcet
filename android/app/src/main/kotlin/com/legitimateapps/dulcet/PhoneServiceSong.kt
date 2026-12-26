@@ -61,6 +61,7 @@ internal class OutsidePlaybackHost(
     val provider: String,
     val playingTrack: AndroidTrack?,
     val queueTrack: ((AndroidTrack, AndroidQueueInsertion, AndroidQueueSource, String, String?) -> Unit)? = null,
+    val openPlayer: () -> Unit = {},
     val showNotice: (String) -> Unit,
 )
 

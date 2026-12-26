@@ -254,6 +254,7 @@ internal fun PhoneDiscoverPlaylist(session: DiscoverWishlistSession, mbid: Strin
                                         }
                                         outside.songs.play(list, outside.playback, shuffle = shuffle,
                                             source = AndroidQueueSource.Library, name = summary.title,
+                                            onStarted = outside.host.openPlayer,
                                             onNothingPlayable = { if (stillOnPage) outside.showNotice(nothingPlayable) })
                                     }
                                     PlayShuffleButtons(
@@ -316,6 +317,7 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
                 OutsideSong(song, ref = shelfLibraryRoute(song, outside.provider)?.takeIf { it.type == "song" })
             }
             outside.songs.play(list, outside.playback, source = AndroidQueueSource.Library, name = listTitle.orEmpty(),
+                onStarted = if (local != null) outside.host.openPlayer else ({}),
                 otherwise = openAlbum?.let { go -> { if (stillOnPage) go() } },
                 onNothingPlayable = { if (stillOnPage) outside.showNotice(nothingPlayable) })
         })

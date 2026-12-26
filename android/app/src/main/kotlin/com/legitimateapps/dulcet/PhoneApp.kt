@@ -257,6 +257,7 @@ internal fun PhoneApp(
                     if (!controller.addToQueue(listOf(track), insertion, source, sourceName, sourceRawId)) queueEditRefused(context)
                 }
             },
+            openPlayer = { playerOpen = true },
             showNotice = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() },
         )
     }

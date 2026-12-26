@@ -272,10 +272,13 @@ internal fun PhoneDiscoverAlbum(
         }
     } else emptyList()
     val lackingIds = remember(lacking) { lacking.map { it.id } }
+    val askedIds = remember(selectedAlbum?.item?.id, selectedRelease) { mutableSetOf<String>() }
     LaunchedEffect(outside?.songs, selectedAlbum?.item?.id, selectedRelease, lackingIds) {
         val currentAlbum = selectedAlbum ?: return@LaunchedEffect
         if (outside == null || lacking.isEmpty()) return@LaunchedEffect
-        outside.songs.findAlbum(lacking, currentAlbum.item, songCount)
+        val fresh = lacking.filter { askedIds.add(it.id) }
+        if (fresh.isEmpty()) return@LaunchedEffect
+        outside.songs.findAlbum(lacking, currentAlbum.item, songCount, askAgain = fresh)
     }
     val songsPlaying: Int? = if (outside != null && selectedAlbum != null && albumTracks.any { outside.track(it) != null }) {
         albumTracks.count { song ->
@@ -358,7 +361,7 @@ internal fun PhoneDiscoverAlbum(
                             playLibrary = playLibrary?.let { play -> { ref -> play(ref, downloadedOnly) } },
                             openArtist = openArtist,
                             hideAvailability = songsPlaying != null,
-                            playAlbumAll = if (outside != null && albumTracks.isNotEmpty()) ({ shuffle -> playAll(null, shuffle) }) else null,
+                            playAlbumAll = if (outside != null && lacking.isNotEmpty()) ({ shuffle -> playAll(null, shuffle) }) else null,
                         )
                     }
                 }

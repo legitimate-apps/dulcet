@@ -197,6 +197,103 @@ class ServiceSongsIntegrationTest {
         assertEquals(0, server.findRequests.size, "No findDulcetStreamingSongs request may go out without a connected service")
     }
 
+    @Test fun playDuringPageSearchStartsWithFirstAnswerHoldingItsSong() {
+        val batch1Started = CountDownLatch(1)
+        val releaseBatch1 = CountDownLatch(1)
+        val releaseBatch2 = CountDownLatch(1)
+        server.connectedServices = listOf("apple_music")
+        server.onFind = { keys, _ ->
+            if ("s-01" in keys) {
+                batch1Started.countDown()
+                assertTrue(releaseBatch1.await(10, TimeUnit.SECONDS), "batch 1 released")
+                val found = """{"key":"s-01","song":{"id":"svc-01","title":"Song 1","artist":"Artist","duration":180,"suffix":"mp3","dulcetService":"apple_music"}}"""
+                val missing = keys.filter { it != "s-01" }.joinToString(",") { "\"$it\"" }
+                """{"found":[$found],"waiting":[],"missing":[$missing],"albumFound":true}"""
+            } else {
+                assertTrue(releaseBatch2.await(10, TimeUnit.SECONDS), "batch 2 released")
+                """{"found":[],"waiting":[],"missing":[${keys.joinToString(",") { "\"$it\"" }}],"albumFound":true}"""
+            }
+        }
+        try {
+            val (lib, playback, binding) = openStack()
+            lib.streamingServices.know()
+            await("streaming service connected") { lib.streamingServices.state.value.canPlay }
+
+            val albumItem = discoverItem("long-album", "album", "Long Album")
+            val items = (1..27).map { i -> discoverItem("s-%02d".format(i), "song", "Song $i") }
+            lib.streamingServices.songs.findAlbum(items, albumItem, trackCount = 27)
+            assertTrue(batch1Started.await(10, TimeUnit.SECONDS), "page search batch 1 in flight")
+
+            lib.streamingServices.songs.play(
+                songs = items.map { OutsideSong(it) },
+                playback = binding,
+                album = OutsideAlbum(albumItem, trackCount = 27),
+                source = AndroidQueueSource.Library,
+                name = "Long Album",
+            )
+            // Release batch 1 while batch 2 stays blocked: Play must start immediately from batch 1.
+            releaseBatch1.countDown()
+            await("starts immediately from batch 1 while batch 2 is still blocked") {
+                playback.state.value.queue.map { it.track.rawId } == listOf("svc-01")
+            }
+            assertEquals(1, server.findRequests.count { "s-01" in it }, "Play joins the page search without duplicating batch 1")
+        } finally {
+            releaseBatch1.countDown()
+            releaseBatch2.countDown()
+        }
+    }
+
+    @Test fun deadlineStopsLookingClearsRingAndSaysNothingPlayableOnce() {
+        val findStarted = CountDownLatch(1)
+        val releaseFind = CountDownLatch(1)
+        server.connectedServices = listOf("apple_music")
+        server.onFind = { keys, _ ->
+            findStarted.countDown()
+            releaseFind.await(10, TimeUnit.SECONDS)
+            val found = keys.joinToString(",") { key ->
+                """{"key":"$key","song":{"id":"svc-$key","title":"$key","artist":"Artist","duration":180,"suffix":"mp3","dulcetService":"apple_music"}}"""
+            }
+            """{"found":[$found],"waiting":[],"missing":[],"albumFound":true}"""
+        }
+        try {
+            val (lib, playback, binding) = openStack()
+            lib.streamingServices.know()
+            await("streaming service connected") { lib.streamingServices.state.value.canPlay }
+
+            var nothingPlayable = 0
+            val albumItem = discoverItem("slow-album", "album", "Slow Album")
+            val songs = listOf(
+                OutsideSong(discoverItem("slow-1", "song", "Slow One")),
+                OutsideSong(discoverItem("slow-2", "song", "Slow Two")),
+            )
+            lib.streamingServices.songs.play(
+                songs = songs,
+                playback = binding,
+                album = OutsideAlbum(albumItem, trackCount = 2),
+                source = AndroidQueueSource.Library,
+                name = "Slow Album",
+                timeoutMillis = 250L,
+                onNothingPlayable = { nothingPlayable++ },
+            )
+            assertTrue(findStarted.await(10, TimeUnit.SECONDS), "lookup started")
+            assertEquals("slow-1", lib.streamingServices.songs.state.value.looking)
+
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+            await("deadline triggers nothing-playable notice") { nothingPlayable == 1 }
+            assertNull(lib.streamingServices.songs.state.value.looking, "progress ring cleared at deadline")
+            assertTrue(playback.state.value.queue.isEmpty(), "nothing started before deadline")
+
+            // Late server answer arrives after the deadline: nothing may start and the notice stays once.
+            releaseFind.countDown()
+            drainMillis(250)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+            assertTrue(playback.state.value.queue.isEmpty(), "late answer after deadline must not start playback")
+            assertEquals(1, nothingPlayable, "nothing playable said once")
+        } finally {
+            releaseFind.countDown()
+        }
+    }
+
     private fun openStack(): Triple<LibrarySession, AndroidPlaybackController, PlaybackBinding> {
         val account = SearchAccount(provider, server.url, "listener", "fixture-password", allowLocalHttp = true)
         val lib = LibrarySession(context, account, foreground = true).also { session = it }
