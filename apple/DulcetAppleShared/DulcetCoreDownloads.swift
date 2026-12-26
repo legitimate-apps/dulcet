@@ -233,7 +233,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var backgroundEventsDidFinish = false
     private var backgroundEventsWaitTask: Task<Void, Never>?
     private var pendingFramingValidations = 0
-    private static let backgroundFramingWaitLimit: Duration = .seconds(25)
+    private static let backgroundFramingWaitLimit: Duration = .seconds(20)
     private var changedFramingCounts = false
     private var framingCutOffCounts: [String: Int] = [:] { didSet { changedFramingCounts = true } }
     #if os(iOS)
@@ -241,7 +241,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     #endif
 
     private var hasPendingBackgroundWork: Bool {
-        !earlyEnds.isEmpty || hasActiveFramingVerifications || restoredServerCheck != nil ||
+        (!reconciled && (client != nil || !waitingDeliveries.isEmpty)) ||
+            !earlyEnds.isEmpty || hasActiveFramingVerifications || restoredServerCheck != nil ||
             awaitingInitialMembership || validatingRemoteAccess || !validatingDeliveries.isEmpty ||
             queuePrepareOperation != nil || freeSpaceRead != nil || !waitingForReport.isEmpty
     }
@@ -401,7 +402,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pauseFramingVerificationsForBackground() }
+                MainActor.assumeIsolated {
+                    self?.pauseFramingVerificationsForBackground()
+                    self?.leaveBackgroundWake()
+                }
             }
         )
         #endif
@@ -491,7 +495,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     func serverAnswered() {
         guard !remoteEligible || (client?.serverNotBefore ?? 0) > Date().downloadWallClockMilliseconds else { return }
         client?.checkServerNow()
-        if (client?.serverNotBefore ?? 0) <= Date().downloadWallClockMilliseconds { wakeDownloads() }
+        wakeDownloads()
     }
 
     private func wakeDownloads() {
@@ -2515,7 +2519,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let wait = client?.serverNotBefore ?? 0
         let held = wait > Date().downloadWallClockMilliseconds
         guard let boundary = held ? wait : boundary, boundary < Int64.max else { return }
-        if let current = retryNotBeforeWallClock, held ? current == boundary : current <= boundary { return }
+        if let current = retryNotBeforeWallClock, current > Date().downloadWallClockMilliseconds,
+           held ? current == boundary : current <= boundary {
+            scheduleServerCheck(at: current)
+            return
+        }
         retryTask?.cancel()
         retryNotBeforeWallClock = boundary
         scheduleServerCheck(at: boundary)
@@ -2707,6 +2715,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 + "status=\(secured.statusCode.map(String.init) ?? "none") bytes=\(secured.deliveredFileLength)"
         )
         completedTaskIdentifiers.insert(task.taskIdentifier)
+        guard reconciled else {
+            waitingDeliveries.insert(secured.identifier)
+            return
+        }
         let deliver = { @MainActor [weak self] in
             guard let self else { return }
             _ = self.processSecuredDownload(secured, authorizedGeneration: authorizedGeneration)
@@ -2746,7 +2758,18 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         finishBackgroundEventsIfReady()
     }
 
+    // At suspension only a running transfer or a check entrusted to the system can bring us back.
+    private func leaveBackgroundWake() {
+        guard sessionConfiguration.identifier != nil, !identityRejected, let client, serverCheck == nil else { return }
+        let pending = hasPendingBackgroundWork || !waitingDeliveries.isEmpty
+        if !pending && knownTasks.values.contains(where: { $0.state == .running && $0.downloadIdentifier != nil }) { return }
+        let next = pending ? 0 : client.nextDownloadWork()
+        guard next < Int64.max else { return }
+        scheduleRetry(at: max(next, Date().downloadWallClockMilliseconds + 5_000))
+    }
+
     private func completeBackgroundEvents() {
+        leaveBackgroundWake()
         backgroundEventsWaitTask?.cancel()
         backgroundEventsWaitTask = nil
         backgroundEventsDidFinish = false
@@ -3709,7 +3732,11 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
                 } else if task.taskIdentifier == serverCheck?.taskIdentifier {
                     serverCheck = nil
                     // The service itself can refuse a task before its start date.
-                    if (retryNotBeforeWallClock ?? 0) <= Date().downloadWallClockMilliseconds { wakeDownloads() }
+                    if (retryNotBeforeWallClock ?? 0) <= Date().downloadWallClockMilliseconds {
+                        wakeDownloads()
+                    } else {
+                        scheduleRetry(at: retryNotBeforeWallClock)
+                    }
                 }
                 return
             }
@@ -3746,6 +3773,10 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
                 }
                 try? await Task.sleep(until: deadline, clock: .continuous)
                 guard !Task.isCancelled else { return }
+                if self.identityValidationOperation != nil || self.queuePrepareOperation != nil {
+                    self.client?.serverCheckTimedOut()
+                    self.scheduleRetry(at: self.client?.serverNotBefore)
+                }
                 self.finishBackgroundEventsAfterFramingTimeout()
             }
         }

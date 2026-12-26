@@ -590,6 +590,10 @@ public class AppleDownloadClient(
         probeNotBefore = 0
     }
 
+    public fun serverCheckTimedOut() {
+        waitForServer(DomainError.Transport.Timeout)
+    }
+
     private fun waitForServer(error: DomainError) {
         val now = wallClockNow()
         // Several transfers can report the same outage before the next probe.

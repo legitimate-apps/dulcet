@@ -339,7 +339,9 @@ struct Failure: Error, CustomStringConvertible { let description: String }
                     let stamp = DownloadTaskStamp(downloadIdentifier: "song", credentialGeneration: 3,
                         serverIdentity: "server", routeBaseURL: "https://home.example.test/music", providerInstanceID: "account")
                     for code in [-995, -996, -997, NSURLErrorTimedOut] {
-                        let end = Controller.TransferEnd(task: SessionTask(1, stamp.encoded),
+                        let task = SessionTask(1, stamp.encoded)
+                        task.countOfBytesReceived = 0
+                        let end = Controller.TransferEnd(task: task,
                             error: NSError(domain: NSURLErrorDomain, code: code),
                             allowsResume: nil, base: nil, generation: nil, attempt: nil)
                         try require(end.serverUnavailable, "the service failed, not the song")
