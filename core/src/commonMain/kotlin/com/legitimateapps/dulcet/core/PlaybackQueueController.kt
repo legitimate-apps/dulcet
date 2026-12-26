@@ -431,10 +431,11 @@ internal class PlaybackQueueController(
      * once: the owner answers it with [appendAutoplay], and a request that found nothing is not
      * repeated until the queue changes at its end.
      */
-    fun takeAutoplayRequest(): PlaybackAutoplayRequest? {
+    fun takeAutoplayRequest(deviceOnly: Boolean = false): PlaybackAutoplayRequest? {
         // Asked on every publication: read the queue only when it was written since the last read.
         val state = queues.loadActive() ?: return null
         val key = state.autoplayKey() ?: return null
+        if (deviceOnly && (state.station != null || key == emptyDeviceAutoplayKey)) return null
         if (key == takenAutoplayKey && key != retryableAutoplayKey) return null
         takenAutoplayKey = key
         retryableAutoplayKey = null
@@ -518,8 +519,19 @@ internal class PlaybackQueueController(
             return null
         }
         val request = takeAutoplayRequest() ?: return null
+        return finishDeviceAutoplay(request, songs)
+    }
+
+    fun finishDeviceAutoplay(request: PlaybackAutoplayRequest, songs: List<DeviceSong>): DeviceAutoplayAnswer? {
+        val state = queues.loadActive() ?: return null
+        if (!state.awaitsAnswer(request.key)) return null
+        if (songs.isEmpty()) {
+            releaseAutoplayRequest(request.key)
+            emptyDeviceAutoplayKey = retryableAutoplayKey
+            return null
+        }
         val items = songs.map {
-            PlaybackQueueItem(ProviderItemId(serverId, it.rawId), it.durationMilliseconds?.milliseconds, it.albumRawId)
+            PlaybackQueueItem(ProviderItemId(request.seed.providerInstanceId, it.rawId), it.durationMilliseconds?.milliseconds, it.albumRawId)
         }
         return DeviceAutoplayAnswer(appendAutoplay(request.key, items), songs)
     }

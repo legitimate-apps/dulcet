@@ -289,7 +289,7 @@ public class AndroidPlaybackController internal constructor(
     private val queue = PlaybackQueueController(storage?.queues ?: PersistentQueueStore(store.database), resumes,
         PlaybackIdentitySource { "$it:$identityPrefix:${++identitySequence}" }, canPlayItem = { item ->
             playsFromServer() || localPlans?.isLocallyPlayable(item.rawId) == true || item == preloadPlan?.androidItemId
-        }, deviceSongs = CachedDeviceAutoplaySource(store.database))
+        })
 
     /** Whether the queue may count on the server; without it, only what is on this device plays. */
     private fun playsFromServer(): Boolean {
@@ -1868,26 +1868,37 @@ public class AndroidPlaybackController internal constructor(
     }
 
     /** Songs on this device carry on where the server can't be asked (§14.8). */
-    private fun answerAutoplayFromDevice(): Boolean {
-        if (closed || !ownsActiveQueue() || playsFromServer() || autoplayJob != null || !wantsPlay) return false
-        return addAutoplayFromDevice()
-    }
-
-    private fun addAutoplayFromDevice(): Boolean {
-        val answer = queue.answerAutoplayFromDevice { localPlans?.isLocallyPlayable(it.rawId) == true } ?: return false
+    private suspend fun addAutoplayFromDevice(request: PlaybackAutoplayRequest) {
+        val id = request.seed.providerInstanceId
+        val songs = try {
+            withContext(AndroidPlaybackStorage.dispatcher) {
+                val source = CachedDeviceAutoplaySource(store.database)
+                songsLike(source.seed(id, request.seed.rawId),
+                    source.songs(id).filterNot { it.rawId in request.excludedRawIds },
+                    request.count, kotlin.random.Random.Default) { localPlans?.isLocallyPlayable(it.rawId) == true }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { emptyList() }
+        if (closed || autoplayJob !== coroutineContext[Job] || !wantsPlay || queueLoading() ||
+            id != account.providerInstanceId || !ownsActiveQueue()) return
+        val answer = queue.finishDeviceAutoplay(request, songs) ?: return
         answer.songs.forEach {
-            remember(AndroidTrack(account.providerInstanceId, it.rawId, it.title, it.artistName, it.albumTitle,
+            remember(AndroidTrack(id, it.rawId, it.title, it.artistName, it.albumTitle,
                 it.durationMilliseconds, it.artworkKey, it.albumRawId))
         }
         captureEdit(answer.transition)
         publish()
-        return true
     }
 
     private fun answerAutoplay() {
-        if (queueLoading()) return
-        if (answerAutoplayFromDevice()) return
-        if (closed || !ownsActiveQueue() || !contactOpen() || !networkAvailable || autoplayAuthenticationRefused || autoplayJob != null) return
+        if (queueLoading() || closed || !ownsActiveQueue() || autoplayJob != null) return
+        if (!playsFromServer() && wantsPlay) {
+            queue.takeAutoplayRequest(deviceOnly = true)?.let { request ->
+                runAutoplay(request) { addAutoplayFromDevice(request) }
+                return
+            }
+        }
+        if (!contactOpen() || !networkAvailable || autoplayAuthenticationRefused) return
         val remaining = autoplayRetryAt - android.os.SystemClock.elapsedRealtime()
         if (remaining > 0) {
             timerHandler.removeCallbacks(autoplayRetry)
@@ -1896,8 +1907,7 @@ public class AndroidPlaybackController internal constructor(
         }
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) ?: return
         val request = queue.takeAutoplayRequest() ?: return
-        // Start dispatched: publication must finish before an immediate fake transport answers.
-        val job = scope.launch(start = CoroutineStart.LAZY) {
+        runAutoplay(request) {
             var stationPage: StationPage? = null
             val tracks = try {
                 boundaries?.autoplayCandidates?.takeIf { request.station == null }
@@ -1927,7 +1937,7 @@ public class AndroidPlaybackController internal constructor(
                     }
             } catch (failure: Exception) {
                 // Retired operations cannot change a replacement's quiet period or credentials state.
-                if (closed || autoplayJob !== coroutineContext[Job]) return@launch
+                if (closed || autoplayJob !== coroutineContext[Job]) return@runAutoplay
                 val error = failure.asLibraryError()
                 val delay = maxOf(5_000L, (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds ?: 0)
                 autoplayRetryAt = android.os.SystemClock.elapsedRealtime().let { now ->
@@ -1935,17 +1945,16 @@ public class AndroidPlaybackController internal constructor(
                 }
                 // A refusal waits for credentials to change; transient errors get a timed retry.
                 if (error is DomainError.Auth) autoplayAuthenticationRefused = true
-                if (!closed) queue.releaseAutoplayRequest(request.key)
                 if (failure is CancellationException) throw failure
                 // The player learns that a server is away only from what fails, and this did.
-                if (ownsActiveQueue() && error !is DomainError.Server.Busy && error.automaticRetryFloorMillis() != null)
-                    addAutoplayFromDevice()
-                return@launch
+                if (request.station == null && ownsActiveQueue() && error !is DomainError.Server.Busy && error.automaticRetryFloorMillis() != null)
+                    addAutoplayFromDevice(request)
+                return@runAutoplay
             }
             if (closed || autoplayJob !== coroutineContext[Job] || !networkAvailable || !contactOpen() ||
                 authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) {
                 if (!closed) queue.releaseAutoplayRequest(request.key)
-                return@launch
+                return@runAutoplay
             }
             tracks.forEach(::remember)
             val items = tracks.map {
@@ -1956,6 +1965,10 @@ public class AndroidPlaybackController internal constructor(
                 else queue.appendStationPage(request.key, items, page.returned, page.session))
             publish()
         }
+    }
+
+    private fun runAutoplay(request: PlaybackAutoplayRequest, work: suspend CoroutineScope.() -> Unit) {
+        val job = scope.launch(start = CoroutineStart.LAZY, block = work)
         autoplayJob = job
         autoplayKey = request.key
         job.invokeOnCompletion {
