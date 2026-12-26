@@ -49,6 +49,7 @@ public final class DulcetJoinModel {
             guard serving.hasAccount else { notice = DulcetStrings.joinSignInFirst(JoinDevice.this.title); return false }
             linkedCode = code
             page = .add
+        case .services: return false
         }
         return true
     }

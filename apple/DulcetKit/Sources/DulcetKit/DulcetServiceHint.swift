@@ -173,6 +173,41 @@ enum DulcetServicesLink {
     }
 }
 
+#if !os(tvOS)
+/// Follows the square of a television once the account is there: right after a start it takes a moment.
+struct DulcetServicesLinkOpener: ViewModifier {
+    @Binding var link: DulcetJoinLink?
+    let store: DulcetPresentationStore
+    let closeAccount: @MainActor () -> Void
+    let openAccount: @MainActor () -> Void
+
+    private struct Turn: Equatable { let link: DulcetJoinLink?; let connection: DulcetAccountConnectionStatus? }
+
+    func body(content: Content) -> some View {
+        content.task(id: Turn(link: link, connection: link == nil ? nil : store.snapshot.accountConnection)) {
+            guard case let .services(server) = link else { return }
+            switch store.snapshot.accountConnection {
+            case .saved, .connecting:
+                guard (try? await Task.sleep(for: .seconds(10))) != nil else { return }
+            case .connected:
+                guard let server, server == DulcetServicesLink.server(of: store), let services = store.librarySession?.streamingServices else { break }
+                await services.refresh()
+                guard !Task.isCancelled else { return }
+                guard services.isOffered else { break }
+                link = nil
+                closeAccount()
+                store.serviceHint.connect()
+                return
+            case .idle, .failed: break
+            }
+            // Signed in somewhere else, or not at all: the account's page says where.
+            link = nil
+            openAccount()
+        }
+    }
+}
+#endif
+
 /// The covers of the songs the hint means, one half over the next.
 struct DulcetServiceHintCovers: View {
     let songs: [DulcetStationFinds.Song]

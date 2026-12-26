@@ -36,13 +36,20 @@ public struct DulcetRootView: View {
 #if !os(tvOS)
     /// The song of a link that was opened, kept until somebody is signed in to look for it.
     @State private var songLink: DulcetSongLink?
+    /// The square of a television, kept until the account is there.
+    @State private var servicesLink: DulcetJoinLink?
 
     private func open(_ url: URL?) {
         if let link = url.flatMap(DulcetSongLink.init(url:)) { songLink = link }
 #if os(macOS)
         store.accountInSettings = !store.showsOnlySignIn
 #endif
-        guard let link = url.flatMap(DulcetJoinLink.init(url:)), store.joining?.open(link) == true else { return }
+        guard let link = url.flatMap(DulcetJoinLink.init(url:)) else { return }
+        if case .services = link { servicesLink = link; return }
+        if store.joining?.open(link) == true { showAccount() }
+    }
+
+    private func showAccount() {
 #if os(iOS)
         accountPresented = true
 #else
@@ -119,6 +126,7 @@ public struct DulcetRootView: View {
                                              showsLibraryPresentations: songLink == nil,
                                              showsAccountAlerts: !store.settingsWindowOpen && songLink == nil))
         .dulcetServiceHintSheet(store: store)
+        .modifier(DulcetServicesLinkOpener(link: $servicesLink, store: store, closeAccount: {}, openAccount: showAccount))
         .modifier(DulcetServiceHintWatch(store: store, scenePhase: scenePhase))
         .dulcetSongLinkSheet($songLink, store: store)
         .onOpenURL(perform: open)
@@ -170,6 +178,7 @@ public struct DulcetRootView: View {
         // The player shows it itself while it is up.
         .dulcetSongLinkSheet($songLink, store: store, isActive: !playerTransition.isPresented && !accountPresented)
         .dulcetServiceHintSheet(store: store, isActive: !playerTransition.isPresented && !accountPresented)
+        .modifier(DulcetServicesLinkOpener(link: $servicesLink, store: store, closeAccount: { accountPresented = false }, openAccount: showAccount))
         .modifier(DulcetServiceHintWatch(store: store, scenePhase: scenePhase))
         .onOpenURL(perform: open)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { open($0.webpageURL) }

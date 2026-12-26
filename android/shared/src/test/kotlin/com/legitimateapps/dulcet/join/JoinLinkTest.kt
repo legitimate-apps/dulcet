@@ -15,6 +15,10 @@ class JoinLinkTest {
         assertEquals(JoinLink.NewDevice(null), JoinLink.read("dulcet://join/"))
         assertEquals(JoinLink.Server("nas:4533"), JoinLink.read("dulcet://server/#u=http%3A%2F%2Fnas%3A4533"), "Encrypted first, and asked before going on without")
         assertEquals(JoinLink.Server("https://music.example.com"), JoinLink.read("dulcet://server/#u=https%3A%2F%2Fmusic.example.com%2F"))
+        for (same in listOf("dulcet://services/#s=7c3262bc-01", "dulcet-dev://services#s=7c3262bc-01", "https://getdulcet.com/services/#s=7c3262bc-01")) {
+            assertEquals(JoinLink.Services("7c3262bc-01"), JoinLink.read(same), same)
+        }
+        for (bare in listOf("dulcet://services/", "dulcet://services/#s=a%2Fb")) assertEquals(JoinLink.Services(null), JoinLink.read(bare), bare)
         for (other in listOf(null, "", "https://getdulcet.com.example.org/join/#q1.A", "http://getdulcet.com/join/#q1.A", "https://me@getdulcet.com/join/#q1.A",
             "https://getdulcet.com/song/#v=1", "https://getdulcet.com/server/#u=http%3A%2F%2Fnas", "dulcet://server/#u=nas", "dulcet://server/#u=javascript%3A1",
             "dulcet://server/#u=http%3A%2F%2Fme%3Ame%40nas", "dulcet://server/#u=http%3A%2F%2Fn%C3%A4s", "dulcet://server/#u=http%3A%2F%2Fnas%2F%3Fa",

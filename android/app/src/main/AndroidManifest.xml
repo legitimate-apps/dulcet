@@ -52,6 +52,7 @@
                 <data android:scheme="${linkScheme}" />
                 <data android:host="join" />
                 <data android:host="server" />
+                <data android:host="services" />
             </intent-filter>
         </activity>
         <!-- In-app playback entries reach the same activity through a non-exported alias, so no

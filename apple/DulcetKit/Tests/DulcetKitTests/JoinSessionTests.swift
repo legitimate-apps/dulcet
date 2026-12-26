@@ -110,6 +110,8 @@ struct JoinSessionTests {
         #expect(link("dulcet-dev://join/") == .newDevice(nil))
         #expect(link("dulcet://server/#u=http%3A%2F%2Fnas%3A4533") == .server("nas:4533"), "Encrypted first, and asked before going on without")
         #expect(link("dulcet://server/#u=https%3A%2F%2Fmusic.example.com%2F") == .server("https://music.example.com"))
+        for same in ["dulcet://services/#s=7c3262bc-01", "dulcet-dev://services#s=7c3262bc-01", "https://getdulcet.com/services/#s=7c3262bc-01"] { #expect(link(same) == .services("7c3262bc-01")) }
+        #expect(link("dulcet://services/") == .services(nil) && link("dulcet://services/#s=a%2Fb") == .services(nil))
         for other in ["https://getdulcet.com.example.org/join/#q1.A", "http://getdulcet.com/join/#q1.A", "https://me@getdulcet.com/join/#q1.A", "https://getdulcet.com/song/#v=1",
                       "https://getdulcet.com/server/#u=http%3A%2F%2Fnas", "dulcet://server/#u=nas", "dulcet://server/#u=javascript%3A1", "dulcet://server/#u=http%3A%2F%2Fme%3Ame%40nas",
                       "dulcet://server/#u=http%3A%2F%2Fn%C3%A4s", "dulcet://server/#u=http%3A%2F%2Fnas%2F%3Fa", "dulcet://server/"] { #expect(link(other) == nil, "\(other)") }

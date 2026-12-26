@@ -7,7 +7,7 @@ import java.net.URISyntaxException
 import java.net.URLDecoder
 
 /**
- * What a link opens in Dulcet: a new device's code, or the server that somebody has just set up.
+ * What a link opens in Dulcet: a new device's code, the server that somebody has just set up, or Streaming services.
  *
  * A link comes from outside, so opening one signs nobody in and hands nothing over: a code leads to "Let … in?", as after the app's own scan
  * and only at home, and an address no further than the sign-in form.
@@ -23,8 +23,12 @@ sealed interface JoinLink {
         override fun toString() = "Server(REDACTED)"
     }
 
+    /** The square on a television: Streaming services of the server with this instance, if it is the one that is open here. Null when it names none. */
+    data class Services(val server: String?) : JoinLink
+
     companion object {
         private const val WEB = "https://getdulcet.com/join"
+        private const val WEB_SERVICES = "https://getdulcet.com/services"
         private val apps = listOf("dulcet://", "dulcet-dev://")
 
         fun read(link: String?): JoinLink? {
@@ -34,6 +38,8 @@ sealed interface JoinLink {
             return when {
                 before == WEB || apps.any { before == it + "join" } -> NewDevice(if (after.isEmpty()) null else "$WEB/#$after")
                 apps.any { before == it + "server" } && after.startsWith("u=") -> decoded(after.drop(2))?.let(::address)?.let(::Server)
+                before == WEB_SERVICES || apps.any { before == it + "services" } ->
+                    Services(after.takeIf { it.startsWith("s=") }?.drop(2)?.takeIf { it.isNotEmpty() && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "-_." } })
                 else -> null
             }
         }

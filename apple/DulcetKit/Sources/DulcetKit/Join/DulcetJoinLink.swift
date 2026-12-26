@@ -2,7 +2,7 @@
 import Foundation
 import Network
 
-/// What a link can open besides a song: a new device's code, or the server that somebody has just set up.
+/// What a link can open besides a song: a new device's code, the server that somebody has just set up, or Streaming Services.
 ///
 /// A link comes from outside, so opening one signs nobody in and hands nothing over: a code leads to "Let … in?", as after the app's own
 /// scan and only at home, and an address no further than the sign-in form.
@@ -12,6 +12,9 @@ enum DulcetJoinLink: Equatable, Sendable {
     case newDevice(String?)
     /// `dulcet://server/#u=…`, from the first page of a server.
     case server(String)
+    /// `dulcet://services/#s=…`, the square on a television: Streaming Services of the server with this instance, if it is the one that is
+    /// open here. Nil when it names none.
+    case services(String?)
 
     init?(url: URL) {
         guard url.absoluteString.utf8.count <= 600, let link = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -23,6 +26,9 @@ enum DulcetJoinLink: Equatable, Sendable {
         case ("server", ""), ("server", "/"):
             guard rest.hasPrefix("u="), let address = rest.dropFirst(2).removingPercentEncoding.flatMap(Self.address) else { return nil }
             self = .server(address)
+        case ("services", ""), ("services", "/"), ("/services", _), ("/services/", _):
+            let instance = rest.hasPrefix("s=") ? rest.dropFirst(2) : ""
+            self = .services(!instance.isEmpty && instance.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) } ? String(instance) : nil)
         default: return nil
         }
     }

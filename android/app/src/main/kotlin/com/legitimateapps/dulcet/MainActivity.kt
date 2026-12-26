@@ -118,7 +118,7 @@ class MainActivity : ComponentActivity() {
     /** Opened again from the recent apps, the link of back then counts for nothing. */
     private fun follow(intent: Intent) {
         if (intent.action != Intent.ACTION_VIEW || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        JoinLink.read(intent.dataString)?.takeIf { joinWorks || it is JoinLink.Server }?.let { joining.link.value = it }
+        JoinLink.read(intent.dataString)?.takeIf { joinWorks || it !is JoinLink.NewDevice }?.let { joining.link.value = it }
     }
 }
 
@@ -253,6 +253,8 @@ private fun JoinLinked(joining: JoinViewModel, account: AccountConnectViewModel,
             }, Modifier.testTag("join.server.yes")) { Text(stringResource(SharedR.string.join_your_server_yes)) } },
             dismissButton = { androidx.compose.material3.TextButton(done, Modifier.testTag("join.server.no")) { Text(stringResource(SharedR.string.join_no)) } },
         )
+        // Signed in, the app itself opens it. The form is there otherwise.
+        is JoinLink.Services -> if (signedInAt == null) LaunchedEffect(now) { done() }
         null -> Unit
     }
 }
