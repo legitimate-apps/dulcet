@@ -983,7 +983,7 @@ public class AndroidPlaybackController internal constructor(
         startJob?.cancel()
         admittedTracks.forEach { remember(it) }
         val chosen = admittedTracks[admittedStartIndex]
-        fun replaceSelection(song: Song?): PlaybackQueueStartDirective? {
+        fun replaceSelection(song: Song?, allowUnavailable: Boolean = false): PlaybackQueueStartDirective? {
             queueConfirmation = null
             command(PlaybackCommand.Stop(id()))
             failure = null; consumed = AtomicLong()
@@ -1006,7 +1006,8 @@ public class AndroidPlaybackController internal constructor(
                 },
                 QueueSourceContext(kind, sourceRawId?.let { ProviderItemId(account.providerInstanceId, it) },
                     sourceName.ifBlank { source.name }),
-                if (shuffle) null else admittedStartIndex, shuffle, station = station))
+                if (shuffle) null else admittedStartIndex, shuffle, station = station),
+                allowUnavailable = allowUnavailable)
             android.util.Log.d("DulcetPlayQueue", "accepted entries=${queue.snapshot().entries.size} directive=${transition.startDirective != null} generation=$generation")
             capture(transition.effects)
             captureEdit(queue.setAutoplay(preferences.getBoolean("autoplay", true)))
@@ -1128,7 +1129,7 @@ public class AndroidPlaybackController internal constructor(
                 // Carry only this recovered selection through the reader's lagging outage hint.
                 // start() consumes this authorization after local acquisition, as for a held queue.
                 if (recoveredRawContact) heldQueueAuthorization = authorization
-                val directive = replaceSelection(song) ?: run {
+                val directive = replaceSelection(song, allowUnavailable = lineLost) ?: run {
                     wantsPlay = false; failure = DomainError.Transport.Unreachable; publish()
                     return@launch
                 }
