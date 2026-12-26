@@ -75,7 +75,7 @@ internal class Loudness(
                 if (saturated) 0L else db.read {
                     long("SELECT coalesce(min(r.due),0) FROM loudness_retry r JOIN track t ON t.id=r.track_id WHERE t.measured_track_gain IS NULL AND t.measured_album_gain IS NULL")
                 }
-            }.onFailure { if (!closed) log.warn("Loudness pass interrupted", it) }.getOrDefault(0L)
+            }.onFailure { if (!closed) log.warn("Loudness pass interrupted: {}", it.javaClass.simpleName) }.getOrDefault(0L)
             synchronized(wake) {
                 // Avoid reading the catalog repeatedly during a prolonged mount outage.
                 if (saturated && !closed) {
@@ -135,7 +135,7 @@ internal class Loudness(
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
                         // All isolated slots are still stuck. Do not quarantine untried songs.
                         saturated = true
-                        if (!closed) log.warn("Loudness I/O capacity exhausted, deferring pass")
+                        if (!closed) log.debug("Waiting for disk access to measure loudness")
                         break
                     } catch (e: InterruptedException) {
                         throw e

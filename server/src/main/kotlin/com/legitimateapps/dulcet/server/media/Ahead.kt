@@ -57,7 +57,7 @@ internal abstract class Ahead(private val name: String, private val busy: () -> 
     private fun drain() {
         while (true) {
             synchronized(wake) { requested = false }
-            val finished = runCatching { pass() }.onFailure { if (!closed) log.warn("{} failed: {}", name, it.toString()) }.getOrDefault(false)
+            val finished = runCatching { pass() }.onFailure { if (!closed) log.warn("{} failed: {}", name, it.javaClass.simpleName) }.getOrDefault(false)
             synchronized(wake) {
                 if (!finished && !requested && !closed) {
                     // Those left over have a time of their own; a drive or disk that has none for us is asked sooner.

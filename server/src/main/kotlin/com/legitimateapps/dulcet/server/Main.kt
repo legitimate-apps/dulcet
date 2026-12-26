@@ -323,13 +323,27 @@ fun Application.dulcetModule(ctx: ServerContext) {
         while (isActive) {
             delay(60_000)
             // A pass that fails must not end the ones after it; one that the closing server cuts short is no failure.
-            runCatching { ctx.apiAuth.maintenance() }.onFailure { if (isActive) log.warn("sign-in maintenance failed", it) }
-            runCatching { ctx.apiEvents.maintenance() }.onFailure { if (isActive) log.warn("event maintenance failed", it) }
-            runCatching { ctx.journal.prune() }.onFailure { if (isActive) log.warn("change journal maintenance failed", it) }
+            runCatching { ctx.apiAuth.maintenance() }.onFailure { if (isActive) log.warn("sign-in maintenance failed: {}", it.javaClass.simpleName) }
+            runCatching { ctx.apiEvents.maintenance() }.onFailure { if (isActive) log.warn("event maintenance failed: {}", it.javaClass.simpleName) }
+            runCatching { ctx.journal.prune() }.onFailure { if (isActive) log.warn("change journal maintenance failed: {}", it.javaClass.simpleName) }
         }
     }
     val api = ctx.restApi()
-    intercept(ApplicationCallPipeline.Monitoring) { ctx.waiting.during(call) { proceed() } }
+    // The engine's uncaught-error report can include the entire request, even a signed media address.
+    intercept(ApplicationCallPipeline.Monitoring) {
+        try {
+            ctx.waiting.during(call) { proceed() }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (call.response.isCommitted) {
+                if (error !is IOException) log.warn("Response interrupted: {}", error.javaClass.simpleName)
+                throw kotlinx.coroutines.CancellationException("Response interrupted")
+            }
+            log.error("Request failed: {}", error.javaClass.simpleName)
+            call.respond(io.ktor.http.HttpStatusCode.InternalServerError)
+        }
+    }
     intercept(ApplicationCallPipeline.Plugins) {
         try {
             ctx.connections.receive(call)
@@ -419,7 +433,7 @@ private fun describeIo(error: IOException): String = when (error) {
     is AccessDeniedException -> "Permission denied: ${error.file}${error.reason?.let { " ($it)" } ?: ""}"
     is NoSuchFileException -> "File not found: ${error.file}"
     is FileSystemException -> listOfNotNull(error.reason, error.file).joinToString(": ").ifEmpty { error.toString() }
-    else -> error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
+    else -> error.message?.takeUnless { it.isBlank() || "?" in it || "://" in it } ?: error.javaClass.simpleName
 }
 
 private val TOP_USAGE = """
@@ -495,11 +509,11 @@ internal fun runCli(
         err.println(error.message)
         error.code
     } catch (error: IllegalArgumentException) {
-        err.println(error.message ?: "Invalid argument.")
+        err.println(error.message?.takeUnless { "?" in it || "://" in it } ?: "Invalid argument.")
         2
     } catch (error: SQLException) {
         val busy = error is org.sqlite.SQLiteException && (error.resultCode.code and 0xff) in setOf(5, 6)
-        err.println(if (busy) "Database is busy after waiting ${busyTimeoutMillis / 1000} seconds; try again once the current server operation finishes." else "Database error: ${error.message}")
+        err.println(if (busy) "Database is busy after waiting ${busyTimeoutMillis / 1000} seconds; try again once the current server operation finishes." else "Database error (code ${error.errorCode}).")
         1
     } catch (error: IOException) {
         err.println(describeIo(error))
@@ -538,14 +552,14 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
     val adminPassword = env["DULCET_ADMIN_PASSWORD"]
     if (adminUser != null && adminPassword != null && ctx.users.find(adminUser) == null) {
         ctx.users.create(adminUser, adminPassword, isAdmin = true)
-        log.info("created admin user from DULCET_ADMIN_USER")
+        log.info("Created an administrator account")
     }
-    if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
+    if (ctx.users.count() == 0L) log.info("Create the first account with `dulcet-server user add <name> --admin`")
     val transcodeSweep = Thread({
         try {
             while (!Thread.currentThread().isInterrupted) {
                 runCatching { ctx.mp3Cache.sweep(ctx.transcodeCache) }
-                    .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
+                    .onFailure { log.warn("transcode sweep failed: {}", it.javaClass.simpleName) }
                 Thread.sleep(5 * 60_000L)
             }
         } catch (_: InterruptedException) {}
@@ -568,7 +582,7 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         Thread({
             while (true) {
                 Thread.sleep(ctx.config.watchSeconds * 1000)
-                runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.toString()) }
+                runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.javaClass.simpleName) }
             }
         }, "rescan").apply { isDaemon = true }.start()
     }
@@ -576,7 +590,7 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         try {
             Thread.sleep(5 * 60_000L)
             while (!Thread.currentThread().isInterrupted) {
-                runCatching { ctx.artwork.sweep() }.onFailure { log.warn("artwork sweep failed: {}", it.toString()) }
+                runCatching { ctx.artwork.sweep() }.onFailure { log.warn("artwork sweep failed: {}", it.javaClass.simpleName) }
                 Thread.sleep(86_400_000L)
             }
         } catch (_: InterruptedException) {}

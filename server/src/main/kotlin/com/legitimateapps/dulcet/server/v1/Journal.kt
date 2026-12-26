@@ -40,7 +40,7 @@ class Journal(private val db: Db, dataFolder: Path) {
         rebuildOvergrown()
         // On every start: one cut off after the rebuild still gives the space back on the next, and a
         // disk with no room for it costs only the space.
-        runCatching { db.releaseUnusedSpace() }.onFailure { log.warn("could not shrink the database file", it) }
+        runCatching { db.releaseUnusedSpace() }.onFailure { log.warn("could not shrink the database file: {}", it.javaClass.simpleName) }
         val (identity, existed) = db.write {
             string("SELECT value FROM meta WHERE key='api_database_id'")?.let { it to true }
                 ?: UUID.randomUUID().toString().also { execute("INSERT INTO meta VALUES('api_database_id',?)", it) } to false

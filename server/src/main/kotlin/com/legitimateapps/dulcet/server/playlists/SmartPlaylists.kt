@@ -32,7 +32,7 @@ class SmartPlaylists(private val ctx: ServerContext) : AutoCloseable {
     fun start() {
         Thread({
             while (!closed) {
-                runCatching { Thread.sleep(LOOK); work() }.onFailure { if (!closed) log.warn("Smart playlists wait: {}", it.toString()) }
+                runCatching { Thread.sleep(LOOK); work() }.onFailure { if (!closed) log.warn("Smart playlists wait: {}", it.javaClass.simpleName) }
             }
         }, "smart-playlists").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
     }
@@ -46,14 +46,14 @@ class SmartPlaylists(private val ctx: ServerContext) : AutoCloseable {
         }
         for (id in ids) {
             if (closed || ctx.scanner.isScanning) return
-            runCatching { renew(id) }.onFailure { log.warn("A smart playlist stays as it is for now: {}", it.toString()) }
+            runCatching { renew(id) }.onFailure { log.warn("A smart playlist stays as it is for now: {}", it.javaClass.simpleName) }
         }
     }
 
     /** For somebody who opens it: what they did a moment ago is in it. */
     fun bringUpToDate(id: String) {
         if (db.read { long("SELECT COUNT(*) FROM api_playlist_due WHERE playlist_id=?", id) } == 0L || ctx.scanner.isScanning) return
-        fun now() { runCatching { renew(id) }.onFailure { log.warn("A smart playlist is shown as it was: {}", it.toString()) } }
+        fun now() { runCatching { renew(id) }.onFailure { log.warn("A smart playlist is shown as it was: {}", it.javaClass.simpleName) } }
         RequestFiles.current?.aside("renew" to id, ::now) ?: now()
     }
 

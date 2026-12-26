@@ -245,7 +245,7 @@ class Db private constructor(
             val initialChanges = session.long("SELECT total_changes()")
             val result = session.block()
             val caughtUp = if (notify) postponed.entries.map { it.key to it.value } else emptyList()
-            caughtUp.forEach { (_, write) -> runCatching { session.write() }.onFailure { log.warn("postponed write failed: {}", it.toString()) } }
+            caughtUp.forEach { (_, write) -> runCatching { session.write() }.onFailure { log.warn("postponed write failed: {}", it.javaClass.simpleName) } }
             // Some read helpers reconcile stored metadata. Those writes must commit through the
             // journal hook too; a pure read must not trigger retention or alter the timeline.
             if (notify || session.long("SELECT total_changes()") != initialChanges) beforeCommit.forEach { it(session) }

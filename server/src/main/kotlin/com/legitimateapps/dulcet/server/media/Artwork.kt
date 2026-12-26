@@ -450,7 +450,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             Files.newDirectoryStream(folder).use(visit)
         } catch (error: Exception) {
             if (error !is IOException && error !is DirectoryIteratorException && error !is SecurityException) throw error
-            log.warn("Skipping artwork cache directory {}", folder, error)
+            log.warn("Skipping artwork cache directory {}: {}", folder, error.javaClass.simpleName)
         }
     }
 
@@ -571,7 +571,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         for (chunk in staleNone.chunked(SWEEP_DELETE_BATCH)) {
             db.write { batch("DELETE FROM api_artwork_none WHERE key = ?", chunk.map { listOf(it) }) }
         }
-        log.info("artwork cache swept: {} files, {} bytes", files, bytes)
+        log.debug("artwork cache swept: {} files, {} bytes", files, bytes)
     }
 
     private fun sharedExists(root: Path?, artwork: String): Boolean =

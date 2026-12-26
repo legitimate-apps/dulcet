@@ -45,6 +45,7 @@ class DiscoverDiagnostics(private val emit: (String) -> Unit = { LoggerFactory.g
             UpstreamFailure.WaitingCap -> c.waitingCap++
             else -> Unit
         }
+        if(outcome==UpstreamFailure.Cancelled || outcome==null && (status ?: 0)<500) return
         line(c,"http",outcome?.wire ?: "response",status?.let { "${it/100}xx" } ?: "none",durationNanos.coerceAtLeast(0)/1_000_000)
     }
     @Synchronized internal fun parseFailure(baseUrl: String) {

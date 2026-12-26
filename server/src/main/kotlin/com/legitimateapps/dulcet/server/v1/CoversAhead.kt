@@ -73,7 +73,7 @@ internal class CoversAhead(private val ctx: ServerContext, busy: () -> Boolean) 
         } finally {
             // The database may be closing too, and then those few are read again.
             if (closed) runCatching { save() } else { save(); if (total > 0) ctx.songPictures.refresh() }
-            log.info("covers read ahead: {} of {} files in {} s", total, pictures.size, (System.nanoTime() - started) / 1_000_000_000)
+            log.debug("covers read ahead: {} of {} files in {} s", total, pictures.size, (System.nanoTime() - started) / 1_000_000_000)
         }
     }
 

@@ -31,7 +31,7 @@ internal class FirstYears(
 
     fun start() {
         if (db.read { string("SELECT value FROM meta WHERE key=?", DONE) } != null) return
-        Thread({ runCatching { run() }.onFailure { if (!closed) log.warn("Reading first years stopped, it goes on at the next start", it) } }, "first-years-all").apply { isDaemon = true }.start()
+        Thread({ runCatching { run() }.onFailure { if (!closed) log.warn("Reading first years stopped, it goes on at the next start: {}", it.javaClass.simpleName) } }, "first-years-all").apply { isDaemon = true }.start()
     }
 
     override fun close() { closed = true; threads.shutdownNow() }

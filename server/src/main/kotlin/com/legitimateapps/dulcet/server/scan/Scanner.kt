@@ -279,7 +279,7 @@ class Scanner(
             if (mixes != null && mixes.hasChanges) rehearsed(changes = 0) { mixes.attach(this, clock()) }
             if (db.read { scanInProgress() }) db.write { finishScan() }
             afterLyricsScan()
-            log.info("scan unchanged in {} ms: tracks={} tags_read=0 unreadable={} identities_adopted={}", clock()-started, unchanged, waiting.size, files.count { it.relative !in previousIdentities })
+            log.debug("scan unchanged in {} ms: tracks={} tags_read=0 unreadable={} identities_adopted={}", clock()-started, unchanged, waiting.size, files.count { it.relative !in previousIdentities })
             return ScanResult(added = 0, updated = 0, removed = 0, unchanged = unchanged, failed = 0)
         }
         // ffprobe is a process per file; a few in parallel keep a first scan short.
@@ -306,7 +306,7 @@ class Scanner(
                     } catch (error: Exception) {
                         failures.incrementAndGet()
                         if (error is FfprobeException && !error.isLate && stillThere()) broken.add(file.relative)
-                        log.warn("could not read tags of a file ({}): {}", file.name, error.message)
+                        log.warn("could not read tags of a file ({}): {}", file.name, error.javaClass.simpleName)
                         null
                     } finally {
                         progress.incrementAndGet()
@@ -640,7 +640,7 @@ class Scanner(
             }
         }
         val result = ScanResult(added = probed.count { existing[it.path] == null }, updated = probed.count { existing[it.path] != null }, removed = removed.size, unchanged = unchanged, failed = failed)
-        log.info("scan work: tracks={} tags_read={} unreadable={} identities_adopted={}", files.size, changed.size, waiting.size, files.count { it.relative !in previousIdentities })
+        log.debug("scan work: tracks={} tags_read={} unreadable={} identities_adopted={}", files.size, changed.size, waiting.size, files.count { it.relative !in previousIdentities })
         log.info("scan finished in {} ms: {}", clock() - started, result)
         return result
     }
@@ -694,10 +694,10 @@ class Scanner(
             val rehearsal = Rehearsal.of(db, work)
             val ready = System.nanoTime()
             if (db.write { rehearsal.perform(this) }) {
-                log.info("scan changes worked out in {} ms and written in {} ms: {} steps", (ready - started) / 1_000_000, (System.nanoTime() - ready) / 1_000_000, rehearsal.size)
+                log.debug("scan changes worked out in {} ms and written in {} ms: {} steps", (ready - started) / 1_000_000, (System.nanoTime() - ready) / 1_000_000, rehearsal.size)
                 return rehearsal.result
             }
-            log.warn("the catalog changed while the scan was being worked out; doing it again in place")
+            log.debug("catalog changed during scan, retrying")
         }
         return db.write(work)
     }

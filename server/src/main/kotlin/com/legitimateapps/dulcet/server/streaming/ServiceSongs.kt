@@ -438,7 +438,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         scope.launch {
             val songs = byId(userId, coming)
             for (next in coming) try { songs[next]?.let { open(it, ahead = true)?.close() } } catch (error: CancellationException) { throw error } catch (error: Exception) {
-                log.info("a song could not be opened ahead: {}", reason(error))
+                log.debug("a song could not be opened ahead: {}", reason(error))
             }
         }
     }
@@ -480,7 +480,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val first = play()
         val size = size(song, first, ::prove)
         var address: URI? = first
-        log.info("{} ready after {} ms", song.service, (System.nanoTime() - asked) / 1_000_000)
+        log.debug("{} ready after {} ms", song.service, (System.nanoTime() - asked) / 1_000_000)
         return OpenSong(size, http, scope, ::prove) { broken ->
             // An address stops working when Music Assistant restarts or has let go of the song.
             if (broken != null) address = null
@@ -547,7 +547,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         }
         if (remaining == null) {
             if (error !is MissingSong) quietUntil[song.connection] = now + QUIET_NANOS
-            scope.launch { try { services?.check(user, song.instance) } catch (error: CancellationException) { throw error } catch (error: Exception) { log.info("a service was not checked: {}", reason(error)) } }
+            scope.launch { try { services?.check(user, song.instance) } catch (error: CancellationException) { throw error } catch (error: Exception) { log.debug("a service was not checked: {}", reason(error)) } }
         }
         return when {
             error is MissingSong -> SubsonicError.notFound("Song")

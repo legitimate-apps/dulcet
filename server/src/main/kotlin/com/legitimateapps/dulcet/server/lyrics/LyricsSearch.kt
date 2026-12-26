@@ -46,7 +46,7 @@ internal class LyricsSearch(private val db: Db, private val root: Path, private 
                     }
                     pending = false
                 }
-                failure = runCatching { build() }.onFailure { log.warn("Lyrics indexing interrupted", it) }.exceptionOrNull()
+                failure = runCatching { build() }.onFailure { log.warn("Lyrics indexing interrupted: {}", it.javaClass.simpleName) }.exceptionOrNull()
             }
         }
     }
@@ -123,7 +123,7 @@ internal class LyricsSearch(private val db: Db, private val root: Path, private 
             if (changes.isNotEmpty() && !save(generation, changes)) return
             writes += changes.size
         }
-        log.info("Lyrics indexed: changed={} elapsedMs={}", writes, (System.nanoTime() - start) / 1_000_000)
+        log.debug("Lyrics indexed: changed={} elapsedMs={}", writes, (System.nanoTime() - start) / 1_000_000)
     }
 
     private fun save(expected: Pair<String?, String?>, changes: List<Entry>) = db.write {
