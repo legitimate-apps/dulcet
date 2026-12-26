@@ -137,6 +137,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var stoppedNoticeRawIDs: Set<String> = []
     private var assetsSyncTask: Task<Void, Never>?
     private var assetsSyncPending = false
+    private var needsInitialAssetSync = true
     private var mediaBindingWillChangeHandler: (@MainActor (DulcetPlaybackAccount) -> Void)?
     private var mediaBindingWillBeReplacedHandler: (@MainActor () -> Void)?
     private var pendingTracks: [(track: DulcetTrack, downloadNow: Bool)] = []
@@ -234,6 +235,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             cancelMixes()
             cancelDownloadedAssetsSync()
             cancelRemoteValidation()
+            waitingDeliveries = []
             awaitingInitialMembership = false
             routeReports = [:]
             waitingForReport = []
@@ -272,6 +274,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var identityValidationID: UUID?
     private var identityValidationWaiters: [@MainActor (Bool) -> Void] = []
     private var validatingRemoteAccess = false
+    private var waitingDeliveries: Set<String> = []
     private var validatingDeliveries: Set<String> = []
     private var deferredPreparations: [(outcome: AppleDownloadPreparationOutcomeDto,
         itemID: DulcetProviderItemID?, generation: Int)] = []
@@ -425,7 +428,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let isAllowed = allowAutomaticDownloadsOnCurrentNetwork
         if wasAllowed && !isAllowed { cancelDownloadedAssetsSync() }
         let pathChanged = topologyChanged || reachable != wasReachable || (reachable && wasRestricted != effective)
-        if pathChanged { cancelMixes(); restartRemoteValidation() }
+        if pathChanged { needsInitialAssetSync = true; cancelMixes(); restartRemoteValidation() }
         if reachable, pathChanged || !remoteEligible {
             if !canStageWiFiOnlyTasks, !isAllowed {
                 updateTaskNetworkPolicy()
@@ -437,6 +440,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             }
         }
         if pathChanged { notifyDownloadStateChanged() }
+    }
+
+    func serverAnswersAgain() {
+        if !remoteEligible { wakeDownloads() }
     }
 
     private func wakeDownloads() {
@@ -1217,9 +1224,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         mixPending = false
     }
 
+    private var canSyncAssets: Bool {
+        reconciled && !identityRejected && networkReachable && allowAutomaticDownloadsOnCurrentNetwork &&
+            (remoteEligible || automaticDownloadContactPermitted) &&
+            (client?.serverNotBefore ?? 0) <= Date().downloadWallClockMilliseconds
+    }
+
     private var canFill: Bool {
-        downloadsAtmos && reconciled && !identityRejected && remoteEligible && networkReachable
-            && automaticDownloadContactPermitted && allowAutomaticDownloadsOnCurrentNetwork
+        downloadsAtmos && canSyncAssets && automaticDownloadContactPermitted
     }
 
     private func fillMixes() {
@@ -1500,6 +1512,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
     func setAutomaticDownloadContactPermitted(_ permitted: Bool) {
         if !permitted { cancelMixes() }
+        if permitted && !automaticDownloadContactPermitted { needsInitialAssetSync = true }
         automaticDownloadContactPermitted = permitted
         if permitted {
             reconcileMyLibrary()
@@ -1593,7 +1606,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     if error == "cancelled" {
                         scheduleRetry(at: Date().downloadWallClockMilliseconds + 1_000)
                     } else if ["transport", "timeout", "serverBusy", "server"].contains(error) {
-                        scheduleRetry(at: Date().downloadWallClockMilliseconds + 30_000)
+                        scheduleRetry(at: max(Date().downloadWallClockMilliseconds + 30_000, self.client?.serverNotBefore ?? 0))
                     }
                 }
                 for waiter in waiters where generation == reconciliationGeneration {
@@ -1624,7 +1637,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 }
             }
         }
-        if scheduleDownloads { scheduleNextDownload() }
+        if scheduleDownloads {
+            if outcome.hasChanges && !remoteEligible { beginRemoteValidation() }
+            else { scheduleNextDownload() }
+        }
         if outcome.hasChanges { refreshArtworkBudget(); notifyDownloadStateChanged() }
     }
 
@@ -1856,7 +1872,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func scheduleDownloadedAssetsSync() {
-        guard reconciled, remoteEligible, !identityRejected, allowAutomaticDownloadsOnCurrentNetwork,
+        guard canSyncAssets,
               account != nil, syncDownloadedAssets != nil else { return }
         if assetsSyncTask != nil {
             assetsSyncPending = true
@@ -1874,7 +1890,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 }
             }
             guard let self, generation == reconciliationGeneration,
-                  reconciled, remoteEligible, !identityRejected, allowAutomaticDownloadsOnCurrentNetwork,
+                  canSyncAssets,
                   let account = self.account,
                   let client = self.client,
                   let sync = self.syncDownloadedAssets else { return }
@@ -1887,7 +1903,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 }
             }
             guard !Task.isCancelled, generation == reconciliationGeneration, self.client === client,
-                  reconciled, remoteEligible, !identityRejected, allowAutomaticDownloadsOnCurrentNetwork,
+                  canSyncAssets,
                   !targets.isEmpty else { return }
             await sync(account, targets)
         }
@@ -2135,6 +2151,21 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func beginRemoteValidation() {
         guard reconciled, !awaitingInitialMembership, networkReachable, !identityRejected, !validatingRemoteAccess else { return }
+        guard let validationClient = client else { return }
+        let pending = !waitingDeliveries.isEmpty || !validatingDeliveries.isEmpty ||
+            !pendingFramingDownloads.isEmpty || hasActiveFramingVerifications || !deferredPreparations.isEmpty
+        let next = pending ? 0 : validationClient.nextDownloadWork()
+        guard next < Int64.max else {
+            if needsInitialAssetSync, canSyncAssets {
+                needsInitialAssetSync = false
+                scheduleDownloadedAssetsSync()
+                fillMixes()
+            }
+            flushPendingMissingNotice()
+            return
+        }
+        let earliest = max(next, validationClient.serverNotBefore)
+        guard earliest <= Date().downloadWallClockMilliseconds else { scheduleRetry(at: earliest); return }
         validatingRemoteAccess = true
         validateRemoteAccess { [weak self] valid in
             guard let self else { return }
@@ -2336,6 +2367,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func scheduleNextDownload() {
         guard reconciled, !awaitingInitialMembership, remoteEligible, networkReachable, !identityRejected, validatingDeliveries.isEmpty,
               pendingAutomaticDownloadsEnabled == nil, queuePrepareOperation == nil, let client else { return }
+        if client.serverNotBefore > Date().downloadWallClockMilliseconds {
+            scheduleRetry(at: client.serverNotBefore)
+            return
+        }
         if !routeReports.isEmpty, waitingForRouteReport(client.selectedDownloadRoute) { return }
         guard let freeSpace = recentFreeSpace else { return readFreeSpaceThenSchedule() }
         // The core takes off the whole size of a song on its way; what has arrived is already gone
@@ -2694,6 +2729,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 pendingFramingDownloads.append(
                     PendingFramingDownload(task: task, authorizedGeneration: authorizedGeneration, authority: authority)
                 )
+                beginRemoteValidation()
             } else if let identifier = task.downloadIdentifier,
                       client?.ownsDownloadTask(downloadIdentifier: identifier) == true {
                 pauseDownloadForWiFi(identifier: identifier)
@@ -2876,7 +2912,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             if promoted { resumePendingDownloads() }
             return promoted
         }
-        guard remoteEligible, !validatingDeliveries.contains(secured.identifier) else { return false }
+        waitingDeliveries.insert(secured.identifier)
+        guard remoteEligible else { beginRemoteValidation(); return false }
+        guard !validatingDeliveries.contains(secured.identifier) else { return false }
         validatingDeliveries.insert(secured.identifier)
         validateRemoteAccess { [weak self] valid in
             guard let self else { return }
@@ -2885,6 +2923,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 guard let self, generation == reconciliationGeneration else { return }
                 validatingDeliveries.remove(secured.identifier)
                 guard valid, !identityRejected else { return }
+                waitingDeliveries.remove(secured.identifier)
                 _ = promoteSecuredDownload(secured)
                 resumePendingDownloads()
             }
@@ -3399,6 +3438,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             }
             // Keep metadata if payload removal fails, so reconciliation can retry cleanup.
             try FileManager.default.removeItem(at: secured.metadataURL(in: downloadInboxURL))
+            waitingDeliveries.remove(secured.identifier)
             return true
         } catch {
             return false
@@ -3406,6 +3446,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func removeSecuredMetadata(_ secured: DulcetSecuredDownload) {
+        waitingDeliveries.remove(secured.identifier)
         try? FileManager.default.removeItem(at: secured.metadataURL(in: downloadInboxURL))
     }
 
@@ -3685,11 +3726,8 @@ private struct DulcetSecuredDownload: Codable {
     }
 
     var retryAfterMilliseconds: Int64 {
-        guard let retryAfter,
-              let seconds = Int64(retryAfter.trimmingCharacters(in: .whitespacesAndNewlines)),
-              seconds >= 0 else { return -1 }
-        let multiplied = seconds.multipliedReportingOverflow(by: 1_000)
-        return multiplied.overflow ? -1 : multiplied.partialValue
+        guard let seconds = TimeInterval.parsedRetryAfter(retryAfter, now: Date()) else { return -1 }
+        return Int64(exactly: (seconds * 1_000).rounded(.up)) ?? .max
     }
 }
 
