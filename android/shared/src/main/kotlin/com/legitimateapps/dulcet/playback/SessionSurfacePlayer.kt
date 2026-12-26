@@ -105,7 +105,7 @@ internal class SessionSurfacePlayer(
                 .setPlaybackState(Player.STATE_BUFFERING)
                 .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build()
         }
-        val opening = state.hasSession && state.playWhenReady &&
+        val opening = state.playWhenReady &&
             (base.playbackState == Player.STATE_IDLE || base.playbackState == Player.STATE_ENDED)
         val playlistTitle = (state.station?.title ?: state.sourceName)?.takeIf(String::isNotBlank)
         val builder = base.buildUpon().setAvailableCommands(cmds.build()).setShuffleModeEnabled(state.shuffle)
@@ -120,6 +120,8 @@ internal class SessionSurfacePlayer(
             builder.setPlaybackState(Player.STATE_BUFFERING).setPlayerError(null)
                 .setContentPositionMs(state.positionMilliseconds.coerceAtLeast(0L))
                 .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        } else if (!state.hasSession && base.playbackState == Player.STATE_ENDED) {
+            builder.setPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
         } else if (state.hasSession && state.playWhenReady && !base.playWhenReady) {
             builder.setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         } else if (state.hasSession && !state.playWhenReady && state.error == null && base.playbackState == Player.STATE_IDLE) {

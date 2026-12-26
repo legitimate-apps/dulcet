@@ -253,6 +253,7 @@ public class AndroidPlaybackController internal constructor(
     private var queueConfirmation: AndroidQueueConfirmation? = null
     private var confirmationSequence = 0L
     private var autoplayJob: Job? = null
+    private var autoplayWait: Job? = null
     private var autoplayKey: String? = null
     private var autoplayRetryAt = 0L
     private var autoplayAuthenticationRefused = false
@@ -375,7 +376,10 @@ public class AndroidPlaybackController internal constructor(
     private var wantsPlay = false
         set(value) {
             field = value
-            if (!value) waitingGuard.release()
+            if (!value) {
+                cancelAutoplayWait()
+                waitingGuard.release()
+            }
         }
     /**
      * The entry the core started while the server could not be contacted (spec §13.1): selected and
@@ -724,8 +728,17 @@ public class AndroidPlaybackController internal constructor(
                 }
                 scheduleRouteRecovery(event.attemptId, checkNotNull(routeError), immediate = restartImmediate)
             }
-            if (event is PlaybackEngineEvent.EndedNaturally && !engine.isAdvancingOverlap && transition.startDirective == null)
-                wantsPlay = false
+            if (event is PlaybackEngineEvent.EndedNaturally && !engine.isAdvancingOverlap && transition.startDirective == null) {
+                if (wantsPlay && waitingGuard.isActive && queue.awaitingAutoplay) {
+                    // Keep the same focus request so another app can cancel the continuation.
+                    waitingGuard.acquire(AUTOPLAY_WAIT_MS)
+                    autoplayWait = scope.launch {
+                        delay(AUTOPLAY_WAIT_MS)
+                        wantsPlay = false
+                        publish()
+                    }
+                } else wantsPlay = false
+            }
             if ((failed || event is PlaybackEngineEvent.EndedNaturally) && !waitingGuard.isActive &&
                 lookupChoice()?.output?.requestFocus() == false) pause()
             if (event is PlaybackEngineEvent.EndedNaturally && transition.startDirective != null && wantsPlay) {
@@ -1028,6 +1041,7 @@ public class AndroidPlaybackController internal constructor(
         val choice = if (pending == null) choosePlayback() else playbackChoice
         val admittedTracks = tracks.map(::withKnownDuration)
         val admittedStartIndex = startIndex
+        cancelAutoplayWait()
         resetRouteRecovery(); boundaryRecoveryAttempt = null
         if (pending != null && !waitingGuard.isActive && pendingChoice?.output?.requestFocus() == false) {
             pause()
@@ -1401,7 +1415,7 @@ public class AndroidPlaybackController internal constructor(
     }
     public fun togglePlayPause() {
         if (!live()) return
-        if (pendingChoice?.job?.isActive == true || (wantsPlay && queue.snapshot().currentSession != null)) pause() else play()
+        if (pendingChoice?.job?.isActive == true || state.value.playWhenReady) pause() else play()
     }
     /**
      * Seeks the attempt in progress. With none there is nothing to seek: an entry still resolving,
@@ -1787,6 +1801,12 @@ public class AndroidPlaybackController internal constructor(
         return true
     }
 
+    private fun cancelAutoplayWait() {
+        autoplayWait?.cancel()
+        autoplayWait = null
+        queue.cancelAutoplayWait()
+    }
+
     /** Songs on this device carry on where the server can't be asked (§14.8). */
     private fun answerAutoplayFromDevice(): Boolean {
         if (closed || !ownsActiveQueue() || playsFromServer() || autoplayJob != null || !wantsPlay) return false
@@ -2153,6 +2173,10 @@ public class AndroidPlaybackController internal constructor(
         knownSong: Song? = null,
         authorization: Long? = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId),
     ) {
+        if (autoplayWait != null) {
+            cancelAutoplayWait()
+            waitingGuard.releaseWakeLock()
+        }
         if (!directive.shouldAutoPlay) wantsPlay = false
         // The last line of defence: nothing is requested for another account's song.
         if (directive.itemId.providerInstanceId != account.providerInstanceId) {
@@ -2559,6 +2583,7 @@ public class AndroidPlaybackController internal constructor(
     private fun publish() {
         val snapshot = queue.snapshot()
         val session = snapshot.currentSession
+        if (autoplayWait != null && session == null && !queue.awaitingAutoplay) wantsPlay = false
         val retainedAttempts = setOfNotNull(activePlan?.androidAttemptId, preloadAttempt)
         prefetchResources.keys.filterNot { it in retainedAttempts }.forEach { prefetchResources.remove(it)?.close() }
         streamResources.keys.filterNot { it in retainedAttempts }.forEach { streamResources.remove(it)?.close() }
@@ -2576,7 +2601,7 @@ public class AndroidPlaybackController internal constructor(
         val heldRoute = session != null && heldRouteFailureAttempt == session.currentAttempt.attemptId
         val waitingRoute = heldRoute && wantsPlay && (routeRecoveryJob?.isActive == true || waitingGuard.isInterrupted || startJob?.isActive == true)
         val publishedPhase = when {
-            waitingRoute -> "Buffering"
+            waitingRoute || autoplayWait != null -> "Buffering"
             heldRoute && !wantsPlay && failure == null -> "Paused"
             else -> session?.currentAttempt?.phase?.name ?: "Stopped"
         }
@@ -2594,7 +2619,7 @@ public class AndroidPlaybackController internal constructor(
             session?.queueEntryId?.value, session?.playbackSessionId?.value,
             session?.currentAttempt?.attemptId?.value, if (waitingRoute) null else failure, consumed.get(),
             artist = current?.artist, album = current?.album, artworkKey = current?.artworkKey,
-            playWhenReady = wantsPlay && session != null,
+            playWhenReady = wantsPlay && (session != null || autoplayWait != null),
             queue = entries, currentIndex = snapshot.currentIndex,
             repeatMode = when (snapshot.repeatMode) {
                 QueueRepeatMode.Off -> AndroidRepeatMode.Off
@@ -2908,6 +2933,7 @@ public class AndroidPlaybackController internal constructor(
     }
 
     public companion object {
+        private const val AUTOPLAY_WAIT_MS = 90_000L
         // One player, even when two screens have separate bindings or one is still waiting to bind.
         public var playbackChoice: Long = 0
             private set

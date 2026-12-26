@@ -405,6 +405,27 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun aLateAutoplayPageCannotTakeFocusBackFromAnotherApp() {
+        val page = kotlinx.coroutines.CompletableDeferred<List<AndroidTrack>>()
+        Fixture(candidates = { _, _, _ -> page.await() }).use { f ->
+            val audio = shadowOf(f.controller.playbackContext.getSystemService(AudioManager::class.java)!!)
+            f.controller.setAutoplay(true)
+            f.controller.playSong(OWNER, "a", "A")
+            val focus = assertNotNull(audio.lastAudioFocusRequest)
+            ready(f)
+            f.probe.state = androidx.media3.common.Player.STATE_ENDED
+            f.probe.events()
+            assertTrue(f.controller.state.value.playWhenReady)
+            assertNotSame(focus.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+            focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+            page.complete(listOf(AndroidTrack(OWNER, "b", "B", durationMilliseconds = 40_000)))
+            assertEquals(listOf("a", "b"), f.controller.state.value.queue.map { it.track.rawId })
+            assertFalse(f.controller.state.value.playWhenReady)
+            assertSame(focus, audio.lastAudioFocusRequest)
+            assertSame(focus.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+        }
+    }
+
     @Test fun identityRejectionDuringAutoplayCannotAppendReplacementServerIds() {
         val release = kotlinx.coroutines.CompletableDeferred<List<AndroidTrack>>()
         val contact = ChosenContact().also { it.open.value = true }

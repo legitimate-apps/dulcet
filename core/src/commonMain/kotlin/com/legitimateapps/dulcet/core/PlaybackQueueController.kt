@@ -442,6 +442,11 @@ internal class PlaybackQueueController(
         return editedTransition()
     }
 
+    val awaitingAutoplay: Boolean
+        get() = finishedAwaitingAutoplayKey?.let { it == queues.loadActive()?.autoplayKey() } == true
+
+    fun cancelAutoplayWait() { finishedAwaitingAutoplayKey = null }
+
     /**
      * The person's AutoPlay setting (§14.8). Turning it off removes the AutoPlay entries that
      * have not played yet; the current one, if AutoPlay chose it, plays on.
