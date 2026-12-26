@@ -150,6 +150,35 @@ class PlaybackBindingContinuityTest {
         }
     }
 
+    @Test fun aLateNotificationConnectionDoesNotStopTheSong() {
+        val app = RuntimeEnvironment.getApplication()
+        val id = "handover"
+        LoopbackLibraryServer().use { server ->
+            server.holdSongs = true
+            SwitchableAccountStore.current = StoredAccount(id, "Fixture", server.url, "u", "p", true)
+            AndroidServerIdentity.accept(app, id, "fixture")
+            SavedAccountConnection.connectedOnTheForm(id)
+            val lifecycle = Robolectric.buildService(PlaybackService::class.java).create()
+            val service = lifecycle.get()
+            try {
+                PlaybackBinding(app).play(id, "Opening") {
+                    service.removeSession(service.sessions.single())
+                    it.playQueue(listOf(AndroidTrack(id, "song", "Opening")), 0, AndroidQueueSource.Library, "Songs")
+                }
+                service.onStartCommand(assertNotNull(shadowOf(app).nextStartedService), 0, 1)
+                val player = assertNotNull(service.playback)
+                settle("queue accepted") { player.state.value.playWhenReady && !PlaybackService.opening(id) }
+                shadowOf(Looper.getMainLooper()).idleFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                assertTrue(player.state.value.playWhenReady)
+                assertEquals(1, service.sessions.size)
+            } finally {
+                server.releaseSongs()
+                lifecycle.destroy()
+                SwitchableAccountStore.current = null
+            }
+        }
+    }
+
     @Test fun cancelledBeforeCreationDischargesTheStartWithoutPlaying() {
         val app = RuntimeEnvironment.getApplication()
         var played = false

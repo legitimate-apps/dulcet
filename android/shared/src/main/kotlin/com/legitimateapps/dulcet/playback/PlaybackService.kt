@@ -328,7 +328,7 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     private fun onControllerState(state: AndroidPlaybackState) {
-        if (state.playWhenReady) ensureSessionAdded()
+        if (state.playWhenReady && notice !is Opening) ensureSessionAdded()
         if (notice === Removed && state.playWhenReady) notice = Media3
         if ((notice as? Opening)?.handover != null && !state.playWhenReady) removeStart()
         surfacePlayer?.sync(state)
@@ -439,7 +439,7 @@ class PlaybackService : MediaLibraryService() {
     private sealed interface Notice
     private object Media3 : Notice
     private object Removed : Notice
-    private class Opening(val generation: Long) : Notice {
+    private class Opening(val generation: Long, val title: String?) : Notice {
         var handover: Job? = null
         var created = false
     }
@@ -451,19 +451,19 @@ class PlaybackService : MediaLibraryService() {
     private var startId = 0
 
     @OptIn(UnstableApi::class)
-    private fun notification(start: PlaybackStart?): android.app.Notification {
+    private fun notification(opening: Opening): android.app.Notification {
         val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
         getSystemService(NotificationManager::class.java)?.createNotificationChannel(NotificationChannel(channel,
             getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID), NotificationManager.IMPORTANCE_LOW))
         val builder = NotificationCompat.Builder(this, channel)
             .setSmallIcon(MediaR.drawable.media3_notification_small_icon)
-            .setContentTitle(start?.title.orEmpty().ifBlank { getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) })
+            .setContentTitle(opening.title.orEmpty().ifBlank { getString(com.legitimateapps.dulcet.core.R.string.playback_untitled) })
             .setOnlyAlertOnce(true).setShowWhen(false)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-        if (start != null) {
+        if (opening.title != null) {
             val intent = Intent(this, PlaybackService::class.java).setAction(PAUSE_SELECTION)
-                .putExtra(GENERATION, start.generation)
-            val pause = PendingIntent.getService(this, start.generation.toInt(), intent, PendingIntent.FLAG_IMMUTABLE)
+                .putExtra(GENERATION, opening.generation)
+            val pause = PendingIntent.getService(this, opening.generation.toInt(), intent, PendingIntent.FLAG_IMMUTABLE)
             builder.setContentIntent(sessionActivity()).setDeleteIntent(pause)
                 .addAction(android.R.drawable.ic_media_pause, getString(MediaR.string.media3_controls_pause_description), pause)
             session?.let { builder.setStyle(MediaStyleNotificationHelper.MediaStyle(it).setShowActionsInCompactView(0)) }
@@ -474,9 +474,10 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     private fun promote(start: PlaybackStart?, generation: Long) {
         try {
-            startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification(start))
+            val opening = Opening(generation, start?.title)
+            startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification(opening))
             promoted = generation
-            notice = Opening(generation)
+            notice = opening
         } catch (_: RuntimeException) {
             // Only the instance receiving Android's command can finally refuse this start.
             if (start != null && requested != generation) {
@@ -517,15 +518,12 @@ class PlaybackService : MediaLibraryService() {
     private fun handOver(opening: Opening) {
         opening.handover = serviceScope.launch {
             delay(5_000L)
-            if (notice === opening) handoverFailed()
+            if (notice === opening) {
+                ensureSessionAdded()
+                triggerNotificationUpdate()
+            }
         }
         triggerNotificationUpdate()
-    }
-
-    private fun handoverFailed() {
-        playback?.pause()
-        playback?.playbackStartFailed()
-        removeStart()
     }
 
     @OptIn(UnstableApi::class)
@@ -535,11 +533,14 @@ class PlaybackService : MediaLibraryService() {
         if (opening.handover == null || !startInForegroundRequired || playback?.state?.value?.playWhenReady != true)
             return Futures.immediateFuture(null)
         // A completed update may mean removal instead of a post if the controller disconnected.
+        opening.created = false
         val update = super.onUpdateNotificationAsync(session, true)
         update.addListener({
             if (notice === opening && this.session === session) {
-                if (runCatching { update.get() }.isSuccess && opening.created && isPlaybackOngoing) notice = Media3
-                else handoverFailed()
+                if (runCatching { update.get() }.isSuccess && opening.created) notice = Media3
+                else if (!opening.created) runCatching {
+                    startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification(opening))
+                }
             }
         }, { task -> serviceScope.launch { task.run() } })
         return update
@@ -653,6 +654,12 @@ class PlaybackService : MediaLibraryService() {
                 if (service != null && service.ensurePlayback() !== player) {
                     start.job.cancel()
                     return
+                }
+                if (service?.notice is Opening) {
+                    pending = start
+                    service.promote(start, start.generation)
+                    if (!start.job.isActive) return
+                    service.surfacePlayer?.show(start)
                 }
                 service?.delivered = start
                 start.controller.complete(player)
