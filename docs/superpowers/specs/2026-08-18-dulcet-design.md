@@ -2119,9 +2119,9 @@ assumed, because the protocol does not expose the cap:
 - Start optimistic — assume the server tolerates playback **plus** one preload.
 - On the **first `Server.Busy` attributable to a preload**, drop that server's budget to **1** and stop
   preloading *transcoded* streams for the rest of the session. Log it; surface it in diagnostics.
-- **The next song is read before its turn** on Apple, for a FLAC: its first 30 s while the link has room for them, and all
-  of it, at most 48 MB, once the playing song asks for nothing more (§28, 2026-12-24). AVFoundation alone leaves it at the
-  first moments until then; other formats it reads whole.
+- **The next song is read before its turn** on Apple: its first 30 s while the link has room for them, and all of it, at
+  most 48 MB, once the playing song asks for nothing more (§28, 2026-12-24 and 2026-12-25). AVFoundation alone leaves it at
+  the first moments until then; only in an MP3 behind another MP3 does it read on by itself.
 - **Preloading a direct-play stream never consumes a transcode slot**, so it continues regardless. The
   budget applies to transcoded plans only, which is also why `PlaybackPlan.transcode` (§9.4) has to be
   known before preload is scheduled.
@@ -9057,6 +9057,14 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25 — The next song is read ahead whatever its format (§12.8).** That AVFoundation reads other formats whole by
+itself is true only behind an MP3. Behind a FLAC that is all here it takes the first three seconds of a queued MP3 and asks
+for nothing more until its turn. OBSERVED on an iPhone simulator, lossless songs at 12 Mbit/s: the next one had been
+exchanged for its 256 kbit/s version, 98,304 bytes of that were read, and in a dead spot that began 69 s later the music
+stopped 2.9 s into it. The loader now reads on in it as it does in a FLAC, in pieces of 128 KB at most, and only while the
+player asks for nothing of the song itself. What it read stays with it until the song is over: the player gets it without
+another request, and waits for a piece that is on its way.
 
 **2026-12-25 — Play on a list in a dead spot goes on with what is on the device (§14.5.1).** OBSERVED in the iPhone simulator
 with a playlist of 15 songs, some of them downloaded: pressed before the app had noticed that the server was silent, Play waited
