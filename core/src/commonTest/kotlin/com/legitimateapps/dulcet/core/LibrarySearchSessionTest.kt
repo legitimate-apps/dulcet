@@ -144,6 +144,21 @@ class LibrarySearchSessionTest {
     }
 
     @Test
+    fun oneIdeographSearchesAsTypedAndOneLetterSearchesWhenSubmitted() = sessionTest { env ->
+        val session = primed(env)
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(listener = pubs)
+        search.updateQuery("雨")
+        advanceUntilIdle()
+        search.updateQuery("Q")
+        advanceUntilIdle()
+        assertIs<SearchScope.DeviceOffline>(pubs.last.scope)
+        session.recordSearch("Q")
+        advanceUntilIdle()
+        assertEquals(listOf("雨", "Q"), env.server.log.filter { it.endpoint == "search3" }.map { it.parameters["query"] })
+    }
+
+    @Test
     fun everyPublicationNamesTheRowThatLeadsTheSearch() = sessionTest { env ->
         val session = primed(env)
         val pubs = Recorder<LibrarySearchPublication>(env.server)
