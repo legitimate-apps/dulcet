@@ -292,7 +292,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         // A station has no order to shuffle or repeat.
         let order = playing.stationID != nil ? [] : [
             button("shuffle", on: playing.shuffleEnabled) { [weak store] in store?.sendPlaybackControl(.setShuffle(!playing.shuffleEnabled)) },
-            button(playing.repeatMode == .one ? "repeat.1" : "repeat", on: playing.repeatMode != .off) { [weak store] in store?.sendPlaybackControl(.cycleRepeat) }
+            store.isListeningTogether ? nil : button(playing.repeatMode == .one ? "repeat.1" : "repeat", on: playing.repeatMode != .off) { [weak store] in store?.sendPlaybackControl(.cycleRepeat) }
         ]
         let heart = store.playingTrackFavourite.map { favourite in
             button(favourite.isFavourite ? "heart.fill" : "heart", on: false) { [weak store] in store?.togglePlayingTrackFavourite() }

@@ -1769,6 +1769,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     func send(_ intent: DulcetPlaybackControlIntent) {
         if let listenLink {
+            if intent == .cycleRepeat { return }
             if intent == .next || (intent == .previous && listenLink.waiting != nil) {
                 listenLink.step(forward: intent == .next, plays: skipKeepsPlaying)
                 return

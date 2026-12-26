@@ -1266,17 +1266,21 @@ struct DulcetNowPlayingView: View {
                 onControl(.next)
             }
             Spacer(minLength: DulcetSpacing.xs)
-            controlButton(
-                symbol: repeatSymbol,
-                font: .title3,
-                label: DulcetStrings.repeatMode,
-                enabled: player.stationID == nil,
-                value: repeatAccessibilityValue
-            ) {
-                onControl(.cycleRepeat)
+            if !store.isListeningTogether {
+                controlButton(
+                    symbol: repeatSymbol,
+                    font: .title3,
+                    label: DulcetStrings.repeatMode,
+                    enabled: player.stationID == nil,
+                    value: repeatAccessibilityValue
+                ) {
+                    onControl(.cycleRepeat)
+                }
+                .dulcetForeground(.primaryTextOnWindow)
+                .background(player.repeatMode != .off ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                Color.clear.frame(width: Self.footerControlSide, height: Self.footerControlSide)
             }
-            .dulcetForeground(.primaryTextOnWindow)
-            .background(player.repeatMode != .off ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 12))
         }
         .frame(maxWidth: 420)
         .frame(maxWidth: .infinity)

@@ -92,7 +92,7 @@ struct DulcetMacPlayerTransport: View {
         }
         button("forward.fill", DulcetStrings.next, id: "next", font: .title3,
                enabled: player?.canGoNext == true) { store.sendPlaybackControl(.next) }
-        if showsModes {
+        if showsModes && !store.isListeningTogether {
             button(player?.repeatMode == .one ? "repeat.1" : "repeat", DulcetStrings.repeatMode, id: "repeat",
                    font: .callout.weight(.semibold), enabled: player != nil, isOn: (player?.repeatMode ?? .off) != .off,
                    value: repeatValue) { store.sendPlaybackControl(.cycleRepeat) }

@@ -198,10 +198,12 @@ private struct DulcetPlaybackMenuItems: View {
         }
         .disabled(!state.isEnabled(.toggleShuffle))
 
-        Button(repeatTitle) {
-            perform(.cycleRepeat)
+        if !store.isListeningTogether {
+            Button(repeatTitle) {
+                perform(.cycleRepeat)
+            }
+            .disabled(!state.isEnabled(.cycleRepeat))
         }
-        .disabled(!state.isEnabled(.cycleRepeat))
 
 #if os(macOS)
         Divider()

@@ -522,7 +522,9 @@ extension DulcetSystemActions {
 
     private func setRepeat(_ wanted: DulcetRepeatMode?) async {
         guard let store, let wanted else { return }
+        let sameQueue = store.currentQueueCheck()
         for _ in 0..<60 {
+            guard !store.isListeningTogether, sameQueue() else { return }
             guard let mode = store.snapshot.nowPlaying?.repeatMode, mode != wanted else {
                 if store.snapshot.nowPlaying != nil { return }
                 try? await Task.sleep(for: .milliseconds(50))
