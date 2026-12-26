@@ -1271,51 +1271,6 @@ func savedAccountCanSignOutWhileOffline() async throws {
     #expect(!store.canSignOut)
 }
 
-@Test(arguments: [false, true], [false, true]) @MainActor
-func recoveryAfterDownloadCleanupRestoresConfigurationBeforeKeepAccount(cancelExplicitly: Bool, delayedObservation: Bool) async throws {
-    let connector = ControlledAccountConnector()
-    let credentials = MemoryCredentialStore(persisted: nil)
-    let downloads = ControlledDownloadController()
-    // Observe the intermediate configuration at the cleanup boundary itself. Polling
-    // from this test task can resume after the watchdog has already restored it.
-    let artwork = ControlledArtworkFetcher { _ in
-        #expect(downloads.configuredAccount == nil)
-    }
-    artwork.suspendRemoval = true
-    let source = DulcetAccountDataSource(
-        connector: connector,
-        credentialStore: credentials,
-        artworkFetcher: artwork,
-        downloadController: downloads,
-        accountRemovalTimeout: cancelExplicitly ? .seconds(60) : .milliseconds(50)
-    )
-    let store = DulcetPresentationStore(source: source)
-    store.submitAccountConnection()
-    connector.complete(.connected(DulcetConnectedAccountSummary(
-        serverName: "Music", normalizedServerURL: "https://music.example.invalid"
-    )))
-    let originalAccount = try #require(downloads.configuredAccount)
-    store.removeAccount()
-    await settleSearchTask(until: { artwork.removalContinuation != nil })
-    #expect(artwork.removalContinuation != nil)
-    // Exercise the same ordering as a contended main actor: recovery can win before
-    // the polling observer resumes, even though artwork cleanup is still suspended.
-    if delayedObservation { try await Task.sleep(for: .milliseconds(100)) }
-    #expect(artwork.removedServerIDs.count == 1, "The cleanup-boundary assertion must run")
-    if cancelExplicitly { source.cancelAccountRemoval() }
-    await settleSearchTask(until: { store.snapshot.accountRemoval == .failed })
-    #expect(store.snapshot.accountRemoval == .failed)
-    #expect(downloads.configuredAccount?.providerInstanceID == originalAccount.providerInstanceID)
-    store.dismissAccountRemovalFailure()
-    #expect(store.snapshot.accountConnected)
-    #expect(downloads.configuredAccount != nil)
-    artwork.removalContinuation?.resume()
-    artwork.removalContinuation = nil
-    await Task.yield()
-    #expect(credentials.deleteCount == 0)
-    #expect(try credentials.load() != nil)
-}
-
 @Test(arguments: [false, true]) @MainActor
 func keepingAccountAfterCleanupFailurePreservesPersistedCredential(cleanupTimesOut: Bool) async throws {
     let connector = ControlledAccountConnector()
@@ -1350,7 +1305,6 @@ func keepingAccountAfterCleanupFailurePreservesPersistedCredential(cleanupTimesO
     #expect(try credentials.load() == savedCredential)
     #expect(credentials.deleteCount == 0)
     // This download-stage failure occurs before artwork cleanup, so artwork is retained here.
-    // A later-stage failure can follow artwork removal; retry invokes cleanup again.
     #expect(artwork.removedServerIDs.isEmpty)
     let relaunched = DulcetAccountDataSource(
         connector: ControlledAccountConnector(), credentialStore: credentials
@@ -1359,8 +1313,10 @@ func keepingAccountAfterCleanupFailurePreservesPersistedCredential(cleanupTimesO
 }
 
 @Test @MainActor
-func accountRemovalDeletesCredentialOnlyAfterCleanupAndBeforeClearingAccountState() async throws {
+func signOutAsksAboutTheLastPlayBeforeDeletingMusicThenCredentialsThenArtwork() async throws {
     var events: [String] = []
+    let playback = ControlledPlaybackController()
+    var pending: Int64 = 0
     let connector = ControlledAccountConnector()
     let libraryBrowser = ControlledLibraryBrowser(onCancel: { events.append("library-cancel") })
     let artworkFetcher = ControlledArtworkFetcher(onRemove: { _ in events.append("artwork-remove") })
@@ -1374,8 +1330,13 @@ func accountRemovalDeletesCredentialOnlyAfterCleanupAndBeforeClearingAccountStat
         credentialStore: credentials,
         libraryBrowser: libraryBrowser,
         artworkFetcher: artworkFetcher,
+        playbackController: playback,
         downloadController: downloads,
-        providerInstanceIDFactory: { "provider-instance-fixture" }
+        providerInstanceIDFactory: { "provider-instance-fixture" },
+        countAccountPendingChanges: { id in
+            #expect(id == "provider-instance-fixture")
+            return pending
+        }
     )
     let store = DulcetPresentationStore(source: source)
     store.accountServerURL = "https://music.example.invalid"
@@ -1389,6 +1350,7 @@ func accountRemovalDeletesCredentialOnlyAfterCleanupAndBeforeClearingAccountStat
     store.selectDestination(.library)
     #expect(libraryBrowser.operations.single?.cancelCount == 0)
 
+    playback.onDisconnect = { pending = 1 }
     store.removeAccount()
 
     #expect(events == ["library-cancel"])
@@ -1401,13 +1363,19 @@ func accountRemovalDeletesCredentialOnlyAfterCleanupAndBeforeClearingAccountStat
     #expect(store.selectedDestination == .settings)
     #expect(libraryBrowser.requests.count == 1)
 
+    await settleSearchTask(until: { store.signOutOffer != nil })
+    #expect(store.signOutOffer?.pendingCount == 1)
+    #expect(events == ["library-cancel"])
+    #expect(try credentials.load() != nil)
+    store.signOutDiscardingChanges()
     await settleSearchTask(until: { events.count == 4 })
+    #expect(store.signOutOffer == nil)
 
     #expect(events == [
         "library-cancel",
         "download-remove",
-        "artwork-remove",
         "credential-delete",
+        "artwork-remove",
     ])
     #expect(credentials.deleteCount == 1)
     #expect(try credentials.load() == nil)
@@ -1427,10 +1395,9 @@ func accountRemovalDeletesCredentialOnlyAfterCleanupAndBeforeClearingAccountStat
 }
 
 @Test @MainActor
-func failedCredentialDeletionKeepsConnectedLibraryIntactAndCanBeRetried() async throws {
+func credentialErrorAfterRemovingMusicStillSignsOut() async throws {
     enum DeleteFailure: Error { case denied }
     let downloads = ControlledDownloadController()
-    let deleteDecision = ControlledDeleteDecision()
     var events: [String] = []
     let connector = ControlledAccountConnector()
     let libraryBrowser = ControlledLibraryBrowser(onCancel: { events.append("library-cancel") })
@@ -1439,7 +1406,7 @@ func failedCredentialDeletionKeepsConnectedLibraryIntactAndCanBeRetried() async 
         persisted: nil,
         deleteAction: {
             events.append("credential-delete")
-            if deleteDecision.shouldFail { throw DeleteFailure.denied }
+            throw DeleteFailure.denied
         }
     )
     let source = DulcetAccountDataSource(
@@ -1465,31 +1432,9 @@ func failedCredentialDeletionKeepsConnectedLibraryIntactAndCanBeRetried() async 
 
     store.removeAccount()
 
-    await settleSearchTask(until: { store.snapshot.accountRemoval == .failed })
-    #expect(events == ["artwork-remove", "credential-delete"])
+    await settleSearchTask(until: { events.count == 2 })
+    #expect(events == ["credential-delete", "artwork-remove"])
     #expect(credentials.deleteCount == 1)
-    #expect(store.snapshot.state == .accountRemovalError)
-    #expect(store.snapshot.accountRemoval == .failed)
-    #expect(store.snapshot.accountConnected)
-    #expect(store.snapshot.albums == [album])
-    #expect(store.accountPassword == "fixture-password")
-    #expect(artworkFetcher.removedServerIDs == ["provider-instance-fixture"])
-    #expect(try credentials.load() != nil)
-    #expect(downloads.configuredAccount != nil)
-    #expect(libraryBrowser.operations.single?.cancelCount == 0)
-
-    store.dismissAccountRemovalFailure()
-    #expect(store.snapshot.state == .accountConnected)
-    #expect(store.snapshot.accountRemoval == .idle)
-    #expect(store.snapshot.albums == [album])
-
-    deleteDecision.shouldFail = false
-    store.removeAccount()
-    await settleSearchTask(until: { store.snapshot.accountRemoval == .idle })
-
-    #expect(credentials.deleteCount == 2)
-    #expect(events == ["artwork-remove", "credential-delete", "artwork-remove", "credential-delete"])
-    #expect(try credentials.load() == nil)
     #expect(store.snapshot.state == .accountConnectIdle)
     #expect(!store.snapshot.accountConnected)
     #expect(store.snapshot.albums.isEmpty)
@@ -2081,6 +2026,17 @@ func aRowIsRedrawnWhenItsOwnDownloadStateChangesOnly() async {
 final class ControlledAccountConnector: DulcetAccountConnecting {
     let operation = ControlledAccountOperation()
     private(set) var requests: [DulcetAccountConnectRequest] = []
+    /// The server each request has to find at its address, or "" where the person's word counts.
+    private(set) var savedIdentities: [String] = []
+
+    func connectAgain(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
+        defer { savedIdentities[savedIdentities.count - 1] = savedIdentity }
+        return connect(request, completion: completion)
+    }
     private var completion: (@MainActor (DulcetAccountConnectOutcome) -> Void)?
 
     func connect(
@@ -2088,6 +2044,7 @@ final class ControlledAccountConnector: DulcetAccountConnecting {
         completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
     ) -> any DulcetAccountConnectOperation {
         requests.append(request)
+        savedIdentities.append("")
         self.completion = completion
         return operation
     }
@@ -2226,8 +2183,6 @@ private final class ControlledArtworkFetcher: DulcetArtworkFetching, DulcetArtwo
     private let onRemove: @MainActor (String) -> Void
     private(set) var requests: [DulcetArtworkFetchRequest] = []
     private(set) var removedServerIDs: [String] = []
-    var suspendRemoval = false
-    var removalContinuation: CheckedContinuation<Void, Never>?
     private let operation = ControlledArtworkOperation()
     private var completion: (@MainActor (DulcetArtworkFetchOutcome) -> Void)?
 
@@ -2249,12 +2204,9 @@ private final class ControlledArtworkFetcher: DulcetArtworkFetching, DulcetArtwo
         completion = nil
     }
 
-    func removeCachedArtwork(serverID: String) async {
+    func removeCachedArtwork(serverID: String) {
         removedServerIDs.append(serverID)
         onRemove(serverID)
-        if suspendRemoval {
-            await withCheckedContinuation { removalContinuation = $0 }
-        }
     }
 }
 
@@ -2270,6 +2222,7 @@ private final class ControlledArtworkOperation: DulcetArtworkFetchOperation {
 @MainActor
 private final class ControlledPlaybackController: DulcetPlaybackControlling {
     var onOfflineConfigure: (() -> Void)?
+    var onDisconnect: (() -> Void)?
     private var handler: (@MainActor (DulcetPlaybackPresentation) -> Void)?
     private(set) var offlineConfiguredProviderInstanceID: String?
     private(set) var configuredProviderInstanceID: String?
@@ -2320,6 +2273,7 @@ private final class ControlledPlaybackController: DulcetPlaybackControlling {
 
     func disconnect() {
         disconnectCount += 1
+        onDisconnect?()
         publish(.unavailable)
     }
 
@@ -2640,11 +2594,6 @@ private final class MemoryCredentialStore: DulcetCredentialStoring {
         try deleteAction()
         persisted = nil
     }
-}
-
-@MainActor
-private final class ControlledDeleteDecision {
-    var shouldFail = true
 }
 
 // MARK: - Lazy album track lists
@@ -4640,6 +4589,10 @@ private final class InstanceCredentialStore: DulcetProviderInstanceCredentialSto
         persisted = request
         self.providerInstanceID = providerInstanceID
     }
+    func stageReplacement(_ request: DulcetAccountConnectRequest, id: String, serverIdentity: String,
+                          replacing old: String) throws -> @MainActor (Bool) -> Void {
+        { [self] committed in if committed { try? save(request, providerInstanceID: id) } }
+    }
     func delete() throws { persisted = nil }
 }
 
@@ -5071,6 +5024,18 @@ func serverConfirmedIdenticalCanonicalUsernameRetainsMediaAfterTypedCaseChanges(
 @MainActor
 final class SavedServerMemoryCredentials: DulcetSavedServerCredentialStoring {
     private var records: [String: (DulcetAccountConnectRequest, String)] = [:]
+    var refuseReplacement = false
+    func stageReplacement(_ request: DulcetAccountConnectRequest, id: String, serverIdentity: String,
+                          replacing old: String) throws -> @MainActor (Bool) -> Void {
+        if refuseReplacement { throw DulcetCredentialStoreError.interactionNotAllowed }
+        records[id] = (request, serverIdentity)
+        return { [self] committed in
+            if committed {
+                savedProviderInstanceIDs.append(id)
+                providerInstanceID = id
+            } else { records[id] = nil }
+        }
+    }
     private(set) var savedProviderInstanceIDs: [String] = []
     var providerInstanceID: String?
     var serverIdentity: String { providerInstanceID.flatMap { records[$0]?.1 } ?? "" }
@@ -5107,6 +5072,24 @@ final class SavedServerMemoryCredentials: DulcetSavedServerCredentialStoring {
     }
 }
 
+@Test @MainActor
+func leavingConnectingDemoRestoresRefusedAccount() throws {
+    let credentials = SavedServerMemoryCredentials()
+    let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener",
+        password: "fixture", allowLocalHTTP: false)
+    try credentials.save(saved, providerInstanceID: "kept", serverIdentity: "original")
+    let connector = ControlledAccountConnector()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        removeSavedAccountData: { _, _ in Issue.record("The real account must never start deletion"); return false }))
+    connector.complete(.failed(accountFailure(.invalidCredentials)))
+    let before = store.snapshot
+    store.submitDemo(.init(serverURL: DulcetDemoMusic.serverURL, username: "guest-test", password: "guest", allowLocalHTTP: false))
+    #expect(store.isDemoGuest)
+    store.leaveDemo()
+    #expect(store.snapshot == before)
+    #expect(try credentials.load() == saved)
+}
+
 @Test("serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged",
       arguments: [("navidrome", "dulcet"), ("dulcet", "navidrome")]) @MainActor
 func serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged(identities: (String, String)) async throws {
@@ -5120,8 +5103,10 @@ func serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged(identities: (S
     var removed: [String] = []
     let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials,
         playbackController: playback, downloadController: downloads, providerInstanceIDFactory: { "replacement-id" },
-        countAccountDownloads: { _ in 7 }, removeSavedAccountData: { id in
+        countAccountDownloads: { _ in 7 }, removeSavedAccountData: { id, _ in
             #expect(playback.disconnectCount > 0, "The player must retire before deletion starts")
+            #expect(credentials.providerInstanceID == "server-a")
+            #expect((try? credentials.load(providerInstanceID: "replacement-id")) == request)
             removed.append(id)
             return true
         })
@@ -5145,7 +5130,15 @@ func serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged(identities: (S
     store.submitAccountConnection()
     connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: request.serverURL,
         canonicalUsername: "alice", serverIdentity: identities.1)))
+    credentials.refuseReplacement = true
     store.confirmServerReplacement()
+    #expect(store.snapshot.accountRemoval == .failed)
+    #expect(removed.isEmpty)
+    #expect(playback.disconnectCount == 0)
+    #expect(try credentials.load() == request)
+    #expect(credentials.serverIdentity == identities.0)
+    credentials.refuseReplacement = false
+    #expect(source.retryFailedReplacement())
     for _ in 0..<100 where credentials.providerInstanceID != "replacement-id" { await Task.yield() }
     #expect(removed == ["server-a"])
     #expect(credentials.providerInstanceID == "replacement-id")
@@ -5192,7 +5185,7 @@ func savedServerSwitcherKeepsEachAccountNamespaceAndNeverDeletesOnSwitch() throw
     var deletions = 0
     let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector,
         credentialStore: credentials, playbackController: playback, downloadController: downloads,
-        providerInstanceIDFactory: { "server-b" }, removeSavedAccountData: { _ in deletions += 1; return true }))
+        providerInstanceIDFactory: { "server-b" }, removeSavedAccountData: { _, _ in deletions += 1; return true }))
     connector.complete(.connected(.init(serverName: "Navidrome", normalizedServerURL: first.serverURL, canonicalUsername: first.username, serverIdentity: "navidrome")))
     store.selectDestination(.settings)
     store.addServer()
@@ -5602,6 +5595,12 @@ func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
     )
     let store = DulcetPresentationStore(source: source)
 
+    var settingsReads = 0
+    source.onProtectedDataAvailable = {
+        #expect(downloads.configuredAccount == nil)
+        #expect(factory.openedAccounts.isEmpty)
+        settingsReads += 1
+    }
     // Before first unlock: no lost-password or persistence error, nothing configured yet.
     #expect(store.snapshot.state == .accountConnectIdle)
     #expect(store.snapshot.accountConnection == .idle)
@@ -5614,6 +5613,7 @@ func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
     #expect(store.snapshot.state == .accountConnectIdle)
     #expect(store.snapshot.accountConnection == .idle)
 
+    #expect(settingsReads == 0)
     // Once Keychain answers and the app comes to the front, everything restores once.
     credentials.failures = [:]
     session.setForeground(false)
@@ -5632,6 +5632,7 @@ func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
     session.setForeground(true)
     #expect(factory.openedAccounts.count == 1)
     #expect(offlineConfigureCount == 1)
+    #expect(settingsReads == 1)
 }
 
 @Test @MainActor
@@ -5694,7 +5695,7 @@ func destructiveSignInAndReplacementOfferPendingChangesAndCheckDatabaseWithoutRe
         librarySession: session,
         readServerIdentity: { _ in "server-1" },
         countAccountDownloads: { _ in 0 },
-        removeSavedAccountData: { _ in true }
+        removeSavedAccountData: { _, _ in true }
     )
     let store = DulcetPresentationStore(source: source)
     connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: alice.serverURL,
@@ -5727,7 +5728,7 @@ func destructiveSignInAndReplacementOfferPendingChangesAndCheckDatabaseWithoutRe
         readServerIdentity: { _ in "server-old" },
         countAccountDownloads: { _ in 1 },
         countAccountPendingChanges: { $0 == "old-id" ? 3 : 0 },
-        removeSavedAccountData: { _ in true }
+        removeSavedAccountData: { _, _ in true }
     )
     let offlineStore = DulcetPresentationStore(source: offlineSource)
     offlineStore.removeAccount()
@@ -5756,7 +5757,7 @@ func confirmingReplacementReasksWhenPendingChangesGrowWhilePromptIsOpen() async 
         readServerIdentity: { _ in "server-old" },
         countAccountDownloads: { _ in 2 },
         countAccountPendingChanges: { $0 == "old-id" ? pendingCount : 0 },
-        removeSavedAccountData: { id in removedIDs.append(id); return true }
+        removeSavedAccountData: { id, _ in removedIDs.append(id); return true }
     )
     let store = DulcetPresentationStore(source: source)
     connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: alice.serverURL,

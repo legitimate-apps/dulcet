@@ -301,7 +301,9 @@ internal class AuthenticatedEndpointClient(
                 }
                 val answer = ConnectionNetworkEvents.pace.Answer()
                 statement.execute read@{ response ->
-                    ConnectionNetworkEvents.heard()
+                    // A probe must see its own verdict before a gateway's bytes can count as recovery.
+                    val reportBytes = endpoint != "ping" || !response.status.value.isGatewayStatus
+                    if (reportBytes) ConnectionNetworkEvents.heard()
                     options.answering()
                     // A directory refusal cannot supply routes, even if its body looks valid or exceeds the limit.
                     if (endpoint == "getDulcetConnections" && (response.status.value == 429 || response.status.value in 500..599)) {
@@ -311,7 +313,7 @@ internal class AuthenticatedEndpointClient(
                     if (response.status.value in setOf(401, 403, 429) ||
                         (read && readBusyStatus(response.status.value, response.headers[HttpHeaders.RetryAfter]) != null)
                     ) validatedRefusal = response.toSnapshot(ByteArray(0))
-                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer, read))
+                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer, read, reportBytes))
                 }
             } catch (failure: Throwable) {
                 if (clientTransport.challengeTracker.consumeUnsupported()) {
@@ -453,7 +455,9 @@ internal class AuthenticatedEndpointClient(
      * into its own buffer until the cancellation reaches the task, so several megabytes more cross
      * the network before the refusal (§18.4 residual 1 has the measurements).
      */
-    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?, pace: LinePace.Answer, read: Boolean): ByteArray {
+    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(
+        limit: Int?, pace: LinePace.Answer, read: Boolean, reportBytes: Boolean,
+    ): ByteArray {
         val refusal = bodyBeyondLimit(status.value, headers[HttpHeaders.RetryAfter], read)
         val declared = headers[HttpHeaders.ContentLength]?.toLongOrNull()
         if (limit != null && declared != null && declared > limit) throw AuthenticatedEndpointFailure(refusal)
@@ -467,7 +471,7 @@ internal class AuthenticatedEndpointClient(
             val count = channel.readAvailable(scratch, 0, scratch.size)
             if (count < 0) break
             if (count == 0) continue
-            ConnectionNetworkEvents.heard()
+            if (reportBytes) ConnectionNetworkEvents.heard()
             answer?.piece(count)
             total += count
             if (limit != null && total > limit) throw AuthenticatedEndpointFailure(refusal)

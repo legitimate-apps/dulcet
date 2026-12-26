@@ -14,6 +14,10 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         /// The server doesn't take this account's sign-in any more. Trying again brings nothing, signing in does.
         case signInRefused
         case deviceRemoved
+        /// A guest of the demo has no sign-in to repeat, only a server of their own to go on with.
+        case demoEnded
+        /// Somebody else's server stands at the saved address, as it can on another network. Never an invitation to sign in there.
+        case differentServer
     }
 
     public let cause: Cause
@@ -26,18 +30,25 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         case .connecting: DulcetStrings.connecting
         case .signInRefused: DulcetStrings.readerPageSignInRefused
         case .deviceRemoved: DulcetStrings.readerPageDeviceRemoved
+        case .demoEnded: DulcetStrings.demoOver
+        case .differentServer: DulcetStrings.readerPageDifferentServer
         }
     }
 
     public var symbol: String {
         switch cause {
         case .deviceOffline: "wifi.slash"
-        case .serverUnreachable, .connectionFailed, .signInRefused, .deviceRemoved: "exclamationmark.circle"
+        case .serverUnreachable, .connectionFailed, .signInRefused, .deviceRemoved, .demoEnded, .differentServer: "exclamationmark.circle"
         case .connecting: "arrow.triangle.2.circlepath"
         }
     }
     public var offersRetry: Bool { cause != .deviceOffline && cause != .connecting }
-    var isRefused: Bool { cause == .signInRefused || cause == .deviceRemoved }
+    var isRefused: Bool { cause == .signInRefused || cause == .deviceRemoved || cause == .demoEnded }
+    /// Trying again brings nothing; the account page says what does.
+    var opensAccount: Bool { isRefused || cause == .differentServer }
+    var actionTitle: String {
+        cause == .demoEnded ? DulcetStrings.demoEnd : isRefused ? DulcetStrings.signInAgain : cause == .differentServer ? DulcetStrings.learnMore : DulcetStrings.tryAgain
+    }
 
     /// The path monitor has its own grace. Wait for unanswered requests too, so a
     /// handoff or a delayed response that clears the failure does not flash a message. An
@@ -47,7 +58,7 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         switch cause {
         case .serverUnreachable: .seconds(3)
         case .connecting: .seconds(5)
-        case .deviceOffline, .connectionFailed, .signInRefused, .deviceRemoved: .zero
+        case .deviceOffline, .connectionFailed, .signInRefused, .deviceRemoved, .demoEnded, .differentServer: .zero
         }
     }
 
@@ -61,7 +72,7 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         serverReadFailed: Bool = false
     ) -> DulcetConnectionIndicator? {
         guard mode != .none else { return nil }
-        if connectionFailure == .serverIdentityChanged { return .init(cause: .connectionFailed) }
+        if connectionFailure == .serverIdentityChanged { return .init(cause: .differentServer) }
         if deviceOffline { return .init(cause: .deviceOffline) }
         if let connectionFailure {
             return .init(cause: connectionFailure.isTransportFailure ? .serverUnreachable : .connectionFailed)

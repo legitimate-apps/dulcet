@@ -205,8 +205,8 @@ private struct DulcetHomeStart: View {
                 }
                 .embeddedInScrollingPage()
             }
-            shelf(random, .random, title: DulcetStrings.homeRandom, all: .listenNowShelf(.random))
-            shelf(newest, .newest, title: DulcetStrings.newOnServer, all: .serverSection(.recent))
+            shelf(random, .random, title: store.isDemoGuest ? DulcetStrings.demoRandom : DulcetStrings.homeRandom, all: .listenNowShelf(.random))
+            shelf(newest, .newest, title: store.isDemoGuest ? DulcetStrings.demoNewest : DulcetStrings.newOnServer, all: .serverSection(.recent))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear(perform: open)

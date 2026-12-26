@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
 parser.add_argument('--source-ref')
-CONTROLS = ['superseded', 'cancelled', 'timeout-reconnect', 'keep-account', 'success', 'reader-closes-first', 'offline-saved-recovery']
+CONTROLS = ['superseded', 'cancelled', 'timeout-reconnect', 'keep-account', 'success', 'reader-closes-first', 'offline-saved-recovery', 'committed']
 parser.add_argument('--control', choices=CONTROLS)
 args = parser.parse_args()
 
@@ -32,11 +32,16 @@ def method(text, name):
 
 download_source = source('apple/DulcetAppleShared/DulcetCoreDownloads.swift')
 download = method(download_source, 'removeAccountData')
+if '    private func removeAccountData(beginDeletion:' in download_source:
+    download = method(download_source.replace('    private func removeAccountData(', '    func removeAccountData('),
+                      'removeAccountData') + '\n' + download
 framing = (method(download_source, 'cancelFramingVerifications')
            if '    private func cancelFramingVerifications(' in download_source else '')
 presentation = source('apple/DulcetKit/Sources/DulcetKit/AccountConnectionPresentation.swift')
+extra = [name for name in ['watchRemovalStep', 'logRemovalFailure', 'completeCommittedRemoval',
+                           'recoverAccount', 'endRemoval'] if f'func {name}(' in presentation]
 methods = '\n'.join(method(presentation, name) for name in
-                    ['removeAccount', 'failAccountRemoval', 'cancelAccountRemoval', 'dismissAccountRemovalFailure'])
+                    ['removeAccount', 'failAccountRemoval', 'cancelAccountRemoval', 'dismissAccountRemovalFailure'] + extra)
 
 harness = r'''
 import Foundation
@@ -58,6 +63,7 @@ struct Outcome { var errorKind: String? = nil }
     var abortedWrites: [String] = []
     func abortStreamingCache(writeId: String) { abortedWrites.append(writeId) }
     func removeAccountData() -> Outcome { removals += 1; return Outcome() }
+    func removeAccountDataWithin(timeoutMillis: Int64, deferFiles: Bool = false) -> Outcome { removeAccountData() }
     func close() { closes += 1 }
 }
 @MainActor protocol DulcetDownloadControlling {
@@ -116,7 +122,7 @@ struct Outcome { var errorKind: String? = nil }
     func cancelRetry() {}
     func clearStoredFramingCutOffCounts() {}
     func finishBackgroundEventsIfReady() {}
-    func removeSecuredDownloadInbox() { inboxRemovals += 1 }
+    func removeSecuredDownloadInbox(deferFiles: Bool = false) { inboxRemovals += 1 }
     func notifyDownloadStateChanged() { stateRefreshHandler?() }
     func allSessionTasks() async -> [SessionTask] {
         if !shouldSuspend { return [sessionTask] }
@@ -128,13 +134,13 @@ __DOWNLOAD__
 __FRAMING__
 }
 @MainActor protocol DulcetArtworkCacheRemoving: AnyObject {
-    func removeCachedArtwork(serverID: String) async
+    func removeCachedArtwork(serverID: String)
 }
 @MainActor final class Artwork: DulcetArtworkCacheRemoving {
     var shouldSuspend = true
     var continuation: CheckedContinuation<Void, Never>?
-    func removeCachedArtwork(serverID: String) async {
-        if shouldSuspend { await withCheckedContinuation { continuation = $0 } }
+    func removeCachedArtwork(serverID: String) {
+        if shouldSuspend { Task { await withCheckedContinuation { continuation = $0 } } }
     }
     func resume() { let saved = continuation; continuation = nil; saved?.resume() }
 }
@@ -147,7 +153,14 @@ __FRAMING__
     var closes = 0
     var hold = false
     var pending: (() -> Void)?
-    func close(_ completion: @escaping () -> Void) {
+    struct ReaderAccount { let providerInstanceID: String }
+    struct Pending { let count: Int64? }
+    var account: ReaderAccount? = nil
+    var reader: Int? = nil
+    func pendingChangeCount(_ completion: (Pending) -> Void) { completion(Pending(count: 0)) }
+    func waitForDetachedReaders(_ completion: @escaping @MainActor () -> Void) { completion() }
+    func discardStoredPages() {}
+    func close(discardPages: Bool = true, _ completion: @escaping () -> Void) {
         closes += 1
         if hold { pending = completion } else { completion() }
     }
@@ -155,6 +168,8 @@ __FRAMING__
 @MainActor final class Credentials {
     var deletes = 0
     func delete() throws { deletes += 1 }
+    func stageSignOut(_ id: String) throws -> (@MainActor (Bool) -> Void)? { nil }
+    func deleteRetiredAccount(_ id: String?) async throws { try delete() }
 }
 enum Connection: Equatable {
     case connected(String), connecting, saved(serverName: String), disconnected
@@ -176,11 +191,23 @@ struct Snapshot {
 @MainActor final class Presentation {
     var currentSnapshot = Snapshot()
     var accountRemovalStatus: Removal = .idle
+    var pendingConnection: (() -> Void)?
+    var finishStaging: (@MainActor (Bool) -> Void)?
+    var plainHTTPOffer: String?
+    var pendingHTTP: String?
+    var formAfterDemo: String?
+    var questionedServerID: String?
+    var replacementAllowsSending = false
+    func libraryQuestionAnswered(_ id: String) {}
+    func clearReplacementQuestion() {}
+    func endDroppedKeys() {}
     var generation = 0
     var artworkGeneration = 0
     var ownerArtworkKeys: [String: String] = [:]
     func forgetArtworkOwners() { ownerArtworkKeys = [:] }
     let artworkMemoryCache = ArtworkMemory()
+    var onQueueRemoved: (@MainActor (String) -> Void)?
+    var removingActiveAccount: Bool { accountRemovalStatus == .removing && (questionedServerID == nil || questionedServerID == providerInstanceID) }
     var onAccountEnding: (() -> Void)?
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"
@@ -193,11 +220,15 @@ struct Snapshot {
     var artworkFetcher: AnyObject?
     var downloadController: (any DulcetDownloadControlling)?
     var credentialStore: Credentials? = Credentials()
+    var committedRemoval: (@MainActor () -> Void)?
+    var removalStep = ""
+    var removalStepStarted = ContinuousClock.now
     var accountRemovalID: UUID?
     var accountRemovalTask: Task<Void, Never>?
     var accountRemovalWatchdog: Task<Void, Never>?
     var accountRemovalTimeout: Duration = .milliseconds(20)
     var finished = false
+    var countAccountPendingChanges: (@MainActor (String) -> Int64?)?
     var librarySession: ReaderSession?
     var reopenedReaders = 0
     func openConnectedReader(account: String, request: String) { reopenedReaders += 1 }
@@ -219,10 +250,13 @@ struct Snapshot {
         currentSnapshot.accountConnection = status
     }
     // Ending the player gives up its writer; a removal that failed makes it again.
-    final class Playback { func disconnect() {} }
+    @MainActor final class Playback {
+        func disconnect() {}
+        func retirePlayDelivery(serverID: String) async {}
+    }
     var playbackController: Playback? = Playback()
     func configurePlayback(account: String, request: String) { configureDownloads(account: account, request: request) }
-    var removeSavedAccountData: (@MainActor (String) async -> Bool)?
+    var removeSavedAccountData: (@MainActor (String, @MainActor () -> Int64) async -> Bool)?
     func configureDownloads(account: String, request: String) {
         downloadController?.configure(account: account)
     }
@@ -288,6 +322,18 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                     try require(downloads.framingVerificationSessions["resource"]?.session.cancellations == 0,
                                 "stale cleanup cancelled a new account's framing verification")
                 }
+            } else if name == "committed" {
+                let presentation = Presentation()
+                presentation.removeSavedAccountData = { _, begin in
+                    guard begin() > 0 else { return false }
+                    presentation.cancelAccountRemoval()
+                    try? await Task.sleep(for: .milliseconds(80))
+                    return true
+                }
+                presentation.removeAccount()
+                await presentation.accountRemovalTask?.value
+                try require(presentation.finished && presentation.credentialStore?.deletes == 1,
+                            "the deadline or cancellation reopened an account after deletion began")
             } else if name == "timeout-reconnect" {
                 let presentation = Presentation()
                 presentation.downloadController = downloads
@@ -316,8 +362,8 @@ struct Failure: Error, CustomStringConvertible { var description: String }
             } else if name == "offline-saved-recovery" {
                 let presentation = Presentation()
                 let artwork = Artwork()
-                downloads.shouldSuspend = false
-                artwork.shouldSuspend = true
+                downloads.shouldSuspend = true
+                artwork.shouldSuspend = false
                 presentation.downloadController = downloads
                 presentation.artworkFetcher = artwork
                 presentation.currentSnapshot.accountConnection = .connecting
@@ -325,10 +371,10 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                 presentation.savedReconnectEnabled = false
                 presentation.removeAccount()
                 let firstWorker = presentation.accountRemovalTask!
-                try await until { artwork.continuation != nil }
+                try await until { downloads.continuation != nil }
                 try await until { presentation.accountRemovalStatus == .failed }
                 presentation.dismissAccountRemovalFailure()
-                artwork.resume()
+                downloads.resume()
                 await firstWorker.value
                 try require(presentation.accountRemovalStatus == .idle &&
                             presentation.currentSnapshot.state == .accountSavedDisconnected &&
@@ -337,10 +383,10 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                             "Keep Account on an offline saved account must return to saved and resume reconnect")
                 presentation.removeAccount()
                 let secondWorker = presentation.accountRemovalTask!
-                try await until { artwork.continuation != nil }
+                try await until { downloads.continuation != nil }
                 try await until { presentation.accountRemovalStatus == .failed }
-                artwork.shouldSuspend = false
-                artwork.resume()
+                downloads.shouldSuspend = false
+                downloads.resume()
                 await secondWorker.value
                 presentation.removeAccount()
                 let retryWorker = presentation.accountRemovalTask!
@@ -350,8 +396,8 @@ struct Failure: Error, CustomStringConvertible { var description: String }
             } else {
                 let presentation = Presentation()
                 let artwork = Artwork()
-                downloads.shouldSuspend = false
-                artwork.shouldSuspend = name == "keep-account"
+                downloads.shouldSuspend = name == "keep-account"
+                artwork.shouldSuspend = name == "success"
                 presentation.downloadController = downloads
                 presentation.artworkFetcher = artwork
                 let reader = ReaderSession()
@@ -373,14 +419,13 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                                 reader.closes == 1 && downloads.stateRefreshes == 1,
                                 "removal did not finish and refresh once the reader stopped")
                 } else if name == "keep-account" {
-                    try await until { artwork.continuation != nil }
-                    try require(downloads.account == nil, "cleanup must clear configuration before recovery")
+                    try await until { downloads.continuation != nil }
                     try await until { presentation.accountRemovalStatus == .failed }
                     presentation.dismissAccountRemovalFailure()
-                    artwork.resume()
+                    downloads.resume()
                     await worker.value
                     try require(downloads.account == "kept" && downloads.client != nil &&
-                                downloads.stateRefreshes == 1 &&
+                                downloads.stateRefreshes == 0 &&
                                 presentation.currentSnapshot.state == .accountConnected &&
                                 presentation.credentialStore?.deletes == 0 && !presentation.finished,
                                 "Keep Account returned connected with downloads unconfigured")
@@ -391,6 +436,10 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                     try require(presentation.finished && presentation.credentialStore?.deletes == 1 &&
                                 downloads.account == nil && downloads.stateRefreshes == 1,
                                 "ordinary successful removal did not finish and refresh")
+                    if name == "success" {
+                        try await until { artwork.continuation != nil }
+                        artwork.resume()
+                    }
                 }
             }
             print("\(name): PASS")
@@ -402,6 +451,11 @@ struct Failure: Error, CustomStringConvertible { var description: String }
 }
 '''.replace('__DOWNLOAD__', download).replace('__FRAMING__', framing).replace(
     '__HAS_FRAMING__', 'true' if framing else 'false').replace('__PRESENTATION__', methods)
+if extra:
+    harness = harness.replace('presentation.downloadController = downloads', '''presentation.downloadController = downloads
+                presentation.removeSavedAccountData = { _, begin in await downloads.removeAccountData(beginDeletion: begin) }''')
+else:
+    harness = harness.replace('(String, @MainActor () -> Int64) async', '(String) async')
 with tempfile.TemporaryDirectory(prefix='dulcet-removal-control-') as directory:
     root = Path(directory)
     fixture = root / 'control.swift'

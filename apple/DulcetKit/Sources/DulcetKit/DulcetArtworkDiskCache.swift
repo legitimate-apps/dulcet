@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 
 public struct DulcetArtworkCacheKey: Sendable, Hashable {
     public let serverID: String
@@ -123,6 +124,7 @@ public actor DulcetArtworkDiskCache {
     }
 
     public func saved(for key: DulcetArtworkCacheKey) -> Saved? {
+        finishRemoval(key.serverID)
         let protected = protectedFileURL(for: key)
         if let protectedData = try? Data(contentsOf: protected), !protectedData.isEmpty {
             return Saved(data: protectedData, isStale: false, isPhoto: Self.photoMark(protected))
@@ -173,6 +175,7 @@ public actor DulcetArtworkDiskCache {
         authorize: @Sendable () -> Bool = { true }
     ) {
         guard !Task.isCancelled, authorize(), !data.isEmpty else { return }
+        finishRemoval(key.serverID)
         Self.excludeFromBackup(protectedDirectory, fileManager: fileManager)
         var url = protectedFileURL(for: key)
         do {
@@ -195,6 +198,7 @@ public actor DulcetArtworkDiskCache {
         artworkKey: String,
         sizeBucket: DulcetArtworkSizeBucket = .pixels1024
     ) -> Bool {
+        finishRemoval(serverID)
         let url = protectedFileURL(for: .init(serverID: serverID, artworkKey: artworkKey, sizeBucket: sizeBucket))
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true,
@@ -225,6 +229,7 @@ public actor DulcetArtworkDiskCache {
         _ data: Data, for key: DulcetArtworkCacheKey, freshFor: TimeInterval? = nil,
         authorize: @Sendable () -> Bool = { true }
     ) -> Data {
+        finishRemoval(key.serverID)
         guard !Task.isCancelled, authorize(), !data.isEmpty, data.count <= maximumByteCount else { return data }
         loadIndexIfNeeded()
         let normal = fileURL(for: key)
@@ -277,20 +282,38 @@ public actor DulcetArtworkDiskCache {
         return data
     }
 
-    public func remove(serverID: String) {
-        loadIndexIfNeeded()
+    private nonisolated let pendingRemovals = OSAllocatedUnfairLock(initialState: Set<String>())
+
+    // Actor jobs need not run in submission order. A new read or write that overtakes
+    // this job does the removal itself before touching the same directories.
+    public nonisolated func scheduleRemoval(serverID: String) {
+        pendingRemovals.withLock { _ = $0.insert(serverID) }
+        Task { await finishRemoval(serverID) }
+    }
+
+    private func finishRemoval(_ serverID: String) {
+        if pendingRemovals.withLock({ $0.remove(serverID) != nil }) { remove(serverID: serverID) }
+    }
+
+    @discardableResult
+    public func remove(serverID: String) -> Bool {
+        roughRead = roughRead.filter { $0.serverID != serverID }
         let directory = serverDirectory(for: serverID)
         protectedPathsByServer[serverID] = nil
         streamOwners[serverID] = nil
         streamEntries[serverID] = nil
         streamInventoryDates[serverID] = nil
         streamOwnershipNeedsRetry.remove(serverID)
-        try? fileManager.removeItem(at: streamDirectory(for: serverID))
-        try? fileManager.removeItem(at: directory)
-        try? fileManager.removeItem(at: protectedServerDirectory(for: serverID))
+        var removed = true
+        for location in [streamDirectory(for: serverID), directory, protectedServerDirectory(for: serverID)] {
+            do { try fileManager.removeItem(at: location) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile {}
+            catch { removed = false }
+        }
         for entry in (indexedEntries ?? [:]).values.filter({ $0.url.deletingLastPathComponent().path == directory.path }) {
             forget(entry.url)
         }
+        return removed
     }
 
     public func remove(_ key: DulcetArtworkCacheKey) {

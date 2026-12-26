@@ -72,6 +72,13 @@ public struct DulcetRouteKey: Equatable, Sendable {
         self.isExpensive = isExpensive
         self.gateways = gateways.sorted()
     }
+
+    /// Whether what was measured over `other` says something about this route too: the same network after a gap, or with
+    /// one more gateway, as when its IPv6 router speaks up.
+    public func isSameNetwork(as other: DulcetRouteKey) -> Bool {
+        usedInterfaceKinds == other.usedInterfaceKinds && usedInterfaceNames == other.usedInterfaceNames &&
+            (gateways == other.gateways || !Set(gateways).isDisjoint(with: other.gateways))
+    }
 }
 
 #if canImport(Network)

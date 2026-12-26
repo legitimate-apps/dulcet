@@ -270,6 +270,7 @@ enum DulcetStrings {
     static let reconnect = text("action.reconnect", "Reconnect")
     static let tryAgain = text("action.tryAgain", "Try Again")
     static let signInAgain = text("action.signInAgain", "Sign In Again")
+    static let learnMore = text("action.learnMore", "Learn More")
     static let connectionSettings = text("action.connectionSettings", "Review Connection Settings")
     static let openCertificateHelp = text("action.certificateHelp", "Open CA Installation Guide")
     static let openLocalNetworkSettings = text("action.localNetworkSettings", "Open Settings")
@@ -463,6 +464,12 @@ enum DulcetStrings {
     static let savedServers = text("account.savedServers.title", "Servers")
     static let currentServer = text("account.savedServers.current", "Current server")
     static let addServer = text("account.savedServers.add", "Add Server")
+    static let plainHTTPOfferTitle = text("account.plainHTTP.title", "Connect Without Encryption?")
+    static let plainHTTPOfferConnect = text("account.plainHTTP.connect", "Connect")
+    static func plainHTTPOfferBody(_ address: String) -> String {
+        formatted("account.plainHTTP.body", "%@ has no encrypted connection. Others on this network could listen in and get into your account. Connect only if this is your server at home.",
+                  address.replacingOccurrences(of: "http://", with: ""))
+    }
     static let serverReplacementTitle = text("account.replace.confirm.title", "Replace This Server’s Local Data?")
     static let serverReplacementAction = text("account.replace.confirm.action", "Remove Downloads and Connect")
     static func serverReplacementBody(downloadCount: Int) -> String {
@@ -887,6 +894,7 @@ enum DulcetStrings {
     }
     static let readerPageSignInRefused = text("reader.page.signInRefused", "Sign-in wasn\u{2019}t accepted")
     static let readerPageDeviceRemoved = text("reader.page.deviceRemoved", "This device was removed")
+    static let readerPageDifferentServer = text("reader.page.differentServer", "A different server answered")
     static let readerPageServerUnreachable = text("reader.page.serverUnreachable", "Can\u{2019}t reach your server")
     static let readerErrorUnreachable = text("reader.error.unreachable", "couldn\u{2019}t reach your server")
     static let readerErrorTimeout = text("reader.error.timeout", "your server didn\u{2019}t answer in time")
@@ -1074,7 +1082,7 @@ enum DulcetStrings {
         case .forbidden: readerErrorForbidden
         case .serverBusy: readerErrorBusy
         case .tlsUntrusted, .security: readerErrorTLS
-        case .serverIdentityChanged: "The server at this address has changed. Open Account to review the connection."
+        case .serverIdentityChanged: "a different server answers at your server’s address"
         case .notFound: readerErrorNotFound
         case .internalFailure, .closed: readerReasonInternal
         case .protocol, .server, .playback, .input, .capability: readerErrorServer
@@ -1283,6 +1291,15 @@ enum DulcetLinks {
 // MARK: Letting another device in
 
 extension DulcetStrings {
+    static let demoTry = text("demo.try", "Try with Demo Music")
+    static let demoNote = text("demo.note", "14 free albums. No server needed.")
+    static let demoName = text("demo.name", "Demo Music")
+    static let demoEnd = text("demo.end", "Connect Your Server")
+    static let demoFull = text("demo.full", "The demo is full right now. Try again later.")
+    static let demoOver = text("demo.over", "This demo has ended.")
+    static let demoUnreachable = text("demo.unreachable", "Can’t reach the demo. Check your internet connection.")
+    static let demoRandom = text("demo.random", "Explore")
+    static let demoNewest = text("demo.newest", "New")
     static let joinTitle = text("join.title", "Sign In with Another Device")
     static let joinNote = text("join.note", "If Dulcet is already signed in on another device, you only need a six-digit code.")
     static let joinOpenThere = text("join.open", "On the device that’s signed in, open Account in Dulcet and choose Add a Device.")
@@ -1302,6 +1319,7 @@ extension DulcetStrings {
     static let joinPanelTitle = text("join.panel.title", "Already have Dulcet on another device?")
     static let joinPanelBody = text("join.panel.body", "Open Account there and choose Add a Device. Scan this, or type the code.")
     static let joinPanelQR = text("join.panel.qr", "Square code for Dulcet on your other device")
+    static let joinNewCode = text("join.newCode", "New Code")
     static let joinContinueThere = text("join.continueThere", "Continue on your other device")
     static let joinTooManyTries = text("join.tooManyTries", "That wasn’t the code. Check that you chose the right device.")
     static let joinYourOtherDevice = text("join.yourOtherDevice", "your other device")
@@ -1349,6 +1367,7 @@ extension DulcetStrings {
     static func joinRefused(_ this: String, by other: String) -> String { formatted("join.refused", "This %1$@ wasn’t let in on %2$@.", this, other) }
     static func joinOtherServer(_ this: String) -> String { formatted("join.otherServer", "Something else answers at your server’s address. Connect this %@ to the same Wi-Fi as your other device, then try again.", this) }
     static func joinSignInAgain(_ this: String) -> String { formatted("join.add.signInAgain", "Your server no longer accepts this %@, so it can’t let anybody in. Sign in again on it first.", this) }
+    static func joinSignInFirst(_ this: String) -> String { formatted("join.add.signInFirst", "To let a new device in, sign in on this %@ first. Then scan its code again.", this) }
     static func joinServerSilent(_ this: String) -> String { formatted("join.serverSilent", "This %@ can’t reach your server right now, so it can’t let anybody in. Check that the server is on, then try again.", this) }
     static func joinNoNetwork(_ this: String) -> String { formatted("join.noNetwork", "Connect this %@ to your home network, and a code for it comes up here.", this) }
     static func joinServerNotReached(_ this: String) -> String { formatted("join.serverNotReached", "This %@ can’t reach your server. Check that both devices are on the same Wi-Fi.", this) }
@@ -1366,6 +1385,13 @@ extension DulcetStrings {
     static func deviceLetInBy(_ device: String, on date: String) -> String { formatted("devices.letInBy", "Let in by %1$@ on %2$@", device, date) }
     static func deviceLetIn(_ date: String) -> String { formatted("devices.letIn", "Let in on %@", date) }
     static func deviceLastUsed(_ when: String) -> String { formatted("devices.lastUsed", "Last used %@", when) }
+    static let newDeviceKeep = text("devices.new.keep", "It’s Mine")
+    static func newDevice(_ name: String?) -> String { formatted("devices.new.title", "New Device: %@", name ?? "") }
+    static func newDeviceBody(_ device: DulcetOwnDevice, as username: String) -> String {
+        let on = device.added?.formatted(date: .abbreviated, time: .omitted) ?? ""
+        return if let by = device.letInBy { formatted("devices.new.body.by", "%1$@ let it in on %2$@. It’s signed in as %3$@. If you don’t know it, remove it.", by, on, username) } else {
+            formatted("devices.new.body", "It was let in on %1$@ and is signed in as %2$@. If you don’t know it, remove it.", on, username) }
+    }
     static func removeDeviceQuestion(_ device: String?) -> String { formatted("devices.remove.question", "Remove %@?", device ?? "") }
     static func removeDeviceSpoken(_ device: String) -> String { "\(removeDevice), \(device)" }
     static var addDeviceMenu: String { "\(addDevice)…" }

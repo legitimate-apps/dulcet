@@ -103,11 +103,10 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         let addressField = app.textFields["dulcet.account-connect.server-address"].firstMatch
         let passwordField = app.secureTextFields["dulcet.account-connect.password"].firstMatch
 
-        // 2. Input error: the form typed by remote, Connect pressed by remote, the address refused.
+        // 2. Input error: the form typed by remote, the address refused. With everything there, Next on the password signs in.
         guard typeByRemote("ftp://127.0.0.1:\(refused.port)", into: addressField, in: app),
               typeByRemote(server.username, into: app.textFields["dulcet.account-connect.username"].firstMatch, in: app),
-              typeByRemote(server.password, into: passwordField, in: app, secure: true),
-              pressByRemote(primary, in: app, name: "Connect") else { return }
+              typeByRemote(server.password, into: passwordField, in: app, secure: true) else { return }
         let invalidAddress = element(labelPrefix: "Check the Server Address", in: app)
         guard invalidAddress.waitForExistence(timeout: 15), tryAgain.waitForExistence(timeout: 5) else {
             XCTFail("An ftp:// address must show the input error: " + app.debugDescription)
@@ -115,22 +114,24 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         }
         print("DULCET TV ACCOUNT STATE reached=error-input title=\(invalidAddress.label.debugDescription)")
 
-        // 3. Security error: plain HTTP to the server with the local-HTTP consent off.
+        // 3. Plain HTTP to the server with the local-HTTP consent off: a question, and Cancel goes back to the form.
         guard typeByRemote(server.url, into: addressField, in: app),
               setLocalHTTPByRemote(app, on: false),
               pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
-        let plaintextRefused = element(labelPrefix: "This Address Isn’t Encrypted", in: app)
-        guard plaintextRefused.waitForExistence(timeout: 15) else {
-            XCTFail("Plain HTTP without the consent must show the security error: " + app.debugDescription)
+        let question = app.alerts["Connect Without Encryption?"].firstMatch
+        guard question.waitForExistence(timeout: 15) else {
+            XCTFail("Plain HTTP without the consent must be asked about: " + app.debugDescription)
             return
         }
-        XCTAssertFalse(invalidAddress.exists, "The input error must be replaced, not joined")
-        print("DULCET TV ACCOUNT STATE reached=error-security title=\(plaintextRefused.label.debugDescription)")
+        print("DULCET TV ACCOUNT STATE reached=plain-http-question")
+        guard pressByRemote(question.buttons["Cancel"].firstMatch, in: app, name: "Cancel") else { return }
+        XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(invalidAddress.exists, "The input error is over")
 
         // 4. Transport error: the consent on, by remote, and the system refuses the connection.
         guard setLocalHTTPByRemote(app, on: true),
               typeByRemote(refusedURL, into: addressField, in: app),
-              pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
+              pressByRemote(primary, in: app, name: "Connect") else { return }
         let unreachable = element(labelPrefix: "Can’t Reach the Server", in: app)
         guard unreachable.waitForExistence(timeout: 45), tryAgain.waitForExistence(timeout: 5) else {
             XCTFail("A refused connection must show the transport error: " + app.debugDescription)
@@ -141,8 +142,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         // 5. Authentication error: the server's own answer to a wrong password.
         guard typeByRemote(server.url, into: app.textFields["dulcet.account-connect.server-address"].firstMatch, in: app),
               typeByRemote(server.password + "-wrong", into: app.secureTextFields["dulcet.account-connect.password"].firstMatch,
-                           in: app, secure: true),
-              pressByRemote(tryAgain, in: app, name: "Try Again") else { return }
+                           in: app, secure: true) else { return }
         let rejected = element(labelPrefix: "Wrong Username or Password", in: app)
         guard rejected.waitForExistence(timeout: 45) else {
             XCTFail("A wrong password must show the server's authentication answer: " + app.debugDescription)
@@ -153,8 +153,7 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
 
         // 6. Protocol error: the server's web-player address answers, but not as OpenSubsonic.
         guard typeByRemote(server.url + "/app", into: addressField, in: app),
-              typeByRemote(server.password, into: passwordField, in: app, secure: true),
-              pressByRemote(app.buttons["Sign In Again"].firstMatch, in: app, name: "Sign In Again") else { return }
+              typeByRemote(server.password, into: passwordField, in: app, secure: true) else { return }
         let notOpenSubsonic = element(labelPrefix: "This Isn’t a Music Server Dulcet Knows", in: app)
         guard notOpenSubsonic.waitForExistence(timeout: 45) else {
             XCTFail("The web-player address must show the protocol error: " + app.debugDescription)
@@ -229,9 +228,12 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
             XCTFail("Offline Home must reach Library through the section bar: " + app.debugDescription)
             return
         }
-        guard awaitSection(app, among: ["Library"]) != nil else { return }
+        // Library names itself by the chosen row of its column.
+        guard awaitSection(app, among: ["Recently Added"]) != nil else { return }
         let reconnect = app.buttons["dulcet.reader.reconnect"].firstMatch
-        XCTAssertTrue(reconnect.waitForExistence(timeout: 20), "Offline Library remains usable with Reconnect")
+        let asked = Date()
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 60), "Offline Library remains usable with Reconnect")
+        print("DULCET TV ACCOUNT STATE reached=offline-reconnect after \(Int(Date().timeIntervalSince(asked))) s in Library")
         let observations = proxy.control("GET", "", path: "/__dulcet/outage")
         let dropped = observations?["dropped"] as? [String: Int] ?? [:]
         XCTAssertGreaterThan((dropped["ping"] ?? 0) + (dropped["getOpenSubsonicExtensions"] ?? 0), 0,

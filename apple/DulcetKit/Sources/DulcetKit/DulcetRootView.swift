@@ -39,7 +39,20 @@ public struct DulcetRootView: View {
 
     private func open(_ url: URL?) {
         if let link = url.flatMap(DulcetSongLink.init(url:)) { songLink = link }
+#if os(macOS)
+        store.accountInSettings = !store.showsOnlySignIn
+#endif
+        guard let link = url.flatMap(DulcetJoinLink.init(url:)), store.joining?.open(link) == true else { return }
+#if os(iOS)
+        accountPresented = true
+#else
+        // Signed out, the form is the window.
+        if !store.showsOnlySignIn { openAccount(store) }
+#endif
     }
+#if os(macOS)
+    private let openAccount = DulcetAccountOpener()
+#endif
 #endif
     @State private var accountReturnDestination: DulcetSidebarDestination = .listenNow
 
@@ -119,6 +132,7 @@ public struct DulcetRootView: View {
         .modifier(DulcetMacPlaylistDialogs(store: store))
         .modifier(DulcetMacSongInfoSheet(store: store))
         .modifier(DulcetJoinNotice(model: store.joining))
+        .modifier(DulcetNewDeviceQuestion(store: store))
         .dulcetPlainWindowToolbar()
         .tint(.dulcetAccent)
         .dulcetUIProofMarkers()
@@ -133,6 +147,7 @@ public struct DulcetRootView: View {
         .environment(\.dulcetOpenAccount, { accountPresented = true })
         .onChange(of: accountPresented) { _, shows in if !shows { store.joining?.accountClosed() } }
         .modifier(DulcetJoinNotice(model: store.joining, shows: !accountPresented))
+        .modifier(DulcetNewDeviceQuestion(store: store, shows: !accountPresented && !playerTransition.isPresented && songLink == nil))
         .sheet(isPresented: $accountPresented) {
             NavigationStack {
                 DulcetAccountConnectionView(store: store)
@@ -159,6 +174,7 @@ public struct DulcetRootView: View {
         .onOpenURL(perform: open)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { open($0.webpageURL) }
         .onChange(of: songLink != nil && store.readerOwnsLibrary) { _, shows in if shows { accountPresented = false } }
+        .onChange(of: store.demosBegun) { accountPresented = false }
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
@@ -210,7 +226,8 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
 #endif
             .dulcetAccountAlerts(store: store, isActive: showsAccountAlerts ?? showsLibraryPresentations)
             .dulcetPlaylistSheets(store: store, isActive: showsLibraryPresentations)
-            .onChange(of: store.librarySession?.readerGeneration) { _, _ in store.resetReaderNavigation() }
+            // The same account's pages read again by themselves when its reader is made anew; another account's are other pages.
+            .onChange(of: store.librarySession?.account?.providerInstanceID) { _, _ in store.resetReaderNavigation() }
             // Foreground is "not in the background": an inactive app -- another window in
             // front, a system sheet -- still shows its library and keeps it current (§16.14).
             .onAppear {
@@ -1508,8 +1525,20 @@ struct DulcetDestinationStack: View {
     /// the stack's root, not a page pushed on one, so it has no Back.
     private var sidebarRow: DulcetReaderRoute? { destination == .library ? store.libraryRow : nil }
 
-    private var destination: DulcetSidebarDestination { tab ?? store.selectedDestination }
-    private var showing: Bool { tab.map { $0 == store.selectedDestination } ?? true }
+    private var destination: DulcetSidebarDestination { tab ?? coveredPlace ?? store.selectedDestination }
+    private var showing: Bool { coveredPlace == nil && tab.map { $0 == store.selectedDestination } ?? true }
+
+    /// The place the Mac's player was opened over. Its pages stay under the player, so that closing it finds
+    /// them as they were left.
+    private var coveredPlace: DulcetSidebarDestination? {
+#if os(macOS)
+        guard tab == nil, store.playerCoversPlace, store.readerOwnsLibrary, let place = store.placeBehindPlayer,
+              [.listenNow, .library, .browse, .radio].contains(place) else { return nil }
+        return place
+#else
+        nil
+#endif
+    }
 
     private var showsLibraryPages: Bool { [.listenNow, .library, .browse, .radio].contains(destination) }
 
@@ -1547,7 +1576,7 @@ struct DulcetDestinationStack: View {
             ZStack {
 #if os(macOS)
                 if store.readerOwnsLibrary {
-                    DulcetMacStandingPages(shown: usesReader && DulcetMacStandingPages.keeps(destination) ? destination : nil) { items in
+                    DulcetMacStandingPages(shown: showing && usesReader && DulcetMacStandingPages.keeps(destination) ? destination : nil) { items in
                         if items != listenNowShown { listenNowShown = items }
                     }
                     // Another account's pages are its own.
@@ -1585,12 +1614,13 @@ struct DulcetDestinationStack: View {
             }
             .modifier(DulcetAccountToolbar(isEnabled: showsRoot && !rootDrawsAccount))
 #if os(macOS)
-            .modifier(DulcetMacShowsPageBar())
-            .modifier(DulcetMacPlayerWindowButtons(store: store))
+            .modifier(DulcetMacShowsPageBar(isShown: showing))
+            .modifier(DulcetMacPlayerWindowButtons(store: store, isShown: showing))
+            .modifier(underPlayer(isOnTop: showsRoot))
 #endif
             // Also without an account: a bar whose title changes its kind while it is up leaves the title small.
             .modifier(DulcetRootTitle(isEnabled: showsLibraryPages))
-            .allowsHitTesting(showing)
+            .allowsHitTesting(showing || coveredPlace != nil)
             .modifier(bar(drawsNotices: showing && showsRoot))
             .navigationDestination(for: StackRoute.self) { path in
                 stackPage(path)
@@ -1621,6 +1651,16 @@ struct DulcetDestinationStack: View {
             readerPresentation.replay(request)
         }
     }
+
+#if os(macOS)
+    /// The player lies on the page itself: drawn over the stack, it was under the pages pushed on it.
+    private func underPlayer(isOnTop: Bool) -> some ViewModifier {
+        DulcetMacUnderPlayer(isCovered: coveredPlace != nil, player: coveredPlace != nil && isOnTop
+            ? AnyView(DulcetStateSurface(store: store, libraryAsStackRoot: true)
+                .modifier(DulcetMacPlayerWindowButtons(store: store, isShown: true)))
+            : nil)
+    }
+#endif
 
     private var readerPath: Binding<[StackRoute]> {
         let stackDestination = destination
@@ -1655,7 +1695,9 @@ struct DulcetDestinationStack: View {
         case let .reader(route):
             DulcetReaderRouteView(route: route)
 #if os(macOS)
-                .modifier(DulcetMacShowsPageBar())
+                .modifier(DulcetMacShowsPageBar(isShown: showing))
+                .modifier(underPlayer(isOnTop: store.readerPath(for: destination).last == route))
+                .navigationBarBackButtonHidden(!showing)
 #endif
                 .onAppear {
                     readerPresentation.appeared(route)
@@ -2040,8 +2082,8 @@ struct DulcetSidebarServerStatus: View {
                 .font(.caption)
                 .dulcetForeground(.secondaryTextOnThinMaterial)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        case .connectionFailed:
-            Label(DulcetStrings.connectionFailed, systemImage: "exclamationmark.circle")
+        case let .connectionFailed(failure):
+            Label(failure.isAnotherServer ? DulcetStrings.readerPageDifferentServer : DulcetStrings.connectionFailed, systemImage: "exclamationmark.circle")
                 .font(.caption)
                 .dulcetForeground(.primaryTextOnThinMaterial)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2120,7 +2162,12 @@ private struct DulcetStateSurface: View {
 
     var body: some View {
         if asksForServer {
-            DulcetEmptyLibraryView(onConnect: openAccount)
+#if os(tvOS)
+            let offersDemo = false
+#else
+            let offersDemo = shown == .listenNow
+#endif
+            DulcetEmptyLibraryView(offersDemo: offersDemo, onConnect: openAccount)
                 .dulcetNavigationTitle(shown.windowTitle, keepsTVNavigationBar: true)
         } else {
             surface

@@ -32,6 +32,34 @@ class MutationOutboxTest {
 
     private fun sends(env: SessionEnv) = env.server.log.filter { it.endpoint in setOf("star", "unstar", "setRating") }
 
+    @Test
+    fun favouritesFollowOfflineHeartsAndReadAgainAfterDelivery() = sessionTest { env ->
+        val songs = env.server.base.albums[3].songs
+        env.server.starredIds += songs.first()
+        env.server.answerInstead = { endpoint ->
+            if (endpoint != "getStarred2") null else {
+                val rows = env.server.starredIds.joinToString(",") { """{"id":"$it","title":"$it"}""" }
+                LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok","version":"1.16.1","starred2":{"song":[$rows]}}}""", "http://fixture.invalid/rest")
+            }
+        }
+        val session = env.session()
+        session.reader.connect()
+        session.reader.open(LibraryQuery.Album(albumId(3)), Recorder<LibraryPublication>(env.server))
+        val pubs = Recorder<LibraryPublication>(env.server)
+        session.reader.open(LibraryQuery.Starred, pubs)
+        advanceUntilIdle()
+        assertEquals(listOf(songs.first()), pubs.last.items.map { it.rawId })
+        session.setOnline(false)
+        session.favourites.setFavourite(LibraryEntityRef(LibraryEntityKind.Track, songs.first()), false)
+        assertTrue(pubs.last.items.isEmpty())
+        session.favourites.setFavourite(LibraryEntityRef(LibraryEntityKind.Track, songs.last()), true)
+        assertEquals(listOf(songs.last()), pubs.last.items.map { it.rawId })
+        session.setOnline(true)
+        advanceUntilIdle()
+        assertEquals(2, env.server.count("getStarred2"))
+        assertEquals(listOf(songs.last()), pubs.last.items.map { it.rawId })
+    }
+
     // ---- CONF-84 ------------------------------------------------------------------------------------
 
     @Test

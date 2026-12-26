@@ -249,7 +249,7 @@ struct DulcetReaderRetryButton: View {
     var body: some View {
         let isRefused = store.offersSignOutWhileRefused
         Button(
-            isRefused ? DulcetStrings.signInAgain : DulcetStrings.readerTryAgain,
+            !isRefused ? DulcetStrings.readerTryAgain : store.isDemoGuest ? DulcetStrings.demoEnd : DulcetStrings.signInAgain,
             systemImage: isRefused ? "person.crop.circle" : "arrow.clockwise"
         ) {
             if isRefused { openAccount(store) } else { dulcetReaderRetry(store) }
@@ -277,7 +277,7 @@ struct DulcetReaderUnavailableView: View {
     private var connection: DulcetConnectionIndicator? {
 #if os(iOS)
         let indicator = store.readerConnectionIndicator(serverReadFailed: reason.isConnectionFailure)
-        return reason.isConnectionFailure || indicator?.isRefused == true ? indicator : nil
+        return reason.isConnectionFailure || indicator?.opensAccount == true ? indicator : nil
 #else
         nil
 #endif
@@ -297,7 +297,8 @@ struct DulcetReaderUnavailableView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .dulcetForeground(.primaryTextOnWindow)
             if let connection {
-                if connection.offersRetry { DulcetReaderRetryButton() }
+                if connection.offersRetry, connection.cause != .demoEnded { DulcetReaderRetryButton() }
+                if store.isDemoGuest { DulcetDemoEndButton(store: store) }
             } else if offersRetry {
                 DulcetReaderRetryButton()
                     .dulcetTakesFocusOnArrival()
@@ -327,8 +328,9 @@ struct DulcetReaderUnavailableView: View {
 extension DulcetPresentationStore {
     func readerConnectionIndicator(serverReadFailed: Bool = false) -> DulcetConnectionIndicator? {
         // The snapshot is read only while the account has failed: read always, a change of songs would draw every page again.
-        if accountFailed, offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
-        return librarySession?.connectionIndicator(connecting: accountIsConnecting,
+        if accountFailed, offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: isDemoGuest ? .demoEnded : failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
+        // §16.14: a try nobody asked for says nothing new. At a server that never answers it lasts as long as the wait before it.
+        return librarySession?.connectionIndicator(connecting: accountIsConnecting && quietReconnectServerName == nil,
             serverReadFailed: serverReadFailed)
     }
 }
@@ -377,9 +379,9 @@ struct DulcetConnectionStatus: View {
             if let indicator, shows(indicator) {
                 let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
                 let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
-                    retryIdentifier: retryIdentifier, retryTitle: indicator.isRefused ? DulcetStrings.signInAgain : DulcetStrings.tryAgain,
+                    retryIdentifier: retryIdentifier, retryTitle: indicator.actionTitle,
                     floats: accountBannerStyle == .floating,
-                    retry: indicator.isRefused ? { if let store { openAccount(store) } } : indicator.offersRetry ? retry : nil)
+                    retry: indicator.opensAccount ? { if let store { openAccount(store) } } : indicator.offersRetry ? retry : nil)
                 if let accountBannerStyle {
                     status.modifier(DulcetAccountBannerFrame(style: accountBannerStyle)).transition(.opacity)
                 } else { status }

@@ -243,9 +243,22 @@ public object AppleMediaBindingClient {
         } finally { opened.close() }
     } catch (_: Throwable) { -1L }
 
+    public fun retiringDownloads(databaseName: String, providerInstanceId: String): List<String>? = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try { opened.database.downloadsQueries.retiringDownloads(providerInstanceId).executeAsList() }
+        finally { opened.close() }
+    } catch (_: Throwable) { null }
+
+    public fun deleteRetiredFiles(downloadRootPath: String, names: List<String>): Boolean = try {
+        DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM).deleteRetiredFiles(names)
+    } catch (_: Throwable) { false }
+
     /** The caller retires playback and every writer before invoking this account-scoped removal. */
-    public fun removeAccountData(databaseName: String, downloadRootPath: String, providerInstanceId: String): Boolean =
-        withPolicy(databaseName, downloadRootPath) { policy -> policy.removeAccountData(providerInstanceId); true }
+    public fun removeAccountData(databaseName: String, downloadRootPath: String, providerInstanceId: String,
+        timeoutMillis: Long, deferFiles: Boolean): Boolean = withPolicy(databaseName, downloadRootPath) { policy ->
+        policy.removeAccountData(providerInstanceId, timeoutMillis.milliseconds, deferFiles)
+        true
+    }
 
     public fun acceptServerIdentity(databaseName: String, providerInstanceId: String, identity: String): Boolean = try {
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
@@ -264,6 +277,17 @@ public object AppleMediaBindingClient {
         }
         finally { opened.close() }
     } catch (_: Throwable) { false }
+
+    public fun accountRowCount(databaseName: String, providerInstanceId: String): Long = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try {
+            val count = opened.database.serverDataQueries.countRowsForServer(providerInstanceId).executeAsOne().sum ?: -1L
+            // Older staged replacements left this entry on cancellation.
+            if (count > 0) opened.database.libraryDepthQueries.deleteEntry(providerInstanceId, SERVER_IDENTITY_CATEGORY, "replacement")
+            count
+        }
+        finally { opened.close() }
+    } catch (_: Throwable) { -1L }
 
     public fun acceptedServerIdentity(databaseName: String, providerInstanceId: String): String? = try {
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
@@ -333,7 +357,10 @@ public object AppleMediaBindingClient {
         try {
             action(DownloadPolicyEngine(opened.database, DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM),
                 keepsResumeDataInFiles = true))
-        } finally { opened.close() }
+        } finally {
+            // A close error cannot undo a committed account removal.
+            runCatching { opened.close() }
+        }
     } catch (_: Throwable) { false }
 }
 
@@ -521,6 +548,21 @@ public class AppleDownloadClient(
         return evaluateRedirect(sourceUrl, proposedUrl, redirectsAlreadyFollowed)
     }
 
+    public fun nextDownloadWork(): Long = try {
+        requireReconciled()
+        requireNotNull(database).database.downloadsQueries.nextDownloadWork(account.providerInstanceId)
+            .executeAsOneOrNull()?.let { it.retry_not_before_wall_clock ?: 0L } ?: Long.MAX_VALUE
+    } catch (_: Throwable) { Long.MAX_VALUE }
+
+    public var serverNotBefore: Long = 0
+        private set
+
+    private fun rememberWait(error: DomainError?) {
+        val delay = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds ?: return
+        val now = wallClockNow()
+        serverNotBefore = maxOf(serverNotBefore, now + minOf(delay, Long.MAX_VALUE - now))
+    }
+
     /** Authenticated shared gate, used before resuming OS tasks or promoting their deliveries. */
     public fun startValidateServerIdentity(completion: (String?) -> Unit): AppleDownloadOperation =
         AppleDownloadOperationImpl(scope) {
@@ -533,10 +575,13 @@ public class AppleDownloadClient(
     internal suspend fun validateServerIdentity(): DomainError? {
         if (identityRejected) return DomainError.Protocol.ServerIdentityChanged
         check(!closed && !initializationFailed)
+        val remaining = serverNotBefore - wallClockNow()
+        if (remaining > 0) return DomainError.Server.Busy(remaining.milliseconds)
         val connection = currentIdentityConnection()
         val validator = identityValidator
         val error = if (validator != null) validator() else ServerIdentityGate(requireNotNull(database).database, account.providerInstanceId,
             AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
+        rememberWait(error)
         currentCoroutineContext().ensureActive()
         if (error == DomainError.Protocol.ServerIdentityChanged) identityRejected = true
         // A probe suspended before a newer rejection cannot reopen the old client.
@@ -924,6 +969,7 @@ public class AppleDownloadClient(
                 )
                 else -> DomainError.Server.Unknown(statusCode)
             }
+            rememberWait(failure)
             return notKept(failure)
         }
         when (
@@ -1244,6 +1290,10 @@ public class AppleDownloadClient(
     /** Every redirect stays under the lease captured by this task's preparation. */
     public val connectionsEnrolled: Boolean
         get() = ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)
+
+    public fun canDispatchDownload(prepared: ApplePreparedDownloadDto): Boolean =
+        ConnectionRequestAuthorization.canStartDownload(account.normalizedBaseUrl, account.username,
+            prepared.routeBaseUrl, prepared.routeGeneration.takeIf { it >= 0 }, prepared.routeAttemptGeneration)
 
     public fun isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Long): Boolean =
         ConnectionRequestAuthorization.isCurrent(account.normalizedBaseUrl, account.username,
@@ -1697,10 +1747,12 @@ public class AppleDownloadClient(
         try { offline?.abortCacheWrite(writeId) } catch (_: Throwable) { }
     }
 
-    public fun removeAccountData(): AppleDownloadAccountRemovalOutcomeDto = try {
+    public fun removeAccountData(): AppleDownloadAccountRemovalOutcomeDto = removeAccountDataWithin(Long.MAX_VALUE, false)
+
+    public fun removeAccountDataWithin(timeoutMillis: Long, deferFiles: Boolean): AppleDownloadAccountRemovalOutcomeDto = try {
         openPolicy()
         offline?.close()
-        requireNotNull(engine).removeAccountData(account.providerInstanceId)
+        requireNotNull(engine).removeAccountData(account.providerInstanceId, timeoutMillis.milliseconds, deferFiles)
         AppleDownloadAccountRemovalOutcomeDto(null)
     } catch (_: Throwable) {
         AppleDownloadAccountRemovalOutcomeDto("persistence")
@@ -1858,6 +1910,7 @@ public class AppleDownloadClient(
         requireReconciled() // The network suspension may have outlived this account binding.
         if (identityRejected) return AppleDownloadPreparationOutcomeDto(null, "interrupted", "serverIdentityChanged", null)
         if (resolution is PlaybackResolutionResult.Failed) {
+            rememberWait(resolution.error)
             val retry = requireNotNull(engine).recordFailure(
                 row.downloadId,
                 resolution.error,

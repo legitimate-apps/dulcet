@@ -129,10 +129,11 @@ public final class DulcetMacSidebarMemory {
 struct DulcetMacPlayerWindowButtons: ViewModifier {
     @Environment(\.openWindow) private var openWindow
     let store: DulcetPresentationStore
+    let isShown: Bool
 
     func body(content: Content) -> some View {
         content.toolbar {
-            if store.playerCoversPlace {
+            if isShown, store.playerCoversPlace {
                 ToolbarItemGroup(placement: .navigation) {
                     Button { store.goBackInLibrary() } label: { mark(DulcetStrings.close, "xmark") }
                         .keyboardShortcut(.cancelAction)
