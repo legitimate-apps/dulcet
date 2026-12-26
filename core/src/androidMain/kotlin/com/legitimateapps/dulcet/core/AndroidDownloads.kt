@@ -168,6 +168,7 @@ public class AndroidDownloadController internal constructor(
     initialDownloadQuality: DownloadQuality = DownloadQuality.Original,
     /** Free bytes on the download volume, or null when the filesystem can't say. */
     private val readAvailableBytes: () -> Long? = { null },
+    playbackPrepared: Boolean = false,
 ) : AutoCloseable {
     init { require(MediaBindingIdentity.isValidAccount(account)) { "Invalid media binding" } }
 
@@ -178,6 +179,7 @@ public class AndroidDownloadController internal constructor(
         initialAllowMobileData: Boolean = false,
         initialNetworkMetered: Boolean = false,
         initialDownloadQuality: DownloadQuality = DownloadQuality.Original,
+        playbackPrepared: Boolean = false,
     ) : this(
         account = account,
         openStore = { DulcetDriverFactory(context.applicationContext).openDulcetDatabase() },
@@ -190,6 +192,7 @@ public class AndroidDownloadController internal constructor(
         artworkRoot = AndroidAccountData.artworkRootFor(context.applicationContext, account.providerInstanceId),
         validateIdentityBeforeTransfer = true,
         keepCover = { account, key -> AndroidArtworkRepository(context.applicationContext, account).load(key, PINNED_COVER_PIXELS) },
+        playbackPrepared = playbackPrepared,
         initialAllowMobileData = initialAllowMobileData,
         initialNetworkMetered = initialNetworkMetered,
         initialDownloadQuality = initialDownloadQuality,
@@ -222,7 +225,6 @@ public class AndroidDownloadController internal constructor(
     public fun refreshAccount(expected: PlaybackEndpointAccount): Boolean {
         if (!MediaBindingIdentity.isValidAccount(expected) ||
             !runBlocking(database) { acceptMediaAccount(expected) }) return false
-        AndroidPlaybackController.prepareForMediaBinding(expected)
         return runBlocking(database) {
             if (!acceptMediaAccount(expected)) return@runBlocking false
             if (account == expected) return@runBlocking true
@@ -269,7 +271,7 @@ public class AndroidDownloadController internal constructor(
     )
     private val mediaBinding = run {
         // Release on Main before entering the database executor: lease release reenters it.
-        AndroidPlaybackController.prepareForMediaBinding(account)
+        if (!playbackPrepared) AndroidPlaybackController.prepareForMediaBinding(account)
         runBlocking(database) {
             // Retire a different binding before acquiring its epoch, including direct constructors.
             instances.filter { it.providerInstanceId == account.providerInstanceId &&

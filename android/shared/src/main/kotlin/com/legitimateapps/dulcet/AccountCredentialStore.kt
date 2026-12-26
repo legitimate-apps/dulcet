@@ -296,8 +296,7 @@ public class AndroidAccountCredentialStore public constructor(
     }
 
     internal fun resumeDownloads(id: String) {
-        com.legitimateapps.dulcet.downloads.AndroidDownloads.controller(applicationContext, this)
-            ?.takeIf { it.providerInstanceId == id }?.resumeAfterSignIn()
+        com.legitimateapps.dulcet.downloads.AndroidDownloads.controller(applicationContext, this, id)?.resumeAfterSignIn()
     }
 
     override fun activeAccountId(): String? = preferences.getString(ACTIVE_ACCOUNT_KEY, null)

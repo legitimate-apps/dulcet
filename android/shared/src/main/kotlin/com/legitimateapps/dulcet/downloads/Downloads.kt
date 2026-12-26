@@ -84,31 +84,35 @@ public object AndroidDownloads {
 
     /** The controller for the saved account, or null when none is saved or its record cannot be read. */
     @JvmStatic
-    public fun controller(context: Context): AndroidDownloadController? =
-        controller(context.applicationContext, AndroidAccountCredentialStore(context.applicationContext))
+    public fun controller(context: Context, expectedId: String? = null): AndroidDownloadController? =
+        controller(context.applicationContext, AndroidAccountCredentialStore(context.applicationContext), expectedId)
 
-    internal fun controller(context: Context, credentials: AccountCredentialStore): AndroidDownloadController? = synchronized(factory) {
-        val activeId = try { credentials.activeAccountId() } catch (_: CredentialStoreException) { null }
+    internal fun controller(context: Context, credentials: AccountCredentialStore, expectedId: String? = null): AndroidDownloadController? = synchronized(factory) {
+        val id = try { credentials.activeAccountId() } catch (_: CredentialStoreException) { null }
+            ?: return@synchronized null
+        if (expectedId != null && id != expectedId) return@synchronized null
+        val record = AndroidAccountCredentialStore.recordVersion(context, id)
         val account = try { credentials.load() } catch (_: CredentialStoreException) { null }
-        // Validate raw saved state before constructing an endpoint or retiring either owner.
-        if (account != null && !com.legitimateapps.dulcet.core.MediaBindingIdentity.isValidBinding(
-                account.id, account.serverUrl, account.username,
-            )) return@synchronized null
-        val endpoint = account?.let { PlaybackEndpointAccount(it.id, it.serverUrl, it.username, it.password, it.allowLocalHttp) }
-        if (activeId != null && com.legitimateapps.dulcet.core.AndroidAccountData.removalInProgress(activeId))
-            return@synchronized null
-        endpoint?.let(AndroidPlaybackController::prepareForMediaBinding)
+            ?: return@synchronized null
+        if (account.id != id || !com.legitimateapps.dulcet.core.MediaBindingIdentity.isValidBinding(
+                id, account.serverUrl, account.username)) return@synchronized null
+        fun currentRecord() = credentials.activeAccountId() == id &&
+            AndroidAccountCredentialStore.recordVersion(context, id) == record &&
+            !com.legitimateapps.dulcet.core.AndroidAccountData.removalInProgress(id)
+        if (!currentRecord() || id in AccountRemovalJournal(context).pending()) return@synchronized null
+        val endpoint = PlaybackEndpointAccount(id, account.serverUrl, account.username, account.password, account.allowLocalHttp)
+        AndroidPlaybackController.prepareForMediaBinding(endpoint, ::currentRecord)
+        if (!currentRecord()) return@synchronized null
         current?.let { existing ->
-            if (existing.providerInstanceId == activeId && endpoint != null &&
-                existing.refreshAccount(endpoint)) return@synchronized existing
+            if (existing.providerInstanceId == id && existing.refreshAccount(endpoint))
+                return@synchronized existing.takeIf { currentRecord() }
+            if (!currentRecord()) return@synchronized null
             existing.close()
             current = null
         }
-        if (activeId == null || activeId in AccountRemovalJournal(context).pending()) return@synchronized null
         // WorkManager initialises itself at process start through its startup provider; without it
         // (a host test that never initialised it) no task could be started or found.
         if (!WorkManager.isInitialized()) return@synchronized null
-        if (endpoint == null || endpoint.providerInstanceId != activeId) return@synchronized null
         val settings = DownloadSettings.get(context)
         val metered = ensureNetworkMonitor(context)
         AndroidDownloadController(
@@ -118,6 +122,7 @@ public object AndroidDownloads {
             initialAllowMobileData = settings.allowMobileData.value,
             initialNetworkMetered = metered,
             initialDownloadQuality = settings.quality.value,
+            playbackPrepared = true,
         ).also { current = it }
     }
 
@@ -232,8 +237,7 @@ internal class WorkManagerDownloadTasks(context: Context, private val accountId:
 public class DownloadWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val downloadId = inputData.getString(AndroidDownloads.KEY_DOWNLOAD_ID) ?: return Result.success()
-        val controller = AndroidDownloads.controller(applicationContext)
-            ?.takeIf { it.providerInstanceId == inputData.getString(AndroidDownloads.KEY_ACCOUNT_ID) }
+        val controller = AndroidDownloads.controller(applicationContext, inputData.getString(AndroidDownloads.KEY_ACCOUNT_ID) ?: return Result.success())
             // Another account's task, or none saved: nothing of it may run with these credentials.
             ?: return Result.success()
         controller.runTask(downloadId)
@@ -247,8 +251,7 @@ public class DownloadWorker(context: Context, parameters: WorkerParameters) : Co
 /** Woken at a download's retry boundary, to start whatever the core now allows. */
 public class DownloadWakeWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        AndroidDownloads.controller(applicationContext)
-            ?.takeIf { it.providerInstanceId == inputData.getString(AndroidDownloads.KEY_ACCOUNT_ID) }
+        AndroidDownloads.controller(applicationContext, inputData.getString(AndroidDownloads.KEY_ACCOUNT_ID) ?: return Result.success())
             ?.scheduleNext()
         return Result.success()
     }

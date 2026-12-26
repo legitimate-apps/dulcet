@@ -256,7 +256,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val endpoint = PlaybackEndpointAccount(account.id, account.serverUrl, account.username, account.password, account.allowLocalHttp)
         playback?.let { existing ->
-            if (existing.refreshSavedAccount(endpoint)) {
+            if (existing.refreshSavedAccount(endpoint) { matches(account.id, record) }) {
                 withContext(Dispatchers.IO) {
                     AndroidDownloads.existingController(account.id)?.refreshAccount(endpoint)
                 }
@@ -305,7 +305,7 @@ class PlaybackService : MediaLibraryService() {
                 @Volatile private var heldDownloads: com.legitimateapps.dulcet.core.AndroidDownloadController? = null
                 private fun downloads() = heldDownloads?.takeUnless { it.isClosed }
                     ?.takeIf { it.matchesAccount(endpoint) }
-                    ?: AndroidDownloads.controller(service)?.takeIf { it.matchesAccount(endpoint) }?.also { heldDownloads = it; it.setProtectedRawIds(protectedItems) }
+                    ?: AndroidDownloads.controller(service, account.id)?.takeIf { it.matchesAccount(endpoint) }?.also { heldDownloads = it; it.setProtectedRawIds(protectedItems) }
                 override suspend fun localPlan(rawId: String) = withContext(Dispatchers.IO) { downloads()?.localPlan(rawId) }
                 override suspend fun acquireLocalPlan(rawId: String) = withContext(Dispatchers.IO) { downloads()?.acquireLocalPlan(rawId) }
                 override suspend fun acquireLocalPlan(

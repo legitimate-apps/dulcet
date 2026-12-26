@@ -2944,15 +2944,16 @@ public class AndroidPlaybackController internal constructor(
         }
     }
 
-    public suspend fun refreshSavedAccount(expected: PlaybackEndpointAccount): Boolean {
+    public suspend fun refreshSavedAccount(expected: PlaybackEndpointAccount, current: () -> Boolean = { true }): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         val previous = account
         if (closed) return false
+        if (!current()) return false
         if (previous == expected) return installAccount(expected)
         if (!withContext(AndroidPlaybackStorage.dispatcher) {
                 AndroidMediaBindingIdentity.sameAccount(store, previous, expected)
             }) return false
-        return !closed && (account == expected || account == previous && installAccount(expected))
+        return !closed && current() && (account == expected || account == previous && installAccount(expected))
     }
 
     /** Refresh future requests without replacing the current item, prepared item or their resources. */
@@ -3091,17 +3092,16 @@ public class AndroidPlaybackController internal constructor(
 
         private val instances = java.util.concurrent.CopyOnWriteArraySet<AndroidPlaybackController>()
         /** Must complete before a download controller can unlink the former binding's files. */
-        public fun prepareForMediaBinding(account: PlaybackEndpointAccount) {
-            if (!MediaBindingIdentity.isValidAccount(account) || instances.isEmpty()) return
-            val prepare = {
-                instances.toList().forEach { controller ->
-                    if (!controller.refreshAccount(account)) controller.close()
-                }
-            }
-            if (Looper.myLooper() == Looper.getMainLooper()) prepare()
-            else runBlocking(Dispatchers.Main.immediate) {
-                instances.toList().forEach { controller ->
-                    if (!controller.refreshSavedAccount(account)) controller.close()
+        public fun prepareForMediaBinding(account: PlaybackEndpointAccount, current: () -> Boolean = { true }) {
+            if (!MediaBindingIdentity.isValidAccount(account)) return
+            val owners = instances.filter { it.providerInstanceId == account.providerInstanceId && it.account != account }
+            if (owners.isEmpty()) return
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                owners.forEach { if (current() && !it.refreshAccount(account)) it.close() }
+            } else runBlocking(Dispatchers.Main.immediate) {
+                owners.forEach {
+                    val before = it.account
+                    if (!it.refreshSavedAccount(account, current) && current() && it.account == before) it.close()
                 }
             }
         }
