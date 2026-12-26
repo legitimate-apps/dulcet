@@ -181,10 +181,16 @@ public final class DulcetStreamingServices {
     public private(set) var isSending = false
     /// Why the last try ended.
     public var problem: String?
+    /// A service was connected within the last minutes, here or elsewhere, and its first songs may still be looked for.
+    private(set) var isArriving = false
+    /// How many services began to work while this was watching: those of the first answer were there before.
+    private(set) var arrivals = 0
+    @ObservationIgnored private var readAt: Date?
+    @ObservationIgnored private var arriving: Task<Void, Never>?
+    @ObservationIgnored private var hasRead = false
 
     /// What the services have of the songs the library lacks.
     let songs: DulcetServiceSongs
-    private var isKnown = false
 
     public init(server: any DulcetStreamingConnecting) { self.server = server; songs = DulcetServiceSongs(server: server) }
 
@@ -192,9 +198,9 @@ public final class DulcetStreamingServices {
     var canPlay: Bool { connections.contains(where: \.isWorking) }
 
     /// Reads what is connected, for a page that only plays from it.
-    func know() async { if !isKnown { take(await server.readStreamingServices()) } }
+    func know() async { if !hasRead { take(await server.readStreamingServices()) } }
 
-    public func close() { watching?.cancel(); watching = nil }
+    public func close() { watching?.cancel(); watching = nil; arriving?.cancel(); arriving = nil }
 
     func finds(_ station: String) async -> DulcetStationFinds? { await server.readStationFinds(station) }
     var notesKey: String { server.streamingNotesKey }
@@ -208,8 +214,20 @@ public final class DulcetStreamingServices {
     private func unconnected(_ services: [String]) -> [String] { services.filter { service in !connections.contains { $0.isOwn && $0.service == service } } }
 
     public func refresh() async {
-        take(await server.readStreamingServices())
+        // The first one after the app has come up may be lost on a weak line, and nobody asks a second time.
+        for wait in [0, 2, 6] {
+            if wait > 0 { guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return } }
+            guard let page = await server.readStreamingServices() else { continue }
+            take(page)
+            break
+        }
         await countPlays()
+    }
+
+    /// The network or the app came back: a service may have been connected or given up on another device meanwhile.
+    func cameBack(now: Date = .now) async {
+        guard let readAt, isOffered, now.timeIntervalSince(readAt) > 30 else { return }
+        await refresh()
     }
 
     /// The music library on this device, for a person who connected Apple Music. Looked at once a day.
@@ -243,7 +261,13 @@ public final class DulcetStreamingServices {
         for index in source.sorted(by: >) { next.remove(at: index) }
         next.insert(contentsOf: picked, at: min(next.count, destination - source.count { $0 < destination }))
         connections = next
-        Task { take(await server.orderStreamingServices(next.map(\.id))) }
+        Task {
+            // Not saved: what the server has shows again.
+            guard let page = await server.orderStreamingServices(next.map(\.id)) else { return await refresh() }
+            // What was found so far came in the old order.
+            songs.forget()
+            take(page)
+        }
     }
 
     public func disconnect(_ connection: DulcetStreamingConnection) async {
@@ -272,7 +296,16 @@ public final class DulcetStreamingServices {
 
     private func take(_ page: DulcetStreamingPage?) {
         guard let page else { return }
-        isKnown = true
+        if page.connections.isEmpty { arriving?.cancel(); arriving = nil; isArriving = false }
+        if hasRead, !Set(page.connections.filter(\.isWorking).map(\.id)).subtracting(connections.map(\.id)).isEmpty {
+            arriving?.cancel()
+            isArriving = true; arrivals += 1
+            arriving = Task { [weak self] in
+                guard (try? await Task.sleep(for: .seconds(180))) != nil else { return }
+                self?.isArriving = false
+            }
+        }
+        hasRead = true; readAt = .now
         if connections != page.connections { connections = page.connections; songs.forget() }
         if available != page.available { available = page.available }
         if more != page.more { more = page.more }
@@ -302,7 +335,7 @@ public final class DulcetStreamingServices {
 
     /// Shows a step; true when there is nothing to wait for.
     private func show(_ now: DulcetStreamingStep) async -> Bool {
-        let isNew = step?.kind != now.kind || step?.url != now.url
+        let isNew = step?.kind != now.kind || step?.url != now.url || step?.code != now.code
         switch now.kind {
         case .done:
             end()

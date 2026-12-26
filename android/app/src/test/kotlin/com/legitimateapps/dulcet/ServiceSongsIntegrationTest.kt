@@ -76,7 +76,7 @@ class ServiceSongsIntegrationTest {
         }
 
         val (lib, playback, binding) = openStack()
-        lib.streamingServices.know()
+        lib.streamingServices.opened()
         await("streaming service connected") { lib.streamingServices.state.value.canPlay }
 
         val albumItem = discoverItem("album-1", "album", "Album")
@@ -135,7 +135,7 @@ class ServiceSongsIntegrationTest {
         }
 
         val (lib, playback, binding) = openStack()
-        lib.streamingServices.know()
+        lib.streamingServices.opened()
         await("streaming service connected") { lib.streamingServices.state.value.canPlay }
 
         val songs = listOf(
@@ -172,7 +172,7 @@ class ServiceSongsIntegrationTest {
     @Test fun withoutConnectedServiceNoFindRequestGoesOut() {
         server.connectedServices = emptyList()
         val (lib, playback, binding) = openStack()
-        lib.streamingServices.know()
+        lib.streamingServices.opened()
         await("streaming page read with no services") { server.endpoints.contains("getDulcetStreaming") }
         assertFalse(lib.streamingServices.state.value.canPlay)
 
@@ -216,7 +216,7 @@ class ServiceSongsIntegrationTest {
         }
         try {
             val (lib, playback, binding) = openStack()
-            lib.streamingServices.know()
+            lib.streamingServices.opened()
             await("streaming service connected") { lib.streamingServices.state.value.canPlay }
 
             val albumItem = discoverItem("long-album", "album", "Long Album")
@@ -257,7 +257,7 @@ class ServiceSongsIntegrationTest {
         }
         try {
             val (lib, playback, binding) = openStack()
-            lib.streamingServices.know()
+            lib.streamingServices.opened()
             await("streaming service connected") { lib.streamingServices.state.value.canPlay }
 
             var nothingPlayable = 0
@@ -313,7 +313,7 @@ class ServiceSongsIntegrationTest {
         }
         try {
             val (lib, playback, binding) = openStack()
-            lib.streamingServices.know()
+            lib.streamingServices.opened()
             await("streaming service connected") { lib.streamingServices.state.value.canPlay }
 
             val albumItem = discoverItem("silent-album", "album", "Silent Album")
@@ -363,7 +363,7 @@ class ServiceSongsIntegrationTest {
         }
         try {
             val (lib, playback, binding) = openStack()
-            lib.streamingServices.know()
+            lib.streamingServices.opened()
             await("streaming service connected") { lib.streamingServices.state.value.canPlay }
 
             val albumItem = discoverItem("slow-album-match", "album", "Slow Album")

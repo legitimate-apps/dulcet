@@ -58,7 +58,7 @@ struct DulcetStreamingServicesPage: View {
             Text(DulcetStreamedSong.name(of: service)).dulcetForeground(.primaryTextOnWindow)
             if let account { Text(account).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
         }
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xxxLarge {
             // Large text: the name has the whole width, and what can be done stands under it.
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 HStack(spacing: DulcetSpacing.md) {
@@ -70,8 +70,8 @@ struct DulcetStreamingServicesPage: View {
         } else {
             HStack(spacing: DulcetSpacing.md) {
                 DulcetStreamingServiceIcon(service: service, kind: kind)
-                words
-                Spacer(minLength: DulcetSpacing.sm)
+                // A spacer beside it would take half the room.
+                words.frame(maxWidth: .infinity, alignment: .leading)
                 trailing().fixedSize()
             }
         }
@@ -118,8 +118,7 @@ struct DulcetStreamingServicesPage: View {
     private func needs(_ service: String) -> String? {
         guard let kind = services.kinds[service] else { return nil }
         let words = [kind.needs, kind.isTried ? nil : DulcetStrings.streamingUntested].compactMap { $0 }
-        // Each on its own line: beside the button there is no room for both.
-        return words.isEmpty ? nil : words.joined(separator: "\n")
+        return words.isEmpty ? nil : words.joined(separator: "\u{00A0}· ")
     }
 
     private func offered(_ service: String) -> some View {
@@ -269,9 +268,8 @@ private struct DulcetStreamingStepSheet: View {
     private var signIn: some View {
         if let step = services.step, let url = step.url {
             VStack(spacing: 0) {
-                // The words for it are about cookies, which nobody here has seen.
-                if step.error != nil {
-                    Text(DulcetStrings.serverProblemRefused).font(.footnote).dulcetForeground(.dangerIconOnWindow).padding(DulcetSpacing.md)
+                if let error = step.error ?? step.fields.lazy.compactMap(\.error).first {
+                    Text(error).font(.footnote).dulcetForeground(.dangerIconOnWindow).padding(DulcetSpacing.md)
                 }
                 if services.isSending {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -332,7 +330,7 @@ private struct DulcetStreamingStepSheet: View {
 
     private func send() {
         services.answer((services.step?.fields ?? []).filter { $0.kind != .note }.compactMap { field in
-            (typed[field.id] ?? field.value).map { .init(key: field.id, value: field.kind == .secret || field.kind == .text ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : $0, isSwitch: field.kind == .switch) }
+            (typed[field.id] ?? field.value).map { .init(key: field.id, value: field.kind == .text ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : field.kind == .secret ? $0.trimmingCharacters(in: .newlines) : $0, isSwitch: field.kind == .switch) }
         })
     }
 }

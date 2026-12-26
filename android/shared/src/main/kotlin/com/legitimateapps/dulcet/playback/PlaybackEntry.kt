@@ -116,12 +116,14 @@ public class PlaybackBinding {
     public val choiceFlow: kotlinx.coroutines.flow.StateFlow<Int> get() = mutableChoices
     /** The controller now bound, if any. */
     public val boundController: AndroidPlaybackController? get() = controller
+    private var heldChoice = 0L
 
     /** Whether a Play is waiting for the service to bind. */
-    public val holding: Boolean get() = held != null
+    public val holding: Boolean get() = held != null && heldChoice == AndroidPlaybackController.playbackChoice
 
     /** Records a playback choice that has not sent anything yet, cancelling any slower one. */
     public fun noteChoice(): Int {
+        AndroidPlaybackController.choosePlayback()
         val next = mutableChoices.value + 1
         mutableChoices.value = next
         return next
@@ -130,6 +132,7 @@ public class PlaybackBinding {
     /** Runs [action] on the bound controller now, or holds it, replacing any held, until one binds. */
     public fun play(action: (AndroidPlaybackController) -> Unit) {
         noteChoice()
+        heldChoice = AndroidPlaybackController.playbackChoice
         val bound = controller
         android.util.Log.d("DulcetPlaybackBinding", "play binding=${System.identityHashCode(this)} bound=${bound != null}")
         if (bound != null) { held = null; action(bound) } else held = action
@@ -143,7 +146,7 @@ public class PlaybackBinding {
         if (controller == null) return
         val action = held ?: return
         held = null
-        action(controller)
+        if (heldChoice == AndroidPlaybackController.playbackChoice) action(controller)
     }
 }
 

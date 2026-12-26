@@ -1,32 +1,29 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.library.LibraryConnectionState
-import com.legitimateapps.dulcet.library.RECONNECT_NOTICE_GRACE_MILLIS
 import com.legitimateapps.dulcet.library.LibraryLifecycle
 import com.legitimateapps.dulcet.library.LibrarySession
-import com.legitimateapps.dulcet.search.SearchAccount
-import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.library.RECONNECT_NOTICE_GRACE_MILLIS
 import com.legitimateapps.dulcet.library.connectionLine
 import com.legitimateapps.dulcet.library.failedReconnectState
+import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlin.test.fail
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** A reconnect that resolves at once is nobody's business; one that does not, and a real outage, are. */
@@ -42,10 +39,7 @@ class PhoneReconnectNoticeTest {
     @After fun close() {
         server.releaseScanStatus()
         if (::session.isInitialized) session.close()
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
@@ -63,8 +57,12 @@ class PhoneReconnectNoticeTest {
     private fun shown() = compose.onAllNodesWithTag("library.saved").fetchSemanticsNodes().isNotEmpty()
 
     private fun await(what: String, condition: () -> Boolean) {
-        try { compose.waitUntil(30_000) { shadowOf(Looper.getMainLooper()).idle(); condition() } }
-        catch (e: Throwable) { fail("$what; connection=${session.connection.value}; shown=${shown()}") }
+        waitOnMain(
+            what,
+            compose = compose,
+            detail = { "connection=${session.connection.value}; shown=${shown()}" },
+            condition = condition,
+        )
     }
 
     /** Moves past [millis] with the state unchanged, and says whether the notice ever stood on the way. */

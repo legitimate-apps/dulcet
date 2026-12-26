@@ -137,7 +137,7 @@ internal data class LibraryEndpointResponse(
      * it opportunistically as its total and never as its termination signal (spec §16.9, §16.12).
      */
     val totalCount: Int? = null,
-    /** The server's `Retry-After` header, raw; read only with an HTTP 429 (spec §18.6). */
+    /** The server's `Retry-After` header, raw. A write only honours it on a 429 (§18.6). */
     val retryAfter: String? = null,
 )
 
@@ -178,7 +178,7 @@ internal fun interface LibraryEndpointTransport {
     suspend fun request(endpoint: String, parameters: Map<String, String>, maxBodyBytes: Int): LibraryEndpointResponse {
         val response = request(endpoint, parameters)
         if (response.body.encodeToByteArray().size > maxBodyBytes) {
-            throw LibraryRequestFailure(bodyBeyondLimit(response.statusCode, response.retryAfter))
+            throw LibraryRequestFailure(bodyBeyondLimit(response.statusCode, response.retryAfter, endpoint.isLibraryRead))
         }
         return response
     }
@@ -191,12 +191,32 @@ internal fun interface LibraryEndpointTransport {
  * [okPayload] gives it — a 429 is the server asking for quiet, with its `Retry-After`, and a 401
  * refused credentials — since a body that large is never an envelope this client reads.
  */
-internal fun bodyBeyondLimit(statusCode: Int, retryAfter: String?): DomainError =
-    if (statusCode in 200..299) DomainError.Protocol.TooLarge else statusWithoutEnvelope(statusCode, retryAfter)
+internal fun bodyBeyondLimit(statusCode: Int, retryAfter: String?, read: Boolean = false): DomainError = when {
+    statusCode in 200..299 -> DomainError.Protocol.TooLarge
+    read -> readBusyStatus(statusCode, retryAfter) ?: statusWithoutEnvelope(statusCode, retryAfter)
+    else -> statusWithoutEnvelope(statusCode, retryAfter)
+}
 
 /** A 429, named from the status whatever the body: the server asking for quiet (spec §18.6). */
-private fun busyStatus(statusCode: Int, retryAfter: String?): DomainError? =
+internal fun busyStatus(statusCode: Int, retryAfter: String?): DomainError.Server.Busy? =
     if (statusCode == 429) DomainError.Server.Busy(parseRetryAfterSeconds(retryAfter)) else null
+
+internal val String.isLibraryRead: Boolean
+    get() = startsWith("get") || startsWith("search") || this == "ping" || this == "listenNow"
+
+/** Only reads can treat a 503 as busy. A write may already have taken effect (§18.6). */
+internal fun readBusyStatus(
+    statusCode: Int, retryAfter: String?, body: String? = null, envelopeCode: Int? = null,
+): DomainError.Server.Busy? {
+    if (statusCode != 503) return busyStatus(statusCode, retryAfter)
+    val wait = parseRetryAfterSeconds(retryAfter) ?: return null
+    val code = envelopeCode ?: body?.let {
+        val envelope = parseLibraryEnvelope(it)?.takeIf { answer -> answer.status == "failed" }
+        (envelope?.payload?.get("error") as? JsonObject).int("code")
+    }
+    if (code != null && AccountConnectionContract.mapSubsonicError(code, "", "") is DomainError.Auth) return null
+    return DomainError.Server.Busy(wait)
+}
 
 /**
  * What a status says of a response whose body is no envelope (spec §18.6): a 429 is busy, a 401
@@ -595,7 +615,7 @@ internal suspend fun LibraryEndpointTransport.checkedRequest(
     parameters: Map<String, String> = emptyMap(),
 ): String {
     val response = request(endpoint, parameters)
-    response.okPayload()
+    response.okPayload(read = endpoint.isLibraryRead)
     return response.body
 }
 
@@ -608,10 +628,11 @@ internal suspend fun LibraryEndpointTransport.checkedRequest(
  * HTTP request itself, and is named as such, never as a malformed answer (spec §18.6): a 401 as
  * refused credentials, as playback names it; anything else — a 414 for a URL too long, a 502 from
  * a gateway, a 403 or 407 from a proxy — by its status. Any other body that is not an envelope is
- * malformed. An envelope, whatever the status, is judged as an envelope.
+ * malformed. A read also honours a 503 wait unless the envelope refuses authentication.
  */
-internal fun LibraryEndpointResponse.okPayload(): JsonObject {
-    busyStatus(statusCode, retryAfter)?.let { throw LibraryRequestFailure(it) }
+internal fun LibraryEndpointResponse.okPayload(read: Boolean = true): JsonObject {
+    val busy = if (read) readBusyStatus(statusCode, retryAfter, body) else busyStatus(statusCode, retryAfter)
+    if (busy != null) throw LibraryRequestFailure(busy)
     val envelope = parseLibraryEnvelope(body) ?: throw LibraryRequestFailure(statusWithoutEnvelope(statusCode, retryAfter))
     if (envelope.status != "ok") {
         val error = envelope.payload["error"] as? JsonObject
@@ -1080,6 +1101,7 @@ private fun JsonObject.lookupV1Track(rawId: String): CacheTrackRecord? {
         trackGainDb = songGainDb(),
         trackPeak = songPeak(),
         sourceSizeBytes = audio?.long("sizeBytes")?.takeIf { it >= 0 },
+        sourceBitRateKbps = audio?.int("bitrate")?.div(1_000)?.takeIf { it > 0 },
         artworkKey = (this["artwork"] as? JsonObject)?.string("id"),
         userState = CacheUserState(
             starred = state?.let { favorite != null },
@@ -1138,6 +1160,7 @@ internal fun JsonObject.lookupTrack(rawId: String): CacheTrackRecord {
         genre = song.string("genre")?.takeIf(String::isNotBlank),
         service = song.string("dulcetService")?.takeIf(String::isNotBlank), isrc = song.streamedIsrc(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
+        sourceBitRateKbps = song.int("bitRate")?.takeIf { it > 0 },
         artworkKey = lenientId("coverArt"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
     )
@@ -1219,6 +1242,7 @@ private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = Cach
     trackPeak = songPeak(),
     genre = string("genre")?.takeIf(String::isNotBlank),
     sourceSizeBytes = long("size")?.takeIf { it >= 0 },
+    sourceBitRateKbps = int("bitRate")?.takeIf { it > 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),
 )

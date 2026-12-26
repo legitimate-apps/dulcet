@@ -28,6 +28,7 @@ import com.legitimateapps.dulcet.search.SearchSourceHandle
 import com.legitimateapps.dulcet.search.SearchPresenter
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencyOwner
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -53,7 +54,9 @@ class AndroidSearchAppConformanceTest {
 
         compose.onNodeWithTag("search.open").performClick()
         compose.onNodeWithTag("search.query").performTextInput("echo")
-        compose.waitUntil(timeoutMillis = 5_000) { application.presenter.state.value.results.size == 3 }
+        waitOnMain("merged search results", timeoutMillis = 5_000, compose = compose) {
+            application.presenter.state.value.results.size == 3
+        }
 
         // Merge order is a publication contract; visual groups are Artists / Albums / Songs.
         // Each row is reached by scrolling, as a touch user does, before checking or activating it.
@@ -64,23 +67,23 @@ class AndroidSearchAppConformanceTest {
         result(2).assertTextContains("Echo Track")
         // An album result opens the library's album page in this activity; nothing else is started.
         result(0).performClick()
-        compose.waitUntil(timeoutMillis = 5_000) { exists("album.surface") }
+        waitOnMain("album surface", timeoutMillis = 5_000, compose = compose) { exists("album.surface") }
         assertNull(shadowOf(application).nextStartedActivity, "An album result starts no other activity")
         assertFalse(exists("search.results"))
 
         // Back returns to search as it was left, with the same presenter.
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.waitUntil(timeoutMillis = 5_000) { exists("search.results") }
+        waitOnMain("search results after back from album", timeoutMillis = 5_000, compose = compose) { exists("search.results") }
         compose.onNodeWithTag("search.query").assertTextContains("echo")
         result(1).assertTextContains("Echo Ensemble")
         assertEquals(1, application.presenters, "Search keeps one presenter across a result opened and left")
 
         // An artist result opens the artist page.
         result(1).performClick()
-        compose.waitUntil(timeoutMillis = 5_000) { exists("artist.surface") }
+        waitOnMain("artist surface", timeoutMillis = 5_000, compose = compose) { exists("artist.surface") }
         assertNull(shadowOf(application).nextStartedActivity, "An artist result starts no other activity")
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.waitUntil(timeoutMillis = 5_000) { exists("search.results") }
+        waitOnMain("search results after back from artist", timeoutMillis = 5_000, compose = compose) { exists("search.results") }
 
         // A track result plays through this app's own player entry, with its opaque identity.
         result(2).performClick()

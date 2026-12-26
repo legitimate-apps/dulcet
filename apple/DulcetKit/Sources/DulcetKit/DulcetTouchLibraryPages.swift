@@ -86,14 +86,15 @@ struct DulcetArtistPlainHeader: View {
 /// device, then its albums, as Music's Downloaded is laid out.
 struct DulcetDownloadedRoot: View {
     @Environment(DulcetPresentationStore.self) private var store
-    private var lacksSpace: Bool { store.offlineLibraryStorage?.lacksSpace == true }
+    private var lacksSpace: Bool { store.downloadsLackSpace }
 
     var body: some View {
         DulcetReaderScreen(query: .downloadedAlbumsRecent) { albums in
             DulcetReaderScreen(query: .downloaded) { songs in
                 GeometryReader { geometry in
                     List {
-                        if isEmpty(songs.window) {
+                        // The songs' list has a filter of its own; the albums tell whether anything is here.
+                        if isEmpty(songs.window), isEmpty(albums.window) {
                             let state = DulcetDownloadedPage.emptyState(lacksSpace: lacksSpace)
                             DulcetStateMessage(symbol: state.systemImage, title: state.title, message: state.hint)
                                 .embeddedInList(pageHeight: geometry.size.height)

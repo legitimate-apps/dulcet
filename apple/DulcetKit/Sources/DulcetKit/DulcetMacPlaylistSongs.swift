@@ -59,6 +59,19 @@ struct DulcetMacPlaylistRow: Identifiable {
         let moved = order.map(\.item)
         return (moved, Set(zip(order, rows(of: moved)).filter { chosen.contains($0.0.id) }.map(\.1.id)))
     }
+
+    static func listed(arranged: [DulcetReaderItem]? = nil, songs: [DulcetReaderItem]? = nil, in window: DulcetLibraryWindow) -> [DulcetReaderItem] {
+        arranged ?? songs ?? window.items
+    }
+
+    static func playback(
+        startingAt row: DulcetMacPlaylistRow,
+        arranged: [DulcetReaderItem]? = nil,
+        songs: [DulcetReaderItem]? = nil,
+        in window: DulcetLibraryWindow
+    ) -> (tracks: [DulcetTrack], startIndex: Int?) {
+        listed(arranged: arranged, songs: songs, in: window).playableStarting(at: row.index)
+    }
 }
 
 /// A playlist on the Mac: its header, then its songs in columns, as in Music. A click chooses a song, Shift
@@ -101,7 +114,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
 
     var body: some View {
         let words = words
-        let all = Row.rows(of: arranged ?? songs ?? window.items)
+        let all = Row.rows(of: Row.listed(arranged: arranged, songs: songs, in: window))
         let rows = words.isEmpty ? all : all.filter { words.matches($0.item) }
         GeometryReader { geometry in
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
@@ -128,7 +141,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     }
                     .onMove(perform: words.isEmpty && edits != nil ? { move($0, to: $1) } : nil)
                     if rows.isEmpty, !words.isEmpty {
-                        DulcetMacNothingFound().frame(maxWidth: .infinity).listRowSeparator(.hidden).selectionDisabled()
+                        DulcetMacNothingFound(underHeader: true).frame(maxWidth: .infinity).listRowSeparator(.hidden).selectionDisabled()
                     }
                 }
                 .listStyle(.plain)
@@ -149,7 +162,8 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     let chosen = rows.filter { ids.contains($0.id) }
                     if !chosen.isEmpty { menu(for: chosen) }
                 } primaryAction: { ids in
-                    if let row = rows.first(where: { ids.contains($0.id) }) { play(row) }
+                    let chosen = rows.filter { ids.contains($0.id) }
+                    if !chosen.isEmpty { play(chosen) }
                 }
                 .dulcetSongShareHost(pointsAtMouse: true)
                 .onDeleteCommand(perform: edits == nil ? nil : { remove(rows.filter { selection.contains($0.id) }) })
@@ -160,7 +174,9 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     if store.songSelection.selected != nil { tellSelection(in: rows) }
                     if items.map(\.id) == arranged?.map(\.id) { arranged = nil }
                 }
-                .task(id: store.songSelection.songToReveal) { await reveal(store.songSelection.songToReveal, in: rows, proxy) }
+                .task(id: Reveal(song: store.songSelection.songToReveal, finds: !words.isEmpty)) {
+                    await reveal(store.songSelection.songToReveal, in: rows, of: all, proxy)
+                }
             }
         }
         .background(Color.dulcetWindow)
@@ -190,7 +206,15 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
     private func tellSelection(in rows: [Row]) {
         let chosen = rows.filter { selection.contains($0.id) }
         guard let first = chosen.first else { return store.songSelection.clear() }
-        store.songSelection.select(.init(song: first.item.id, index: first.index), menu: { AnyView(menu(for: chosen)) }) { play(first) }
+        store.songSelection.select(.init(song: first.item.id, index: first.index), menu: { AnyView(menu(for: chosen)) }) { play(chosen) }
+    }
+
+    private func play(_ chosen: [Row]) {
+        if let row = chosen.first, chosen.count == 1 {
+            play(row)
+        } else {
+            store.play(selected: chosen.map(\.item), sourceName: title, sourceKind: sourceKind, sourceID: sourceID)
+        }
     }
 
     /// The song plays on into the ones after it, as from any list.
@@ -201,7 +225,9 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                 ? DulcetStrings.downloadMissingOfflineHint : DulcetStrings.readerPlaysOnReconnect)
             return
         }
-        store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: sourceKind, sourceID: sourceID, sourceName: title)
+        let picked = Row.playback(startingAt: row, arranged: arranged, songs: songs, in: window)
+        store.playReaderTracks(picked.tracks, startingAt: track, startIndex: picked.startIndex,
+                               sourceKind: sourceKind, sourceID: sourceID, sourceName: title)
     }
 
     // MARK: Changing one's own playlist
@@ -272,9 +298,18 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
             tracks.map(\.id.rawID), title: tracks.count == 1 ? tracks[0].title : DulcetStrings.trackCount(tracks.count)))
     }
 
-    /// Go to Current Song.
-    private func reveal(_ song: DulcetProviderItemID?, in rows: [Row], _ proxy: ScrollViewProxy) async {
-        guard let song, let row = rows.first(where: { $0.item.id == song }) else { return }
+    private struct Reveal: Hashable {
+        let song: DulcetProviderItemID?
+        let finds: Bool
+    }
+
+    /// Go to Current Song. A song that Find leaves out is shown once Find is empty again.
+    private func reveal(_ song: DulcetProviderItemID?, in rows: [Row], of all: [Row], _ proxy: ScrollViewProxy) async {
+        guard let song else { return }
+        guard let row = rows.first(where: { $0.item.id == song }) else {
+            if all.contains(where: { $0.item.id == song }) { typed = "" }
+            return
+        }
         proxy.scrollTo(row.id, anchor: .center)
         hasKeyboard = true
         selection = [row.id]

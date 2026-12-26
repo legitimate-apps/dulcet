@@ -1,6 +1,5 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -19,13 +18,12 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.height
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.library.LibraryLifecycle
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.assertEquals
 import org.junit.After
 import org.junit.Rule
@@ -33,7 +31,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** The chip row is where the finger is: an empty list under it has nothing to scroll, so the row cannot hop. */
@@ -50,10 +47,7 @@ class PhoneAlbumsEmptyTest {
 
     @After fun close() {
         session?.close()
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
@@ -67,11 +61,9 @@ class PhoneAlbumsEmptyTest {
                 LibraryLifecycle(current)
             }
         }
-        compose.waitUntil(60_000) {
-            shadowOf(Looper.getMainLooper()).idle()
+        waitOnMain("empty albums state", timeoutMillis = 60_000, compose = compose) {
             compose.onAllNodes(hasTestTag("library.albums.empty"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.waitForIdle()
         // A Pixel 6's page: measured when the grid had a 16 dp top padding, it ended 6.5 dp short of where 0.75 of the
         // window took the statement. The grid has no top padding now (the chip row starts under the bar, as on Artists), so
         // the statement starts 16 dp higher on the same page. Nothing past the page may make the empty list scroll.

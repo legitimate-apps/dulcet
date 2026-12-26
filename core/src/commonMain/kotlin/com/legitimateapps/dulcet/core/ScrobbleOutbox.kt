@@ -277,6 +277,15 @@ internal class ScrobbleOutboxDeliveryWorker(
 ) {
     private val mutex = ScrobbleDrainGates.forServer(serverId)
     private var nextRetryAt: Duration? = null
+    private var nextRetryIsTransportOnly = false
+
+    /** Clears a transport-only backoff once the network returns, leaving server-requested waits intact. */
+    suspend fun clearTransportBackoff() = mutex.withLock {
+        if (nextRetryIsTransportOnly) {
+            nextRetryAt = null
+            nextRetryIsTransportOnly = false
+        }
+    }
 
     /**
      * A play the server refused as its own, waiting for its next try: [retryAt] is on the monotonic
@@ -327,6 +336,7 @@ internal class ScrobbleOutboxDeliveryWorker(
                 if (identityFailure != null) {
                     val retry = identityFailure.automaticRetryFloorMillis()?.let { maxOf(it, 60_000).milliseconds }
                     nextRetryAt = retry?.let { now + it }
+                    nextRetryIsTransportOnly = identityFailure is DomainError.Transport
                     return@withLock ScrobbleOutboxDeliveryResult(0, 0, 0, retry)
                 }
             }
@@ -361,6 +371,7 @@ internal class ScrobbleOutboxDeliveryWorker(
                         refusedRun = 0
                         delivered += 1
                         nextRetryAt = null
+                        nextRetryIsTransportOnly = false
                     }
                     is ScrobbleSendResult.Failed -> {
                         val failed = outbox.recordFailedAttempt(entry)
@@ -403,6 +414,7 @@ internal class ScrobbleOutboxDeliveryWorker(
                         }
                         val delay = retryDelay(failed.attemptCount, sent)
                         nextRetryAt = monotonicClock.now() + delay
+                        nextRetryIsTransportOnly = sent.error is DomainError.Transport
                         diagnosticSink.record(
                             ScrobbleOutboxDiagnosticEvent.DeliveryFailed(
                                 entry = failed,
@@ -543,3 +555,29 @@ internal val OUTBOX_RETENTION: Duration = 30.days
 
 /** The longest the outbox waits between two attempts, whatever the backoff or `Retry-After` says. */
 internal val OUTBOX_RETRY_CEILING: Duration = 5.minutes
+
+/**
+ * Reuses a positive server-identity check for play delivery while the network connection stays the
+ * same and at most [ttl] has passed. Negative answers are never kept.
+ */
+internal class PlayIdentityCache(
+    private val check: suspend () -> DomainError?,
+    private val connections: () -> Long = ConnectionNetworkEvents::connections,
+    private val clock: OutboxMonotonicClock,
+    private val ttl: Duration = 30.minutes,
+) {
+    private data class Validated(val connection: Long, val at: Duration)
+    private val gate = Mutex()
+    private var last: Validated? = null
+
+    suspend fun validate(): DomainError? = gate.withLock {
+        val now = clock.now()
+        val connection = connections()
+        val valid = last
+        if (valid != null && valid.connection == connection && now - valid.at < ttl) return null
+        last = null
+        val error = check()
+        if (error == null) last = Validated(connection, clock.now())
+        error
+    }
+}

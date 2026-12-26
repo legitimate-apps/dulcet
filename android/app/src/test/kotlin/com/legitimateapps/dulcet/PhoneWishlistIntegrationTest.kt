@@ -1,6 +1,5 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -15,7 +14,6 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.DiscoverLibraryRef
@@ -28,7 +26,7 @@ import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.conformance.DiscoverWishlistFixture
 import com.legitimateapps.dulcet.search.conformance.DiscoverWishlistFixture.Companion.mbid
 import com.legitimateapps.dulcet.search.conformance.closeProcessReader
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
@@ -40,7 +38,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -233,11 +230,6 @@ class PhoneWishlistIntegrationTest {
             node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
             node.config.getOrNull(SemanticsProperties.StateDescription).orEmpty() + node.children.map(::text)).joinToString(" ")
     private fun await(what: String, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
-        while (!runCatching(condition).getOrDefault(false)) {
-            shadowOf(Looper.getMainLooper()).idle(); compose.waitForIdle()
-            check(System.nanoTime() < deadline) { "Did not observe $what" }
-            Thread.sleep(10)
-        }
+        waitOnMain(what, timeoutMillis = 45_000, compose = compose, condition = condition)
     }
 }

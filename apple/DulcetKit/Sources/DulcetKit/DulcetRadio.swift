@@ -255,8 +255,6 @@ enum DulcetRadioMetrics {
 struct DulcetRadioView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var page = DulcetRadioPageModel()
-    /// How often a streaming service was connected while this page stood open.
-    @State private var newServices = 0
 
     var body: some View {
         DulcetReaderPage(title: DulcetSidebarDestination.radio.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
@@ -268,14 +266,14 @@ struct DulcetRadioView: View {
         .onChange(of: store.librarySession?.isOnline) { _, online in
             if online == true { page.readAgain(in: store.librarySession) }
         }
-        .onChange(of: store.librarySession?.answeredReconnects) { _, _ in page.readAgain(in: store.librarySession) }
-        .onChange(of: store.librarySession?.streamingServices?.connections.filter(\.isWorking).map(\.id) ?? []) { old, new in
-            if !Set(new).subtracting(old).isEmpty { newServices += 1 }
+        .onChange(of: store.librarySession?.answeredReconnects) { _, _ in
+            page.readAgain(in: store.librarySession)
+            Task { await store.librarySession?.streamingServices?.refresh() }
         }
-        .task(id: newServices) {
-            guard newServices > 0 else { return }
-            // Its first songs are found within seconds, and Discovery comes with them.
-            for wait in [8, 15] {
+        .task(id: store.librarySession?.streamingServices?.isArriving) {
+            guard store.librarySession?.streamingServices?.isArriving == true else { return }
+            // Its first songs are found within seconds as a rule, and Discovery comes with them.
+            for wait in [8, 15, 30, 60, 60] {
                 guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
                 page.read(in: store.librarySession)
             }
@@ -293,7 +291,7 @@ struct DulcetRadioView: View {
     /// place says so, and leads there; once one is connected it waits there for Discovery's first songs.
     private func withDiscovery(_ sections: [DulcetRadioSection]) -> [DulcetRadioSection] {
 #if os(iOS) || os(macOS)
-        guard let services = store.librarySession?.streamingServices, services.isOffered, services.connections.isEmpty || newServices > 0,
+        guard let services = store.librarySession?.streamingServices, services.isOffered, services.connections.isEmpty || services.isArriving,
               !sections.contains(where: { $0.stations.contains { $0.kind == "discovery" } }) else { return sections }
         let place = DulcetRadioStation(id: DulcetRadioStation.discoveryPlaceID, title: DulcetStrings.radioDiscovery, kind: "discovery", source: String(), artworkKey: nil, artistID: nil,
                                          queueTitle: DulcetStrings.radioDiscovery)
@@ -454,6 +452,13 @@ private struct DulcetDiscoveryPlace: View {
 
     private var isWaiting: Bool { store.librarySession?.streamingServices?.connections.isEmpty == false }
 
+    /// So that the last dot is as far from the first as from the one before it.
+    private var dotSpacing: CGFloat {
+        let side = width - DulcetMetrics.outlineDotSize, corner = DulcetRadioMetrics.cornerRadius - DulcetMetrics.outlineDotSize / 2
+        let around = 4 * (side - 2 * corner) + 2 * .pi * corner
+        return around / (around / DulcetMetrics.outlineDotSpacing).rounded() - 0.01
+    }
+
     var body: some View {
         Button { store.serviceHint.connect() } label: {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
@@ -485,9 +490,9 @@ private struct DulcetDiscoveryPlace: View {
             .padding(DulcetSpacing.sm)
             .frame(width: width, height: width)
             .overlay {
-                RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .circular)
                     .inset(by: DulcetMetrics.outlineDotSize / 2)
-                    .stroke(.tint, style: StrokeStyle(lineWidth: DulcetMetrics.outlineDotSize, lineCap: .round, dash: [0.01, DulcetMetrics.outlineDotSpacing]))
+                    .stroke(.tint, style: StrokeStyle(lineWidth: DulcetMetrics.outlineDotSize, lineCap: .round, dash: [0.01, dotSpacing]))
             }
             .contentShape(Rectangle())
         }
@@ -508,6 +513,11 @@ private struct DulcetRadioTile: View {
 
     private var playing: DulcetNowPlaying? {
         store.snapshot.nowPlaying.flatMap { $0.stationID == station.key ? $0 : nil }
+    }
+
+    private var artistRoute: DulcetReaderRoute? {
+        guard let artistID = station.artistID, let provider = store.librarySession?.account?.providerInstanceID else { return nil }
+        return .artist(DulcetProviderItemID(providerInstanceID: provider, rawID: artistID))
     }
 
     var body: some View {
@@ -531,10 +541,14 @@ private struct DulcetRadioTile: View {
             .contentShape(Rectangle())
         }
         .dulcetMediaButtonStyle(hover: .lift)
+#if os(tvOS)
+        .modifier(DulcetTVPlayKey(target: nil) { starter.tap(station, store: store) })
+        .dulcetTakesFocusOnReturn(to: artistRoute)
+#endif
         .accessibilityLabel(station.queueTitle)
         .accessibilityValue(playing.map { $0.isPlaying ? DulcetStrings.radioPlaying : DulcetStrings.radioPaused } ?? String())
         .accessibilityHint(playing?.isPlaying == true ? DulcetStrings.radioTapToPause : DulcetStrings.radioTapToPlay)
-#if os(macOS)
+#if os(macOS) || os(tvOS)
         .contextMenu {
             Button(playing?.isPlaying == true ? DulcetStrings.pause : DulcetStrings.play,
                    systemImage: playing?.isPlaying == true ? "pause" : "play") { starter.tap(station, store: store) }
@@ -664,6 +678,7 @@ private struct DulcetRadioList: View {
                     }
 #if os(tvOS)
                     .buttonStyle(DulcetTVFocusedRowButtonStyle())
+                    .modifier(DulcetTVPlayKey(target: nil) { starter.tap(station, store: store) })
 #else
                     .buttonStyle(.plain)
 #endif

@@ -38,7 +38,9 @@ public class ConnectionSettings internal constructor(
         override fun anchor(account: StoredAccount) = OwnershipAnchor(account.id, account.serverUrl,
             account.username, credentials.acceptedServerIdentity(account))
         override fun restore(anchor: OwnershipAnchor) = connections.restore(anchor)
-        override suspend fun enroll(request: ConnectionEnrollmentRequest) = connections.enroll(request)
+        override suspend fun enroll(request: ConnectionEnrollmentRequest) = connections.enroll(request).also {
+            if (it is ConnectionEnrollmentResult.Enrolled) credentials.enrolled(request.anchor.accountId)
+        }
         override fun remove(anchor: OwnershipAnchor, routeId: String) = connections.remove(anchor, routeId)
     }) {
         preferences = context.applicationContext.getSharedPreferences(AndroidAccountCredentialStore.PREFERENCES_NAME, Context.MODE_PRIVATE)

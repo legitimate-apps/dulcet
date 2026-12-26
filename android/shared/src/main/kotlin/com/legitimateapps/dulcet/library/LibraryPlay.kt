@@ -199,7 +199,8 @@ public fun SearchResultItem.toQueueTrack(providerInstanceId: String): AndroidTra
     val artist = credits.singleOrNull { it.role == CreditRole.Artist }?.name?.takeIf { it.isNotBlank() }
     return AndroidTrack(providerInstanceId, id.rawId, title, artist, albumTitle?.takeIf { it.isNotBlank() },
         duration?.inWholeMilliseconds, artworkKey = artworkKey, albumRawId = albumRawId,
-        artistRawId = credits.firstNotNullOfOrNull { it.id?.rawId })
+        artistRawId = credits.firstNotNullOfOrNull { it.id?.rawId },
+        trackGainDb = trackGainDb, trackPeak = trackPeak)
 }
 
 /** An album whose tracks this device cannot play only because it is offline (§16.14). */

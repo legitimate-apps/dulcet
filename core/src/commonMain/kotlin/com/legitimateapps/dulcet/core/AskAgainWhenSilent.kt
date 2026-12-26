@@ -61,7 +61,28 @@ internal suspend fun <T> askAgainWhenSilent(
             last = now
         }
         turn.withLock {
-            while (!answering.load() && lost() == lostBefore && !ping()) delay(PING_AGAIN_MILLIS)
+            var pingWait = PING_AGAIN_MILLIS
+            var lastChanged = changed()
+            while (!answering.load() && lost() == lostBefore && !ping()) {
+                val nowChanged = changed()
+                if (nowChanged != lastChanged) {
+                    lastChanged = nowChanged
+                    pingWait = PING_AGAIN_MILLIS
+                }
+                var left = pingWait
+                while (left > 0 && !answering.load() && lost() == lostBefore) {
+                    val step = minOf(left, STEP_MILLIS)
+                    delay(step)
+                    left -= step
+                    val seen = changed()
+                    if (seen != lastChanged) {
+                        lastChanged = seen
+                        pingWait = PING_AGAIN_MILLIS
+                        break
+                    }
+                }
+                if (left <= 0) pingWait = minOf(pingWait * 2, PING_MAX_MILLIS)
+            }
         }
         if (answering.load()) return@launch
         askedAgain.store(true)
@@ -84,3 +105,4 @@ private const val SILENT_MILLIS = 3_000L
 private const val CHANGED_MILLIS = 1_000L
 private const val BUSY_MILLIS = 5_000L
 private const val PING_AGAIN_MILLIS = 1_000L
+private const val PING_MAX_MILLIS = 5_000L

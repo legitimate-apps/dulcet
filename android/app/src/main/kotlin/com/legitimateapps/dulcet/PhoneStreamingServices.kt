@@ -42,10 +42,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -87,7 +88,13 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     LaunchedEffect(services) { services.refresh() }
     var leaving by remember { mutableStateOf<StreamingConnection?>(null) }
     val step = state.step
-    if (step != null) { StreamingStepPage(services, step, state.sending); return }
+    if (step != null) {
+        // Even the fields' own state must stay out of the activity bundle.
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+            StreamingStepPage(services, step, state.sending)
+        }
+        return
+    }
     // Leaving the page while a service is still asked for its first step gives that up.
     val leave = { if (state.connecting != null) services.cancel(); back() }
     BackHandler(onBack = leave)
@@ -108,7 +115,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
             val offer: @Composable (String) -> Unit = { service ->
                 val kind = state.kinds[service]
                 SettingRow(title = streamingServiceName(service),
-                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.metadataLine(),
+                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\u00A0· "),
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
                     trailing = { ConnectButton(service, stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
             }
@@ -190,7 +197,7 @@ private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: S
         "soundcloud" -> R.drawable.service_soundcloud
         else -> null
     }
-    val sent = rememberArtwork(account, if (mark == null) kind?.symbol else null, 96)
+    val sent = rememberArtwork(account, if (mark == null) kind?.symbol else null, 96, transparent = true)
     Box(Modifier.size(DulcetSizes.genreTile).background(DulcetServiceColors.of(service, kind?.color), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
         if (mark != null) Icon(painterResource(mark), null, Modifier.size(DulcetSizes.icon), tint = Color.White)
         else if (sent != null) Icon(sent, null, Modifier.size(DulcetSizes.icon), tint = Color.White)
@@ -203,7 +210,7 @@ private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: S
 @Composable
 private fun StreamingStepPage(services: StreamingServicesSession, step: StreamingStep, sending: Boolean) {
     BackHandler(onBack = services::cancel)
-    val typed = remember(step.id, step.fields) { mutableStateMapOf<String, String>() }
+    val typed = services.typed
     val cookies = step.fields.mapNotNull { field -> field.cookie?.let { ServiceCookie(field.key, it, field.required, field.whole) } }
     val signInUrl = step.url?.takeIf { step.type == "form" && cookies.isNotEmpty() && it.startsWith("https://") }
     fun value(field: StreamingField) = typed[field.key] ?: field.text
@@ -214,7 +221,7 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
         }, actions = {
             if (step.type == "form" && signInUrl == null) TextButton({
                 services.answer(step.fields.filter { it.type != "note" }.mapNotNull { field ->
-                    value(field)?.let { StreamingAnswer(field.key, if (field.type == "text" || field.type == "secret") it.trim() else it, field.type == "switch") }
+                    value(field)?.let { StreamingAnswer(field.key, if (field.type == "text") it.trim() else if (field.type == "secret") it.trim('\n', '\r') else it, field.type == "switch") }
                 })
             }, Modifier.testTag("streaming.step.send"), enabled = complete && !sending) { Text(stringResource(R.string.connect)) }
         })
@@ -226,13 +233,12 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
                     step.progress?.let { Text(it, Modifier.padding(horizontal = DulcetSpacing.xl), textAlign = TextAlign.Center) }
                 }
                 signInUrl != null -> Column(Modifier.fillMaxSize()) {
-                    // The service's words for it are about cookies, which nobody here has seen.
-                    if (step.error != null) Text(stringResource(R.string.streaming_refused), Modifier.padding(DulcetSpacing.l), color = MaterialTheme.colorScheme.error)
+                    (step.error ?: step.fields.firstNotNullOfOrNull { it.error })?.let { Text(it, Modifier.padding(DulcetSpacing.l), color = MaterialTheme.colorScheme.error) }
                     ServiceSignIn(signInUrl, cookies, Modifier.fillMaxSize()) { found ->
                         services.answer(found.map { StreamingAnswer(it.key, it.value) })
                     }
                 }
-                step.type == "open" -> StreamingOpen(step)
+                step.type == "open" -> StreamingOpen(services, step)
                 else -> StreamingForm(step, ::value) { field, text -> typed[field.key] = text }
             }
         }
@@ -241,9 +247,11 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
 
 /** The service's page, in a tab of the browser the person already uses; the server hears from it how it went. */
 @Composable
-private fun StreamingOpen(step: StreamingStep) {
+private fun StreamingOpen(services: StreamingServicesSession, step: StreamingStep) {
     val context = LocalContext.current
-    LaunchedEffect(step.url) { step.url?.let { openTab(context, it) } }
+    LaunchedEffect(services, step) {
+        step.url?.let { if (services.shouldOpenBrowser(step)) openTab(context, it) }
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l)) {
         step.code?.let { code -> SelectionContainer { Text(code, Modifier.testTag("streaming.code"), style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace) } }
         step.url?.let { url -> Button({ openTab(context, url) }, Modifier.testTag("streaming.open")) { Text(stringResource(R.string.streaming_sign_in)) } }

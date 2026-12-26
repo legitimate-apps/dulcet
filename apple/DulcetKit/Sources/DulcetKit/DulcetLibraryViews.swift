@@ -919,6 +919,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var extraMenuActions = AnyView(EmptyView())
     private var allowsTrackDrag = true
     private var onUnavailable: (() -> Void)?
+    private var offersAlbum: Bool?
     private var activationIdentifier: String?
     private var selection: DulcetTrackRowSelection?
     private var moreIdentifier = "dulcet.track.more"
@@ -971,6 +972,13 @@ struct DulcetTrackRow<Trailing: View>: View {
         var row = self
         row.showsAdder = shows
         row.adder = person
+        return row
+    }
+
+    /// Go to Album in the menu, whether or not the row names the album.
+    func offeringAlbum(_ offers: Bool?) -> Self {
+        var row = self
+        row.offersAlbum = offers
         return row
     }
 
@@ -1049,6 +1057,15 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     private var unavailableOffline: Bool {
         offline && (onUnavailable != nil || searchPresentation != nil || !track.downloadState.isLocallyPlayable)
+    }
+
+    /// On the Mac a song that cannot play now is still selected by a click, for its menu and Get Info.
+    private var selectsUnavailable: Bool {
+#if os(macOS)
+        unavailableOffline && selection == nil && searchPresentation == nil && macList == nil
+#else
+        false
+#endif
     }
 
     private var unavailabilityLabel: String {
@@ -1213,7 +1230,11 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     @ViewBuilder
     private var labelledRow: some View {
-        if unavailableOffline, let onUnavailable {
+        if selectsUnavailable {
+#if os(macOS)
+            playableMacRow
+#endif
+        } else if unavailableOffline, let onUnavailable {
             Button(action: onUnavailable) { rowContent.contentShape(Rectangle()) }
                 .dulcetRowButtonStyle()
                 .dulcetForeground(drawnSurface.primaryPair)
@@ -1269,7 +1290,7 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     private var isSelectedMacRow: Bool {
         if let macList { return macList.surface != .window }
-        return selection == nil && onActivate != nil && store.songSelection.selected == macRow
+        return selection == nil && (onActivate != nil || selectsUnavailable) && store.songSelection.holds(macRow)
     }
 
     @ViewBuilder
@@ -1280,11 +1301,17 @@ struct DulcetTrackRow<Trailing: View>: View {
             rowContent.modifier(macRowAccessibility)
         } else if allowsTrackDrag {
             row.dulcetMacPlaylistDragSource(store: store, id: track.id, artwork: track.artwork,
-                                            addition: .songs([track.id.rawID], title: track.title))
+                                            addition: draggedSongs)
                 .modifier(macRowAccessibility)
         } else {
             row.modifier(macRowAccessibility)
         }
+    }
+
+    /// Every song chosen, when the drag starts on one of them.
+    private var draggedSongs: DulcetPlaylistAddition {
+        guard let several = store.songSelection.several(with: macRow) else { return .songs([track.id.rawID], title: track.title) }
+        return .songs(several.map(\.id.rawID), title: DulcetStrings.trackCount(several.count))
     }
 
     private var macRowAccessibility: MacRowAccessibility {
@@ -1362,7 +1389,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             searchPresentation.menu
         } else {
             DulcetTrackMenuItems(track: track, onPlay: unavailableOffline ? nil : onActivate,
-                queueAddition: queueAddition, offersAlbum: showAlbum, publishedRating: publishedRating,
+                queueAddition: queueAddition, offersAlbum: offersAlbum ?? showAlbum, publishedRating: publishedRating,
                 onDownload: onDownload,
                 onNavigate: {}, unavailableOffline: unavailableOffline)
             extraMenuActions
@@ -1638,6 +1665,9 @@ struct DulcetTrackRow<Trailing: View>: View {
 #if os(iOS)
         if DulcetOpenSwipe.close() { return }
 #endif
+#if os(macOS)
+        if selectsUnavailable { onUnavailable?(); return }
+#endif
         guard !unavailableOffline || searchPresentation != nil else { return }
         onActivate?()
     }
@@ -1741,7 +1771,9 @@ struct DulcetTrackRow<Trailing: View>: View {
 
 #if os(macOS)
     /// Whether the selection takes the accent colour: the keyboard is in this row, in the front window.
-    private var showsKeyboardSelection: Bool { rowFocused && controlActiveState != .inactive }
+    private var showsKeyboardSelection: Bool {
+        (rowFocused || !store.songSelection.others.isEmpty && store.songSelection.keyboardRow != nil) && controlActiveState != .inactive
+    }
 #endif
 
     #if os(macOS)
@@ -2280,15 +2312,27 @@ private struct DulcetTrackContextMenu: ViewModifier {
     let onDownload: (() -> Void)?
     let onNavigate: () -> Void
 
+#if os(macOS)
+    @Environment(\.dulcetMacSongList) private var list
+#endif
+
     func body(content: Content) -> some View {
         content.contextMenu {
-            DulcetTrackMenuItems(track: track, onPlay: onPlay, queueAddition: queueAddition,
-                offersAlbum: offersAlbum, publishedRating: publishedRating,
-                onDownload: onDownload, onNavigate: onNavigate)
+#if os(macOS)
+            if let several = store.songSelection.menuForSeveral(with: track.id, in: list) { several } else { items }
+#else
+            items
+#endif
         }
 #if !os(tvOS)
         .dulcetSongShareHost()
 #endif
+    }
+
+    private var items: some View {
+        DulcetTrackMenuItems(track: track, onPlay: onPlay, queueAddition: queueAddition,
+            offersAlbum: offersAlbum, publishedRating: publishedRating,
+            onDownload: onDownload, onNavigate: onNavigate)
     }
 }
 
@@ -2465,6 +2509,12 @@ struct DulcetTrackMenuItems: View {
                 onNavigate: onNavigate
             )
         }
+#if os(macOS)
+        Section {
+            Button(DulcetStrings.getInfo, systemImage: "info.circle") { store.songInfo.shown = track }
+                .keyboardShortcut("i", modifiers: .command)
+        }
+#endif
     }
 }
 

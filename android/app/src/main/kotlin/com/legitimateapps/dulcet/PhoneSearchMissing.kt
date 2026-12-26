@@ -109,7 +109,7 @@ internal class PhoneSearchMissing(private val elsewhere: PhoneSearchElsewhere, p
 internal fun rememberSearchMissing(elsewhere: PhoneSearchElsewhere?, query: String): PhoneSearchMissing? {
     if (elsewhere == null) return null
     val outsideHost = LocalOutsidePlayback.current
-    LaunchedEffect(outsideHost?.services) { outsideHost?.services?.know() }
+    LaunchedEffect(outsideHost?.services) { outsideHost?.services?.opened() }
     val missing = remember(elsewhere.session, query) { PhoneSearchMissing(elsewhere, query) }
     val publication by elsewhere.session.publication.collectAsState()
     LaunchedEffect(missing) {

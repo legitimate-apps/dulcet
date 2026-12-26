@@ -102,6 +102,7 @@ private struct DulcetSongMenuItems: View {
     /// The menu bar keeps the items it has made; these make it ask for them again.
     private struct Shown: Hashable {
         let song: DulcetProviderItemID
+        let others: Set<DulcetMacSongSelection.Row>
         let isFavorite: Bool?
         let downloads: Int
     }
@@ -109,7 +110,7 @@ private struct DulcetSongMenuItems: View {
     var body: some View {
         if let row = store.songSelection.selected, let menu = store.songSelection.menu {
             menu()
-                .id(Shown(song: row.song, isFavorite: store.librarySession?.isFavourite(row.song, published: nil),
+                .id(Shown(song: row.song, others: store.songSelection.others, isFavorite: store.librarySession?.isFavourite(row.song, published: nil),
                           downloads: store.downloadStateRevision))
                 .environment(store)
                 .environment(\.dulcetSongShareHost, store.songSelection.shareHost)
@@ -127,6 +128,9 @@ private struct DulcetSongMenuItems: View {
                 }
                 Section {
                     Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {}
+                }
+                Section {
+                    Button(DulcetStrings.getInfo, systemImage: "info.circle") {}
                 }
             }
             .disabled(true)

@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.server.streaming
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.discover.OpenSongRow
 import com.legitimateapps.dulcet.server.discover.SongTitles
+import com.legitimateapps.dulcet.server.discover.UpstreamNotFound
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -50,7 +51,8 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
     class Answer(val found: List<Pair<String, ServiceSong>>, val waiting: List<String>, val missing: List<String>, val albumFound: Boolean? = null)
 
     private data class Key(val userId: String, val artist: String, val title: String, val seconds: Int?, val isrc: String?)
-    private class Look(val began: Long) { val id = CompletableDeferred<String?>() }
+    /** [failed]: a service gave no answer, which says nothing about the song. */
+    private class Look(val began: Long) { val id = CompletableDeferred<String?>(); @Volatile var failed = false }
 
     private val looks = ConcurrentHashMap<Key, Look>()
     /** The searches go to one service, on one account. */
@@ -64,8 +66,10 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
     /** Two calls to a service instead of one for each song. Without the album there nothing is said of the songs. */
     suspend fun look(userId: String, album: AskedAlbum, asked: List<AskedSong>, now: Long = System.currentTimeMillis()): Answer {
         if (services.of(userId).none { it.working }) return Answer(emptyList(), emptyList(), emptyList(), albumFound = false)
+        // Its album was here already, and the ones it lacked are looked for one by one.
+        if (asked.all { song -> looks[key(userId, song)]?.let { !it.id.isCompleted || it.id.getCompleted() != null } == true }) return look(userId, asked, now).let { Answer(it.found, it.waiting, it.missing, albumFound = true) }
         if (albums.size > MOST) albums.entries.removeIf { it.value.work.isCompleted }
-        val key = userId to listOf(album.artist, album.title, *asked.map { it.title }.toTypedArray()).joinToString("\n")
+        val key = userId to listOf(album.artist, album.title, album.tracks?.toString().orEmpty(), *asked.map { "${it.title} ${it.seconds} ${it.isrc}" }.toTypedArray()).joinToString("\n")
         val held = albums.compute(key) { _, held ->
             held?.takeIf { now - it.began < ALBUM_MILLIS } ?: Album(now, scope.async(Dispatchers.IO) {
                 turns.computeIfAbsent(userId) { Semaphore(1) }.withPermit {
@@ -80,15 +84,20 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
         // Null, too, when Music Assistant is away: the next one who asks looks again.
         val isThere = withTimeoutOrNull(WAIT_MILLIS) { held.work.await().also { if (it == null) albums.remove(key, held) } }
         if (isThere != true) return Answer(emptyList(), if (held.work.isActive) asked.map { it.key } else emptyList(), emptyList(), albumFound = if (held.work.isActive) null else false)
+        // One this edition lacks can be elsewhere: that is looked for while the others play.
+        val lacking = asked.filter { looks[key(userId, it)]?.id?.let { id -> id.isCompleted && id.getCompleted() != null } != true }
+        val rest = if (lacking.isEmpty()) null else look(userId, lacking, now, waits = false)
         val ids = asked.associate { it.key to looks[key(userId, it)]?.id?.takeIf { id -> id.isCompleted }?.getCompleted() }
         val there = songs.byId(userId, ids.values.filterNotNull())
-        return Answer(asked.mapNotNull { song -> ids[song.key]?.let(there::get)?.let { song.key to it } }, emptyList(), asked.map { it.key }.filter { there[ids[it]] == null }, albumFound = true)
+        val found = asked.mapNotNull { song -> ids[song.key]?.let(there::get)?.let { song.key to it } }
+        val missing = rest?.missing.orEmpty()
+        return Answer(found, asked.map { it.key }.filter { key -> key !in missing && found.none { it.first == key } }, missing, albumFound = true)
     }
 
     private fun key(userId: String, song: AskedSong) = Key(userId, song.artist, song.title, song.seconds, song.isrc)
 
     /** Answers once the first of [asked] is settled, or after some seconds without; the others go on being looked for. */
-    suspend fun look(userId: String, asked: List<AskedSong>, now: Long = System.currentTimeMillis()): Answer {
+    suspend fun look(userId: String, asked: List<AskedSong>, now: Long = System.currentTimeMillis(), waits: Boolean = true): Answer {
         if (services.of(userId).none { it.working }) return Answer(emptyList(), emptyList(), asked.map { it.key })
         if (looks.size > MOST) looks.entries.removeIf { it.value.id.isCompleted }
         val begun = ArrayList<Pair<Look, AskedSong>>()
@@ -100,14 +109,14 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
         }
         if (begun.isNotEmpty()) scope.launch(Dispatchers.IO) {
             for ((look, song) in begun) turns.computeIfAbsent(userId) { Semaphore(1) }.withPermit {
-                try { look.id.complete(find(userId, song)?.let(songs::keep)) } catch (error: CancellationException) { look.id.complete(null); throw error } catch (_: Exception) {
+                try { look.id.complete(find(userId, song)?.let(songs::keep)) } catch (error: CancellationException) { looks.values.remove(look); look.failed = true; look.id.complete(null); throw error } catch (_: Exception) {
                     // Music Assistant away isn't the song missing: the next one who asks looks again.
-                    looks.values.remove(look); look.id.complete(null)
+                    looks.values.remove(look); look.failed = true; look.id.complete(null)
                 }
             }
         }
-        withTimeoutOrNull(WAIT_MILLIS) { all.first().second.id.await() }
-        val ids = all.filter { it.second.id.isCompleted }.associate { (song, look) -> song.key to look.id.getCompleted() }
+        if (waits) withTimeoutOrNull(WAIT_MILLIS) { all.first().second.id.await() }
+        val ids = all.filter { it.second.id.isCompleted && !it.second.failed }.associate { (song, look) -> song.key to look.id.getCompleted() }
         val there = songs.byId(userId, ids.values.filterNotNull())
         return Answer(
             all.mapNotNull { (song) -> ids[song.key]?.let(there::get)?.let { song.key to it } },
@@ -118,7 +127,9 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
 
     /** The open catalogue knows the recording, its cover and what a request needs; the service has the sound. */
     private suspend fun find(userId: String, asked: AskedSong): ServiceSong? {
-        val known = finder.quietly { ctx.deezer.chartSong(asked.title, asked.artist) }?.song?.takeIf { song ->
+        // Without a length or a recording's number only the open catalogue can say which one is meant: its silence isn't a no.
+        val isPlain = asked.seconds == null && asked.isrc == null
+        val known = (if (isPlain) try { ctx.deezer.chartSong(asked.title, asked.artist) } catch (_: UpstreamNotFound) { null } else finder.quietly { ctx.deezer.chartSong(asked.title, asked.artist) })?.song?.takeIf { song ->
             SongTitles.sameVersion(song.title, asked.title) && (asked.seconds == null || abs(song.seconds - asked.seconds) <= SAME_SECONDS)
         }
         val row = when {

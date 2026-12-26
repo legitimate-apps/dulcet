@@ -122,15 +122,15 @@ public struct DulcetUpNextSection: View {
             row(entry, offset: offset)
         }
         .onMove { source, destination in
-            let moves = model.moveIntents(fromOffsets: source, toOffset: destination)
-            if !moves.isEmpty { DulcetHaptic.reorder.play() }
-            moves.forEach(onEdit)
+            guard let move = model.moveIntent(fromOffsets: source, toOffset: destination) else { return }
+            DulcetHaptic.reorder.play()
+            onEdit(move)
         }
 #if os(macOS)
         .onDelete { offsets in
-            let removals = model.removeIntents(atOffsets: offsets)
-            if !removals.isEmpty { DulcetHaptic.remove.play() }
-            removals.forEach(onEdit)
+            guard let removal = model.removeIntent(atOffsets: offsets) else { return }
+            DulcetHaptic.remove.play()
+            onEdit(removal)
         }
         .deleteDisabled(dynamicTypeSize.isAccessibilitySize)
 #endif
@@ -241,8 +241,8 @@ public struct DulcetUpNextSection: View {
     private func observeRowFrames() {
         guard let drag = handleDrag else { return }
         var current: [Int: CGRect] = [:]
-        for (index, id) in drag.entryIDs.enumerated() {
-            if let frame = rowFrames[id] { current[index] = frame }
+        for (id, frame) in rowFrames {
+            if let index = drag.indicesByID[id] { current[index] = frame }
         }
         handleDrag?.observe(currentFrames: current)
     }
@@ -293,7 +293,7 @@ public struct DulcetUpNextSection: View {
             onActivate: { onEdit(model.jumpIntent(to: entry)) },
             menuActions: {
 #if os(macOS)
-                DulcetMacQueueMenu(entries: [entry], removes: true, onEdit: onEdit)
+                DulcetMacQueueMenu(entries: chosen.menuEntries(for: entry, in: model), removes: true, onEdit: onEdit)
 #else
                 rowActions(entry, offset: offset)
 #endif
@@ -621,9 +621,9 @@ struct DulcetAutoplaySection: View {
             row(entry, offset: offset)
         }
         .onDelete { offsets in
-            let removals = model.removeAutoplayIntents(atOffsets: offsets)
-            if !removals.isEmpty { DulcetHaptic.remove.play() }
-            removals.forEach(onEdit)
+            guard let removal = model.removeIntent(atOffsets: offsets, autoplay: true) else { return }
+            DulcetHaptic.remove.play()
+            onEdit(removal)
         }
         #else
         ForEach(Array(model.autoplay.enumerated()), id: \.element.id) { offset, entry in
@@ -645,7 +645,7 @@ struct DulcetAutoplaySection: View {
             onActivate: { onEdit(model.jumpIntent(to: entry)) },
             menuActions: {
 #if os(macOS)
-                DulcetMacQueueMenu(entries: [entry], removes: true, onEdit: onEdit)
+                DulcetMacQueueMenu(entries: chosen.menuEntries(for: entry, in: model), removes: true, onEdit: onEdit)
 #else
                 Button(DulcetQueueStrings.remove, role: .destructive) { removeAutoplay(offset: offset) }
 #endif
@@ -697,9 +697,9 @@ struct DulcetAutoplaySection: View {
     }
 
     private func removeAutoplay(offset: Int) {
-        let removals = model.removeAutoplayIntents(atOffsets: IndexSet(integer: offset))
-        if !removals.isEmpty { DulcetHaptic.remove.play() }
-        withAnimation(.snappy) { removals.forEach(onEdit) }
+        guard let removal = model.removeIntent(atOffsets: [offset], autoplay: true) else { return }
+        DulcetHaptic.remove.play()
+        withAnimation(.snappy) { onEdit(removal) }
     }
 }
 
@@ -860,8 +860,9 @@ public struct DulcetUpNextList: View {
             .dulcetSongShareHost(pointsAtMouse: true)
             .onDeleteCommand {
                 let removed = (model.upcoming + model.autoplay).filter { selection.contains($0.id) }
-                if !removed.isEmpty { DulcetHaptic.remove.play() }
-                removed.forEach { onEdit(.remove($0.id)) }
+                guard !removed.isEmpty else { return }
+                DulcetHaptic.remove.play()
+                onEdit(.removeEntries(removed.map(\.id)))
             }
             .onChange(of: entries.map(\.id)) { _, ids in selection.formIntersection(ids) }
             .accessibilityIdentifier("dulcet.upNext")
@@ -963,7 +964,7 @@ public struct DulcetUpNextList: View {
         if let entry = lift.entry {
             DulcetPlayerQueueRow(
                 track: entry.track,
-                sourceDisplayName: DulcetUpNextModel(nowPlaying: nowPlaying).sourceDisplayName,
+                sourceDisplayName: nowPlaying?.sourceDisplayName,
                 accessibilityLayout: false,
                 isEditing: false,
                 activationIdentifier: "dulcet.upNext.lifted",

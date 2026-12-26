@@ -1,7 +1,9 @@
 package com.legitimateapps.dulcet
 
 import com.legitimateapps.dulcet.join.listsDevices
+import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.joinWorks
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.produceState
 import androidx.activity.compose.BackHandler
@@ -69,6 +71,8 @@ internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? =
     var section by rememberSaveable { mutableStateOf("root") }
     BackHandler(enabled = section != "root") { section = "root" }
     val joining = LocalJoining.current
+    val link = joining?.link?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(link) { if (link is JoinLink.NewDevice) section = "add" }
     when (section) {
         "add" -> if (joining != null) AddDevicePage(joining, back = { section = "root" })
         "devices" -> DevicesPage(onSignOut = { section = "root"; actions.requestSignOut() }, back = { section = "root" })
@@ -116,7 +120,7 @@ private fun AccountHome(actions: AccountActions, back: () -> Unit, services: Str
             )
             AccountHeading(stringResource(R.string.settings_servers))
             actions.savedServers.forEach { server ->
-                val active = actions.isActiveServer(server)
+                val active = server.id == actions.activeServerId
                 SettingRow(
                     title = server.serverName,
                     leading = { Icon(DulcetIcons.LibraryMusic, null) },
@@ -214,11 +218,6 @@ private fun AccountHeading(text: String) {
         color = MaterialTheme.colorScheme.primary,
     )
 }
-
-/** The saved server the app is signed in to: the same user on the same host the account holds. */
-private fun AccountActions.isActiveServer(server: StoredAccount): Boolean =
-    server.username == username &&
-        (runCatching { java.net.URI(server.serverUrl).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: server.serverUrl) == serverName
 
 @Composable
 private fun AccountMonogram(username: String) {

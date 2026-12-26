@@ -74,7 +74,11 @@ class DulcetPlaybackWidget : GlanceAppWidgetReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action != TOGGLE) return
+        val play = when (intent.action) {
+            PLAY -> true
+            PAUSE, TOGGLE -> false // An older widget may still be showing Pause.
+            else -> return
+        }
         val pending = goAsync()
         val main = Handler(Looper.getMainLooper())
         // onReceive receives a ReceiverRestrictedContext, which cannot bind services.
@@ -88,7 +92,9 @@ class DulcetPlaybackWidget : GlanceAppWidgetReceiver() {
         future.addListener({
             runCatching {
                 val controller = future.get()
-                if (controller.playWhenReady) controller.pause() else controller.play()
+                if (play) controller.play()
+                else if (controller.playWhenReady) controller.pause()
+                else PlaybackService.showWidgetPaused(appContext)
             }
             // Media3 takes foreground ownership asynchronously as playback starts.
             main.postDelayed({ finish() }, 2000)
@@ -96,6 +102,8 @@ class DulcetPlaybackWidget : GlanceAppWidgetReceiver() {
     }
 
     companion object {
+        const val PLAY = "com.legitimateapps.dulcet.widget.PLAY"
+        const val PAUSE = "com.legitimateapps.dulcet.widget.PAUSE"
         const val TOGGLE = "com.legitimateapps.dulcet.widget.TOGGLE"
     }
 }
@@ -146,7 +154,7 @@ internal class DulcetGlanceWidget : GlanceAppWidget() {
                     else it.packageManager.getLaunchIntentForPackage(it.packageName) ?: Intent(it, MainActivity::class.java))
             }
             val toggle = actionSendBroadcast(Intent(appContext, DulcetPlaybackWidget::class.java)
-                .setAction(DulcetPlaybackWidget.TOGGLE))
+                .setAction(if (snapshot.playing) DulcetPlaybackWidget.PAUSE else DulcetPlaybackWidget.PLAY))
             GlanceTheme { DulcetWidgetContent(snapshot, open, toggle) }
         }
     }

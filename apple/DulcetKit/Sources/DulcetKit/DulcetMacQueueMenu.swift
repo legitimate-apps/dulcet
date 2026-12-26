@@ -7,14 +7,25 @@ struct DulcetMacQueueChoice {
     var rows: Set<DulcetQueueEntryID> = []
     var hasKeyboard = false
 
+    func menuEntries(for entry: DulcetQueueEntry, in model: DulcetUpNextModel) -> [DulcetQueueEntry] {
+        guard rows.count > 1, rows.contains(entry.id) else { return [entry] }
+        return (model.upcoming + model.autoplay).filter { rows.contains($0.id) }
+    }
+
     func surface(of row: DulcetQueueEntryID) -> DulcetTrackRowSurface {
         !rows.contains(row) ? .window : hasKeyboard ? .selection : .unfocusedSelection
     }
 }
 
+extension EnvironmentValues {
+    /// What brings the page a queue's menu goes to in sight, where the queue has a window of its own.
+    @Entry var dulcetShowsLibrary: @MainActor () -> Void = {}
+}
+
 /// The menu of the songs chosen in the queue: leaving the queue first, as in Music's Playing Next.
 struct DulcetMacQueueMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dulcetShowsLibrary) private var showsLibrary
     let entries: [DulcetQueueEntry]
     /// Songs already played can only be played again.
     let removes: Bool
@@ -25,7 +36,7 @@ struct DulcetMacQueueMenu: View {
             Section {
                 Button(DulcetQueueStrings.removeFromQueue, systemImage: "minus.circle") {
                     DulcetHaptic.remove.play()
-                    entries.forEach { onEdit(.remove($0.id)) }
+                    onEdit(.removeEntries(entries.map(\.id)))
                 }
             }
             .dulcetMenuGlyphs()
@@ -34,7 +45,7 @@ struct DulcetMacQueueMenu: View {
             DulcetTrackMenuItems(
                 track: entry.track.replacingDownloadState(store.downloadState(for: entry.track)),
                 onPlay: { onEdit(.jump(entry.id)) }, queueAddition: nil, offersAlbum: true, publishedRating: nil,
-                onDownload: store.downloadAction(for: entry.track), onNavigate: {}
+                onDownload: store.downloadAction(for: entry.track), onNavigate: { showsLibrary() }
             )
         } else {
             DulcetMacSongsPlaylistMenuItem(tracks: entries.map(\.track))
@@ -47,9 +58,13 @@ struct DulcetMacQueueMenu: View {
 struct DulcetMacSongsPlaylistMenuItem: View {
     @Environment(DulcetPresentationStore.self) private var store
     let tracks: [DulcetTrack]
+    /// A queue shared by somebody else names a service's songs by their id only.
+    private var areTheServers: Bool {
+        tracks.allSatisfy { $0.streamed == nil && !$0.id.rawID.hasPrefix("svc-") && store.isSessionItem($0.id) }
+    }
 
     var body: some View {
-        if let editor = store.playlistEditor, tracks.allSatisfy({ store.isSessionItem($0.id) }) {
+        if let editor = store.playlistEditor, areTheServers {
             Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
                 editor.addition = .songs(tracks.map(\.id.rawID), title: DulcetStrings.trackCount(tracks.count))
             }

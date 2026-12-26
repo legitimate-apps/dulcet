@@ -38,7 +38,15 @@ public final class DulcetServiceSongs {
     @ObservationIgnored private let server: any DulcetStreamingConnecting
     private var found: [String: DulcetTrack] = [:]
     @ObservationIgnored private var missing: Set<String> = []
-    @ObservationIgnored private var albums: [String: Task<Void, Never>] = [:]
+    /// An album's songs on their way.
+    final class AlbumSearch {
+        var asked: Set<String> = []
+        var isAbsent = false
+        var task: Task<Void, Never>?
+    }
+    @ObservationIgnored private var albums: [String: AlbumSearch] = [:]
+    /// Counts the changes of the services: an answer from before one says nothing of the services now.
+    private(set) var turn = 0
     /// The song that was tapped and isn't found yet, by its item.
     var looking: String?
 
@@ -51,8 +59,8 @@ public final class DulcetServiceSongs {
 
     /// The services changed, and with them what they have.
     func forget() {
-        albums.values.forEach { $0.cancel() }
-        found = [:]; missing = []; albums = [:]; looking = nil
+        albums.values.forEach { $0.task?.cancel() }
+        found = [:]; missing = []; albums = [:]; looking = nil; turn += 1
     }
 
     func track(_ item: DulcetDiscoverItem) -> DulcetTrack? { found[item.id] }
@@ -64,25 +72,38 @@ public final class DulcetServiceSongs {
         item.kind == "song" && item.artist?.isEmpty == false && found[item.id] == nil && !missing.contains(item.id)
     }
 
-    /// Looks for an album's songs; whoever comes meanwhile waits for the same answer. An album the service doesn't
-    /// have says nothing of its songs, so each can still be looked for by itself.
-    func find(_ items: [DulcetDiscoverItem], on album: DulcetDiscoverItem, tracks: Int?, goesOn: @escaping @MainActor () -> Bool = { true }) async {
+    /// Looks for an album's songs; whoever comes meanwhile takes from the same answers. An album the service doesn't
+    /// have says nothing of its songs, so each can still be looked for by itself; then this is false.
+    @discardableResult
+    func find(_ items: [DulcetDiscoverItem], on album: DulcetDiscoverItem, tracks: Int?, goesOn: @escaping @MainActor () -> Bool = { true }) async -> Bool {
         // Another edition has other songs.
         let key = album.id + "#" + (items.map(\.id).min() ?? "")
-        if let asked = albums[key] { return await asked.value }
-        guard let artist = album.artist, !artist.isEmpty else { return }
-        let asked = Task {
-            await find(items, album: .init(title: album.title, artist: artist, tracks: tracks), goesOn: goesOn)
-            if !Task.isCancelled { albums[key] = nil }
+        var items = items
+        while let search = albums[key] {
+            while albums[key] === search, goesOn(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
+            guard goesOn(), !Task.isCancelled, !search.isAbsent else { return !search.isAbsent }
+            items.removeAll { search.asked.contains($0.id) }
         }
-        albums[key] = asked
-        await asked.value
+        guard items.contains(where: isOpen), let artist = album.artist, !artist.isEmpty else { return true }
+        let search = AlbumSearch(), songs = items
+        albums[key] = search
+        let task = Task {
+            await find(songs, album: .init(title: album.title, artist: artist, tracks: tracks), for: search, goesOn: goesOn)
+            if albums[key] === search { albums[key] = nil }
+        }
+        search.task = task
+        await task.value
+        return !search.isAbsent
     }
+
+    /// An album's answer that can still bring this song.
+    func isOnItsWay(_ item: DulcetDiscoverItem) -> Bool { albums.values.contains { !$0.isAbsent && $0.asked.contains(item.id) } }
 
     /// Looks for those not known yet, in the order they would play. `goesOn` is asked after every answer. False when the
     /// server or the service kept silent.
     @discardableResult
-    func find(_ items: [DulcetDiscoverItem], album: DulcetServiceWantedAlbum? = nil, filling: Bool = false, goesOn: @MainActor () -> Bool = { true }) async -> Bool {
+    func find(_ items: [DulcetDiscoverItem], album: DulcetServiceWantedAlbum? = nil, for search: AlbumSearch? = nil, filling: Bool = false,
+                      goesOn: @MainActor () -> Bool = { true }) async -> Bool {
         var stalled = 0, silent = 0
         while !Task.isCancelled, stalled < Self.patience, silent < (filling ? Self.longPatience : Self.patience) {
             var asked: Set<String> = []
@@ -92,20 +113,28 @@ public final class DulcetServiceSongs {
                 DulcetServiceWant(key: item.id, artist: item.artist ?? "", title: item.title,
                                   isrc: item.isrc)
             }
+            search?.asked.formUnion(next.map(\.id))
+            let before = turn, began = ContinuousClock.now
             let answer = await server.findServiceSongs(wanted, on: album)
             guard !Task.isCancelled else { return false }
-            if let answer, !answer.songs.isEmpty || !answer.missing.isEmpty {
+            if turn != before { continue }
+            // One that isn't found by itself can still come with its album.
+            let lacking = Set(answer?.missing ?? []).subtracting(search == nil ? next.filter(isOnItsWay).map(\.id) : [])
+            if let answer, !answer.songs.isEmpty || !lacking.isEmpty {
                 stalled = 0; silent = 0
                 found.merge(answer.songs) { _, latest in latest }
-                missing.formUnion(answer.missing)
+                missing.formUnion(lacking)
             } else if answer != nil {
                 stalled += 1
             } else {
                 silent += 1
             }
+            if answer?.albumFound == false { search?.isAbsent = true }
             if answer?.albumFound == false || !goesOn() { return answer != nil }
-            // No answer at all comes back at once; one that found nothing yet has waited on the server.
+            // One that found nothing yet has mostly waited on the server; no answer at all, or a service that is out, comes
+            // back at once.
             if answer == nil { try? await Task.sleep(for: .seconds(silent <= Self.patience ? 1 : 30)) }
+            else if stalled > 0, ContinuousClock.now - began < .seconds(1) { try? await Task.sleep(for: .seconds(1)) }
         }
         return false
     }
@@ -128,9 +157,13 @@ struct DulcetOutsideSong {
     let services: DulcetServiceSongs?
     private let generation: Int
     private var looked: [Int: DulcetTrack] = [:]
-    private var queued: Set<Int> = []
+    /// As they went into the queue. After a change of the services the same song can be found anew under another id.
+    private var queued: [Int: DulcetTrack] = [:]
     /// The server or the service gave no answer: what is here plays without waiting for the rest.
     private(set) var isSilent = false
+    /// The service has the songs only one by one.
+    private var isAlbumAbsent = false
+    private var isAskingAlone = false
 
     init(songs: [DulcetOutsideSong], album: (item: DulcetDiscoverItem, tracks: Int?)?, session: DulcetLibrarySession) {
         self.songs = songs; self.album = album; self.session = session
@@ -141,7 +174,7 @@ struct DulcetOutsideSong {
 
     func isCurrent(in store: DulcetPresentationStore?) -> Bool { store?.librarySession === session && generation == session.readerGeneration }
 
-    func track(_ at: Int) -> DulcetTrack? { songs[at].track ?? looked[at] ?? (songs[at].ref == nil ? services?.track(songs[at].item) : nil) }
+    func track(_ at: Int) -> DulcetTrack? { queued[at] ?? songs[at].track ?? looked[at] ?? (songs[at].ref == nil ? services?.track(songs[at].item) : nil) }
 
     /// Finds the song at `order`'s start, of the server or of the service, and with it whatever else comes in the same answer.
     func find(first order: ArraySlice<Int>) async {
@@ -151,13 +184,30 @@ struct DulcetOutsideSong {
         services.looking = songs[at].item.id
         defer { if services.looking == songs[at].item.id { services.looking = nil } }
         let lacking = order.filter { songs[$0].isLacking }.map { songs[$0].item }
-        if let album {
+        if let album, !isAlbumAbsent {
             let earlier = songs.filter { song in song.isLacking && !lacking.contains { $0.id == song.item.id } }.map(\.item)
-            await services.find(lacking + earlier, on: album.item, tracks: album.tracks) { self.track(at) == nil }
+            // The page may be looking for the album's other songs first; then this one is asked for by itself.
+            let began = ContinuousClock.now
+            isAlbumAbsent = await !services.find(lacking + earlier, on: album.item, tracks: album.tracks) {
+                self.track(at) == nil && ContinuousClock.now - began < .seconds(5)
+            }
         }
-        if track(at) == nil { await services.find(lacking) { false } }
-        // The first answer can be about songs behind it.
-        if track(at) == nil { isSilent = await !services.find([songs[at].item]) }
+        guard track(at) == nil, !Task.isCancelled else { return }
+        // Whichever has it first, this or the album's answer.
+        let song = songs[at].item
+        isAskingAlone = true
+        let alone = Task {
+            await services.find(lacking) { false }
+            while track(at) == nil, services.isOnItsWay(song), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
+            // The first answer can be about songs behind it.
+            if track(at) == nil, !Task.isCancelled {
+                let answered = await services.find([song])
+                if !Task.isCancelled { isSilent = !answered }
+            }
+            if !Task.isCancelled { isAskingAlone = false }
+        }
+        while track(at) == nil, isAskingAlone, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        alone.cancel()
     }
 
     private func look(up at: Int) async {
@@ -170,8 +220,8 @@ struct DulcetOutsideSong {
 
     /// Takes the songs known by now and not queued yet, with their places.
     func take() -> [(at: Int, track: DulcetTrack)] {
-        let new = songs.indices.compactMap { at in queued.contains(at) ? nil : track(at).map { (at: at, track: $0) } }
-        queued.formUnion(new.map(\.at))
+        let new = songs.indices.compactMap { at in queued[at] != nil ? nil : track(at).map { (at: at, track: $0) } }
+        new.forEach { queued[$0.at] = $0.track }
         return new
     }
 
@@ -199,7 +249,7 @@ struct DulcetOutsideSong {
         guard let services else { return }
         // Those that come next are looked for first.
         let lacking = (Array(songs.indices[start...]) + songs.indices[..<start]).filter { songs[$0].isLacking }.map { songs[$0].item }
-        if let album { await services.find(lacking, on: album.item, tracks: album.tracks) { found(); return true }; found() }
+        if let album, !isAlbumAbsent { await services.find(lacking, on: album.item, tracks: album.tracks) { found(); return true }; found() }
         await services.find(lacking, filling: true) { found(); return true }
     }
 }
@@ -222,25 +272,35 @@ extension DulcetPresentationStore {
         guard let session = librarySession, songs.indices.contains(start) else { return }
         let queue = DulcetOutsideQueue(songs: songs, album: album, session: session)
         notePlaybackChoice()
-        let choice = playbackChoice
+        let choice = playbackChoice, began = ContinuousClock.now
         let page = (selectedDestination, readerPath)
         discoverSongsPlaying = Task { [weak self] in
             // Shuffle names no song, so one that is there opens it.
             let order = shuffle ? songs.indices.shuffled().sorted { queue.track($0) != nil && queue.track($1) == nil } : Array(songs.indices[start...])
-            let began = ContinuousClock.now
+            // A service that has hardly any of them, or answers slowly, would keep the listener waiting for minutes.
+            let limit = Task { [weak self] in
+                guard (try? await Task.sleep(for: .seconds(30))) != nil, let self, playbackChoice == choice, queue.isCurrent(in: self) else { return }
+                discoverSongsPlaying?.cancel()
+                queue.services?.looking = nil
+                session.post(DulcetStrings.readerNothingPlayable)
+            }
+            defer { limit.cancel() }
             for place in order.indices {
-                // A service that has hardly any of them would keep the listener waiting for minutes.
-                if ContinuousClock.now - began > .seconds(30) { break }
                 let at = order[place]
                 if queue.track(at) == nil { await queue.find(first: order[place...]) }
                 guard !Task.isCancelled, let self, playbackChoice == choice, queue.isCurrent(in: self) else { return }
+                // The app may have slept in between.
+                if ContinuousClock.now - began > .seconds(30) { break }
                 if let first = queue.track(at) {
                     let known = queue.take()
                     playReaderTracks(known.map(\.track), startingAt: first, shuffle: shuffle, sourceKind: sourceKind, sourceID: sourceID, sourceName: name)
                     guard known.count < songs.count else { return }
+                    let turn = queueFeeder.fillingTurn + 1
+                    // Leaving a shared queue brings another one back.
+                    let shared = listenTogether?.isOn
                     queueFeeder.filling = Task { [weak self] in
                         await queue.fill(from: at) {
-                            guard !Task.isCancelled, let self, queue.isCurrent(in: self) else { return }
+                            guard let self, self.queueFeeder.fillingTurn == turn, self.listenTogether?.isOn == shared, queue.isCurrent(in: self) else { return }
                             let new = queue.take()
                             guard !new.isEmpty else { return }
                             self.editQueue(.place(DulcetQueueAddition(tracks: new.map(\.track), sourceKind: sourceKind, sourceID: sourceID, sourceDisplayName: name),
@@ -265,7 +325,12 @@ extension DulcetPresentationStore {
 private struct DulcetServiceSongsWatch: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
     func body(content: Content) -> some View {
-        content.task(id: store?.librarySession?.readerGeneration) { await store?.librarySession?.streamingServices?.know() }
+        content
+            .task(id: store?.librarySession?.readerGeneration) { await store?.librarySession?.streamingServices?.know() }
+            .onChange(of: store?.librarySession?.isOnline) { _, online in
+                guard online == true, let services = store?.librarySession?.streamingServices else { return }
+                Task { await services.know(); await services.cameBack() }
+            }
     }
 }
 

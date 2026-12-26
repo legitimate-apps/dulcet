@@ -42,7 +42,7 @@ internal fun ReadOutsideShelves(session: DiscoverWishlistSession): DiscoverPubli
     val publication by session.publication.collectAsState()
     val access = publication?.access
     val outsideHost = LocalOutsidePlayback.current
-    LaunchedEffect(outsideHost?.services) { outsideHost?.services?.know() }
+    LaunchedEffect(outsideHost?.services) { outsideHost?.services?.opened() }
     LaunchedEffect(session, access?.requestsAvailable, access?.canReadWishlist) {
         if (access?.requestsAvailable != true) return@LaunchedEffect
         session.refreshHome()

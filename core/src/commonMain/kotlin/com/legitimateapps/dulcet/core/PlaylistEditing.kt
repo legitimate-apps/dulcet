@@ -1859,6 +1859,7 @@ internal class PlaylistEditor(
             sentSongs = songs
         }
         var readBackIssueSeq = 0L
+        var unsentExtra = emptyMap<PlaylistDetailField, PendingFieldChange>()
         val deletedMeanwhile = reader.listLock(playlistDetailListKey(id)).withLock {
             // Checked as late as it can be, just before the first write to [id]: deleted here while the
             // flush looked for it — or waited for this lock — a playlist found by inference is named,
@@ -1870,13 +1871,13 @@ internal class PlaylistEditor(
                 row.isPublic?.let { add(PlaylistDetailField.Public to it.toString()) }
             }
             if (extra.isNotEmpty()) {
-                // `createPlaylist` takes no comment or visibility. A failure here keeps them as a
-                // pending header change of the new playlist, sent like any other.
+                // `createPlaylist` takes no comment or visibility. A failure here is queued only
+                // once the create settles, so a later edit or delete of the pending create wins.
                 try {
                     tally.sent += 1
                     reader.sendChecked("updatePlaylist", mapOf("playlistId" to id) + extra.map { (f, v) -> f.wireName to v })
-                } catch (thrown: LibraryRequestFailure) {
-                    database.transaction { putDetails(id, extra.associate { (f, v) -> f to PendingFieldChange(v, null) }) }
+                } catch (_: LibraryRequestFailure) {
+                    unsentExtra = extra.associate { (f, v) -> f to PendingFieldChange(v, null) }
                 }
             }
             readBackIssueSeq = reader.readPlaylistDetail(id, reader.sessionEpoch).issueSeq
@@ -1885,7 +1886,7 @@ internal class PlaylistEditor(
         if (deletedMeanwhile) return nameInsteadOfDeleting(row.playlistId, sentName, id)
         // Edits made while the create was in flight folded into its row; from here they are the
         // new playlist's own changes, never a second create.
-        if (!settleCreate(row.copy(name = sentName), id, sentSongs, inferred)) return nameInsteadOfDeleting(row.playlistId, sentName, id)
+        if (!settleCreate(row.copy(name = sentName), id, sentSongs, inferred, unsentExtra)) return nameInsteadOfDeleting(row.playlistId, sentName, id)
         created[row.playlistId] = id
         tally.saved += 1
         reader.rereadList(LibraryQuery.Playlists)
@@ -1916,7 +1917,13 @@ internal class PlaylistEditor(
      * deleted only when [id] was the server's own answer; one [inferred] is not, and false is
      * returned — nothing settled, the row gone, for the caller to name the playlist to the person.
      */
-    private fun settleCreate(sent: PendingPlaylistRow.Create, id: String, createSongs: List<String>, inferred: Boolean): Boolean {
+    private fun settleCreate(
+        sent: PendingPlaylistRow.Create,
+        id: String,
+        createSongs: List<String>,
+        inferred: Boolean,
+        unsentExtra: Map<PlaylistDetailField, PendingFieldChange>,
+    ): Boolean {
         val askedAgain = mutableListOf<PlaylistEditOutcome.PossibleDuplicate>()
         val settled = database.transactionWithResult {
             val latest = outbox.find(sent.playlistId, PlaylistRowKind.Create) as PendingPlaylistRow.Create? ?: sent
@@ -1945,13 +1952,27 @@ internal class PlaylistEditor(
                 return@transactionWithResult true
             }
             val fields = buildMap {
+                putAll(unsentExtra)
                 if (latest.name != sent.name) put(PlaylistDetailField.Name, PendingFieldChange(latest.name, sent.name))
-                if (latest.comment != sent.comment) put(PlaylistDetailField.Comment, PendingFieldChange(latest.comment.orEmpty(), sent.comment.orEmpty()))
-                latest.isPublic?.takeIf { it != sent.isPublic }?.let { put(PlaylistDetailField.Public, PendingFieldChange(it.toString(), (sent.isPublic == true).toString())) }
+                if (latest.comment != sent.comment) put(
+                    PlaylistDetailField.Comment,
+                    PendingFieldChange(latest.comment.orEmpty(), if (PlaylistDetailField.Comment in unsentExtra) null else sent.comment.orEmpty()),
+                )
+                latest.isPublic?.takeIf { it != sent.isPublic }?.let {
+                    put(
+                        PlaylistDetailField.Public,
+                        PendingFieldChange(it.toString(), if (PlaylistDetailField.Public in unsentExtra) null else (sent.isPublic == true).toString()),
+                    )
+                }
             }
             if (fields.isNotEmpty()) putDetails(id, fields)
-            // Verified against the list just read back — the songs sent, less any the server dropped.
-            if (latest.songs != createSongs) outbox.put(PendingPlaylistRow.Entries(id, cachedEntries(id) ?: createSongs, latest.songs, emptyList(), false, 0, 0))
+            // Verified against the list just read back, so any songs the server dropped from the
+            // first part do not keep the rest from being appended.
+            if (latest.songs != createSongs) {
+                val base = cachedEntries(id) ?: createSongs
+                val target = if (latest.songs.startsWith(createSongs)) base + latest.songs.drop(createSongs.size) else latest.songs
+                if (target != base) outbox.put(PendingPlaylistRow.Entries(id, base, target, emptyList(), false, 0, 0))
+            }
             true
         }
         askedAgain.forEach { outcome ->
@@ -2444,6 +2465,8 @@ private fun DomainError.failureClass(): PlaylistFailureClass = when (this) {
     // Credentials refused — reached only as the ping's own failure, since the flush pings first:
     // every change is held for the person to sign in again.
     is DomainError.Auth -> PlaylistFailureClass.Held
+    // Somebody else's server stands at the address. Nothing was sent; it goes to the person's own when that answers again.
+    DomainError.Protocol.ServerIdentityChanged -> PlaylistFailureClass.Transport
     is DomainError.Protocol -> PlaylistFailureClass.ThisChange
     else -> PlaylistFailureClass.Transport
 }
@@ -2454,6 +2477,7 @@ private fun DomainError.failureClass(): PlaylistFailureClass = when (this) {
  */
 private fun LibraryRequestFailure.provesNotApplied(): Boolean = when (val error = error) {
     DomainError.Transport.Unreachable -> !mayHaveArrived
+    DomainError.Protocol.ServerIdentityChanged -> true
     is DomainError.Security -> true
     is DomainError.Auth -> true
     is DomainError.Server.HttpStatus -> error.provesNotApplied

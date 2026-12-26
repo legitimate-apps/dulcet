@@ -909,7 +909,8 @@ internal class PlaybackCoreStateMachine {
 
     private companion object {
         const val MAX_RETIRED_ATTEMPT_TOMBSTONES = 256
-        val RESUME_PERSIST_CADENCE: Duration = 30.seconds
+        /** All that is lost of the place when the app is ended without a word while it plays. */
+        val RESUME_PERSIST_CADENCE: Duration = 10.seconds
         val RESUME_CADENCE_MAX_SAMPLE_GAP: Duration = 4.seconds
     }
 }

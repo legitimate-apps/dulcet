@@ -86,7 +86,7 @@ internal class ActiveOutsidePlayback(
 @Composable
 internal fun rememberOutsidePlayback(enabled: Boolean = true): ActiveOutsidePlayback? {
     val host = LocalOutsidePlayback.current ?: return null
-    LaunchedEffect(host.services) { host.services.know() }
+    LaunchedEffect(host.services) { host.services.opened() }
     if (!enabled) return null
     val services by host.services.state.collectAsState()
     if (!services.canPlay) return null

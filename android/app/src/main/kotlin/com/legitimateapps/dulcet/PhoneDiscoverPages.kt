@@ -96,7 +96,7 @@ internal fun PhoneDiscoverArtist(
 ) {
     LaunchedEffect(session) { session.refreshWishlist(WishFilter()) }
     val outsideHost = LocalOutsidePlayback.current
-    LaunchedEffect(outsideHost?.services) { outsideHost?.services?.know() }
+    LaunchedEffect(outsideHost?.services) { outsideHost?.services?.opened() }
     var artist by remember(session, mbid) { mutableStateOf<DiscoverArtist?>(null) }
     var error by remember(session, mbid) { mutableStateOf<DiscoverFailure?>(null) }
     var actionError by remember(session, mbid) { mutableStateOf<DiscoverFailure?>(null) }

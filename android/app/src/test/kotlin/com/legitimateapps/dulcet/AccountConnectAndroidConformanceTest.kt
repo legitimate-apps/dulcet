@@ -76,6 +76,38 @@ class AccountConnectAndroidConformanceTest {
         }
     }
 
+    /** A new server at home has no certificate yet; the person says yes once, and types neither http:// nor a port. */
+    @Test
+    fun aHomeServerWithoutEncryptionIsAskedAboutOnceAndThenSignedInAt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val asked = mutableListOf<AccountConnectionRequest>()
+            val viewModel = viewModel(gateway = {
+                asked += it
+                if (it.allowLocalHttp) connectedResult()
+                else AccountConnectionResult.Failed(DomainError.Transport.Unreachable, "http://nas:4533")
+            })
+            viewModel.updateServerUrl("nas")
+            viewModel.updateUsername("listener")
+            viewModel.updatePassword("fixture-password")
+            viewModel.submitOrCancel()
+            runCurrent()
+            assertEquals("http://nas:4533" to AccountConnectStatus.Idle, viewModel.state.value.let { it.plainOffer to it.status })
+            viewModel.answerPlainOffer(false)
+            runCurrent()
+            assertEquals(null to "nas", viewModel.state.value.let { it.plainOffer to it.serverUrl })
+            assertFalse(viewModel.state.value.allowLocalHttp)
+            viewModel.submitOrCancel()
+            runCurrent()
+            viewModel.answerPlainOffer(true)
+            runCurrent()
+            assertIs<AccountConnectStatus.Connected>(viewModel.state.value.status)
+            assertEquals(listOf("nas" to false, "nas" to false, "http://nas:4533" to true), asked.map { it.serverUrl to it.allowLocalHttp })
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun conf09bEveryDeclaredDistinctRenderStateIsReachable() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
@@ -293,6 +325,37 @@ class AccountConnectAndroidConformanceTest {
             )
             relaunched.submitOrCancel()
             runCurrent()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    /** A password nobody typed goes to the server it was saved for, or to none. */
+    @Test
+    fun theSavedPasswordAsksWhoAnswersAndATypedOneGoesWhereThePersonSays() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val saved = storedAccount().copy(serverIdentity = "the server of this account")
+            val again = mutableListOf<String>()
+            val typed = mutableListOf<AccountConnectionRequest>()
+            val model = viewModel(object : AccountConnectionGateway {
+                override suspend fun connect(request: AccountConnectionRequest): AccountConnectionResult =
+                    AccountConnectionResult.Failed(DomainError.Transport.Unreachable).also { typed += request }
+
+                override suspend fun connectAgain(request: AccountConnectionRequest, savedIdentity: String): AccountConnectionResult =
+                    AccountConnectionResult.Failed(DomainError.Protocol.ServerIdentityChanged).also { again += savedIdentity }
+            }, MemoryCredentialStore(saved))
+            model.submitOrCancel()
+            runCurrent()
+            assertEquals(listOf(saved.serverIdentity), again)
+            assertEquals("", model.state.value.password)
+            assertEquals(com.legitimateapps.dulcet.shared.R.string.error_other_server_title,
+                assertIs<AccountConnectStatus.Failed>(model.state.value.status).presentation.title)
+            model.updatePassword(saved.password)
+            model.submitOrCancel()
+            runCurrent()
+            assertEquals(listOf(saved.password), typed.map { it.password })
+            assertEquals(1, again.size)
         } finally {
             Dispatchers.resetMain()
         }

@@ -14,6 +14,8 @@ public class AndroidStreamingSongs internal constructor(
 
 public class AndroidStreamingSongsOutcome internal constructor(public val songs: AndroidStreamingSongs?, public val error: DomainError? = null)
 
+public class AndroidStreamingFindsOutcome internal constructor(public val finds: StreamingFinds?, public val error: DomainError? = null)
+
 /**
  * The person's streaming services (spec §29.11), through the account's open reader. Every call
  * returns at once and completes on the main thread; a null page or step was not read.
@@ -33,6 +35,10 @@ public class AndroidStreamingServices(private val reader: AndroidLibraryReader) 
 
     public fun answer(id: String, answers: List<StreamingAnswer>, completion: (AndroidStreamingStepOutcome) -> Unit): Unit =
         step(completion) { it.answer(id, answers) }
+
+    /** What [station] has, or with a service would have, beside the library's songs. */
+    public fun finds(station: String, completion: (AndroidStreamingFindsOutcome) -> Unit): Unit =
+        read(completion, ::AndroidStreamingFindsOutcome) { it.finds(station) }
 
     public fun cancel(id: String): Unit = step({}) { it.cancel(id); null }
 

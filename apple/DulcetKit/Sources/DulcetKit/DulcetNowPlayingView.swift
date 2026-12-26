@@ -57,7 +57,7 @@ struct DulcetNowPlayingView: View {
     @State private var largeCoverSize = DulcetNowPlayingView.lyricsHeaderArtworkSize
     @Namespace private var coverPlaces
 #endif
-    @State private var scrubPreview: (selection: ScrubSelection, seconds: Double)?
+    @State private var scrubPreview: (selection: DulcetScrubSelection, seconds: Double)?
     /// Whether this entry has buffered long enough to say so (``DulcetBufferingCue``).
     @State private var bufferingCueShown = false
     @State private var showingQueue = false
@@ -314,7 +314,16 @@ struct DulcetNowPlayingView: View {
         .dulcetNavigationTitle(presentation == .destination ? DulcetStrings.nowPlaying : "")
         .onGeometryChange(for: Bool.self) { sideBySide($0.size) } action: {
             regularLayout = $0
+            if $0, showingQueue { hidingSideColumn = false }
         }
+#if os(macOS)
+        .onChange(of: showingLyrics ? DulcetMacSidePanel.lyrics : queueIsVisible ? .queue : nil, initial: true) { store.playerPanel = $1 }
+        .onChange(of: store.askedPlayerPanel) { _, asked in
+            guard let asked else { return }
+            store.askedPlayerPanel = nil
+            if asked == .queue { toggleUpNext() } else { toggleLyrics() }
+        }
+#endif
 #if os(tvOS)
         .onExitCommand(perform: closePanel)
         .onAppear(perform: claimArrivalFocus)
@@ -363,7 +372,7 @@ struct DulcetNowPlayingView: View {
     }
 
     private var calmWait: CalmWait {
-        CalmWait(canCome: growsCalm && player.isPlaying && scrubPreview?.selection != ScrubSelection(player)
+        CalmWait(canCome: growsCalm && player.isPlaying && scrubPreview?.selection != DulcetScrubSelection(player)
                      && !showingLyrics && !showingQueue && !remoteIsElsewhere && !voiceOverRuns && !dynamicTypeSize.isAccessibilitySize,
                  // A song that ends by itself leaves the calm alone.
                  uses: remoteUses, song: isCalm ? nil : player.current.id)
@@ -821,13 +830,15 @@ struct DulcetNowPlayingView: View {
     }
 
     private var queueIsVisible: Bool {
-        showingQueue || (regularLayout && !hidingSideColumn && !showingLyrics)
+        regularLayout ? !hidingSideColumn && !showingLyrics : showingQueue
     }
 
     private func toggleUpNext() {
         switchPanel(shows: !showingQueue) {
             if regularLayout {
                 hidingSideColumn = showingLyrics ? false : !hidingSideColumn
+                // Hidden here, it doesn't come back when the window is narrow again.
+                if hidingSideColumn { showingQueue = false }
                 showingLyrics = false
             } else {
                 showingQueue.toggle()
@@ -1355,19 +1366,6 @@ struct DulcetNowPlayingView: View {
         .anchorPreference(key: DulcetPlayerLayoutKey.self, value: .bounds) { [.footer: $0] }
     }
 
-    /// iOS and Apple TV hold the time row in place as a selection opens. Its progress reads from the
-    /// new session immediately, including before that session is ready to seek.
-    static func showsProgressIndicator(
-        progressBegan: Bool,
-        phase: DulcetPlaybackPresentationPhase
-    ) -> Bool {
-#if os(iOS) || os(tvOS)
-        true
-#else
-        progressBegan || phase == .paused
-#endif
-    }
-
     private var playbackProgress: some View {
 #if os(tvOS)
         let timesGap = DulcetSpacing.xs
@@ -1375,20 +1373,13 @@ struct DulcetNowPlayingView: View {
         let timesGap = DulcetSpacing.xxs
 #endif
         return VStack(spacing: timesGap) {
-            if Self.showsProgressIndicator(progressBegan: player.progressBegan, phase: player.phase) {
-                // The state is read here, so a scrub redraws the player; the position is read
-                // inside, so a playback tick redraws only the progress and the times.
-                let preview = scrubPreview?.selection == ScrubSelection(player) ? scrubPreview?.seconds : nil
-                let cueShown = bufferingCueShown
-                DulcetLivePlaybackTime(store: store) { elapsed in
-                    progressRows(seconds: displayedSeconds(elapsed: elapsed, preview: preview), cueShown: cueShown)
-                }
-            } else if player.phase != .buffering {
-                Text(playbackPhaseLabel)
-                    .font(.subheadline)
-                    .dulcetForeground(.primaryTextOnWindow)
-                    .accessibilityLabel(playbackPhaseLabel)
-                    .frame(maxWidth: .infinity)
+            // From the first moment, also while the song is still opening: nothing below it moves when it starts.
+            // The state is read here, so a scrub redraws the player; the position is read
+            // inside, so a playback tick redraws only the progress and the times.
+            let preview = scrubPreview?.selection == DulcetScrubSelection(player) ? scrubPreview?.seconds : nil
+            let cueShown = bufferingCueShown
+            DulcetLivePlaybackTime(store: store) { elapsed in
+                progressRows(seconds: displayedSeconds(elapsed: elapsed, preview: preview), cueShown: cueShown)
             }
         }
         .dulcetBufferingCue(for: player, shown: $bufferingCueShown)
@@ -1473,7 +1464,7 @@ struct DulcetNowPlayingView: View {
     private func playbackProgressIndicator(seconds: Double) -> some View {
 #if os(tvOS)
         DulcetTVScrubber(value: scrubValue(player.duration == nil ? 0 : seconds), duration: durationSeconds,
-                         song: ScrubSelection(player), isSeekable: canScrub, onEditingChanged: scrubEditingChanged) {
+                         song: DulcetScrubSelection(player), isSeekable: canScrub, onEditingChanged: scrubEditingChanged) {
             onControl(player.isPlaying ? .pause : .play)
         }
         .onDisappear { scrubPreview = nil }
@@ -1488,16 +1479,22 @@ struct DulcetNowPlayingView: View {
                 in: 0...durationSeconds,
                 onEditingChanged: scrubEditingChanged
             )
-            .id(ScrubSelection(player))
+            .id(DulcetScrubSelection(player))
             .opacity(0.65)
 #if os(iOS)
             .dulcetPlayerGestureRegion()
 #endif
 #endif
         } else {
+#if os(macOS)
+            // As tall as the slider that takes its place.
+            Slider(value: .constant(0)).hidden().accessibilityHidden(true)
+                .overlay { ProgressView(value: player.duration == nil ? 0 : seconds, total: durationSeconds) }
+#else
             ProgressView(value: player.duration == nil ? 0 : seconds, total: durationSeconds)
 #if os(iOS)
                 .frame(height: DulcetScrubber.rowHeight)
+#endif
 #endif
         }
 #endif
@@ -1507,24 +1504,14 @@ struct DulcetNowPlayingView: View {
     private var canScrub: Bool { player.seekability == .seekable && player.duration != nil }
 #endif
 
-    private struct ScrubSelection: Hashable {
-        let sessionID: DulcetPlaybackSessionID?
-        let trackID: DulcetProviderItemID
-
-        init(_ player: DulcetNowPlaying) {
-            sessionID = player.sessionID
-            trackID = player.current.id
-        }
-    }
-
     private func scrubValue(_ seconds: Double) -> Binding<Double> {
-        Binding(get: { seconds }, set: { scrubPreview = (ScrubSelection(player), $0) })
+        Binding(get: { seconds }, set: { scrubPreview = (DulcetScrubSelection(player), $0) })
     }
 
     private func scrubEditingChanged(_ editing: Bool) {
-        guard !editing, let preview = scrubPreview, preview.selection == ScrubSelection(player) else { return }
+        guard !editing, let preview = scrubPreview, preview.selection == DulcetScrubSelection(player) else { return }
         scrubPreview = nil
-        guard let current = store.snapshot.nowPlaying, preview.selection == ScrubSelection(current) else { return }
+        guard let current = store.snapshot.nowPlaying, preview.selection == DulcetScrubSelection(current) else { return }
         onControl(.seek(.milliseconds(Int64((preview.seconds * 1_000).rounded()))))
     }
 
@@ -1542,14 +1529,6 @@ struct DulcetNowPlayingView: View {
 
     private var durationSeconds: Double {
         player.duration?.dulcetSeconds ?? 1
-    }
-
-    private var playbackPhaseLabel: String {
-        switch player.phase {
-        case .buffering: DulcetStrings.buffering
-        case .paused: DulcetStrings.paused
-        case .ready, .progressing: DulcetStrings.readyToPlay
-        }
     }
 
     private var repeatSymbol: String {
@@ -1630,20 +1609,7 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 
     var body: some View {
         Menu {
-            DulcetTrackMenuItems(
-                track: track.replacingDownloadState(store.downloadState(for: track)),
-                onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,
-                onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
-            )
-            Section {
-                if let playsMix {
-                    Menu(DulcetStrings.dolbyAtmos, systemImage: "hifispeaker.2") {
-                        DulcetDolbyAtmosChoice(playsMix: playsMix)
-                    }
-                    .accessibilityIdentifier("dulcet.now-playing.dolby-atmos")
-                }
-                DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
-            }
+            DulcetNowPlayingMenuItems(track: track, sleepTimer: sleepTimer, playsMix: playsMix, onNavigate: onNavigate)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3.weight(.medium))
@@ -1664,6 +1630,47 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 #endif
     }
 }
+
+/// What can be done with the song that plays: in More, and on the Mac by a right click on the song.
+struct DulcetNowPlayingMenuItems: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let track: DulcetTrack
+    let sleepTimer: DulcetSleepTimerState?
+    var playsMix: Bool?
+    let onNavigate: () -> Void
+
+    var body: some View {
+        DulcetTrackMenuItems(
+            track: track.replacingDownloadState(store.downloadState(for: track)),
+            onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,
+            onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
+        )
+        Section {
+            if let playsMix {
+                Menu(DulcetStrings.dolbyAtmos, systemImage: "hifispeaker.2") {
+                    DulcetDolbyAtmosChoice(playsMix: playsMix)
+                }
+                .accessibilityIdentifier("dulcet.now-playing.dolby-atmos")
+            }
+            DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
+        }
+    }
+}
+
+#if os(macOS)
+extension View {
+    /// The playing song's menu on a right click, as in Music's player. A streaming service's song has none.
+    func dulcetMacNowPlayingMenu(_ player: DulcetNowPlaying?, onNavigate: @escaping () -> Void = {}) -> some View {
+        contentShape(Rectangle())
+            .contextMenu {
+                if let player, player.current.streamed == nil {
+                    DulcetNowPlayingMenuItems(track: player.current, sleepTimer: player.sleepTimer, onNavigate: onNavigate)
+                }
+            }
+            .dulcetSongShareHost()
+    }
+}
+#endif
 
 /// The sleep timer's menu, in the footer and inside More.
 private struct DulcetNowPlayingSleepTimerMenu: View {
@@ -1953,3 +1960,14 @@ struct DulcetNowPlayingSheet: View {
 #endif
 
 #endif
+
+/// The song a scrubber was taken hold of on, so that letting go never moves the one after it.
+struct DulcetScrubSelection: Hashable {
+    let sessionID: DulcetPlaybackSessionID?
+    let trackID: DulcetProviderItemID
+
+    init(_ player: DulcetNowPlaying) {
+        sessionID = player.sessionID
+        trackID = player.current.id
+    }
+}
