@@ -97,6 +97,8 @@ private final class MediaConnection: @unchecked Sendable {
     func keep() {
         guard !isOutdated else { close(); return }
         reader = nil
+        // A piece that was under way when the app was suspended completes as it wakes, so its connection counts as new
+        // however long the app slept. If that one is dead, the song's next piece waits out one silent read.
         keptAt = Date()
         socket.stateUpdateHandler = { [weak self] state in if state != .ready { self?.dropIfKept() } }
         Self.kept.append(self)
@@ -333,8 +335,9 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
                 }
                 if isTryingKept {
                     if parser.status < 200, !eof, error == nil { receive(); return }
-                    // Whatever isn't this piece, a refusal too, is asked for again on a connection of its own.
-                    guard let piece, parser.isPiece(of: piece) else { lost(URLError(.networkConnectionLost)); return }
+                    // Whatever isn't this piece, a refusal too, is asked for again on a connection of its own. Only a busy
+                    // server that says when to come back has answered: asked at once again, it would be asked too soon.
+                    guard let piece, parser.isPiece(of: piece) || parser.isBusy else { lost(URLError(.networkConnectionLost)); return }
                     isTryingKept = false
                     refreshIdleTimeout()
                 }
@@ -433,6 +436,7 @@ private struct StrictMediaHTTPParser {
         guard ends.count == 2, let first = ends[0], let last = ends[1] else { return false }
         return first == piece.lowerBound && last >= first && last <= piece.upperBound && last - first + 1 == length
     }
+    var isBusy: Bool { [429, 503].contains(status) && header("retry-after") != nil }
     /// Nothing came after the answer, and the server holds the connection open.
     var leavesConnection: Bool { complete && pending.isEmpty && !saysClose }
     private static func isHeaderName(_ name: String) -> Bool {
