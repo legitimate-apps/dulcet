@@ -80,7 +80,9 @@ final class WatchSync: NSObject, ObservableObject, WCSessionDelegate {
         for account in Set(library.pending.map(\.account)) {
             let batch = Array(library.pending.lazy.filter { $0.account == account }.prefix(32))
             guard let data = try? WatchWire.pack(batch),
-                  !session.outstandingUserInfoTransfers.contains(where: { $0.userInfo[WatchWire.reports] as? Data == data })
+                  !session.outstandingUserInfoTransfers.contains(where: {
+                      WatchWire.unpack([WatchReport].self, $0.userInfo[WatchWire.reports] as? Data)?.first?.source == batch.first?.source
+                  })
             else { continue }
             session.transferUserInfo([WatchWire.reports: data])
         }
@@ -89,6 +91,10 @@ final class WatchSync: NSObject, ObservableObject, WCSessionDelegate {
     private func apply(_ data: Data?) {
         guard let next = WatchWire.unpack(WatchManifest.self, data) else { return }
         if let queue = library.queue, !next.accounts.contains(queue.account) { stopPlayback?() }
+        for transfer in session.outstandingUserInfoTransfers {
+            if let report = WatchWire.unpack([WatchReport].self, transfer.userInfo[WatchWire.reports] as? Data)?.first,
+               !next.accounts.contains(report.account) { transfer.cancel() }
+        }
         library.replace(with: next)
         if save(clean: true) { publish() }
     }

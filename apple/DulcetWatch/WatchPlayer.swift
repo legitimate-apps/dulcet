@@ -74,12 +74,13 @@ final class WatchPlayer: ObservableObject {
         clear()
         sync.library.queue = .init(listID: list.id, account: list.account,
                                    songs: shuffled ? songs.shuffled() : songs, index: index)
-        sync.save(clean: true)
+        if sync.save(clean: true) { sync.sendReports() }
         resume()
     }
 
     func resume() {
-        guard sync.library.queue != nil else { return }
+        guard sync.library.queue != nil, !wantsPlayback else { return }
+        if item?.status == .failed { clear() }
         failed = false
         interrupted = false
         wantsPlayback = true
@@ -119,9 +120,9 @@ final class WatchPlayer: ObservableObject {
         wantsPlayback = false
         interrupted = false
         player.pause()
-        sample()
+        finish()
         metadata()
-        sync.save()
+        if sync.save() { sync.sendReports() }
     }
 
     private func clear() {
@@ -164,7 +165,7 @@ final class WatchPlayer: ObservableObject {
         sync.library.queue = queue.songs.indices.contains(next)
             ? WatchQueue(listID: queue.listID, account: queue.account, songs: queue.songs, index: next)
             : nil
-        sync.save(clean: true)
+        if sync.save(clean: true) { sync.sendReports() }
     }
 
     private func sample() {
@@ -198,7 +199,6 @@ final class WatchPlayer: ObservableObject {
         guard let queue = sync.library.queue, queue.began > 0, queue.duration > 0 else { return }
         sync.library.report(queue.account, queue.current.raw, began: queue.began,
                             heard: Int64(queue.heard * 1000), duration: Int64(queue.duration * 1000))
-        sync.sendReports()
     }
 
     func heart() {

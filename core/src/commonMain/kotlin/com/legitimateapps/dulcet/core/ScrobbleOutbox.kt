@@ -126,7 +126,10 @@ internal class PersistentScrobbleOutbox(
     ): Boolean = database.transactionWithResult {
         val entries = database.libraryDepthQueries
         val server = item.providerInstanceId
-        val last = entries.selectEntry(server, "watch.receipt", source).executeAsOneOrNull()?.toLong() ?: 0L
+        // Keep the last submitted start across heart taps and pauses within one listen.
+        val cursor = entries.selectEntry(server, "watch.receipt", source).executeAsOneOrNull()
+        val last = cursor?.substringBefore(':')?.toLong() ?: 0L
+        var submitted = cursor?.substringAfter(':', "0")?.toLong() ?: 0L
         if (sequence <= last) return@transactionWithResult true
         if (sequence != last + 1) return@transactionWithResult false
         when (heart) {
@@ -134,13 +137,14 @@ internal class PersistentScrobbleOutbox(
             -1 -> {
                 require(beganMillis > 0 && durationMillis > 0 && heardMillis >= 0)
                 val threshold = ScrobbleAccumulator.thresholdFor(durationMillis.milliseconds)
-                if (threshold != null && heardMillis.milliseconds >= threshold) {
+                if (beganMillis != submitted && threshold != null && heardMillis.milliseconds >= threshold) {
+                    submitted = beganMillis
                     persistSynchronously(RecordedPlaybackEvent.SubmittedPlay(item, PlaybackWallClockTime(beganMillis)))
                 }
             }
             else -> error("Invalid heart")
         }
-        entries.putEntry(server, "watch.receipt", source, sequence.toString(), 0L)
+        entries.putEntry(server, "watch.receipt", source, "$sequence:$submitted", 0L)
         true
     }
 

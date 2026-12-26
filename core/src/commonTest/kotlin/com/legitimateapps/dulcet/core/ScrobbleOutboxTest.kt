@@ -44,6 +44,8 @@ class ScrobbleOutboxTest {
             assertEquals(0, outbox.count())
             repeat(2) { assertTrue(report(3, 0, 1)) }
             assertEquals(1, hearts)
+            assertTrue(report(4, 120_000))
+            assertEquals(0, outbox.count())
         } finally {
             driver.close()
         }
