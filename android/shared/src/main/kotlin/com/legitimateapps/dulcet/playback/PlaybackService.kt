@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Binder
 import android.os.IBinder
+import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.compose.runtime.getValue
@@ -147,11 +148,13 @@ class PlaybackService : MediaLibraryService() {
                 actionFactory: MediaNotification.ActionFactory,
                 callback: MediaNotification.Provider.Callback,
             ): MediaNotification {
-                (notice as? Opening)?.created = true
                 return provider.createNotification(mediaSession, mediaButtonPreferences, actionFactory) {
                     // Artwork can arrive after a new tap, bypassing onUpdateNotificationAsync.
-                    if (session === mediaSession && notice === Media3) callback.onNotificationChanged(it)
-                }
+                    if (session === mediaSession && notice === Media3) {
+                        mediaNotification = it.notification
+                        callback.onNotificationChanged(it)
+                    }
+                }.also { mediaNotification = it.notification }
             }
         })
         val settings = StreamingQualitySettings.get(this)
@@ -436,12 +439,12 @@ class PlaybackService : MediaLibraryService() {
 
     private var delivered: PlaybackStart? = null
     private var promoted: Long? = null
+    private var mediaNotification: android.app.Notification? = null
     private sealed interface Notice
     private object Media3 : Notice
     private object Removed : Notice
     private class Opening(val generation: Long, val title: String?) : Notice {
         var handover: Job? = null
-        var created = false
     }
     private var notice: Notice = Media3
         set(value) {
@@ -490,7 +493,7 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     private fun deliver(start: PlaybackStart) {
-        if ((notice as? Opening)?.generation != start.generation) promote(start, start.generation)
+        promote(start, start.generation)
         if (pending !== start || !start.job.isActive || (notice as? Opening)?.generation != start.generation) return
         val player = if (releaseBindings.get() == 0) ensurePlayback() else null
         if (player == null || player.providerInstanceId != start.accountId || pending !== start) {
@@ -508,6 +511,7 @@ class PlaybackService : MediaLibraryService() {
     private fun removeStart() {
         // Restoring a paused, prepared queue can provoke more updates, even minutes later.
         notice = Removed
+        mediaNotification = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java)?.cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
         if (startId != 0) stopSelfResult(startId)
@@ -533,14 +537,12 @@ class PlaybackService : MediaLibraryService() {
         if (opening.handover == null || !startInForegroundRequired || playback?.state?.value?.playWhenReady != true)
             return Futures.immediateFuture(null)
         // A completed update may mean removal instead of a post if the controller disconnected.
-        opening.created = false
+        mediaNotification = null
         val update = super.onUpdateNotificationAsync(session, true)
         update.addListener({
             if (notice === opening && this.session === session) {
-                if (runCatching { update.get() }.isSuccess && opening.created) notice = Media3
-                else if (!opening.created) runCatching {
-                    startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification(opening))
-                }
+                if (runCatching { update.get() }.isSuccess && mediaNotification != null) notice = Media3
+                else if (mediaNotification == null) answerStart()
             }
         }, { task -> serviceScope.launch { task.run() } })
         return update
@@ -552,49 +554,84 @@ class PlaybackService : MediaLibraryService() {
         libraryCallback?.openConnectionForPlayback(controller)
     }
 
+    // A foreground start can arrive after Pause, or after another tap replaced its notification.
+    @OptIn(UnstableApi::class)
+    private fun answerStart(): Boolean = try {
+        val current = when (val owner = notice) {
+            is Opening -> notification(owner)
+            Media3 -> mediaNotification
+            Removed -> null
+        }
+        startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID,
+            current ?: notification(Opening(MEDIA_BUTTON, null)))
+        true
+    } catch (_: RuntimeException) { false }
+
+    @OptIn(UnstableApi::class)
+    private fun restorePaused() {
+        if (pending != null || playback?.state?.value?.playWhenReady == true) return
+        if (notice === Removed || session == null) {
+            removeStart()
+            return
+        }
+        notice = Media3
+        stopForeground(if (mediaNotification == null) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+        triggerNotificationUpdate()
+        if (mediaNotification == null && startId != 0) stopSelfResult(startId)
+    }
+
     @OptIn(UnstableApi::class)
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent != null && (intent.action == START_SELECTION || intent.action == PAUSE_SELECTION)) {
-            val generation = intent.getLongExtra(GENERATION, -1L)
-            val start = pending
-            val opening = notice as? Opening
-            if (intent.action == START_SELECTION && requested == generation) requested = null
-            this.startId = startId
-            if (intent.action == PAUSE_SELECTION) {
+        this.startId = startId
+        if (intent == null) return super.onStartCommand(intent, flags, startId)
+        val generation = intent.getLongExtra(GENERATION, -1L)
+        val start = pending
+        when (intent.action) {
+            PAUSE_SELECTION -> {
                 if (generation == promoted && generation == AndroidPlaybackController.playbackChoice && notice !== Removed) {
                     playback?.pause() ?: start?.job?.cancel()
                 }
-                if (start == null && opening == null && playback?.state?.value?.playWhenReady != true) stopSelfResult(startId)
-            } else if (start != null) {
-                if (generation == start.generation && !start.controller.isCompleted) deliver(start)
-            } else if (playback?.state?.value?.playWhenReady != true) {
-                if (promoted != generation && opening == null) promote(null, generation)
-                removeStart()
+                if (pending == null && playback?.state?.value?.playWhenReady != true) stopSelfResult(startId)
             }
-            return START_NOT_STICKY
-        }
-        this.startId = startId
-        if (intent?.action == Intent.ACTION_MEDIA_BUTTON && pending == null) {
-            val cold = notice !is Opening && (!isPlaybackOngoing || notice === Removed)
-            if (cold) {
-                promote(null, MEDIA_BUTTON)
-                if (notice !is Opening) {
-                    stopSelfResult(startId)
-                    return START_NOT_STICKY
+            START_SELECTION -> {
+                if (requested == generation) requested = null
+                if (start != null && generation == start.generation && !start.controller.isCompleted) deliver(start)
+                else {
+                    answerStart()
+                    if (start == null && playback?.state?.value?.playWhenReady != true) removeStart()
                 }
             }
-            val controller = ensurePlayback()
-            val accountId = playbackAccountId
-            val blockedBySignIn = accountId != null && accountId in SavedAccountConnection.waitingForReconnect.value
-            val canStart = controller != null && controller.canStartFromMediaButton() &&
-                (!blockedBySignIn || controller.state.value.playingDownload)
-            if (!canStart && (cold || !isPlaybackOngoing)) {
-                removeStart()
-                return START_NOT_STICKY
+            Intent.ACTION_MEDIA_BUTTON -> {
+                @Suppress("DEPRECATION")
+                val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                val key = event?.takeIf { it.action == KeyEvent.ACTION_DOWN && it.repeatCount == 0 }?.keyCode
+                val toggle = key == KeyEvent.KEYCODE_HEADSETHOOK || key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                // Notification navigation uses getService. Hardware events can start us in the foreground.
+                val foreground = intent.data == null || toggle || key == KeyEvent.KEYCODE_MEDIA_PLAY
+                val answered = !foreground || answerStart()
+                val controller = ensurePlayback()
+                val playing = pending != null || controller?.state?.value?.playWhenReady == true
+                if (toggle && playing) {
+                    controller?.pause() ?: pending?.job?.cancel()
+                } else if ((toggle || key == KeyEvent.KEYCODE_MEDIA_PLAY) && !playing) {
+                    val blocked = controller?.providerInstanceId?.let { it in SavedAccountConnection.waitingForReconnect.value } == true
+                    if (answered && controller != null && controller.canStartFromMediaButton() &&
+                        (!blocked || controller.state.value.playingDownload)) {
+                        notice = Opening(MEDIA_BUTTON, null)
+                        openConnectionForSystemPlay()
+                        controller.play()
+                        if (controller.state.value.playWhenReady) (notice as? Opening)?.let(::handOver)
+                    }
+                } else {
+                    if (foreground) restorePaused()
+                    return super.onStartCommand(intent, flags, startId)
+                }
+                restorePaused()
             }
-            if (cold) (notice as? Opening)?.let(::handOver)
+            // Media3 pairs its own actionless start with startForeground synchronously.
+            else -> return super.onStartCommand(intent, flags, startId)
         }
-        return super.onStartCommand(intent, flags, startId)
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? =
