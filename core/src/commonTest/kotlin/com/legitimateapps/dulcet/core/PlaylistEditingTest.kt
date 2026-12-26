@@ -99,7 +99,7 @@ class PlaylistEditingTest {
         val session = env.session()
         val detail = env.open(session, LibraryQuery.Playlist(p.id))
         advanceUntilIdle()
-        env.server.detail = { it.substringBeforeLast(",{"id":"song-3"") + "]}" }
+        env.server.detail = { it.substringBeforeLast(",{") + "]}" }
         detail.handle.refresh()
         advanceUntilIdle()
         assertEquals(p.entries, detail.last.items.map { it.rawId })
