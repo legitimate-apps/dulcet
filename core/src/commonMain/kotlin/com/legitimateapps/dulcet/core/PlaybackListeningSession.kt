@@ -137,17 +137,25 @@ internal class AutoplayCandidateSource(
         val sources = buildList {
             if (artistId != null) add(AutoplaySource("getSimilarSongs2", "similarSongs2", mapOf("id" to artistId, "count" to "$count")))
             add(AutoplaySource("getSimilarSongs", "similarSongs", mapOf("id" to seedRawId, "count" to "$count")))
-            if (artistName != null) add(AutoplaySource("getTopSongs", "topSongs", mapOf("artist" to artistName, "count" to "$count")))
+            if (artistId != null || artistName != null) add(AutoplaySource("getTopSongs", "topSongs", mapOf("count" to "$count")))
             if (genre != null) add(AutoplaySource("getRandomSongs", "randomSongs", mapOf("genre" to genre, "size" to "$count")))
             add(AutoplaySource("getRandomSongs", "randomSongs", mapOf("size" to "$count")))
         }
         for (source in sources) {
             if (found.size >= count) break
-            val body = authorizedRequest(source.endpoint, source.parameters) ?: continue
+            val top = source.endpoint == "getTopSongs"
+            val parameters = if (top) {
+                val byId = artistId != null && 1 in authorizedRequest("getOpenSubsonicExtensions", emptyMap())
+                    ?.let { parseOpenSubsonicExtensionVersions(it, TOP_SONGS_BY_ID) }.orEmpty()
+                val artist = if (byId && artistId != null) "id" to artistId else "artist" to (artistName ?: continue)
+                source.parameters + artist
+            } else source.parameters
+            val body = authorizedRequest(source.endpoint, parameters) ?: continue
             val songs = (parseLibraryEnvelope(body)?.payload?.get(source.container) as? JsonObject)
                 ?.get("song") as? JsonArray ?: continue
             for (element in songs) {
                 if (found.size >= count) break
+                if (top && artistId != null && element is JsonObject && !element.creditsArtist(artistId)) continue
                 val track = (element as? JsonObject)?.let { runCatching { it.libraryTrack(providerInstanceId) }.getOrNull() }
                     ?: continue
                 if (seen.add(track.id.rawId)) found += track
@@ -191,6 +199,6 @@ private fun JsonObject.sourceString(name: String): String? =
 private fun JsonObject.optionalSourceId(name: String): String? = sourceString(name)
 
 /** A retryable outage cannot be mistaken for an exhausted recommendation source. */
-private fun DomainError.stopsAutoplaySearch(): Boolean =
+internal fun DomainError.stopsAutoplaySearch(): Boolean =
     this is DomainError.Auth || this is DomainError.Transport || this is DomainError.Server.Busy ||
         (this is DomainError.Server.HttpStatus && status >= 500)

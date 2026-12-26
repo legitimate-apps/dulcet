@@ -1285,10 +1285,21 @@ internal fun parseReaderRandomSongs(body: String): List<CacheTrackRecord> {
     return result.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }
 }
 
-internal fun parseReaderTopSongs(body: String): List<CacheTrackRecord> {
+internal const val TOP_SONGS_BY_ID = "topSongsByArtistId"
+
+internal fun JsonObject.creditsArtist(artistId: String): Boolean {
+    fun JsonObject.id(field: String) = (get(field) as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+    val ids = (get("artists") as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.id("id") }
+    val primary = id("artistId")
+    return primary == artistId || artistId in ids || (primary == null && ids.isEmpty())
+}
+
+internal fun parseReaderTopSongs(body: String, artistId: String): List<CacheTrackRecord> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val top = payload["topSongs"] as? JsonObject ?: malformed()
-    return top.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }
+    return top.arrayOrEmpty("song").mapNotNull {
+        (it as? JsonObject ?: malformed()).takeIf { song -> song.creditsArtist(artistId) }?.readerTrack(null)
+    }
 }
 
 private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = CacheTrackRecord(
