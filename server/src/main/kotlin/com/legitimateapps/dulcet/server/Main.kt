@@ -181,6 +181,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     internal val playlistPictures = com.legitimateapps.dulcet.server.media.PlaylistPictures(db, access, songPictures)
     val catalog = Catalog(db, access).also { it.ownPictures = songPictures::albums }
     internal val songOrders = com.legitimateapps.dulcet.server.api.SongOrders(db, access)
+    internal val librarySnapshots = com.legitimateapps.dulcet.server.api.LibrarySnapshots(db, access)
     internal val catalogCounts = com.legitimateapps.dulcet.server.api.CatalogCounts(db, access, catalog)
     val home = HomeRecommendations(this)
     val radioSkips = RadioSkips(db)
