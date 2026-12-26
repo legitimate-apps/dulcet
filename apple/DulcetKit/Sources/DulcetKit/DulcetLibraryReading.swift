@@ -784,14 +784,18 @@ public final class DulcetLibrarySession {
         reader.setOnline(false)
     }
 
+    func discardStoredPages() {
+        pageFiles?.removeAll()
+    }
+
     /// Closes the reader. `completion` runs once its thread has stopped, which is when the
     /// account's rows may be deleted (§14.7 step 6).
-    public func close(completion: @escaping @MainActor () -> Void = {}) {
+    public func close(discardPages: Bool = true, completion: @escaping @MainActor () -> Void = {}) {
         // Closing is what comes before an account's rows are deleted.
 #if !os(tvOS)
         playerCover = nil
 #endif
-        pageFiles?.removeAll()
+        if discardPages { discardStoredPages() }
         // A reader waiting for the previous one to close is never made.
         awaitingOpen = nil
 #if !os(tvOS)

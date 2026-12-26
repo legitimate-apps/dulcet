@@ -1313,8 +1313,10 @@ func keepingAccountAfterCleanupFailurePreservesPersistedCredential(cleanupTimesO
 }
 
 @Test @MainActor
-func accountRemovalDeletesCredentialAfterMusicAndBeforeArtwork() async throws {
+func signOutAsksAboutTheLastPlayBeforeDeletingMusicThenCredentialsThenArtwork() async throws {
     var events: [String] = []
+    let playback = ControlledPlaybackController()
+    var pending: Int64 = 0
     let connector = ControlledAccountConnector()
     let libraryBrowser = ControlledLibraryBrowser(onCancel: { events.append("library-cancel") })
     let artworkFetcher = ControlledArtworkFetcher(onRemove: { _ in events.append("artwork-remove") })
@@ -1328,8 +1330,13 @@ func accountRemovalDeletesCredentialAfterMusicAndBeforeArtwork() async throws {
         credentialStore: credentials,
         libraryBrowser: libraryBrowser,
         artworkFetcher: artworkFetcher,
+        playbackController: playback,
         downloadController: downloads,
-        providerInstanceIDFactory: { "provider-instance-fixture" }
+        providerInstanceIDFactory: { "provider-instance-fixture" },
+        countAccountPendingChanges: { id in
+            #expect(id == "provider-instance-fixture")
+            return pending
+        }
     )
     let store = DulcetPresentationStore(source: source)
     store.accountServerURL = "https://music.example.invalid"
@@ -1343,6 +1350,7 @@ func accountRemovalDeletesCredentialAfterMusicAndBeforeArtwork() async throws {
     store.selectDestination(.library)
     #expect(libraryBrowser.operations.single?.cancelCount == 0)
 
+    playback.onDisconnect = { pending = 1 }
     store.removeAccount()
 
     #expect(events == ["library-cancel"])
@@ -1355,7 +1363,13 @@ func accountRemovalDeletesCredentialAfterMusicAndBeforeArtwork() async throws {
     #expect(store.selectedDestination == .settings)
     #expect(libraryBrowser.requests.count == 1)
 
+    await settleSearchTask(until: { store.signOutOffer != nil })
+    #expect(store.signOutOffer?.pendingCount == 1)
+    #expect(events == ["library-cancel"])
+    #expect(try credentials.load() != nil)
+    store.signOutDiscardingChanges()
     await settleSearchTask(until: { events.count == 4 })
+    #expect(store.signOutOffer == nil)
 
     #expect(events == [
         "library-cancel",
@@ -2196,6 +2210,7 @@ private final class ControlledArtworkOperation: DulcetArtworkFetchOperation {
 @MainActor
 private final class ControlledPlaybackController: DulcetPlaybackControlling {
     var onOfflineConfigure: (() -> Void)?
+    var onDisconnect: (() -> Void)?
     private var handler: (@MainActor (DulcetPlaybackPresentation) -> Void)?
     private(set) var offlineConfiguredProviderInstanceID: String?
     private(set) var configuredProviderInstanceID: String?
@@ -2246,6 +2261,7 @@ private final class ControlledPlaybackController: DulcetPlaybackControlling {
 
     func disconnect() {
         disconnectCount += 1
+        onDisconnect?()
         publish(.unavailable)
     }
 

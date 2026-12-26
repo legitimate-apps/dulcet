@@ -41,6 +41,8 @@ presentation = source('apple/DulcetKit/Sources/DulcetKit/AccountConnectionPresen
 extra = ['watchRemovalStep', 'logRemovalFailure'] if 'func watchRemovalStep(' in presentation else []
 if 'func completeCommittedRemoval(' in presentation:
     extra.append('completeCommittedRemoval')
+if 'func recoverAccount(' in presentation:
+    extra.append('recoverAccount')
 methods = '\n'.join(method(presentation, name) for name in
                     ['removeAccount', 'failAccountRemoval', 'cancelAccountRemoval', 'dismissAccountRemovalFailure'] + extra)
 
@@ -154,7 +156,13 @@ __FRAMING__
     var closes = 0
     var hold = false
     var pending: (() -> Void)?
-    func close(_ completion: @escaping () -> Void) {
+    struct ReaderAccount { let providerInstanceID: String }
+    struct Pending { let count: Int64? }
+    var account: ReaderAccount? = nil
+    var reader: Int? = nil
+    func pendingChangeCount(_ completion: (Pending) -> Void) { completion(Pending(count: 0)) }
+    func discardStoredPages() {}
+    func close(discardPages: Bool = true, _ completion: @escaping () -> Void) {
         closes += 1
         if hold { pending = completion } else { completion() }
     }
@@ -209,6 +217,7 @@ struct Snapshot {
     var accountRemovalWatchdog: Task<Void, Never>?
     var accountRemovalTimeout: Duration = .milliseconds(20)
     var finished = false
+    var countAccountPendingChanges: (@MainActor (String) -> Int64?)?
     var librarySession: ReaderSession?
     var reopenedReaders = 0
     func openConnectedReader(account: String, request: String) { reopenedReaders += 1 }

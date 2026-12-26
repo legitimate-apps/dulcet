@@ -707,6 +707,8 @@ public protocol DulcetSavedServerManaging: AnyObject {
     var pendingReplacementChanges: DulcetSignOutOffer? { get }
     /// Counts unsent changes for the active account directly from storage when no reader is open.
     func pendingAccountChangeCount() -> Int64?
+    var signOutAccountID: String? { get }
+    func signOut(discarding count: Int64?, askAgain: @escaping @MainActor (Int64?) -> Void)
     /// How many downloads of the account in use would leave with it, as far as it can be read.
     var downloadsOfAccount: Int { get }
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
@@ -1763,6 +1765,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             retrySavedReconnect(after: failure)
             return true
         } catch { return false }
+    }
+
+    public var signOutAccountID: String? { providerInstanceID }
+
+    public func signOut(discarding count: Int64?, askAgain: @escaping @MainActor (Int64?) -> Void) {
+        guard accountRemovalStatus != .removing, pendingConnection == nil else { return }
+        savedReconnectEnabled = false
+        cancelReconnectRetry()
+        removeAccount(discarding: count, askAgain: askAgain)
     }
 
     public func pendingAccountChangeCount() -> Int64? {
@@ -3393,7 +3404,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         }
     }
 
-    private func removeAccount() {
+    private func removeAccount(discarding agreed: Int64? = 0,
+                               askAgain: @escaping @MainActor (Int64?) -> Void = { _ in }) {
         endProtectedDataWait()
         cancelLocalNetworkWatch()
         guard accountRemovalStatus != .removing, hasRemovableAccount else { return }
@@ -3419,23 +3431,33 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let downloadController = downloadController
         let removeSaved = removeSavedAccountData
         let session = librarySession
+        let countChanges = countAccountPendingChanges
         // Independent tasks are intentional: a task group would wait forever for a
         // cleanup adapter that ignores cancellation, even after its timeout won.
         watchRemovalStep("reader", id: removalID)
         accountRemovalTask = Task { [weak self] in
             await withTaskCancellationHandler {
-                // Close the reader before deleting anything of the account's, so nothing it is
-                // still writing outlives the sign-out (§14.7 step 6).
+                // Production can count durable changes after the last reader write. Adapters
+                // without a database counter need their reader for the final count.
+                var latest: Int64? = 0
                 if let session {
-                    await withCheckedContinuation { continuation in
-                        session.close { continuation.resume() }
+                    if countChanges == nil, session.reader != nil, session.account?.providerInstanceID == removedServerID {
+                        latest = await withCheckedContinuation { done in
+                            session.pendingChangeCount { done.resume(returning: $0.count) }
+                        }
                     }
-                    guard !Task.isCancelled else {
-                        self?.failAccountRemoval(removalID)
-                        return
+                    guard self?.accountRemovalID == removalID, !Task.isCancelled else { return }
+                    await withCheckedContinuation { continuation in
+                        session.close(discardPages: false) { continuation.resume() }
                     }
                 }
                 guard let self, self.accountRemovalID == removalID, !Task.isCancelled else { return }
+                if let removedServerID, let countChanges { latest = countChanges(removedServerID) }
+                if let agreed, latest.map({ $0 > agreed }) ?? true {
+                    self.recoverAccount(askingAgain: true)
+                    askAgain(latest)
+                    return
+                }
                 let downloadsRemoved: Bool
                 if let removedServerID, let removeSaved {
                     self.watchRemovalStep("transfers", id: removalID)
@@ -3465,6 +3487,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 #endif
                         cacheRemover?.removeCachedArtwork(serverID: removedServerID)
                     }
+                    session?.discardStoredPages()
                     self.finishAccountRemoval()
                 }
                 self.watchRemovalStep("credential", id: removalID)
@@ -3527,6 +3550,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             completeCommittedRemoval()
             return
         }
+        recoverAccount(askingAgain: false)
+    }
+
+    private func recoverAccount(askingAgain: Bool) {
         accountRemovalID = nil
         accountRemovalWatchdog?.cancel()
         accountRemovalWatchdog = nil
@@ -3537,14 +3564,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         } else {
             reopenOffline()
         }
-        accountRemovalStatus = .failed
+        accountRemovalStatus = askingAgain ? .idle : .failed
+        if askingAgain { savedReconnectEnabled = true }
         // The reader may have been closed on the way to deleting the credential that is still
         // saved: the account stays, so its library does.
         if case let .connected(account) = currentSnapshot.accountConnection {
             openConnectedReader(account: account, request: currentSnapshot.accountForm)
         }
         publishAccountRemovalState(
-            state: .accountRemovalError,
+            state: askingAgain ? currentSnapshot.accountConnection.accountPresentationState : .accountRemovalError,
             status: currentSnapshot.accountConnection
         )
     }
