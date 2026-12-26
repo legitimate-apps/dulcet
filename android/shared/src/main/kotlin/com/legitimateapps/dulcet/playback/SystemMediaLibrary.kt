@@ -462,9 +462,11 @@ internal class SystemMediaLibrary(
     private var preparing: PlaybackStart? = null
     private var selecting: MediaSession.ControllerInfo? = null
 
+    fun selectingMusic(): Boolean = selecting != null && session?.controllerForCurrentRequest == selecting
+
     fun playSelection(): Boolean {
         val start = preparing?.takeIf { it.job.isActive && it.generation == AndroidPlaybackController.playbackChoice }
-            ?: return selecting != null && session?.controllerForCurrentRequest == selecting
+            ?: return selectingMusic()
         PlaybackService.takeOver(start)
         AndroidPlaybackController.playChoice(start.job)
         return true

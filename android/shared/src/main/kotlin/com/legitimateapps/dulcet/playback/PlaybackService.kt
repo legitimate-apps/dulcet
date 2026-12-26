@@ -640,9 +640,10 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void?> {
         // Android 12 and 12L can defer Play until this foreground check returns,
-        // outside the controller interaction. Post the update but decline that extra Play.
+        // outside the controller interaction. Give it to the selection now and decline the late one.
         val update = updateNotification(session, startInForegroundRequired)
-        return if (android.os.Build.VERSION.SDK_INT in 31..32 && libraryCallback?.selectingMusic() == true)
+        return if (android.os.Build.VERSION.SDK_INT in 31..32 && startInForegroundRequired &&
+            libraryCallback?.run { selectingMusic() && playSelection() } == true)
             Futures.immediateCancelledFuture() else update
     }
 
