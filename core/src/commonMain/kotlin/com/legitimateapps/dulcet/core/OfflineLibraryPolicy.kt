@@ -351,21 +351,6 @@ internal class OfflineLibraryPolicy(
         )
     }
 
-    /** Retained complete/stale downloads whose full-size cover and lyrics should be kept offline. */
-    fun protectedDownloadedAssets(serverId: String): List<DownloadedTrackAssetTarget> {
-        require(serverId.isNotBlank())
-        engine.requireMediaBinding(serverId)
-        val seen = mutableSetOf<String>()
-        val targets = mutableListOf<DownloadedTrackAssetTarget>()
-        engine.records(serverId)
-            .asSequence()
-            .filter { (it.state == DownloadState.Complete || it.state == DownloadState.Stale) && !isCache(it.identity) }
-            .forEach { row ->
-                if (seen.add(row.identity.rawId)) targets += downloadedAsset(serverId, row.identity.rawId)
-            }
-        return targets
-    }
-
     /** What belongs to one song: its cover, and what its lyrics are asked for by. */
     fun downloadedAsset(serverId: String, rawId: String): DownloadedTrackAssetTarget {
         val track = database.seenCacheQueries.selectTrack(serverId, rawId).executeAsOneOrNull()
@@ -830,6 +815,29 @@ internal fun carryPlaylistDownloadIntent(database: DulcetDatabase, serverId: Str
         .firstOrNull { it.category == PLAYLIST_DOWNLOAD_CATEGORY && it.raw_id == localId } ?: return
     queries.deleteEntry(serverId, PLAYLIST_DOWNLOAD_CATEGORY, localId)
     if (kept) queries.putEntry(serverId, PLAYLIST_DOWNLOAD_CATEGORY, serverPlaylistId, intent.value_, intent.issue_seq)
+}
+
+internal fun readProtectedDownloadAssets(database: DulcetDatabase, serverId: String): List<DownloadedTrackAssetTarget> {
+    val rows = database.offlineLibraryQueries.selectProtectedDownloadAssets(serverId).executeAsList().distinctBy { it.raw_id }
+    fun firstArtists(kind: String, role: String, ids: List<String>): Map<String, String> = buildMap {
+        ids.chunked(500).forEach { batch ->
+            database.seenCacheQueries.selectCreditsForSearch(serverId, kind, batch).executeAsList().forEach {
+                if (it.role == role && it.owner_raw_id !in this) put(it.owner_raw_id, it.name)
+            }
+        }
+    }
+    val tracks = firstArtists("track", "track_artist", rows.map { it.raw_id })
+    val albumIds = rows.filter { it.raw_id !in tracks }.mapNotNull { it.album_raw_id }.distinct()
+    val albums = firstArtists("album", "album_artist", albumIds)
+    return rows.map { row ->
+        DownloadedTrackAssetTarget(
+            rawId = row.raw_id,
+            artist = tracks[row.raw_id] ?: row.album_raw_id?.let(albums::get),
+            title = row.title,
+            artworkKey = row.album_key ?: row.track_key,
+            trackArtworkKey = row.track_key?.takeIf { it != row.album_key },
+        )
+    }
 }
 
 /**

@@ -1385,12 +1385,9 @@ public class AppleDownloadClient(
             stats.automaticOnlyCount, stats.automaticOnlyBytes)
     } catch (_: Throwable) { AppleOfflineLibraryStorageDto(false, 0, 0, 0, 0, 0, 0, "persistence") }
 
-    public fun protectedDownloadedAssets(): List<AppleDownloadedTrackAssetDto> = try {
-        requireReconciled()
-        requireNotNull(offline).protectedDownloadedAssets(account.providerInstanceId).map {
-            AppleDownloadedTrackAssetDto(it.rawId, it.artist, it.title, it.artworkKey, it.trackArtworkKey)
-        }
-    } catch (_: Throwable) { emptyList() }
+    /** Completion runs on the planner lane so the Swift values are built there too. */
+    public fun readProtectedDownloadedAssets(completion: (List<DownloadedTrackAssetTarget>?) -> Unit): AppleDownloadOperation =
+        readOnPlanner(completion, ::readProtectedDownloadAssets)
 
     public fun downloadedAsset(rawId: String): AppleDownloadedTrackAssetDto? = try {
         requireReconciled()
@@ -1449,6 +1446,21 @@ public class AppleDownloadClient(
                 plan?.hydration?.let { AppleOfflineLibraryHydrationDto(it.enabled, it.albumIds, it.trackIds, it.playlistIds) },
             )
             try { completion(dto) } catch (_: Throwable) { }
+        }
+    }
+
+    private fun <T> readOnPlanner(completion: (T?) -> Unit, read: (DulcetDatabase, String) -> T): AppleDownloadOperation {
+        val serverId = account.providerInstanceId
+        val held = if (reconciled && !closed && !initializationFailed) engine?.heldMediaBinding(serverId) else null
+        return AppleDownloadOperationImpl(scope) {
+            withContext(plannerLane) {
+                val result = if (held == null) null else try {
+                    openPlanner()?.readBound(serverId, held.epoch) { read(it, serverId) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) { null }
+                try { completion(result) } catch (_: Throwable) { }
+            }
         }
     }
 

@@ -1807,10 +1807,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let generation = reconciliationGeneration
         assetsSyncTask = Task { @MainActor [weak self] in
             defer {
-                self?.assetsSyncTask = nil
-                if self?.assetsSyncPending == true {
-                    self?.assetsSyncPending = false
-                    self?.scheduleDownloadedAssetsSync()
+                if !Task.isCancelled {
+                    self?.assetsSyncTask = nil
+                    if self?.assetsSyncPending == true {
+                        self?.assetsSyncPending = false
+                        self?.scheduleDownloadedAssetsSync()
+                    }
                 }
             }
             guard let self, generation == reconciliationGeneration,
@@ -1818,16 +1820,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                   let account = self.account,
                   let client = self.client,
                   let sync = self.syncDownloadedAssets else { return }
-            let targets = client.protectedDownloadedAssets().map {
-                DulcetDownloadedAssetTarget(
-                    rawID: $0.rawId,
-                    artist: $0.artist,
-                    title: $0.title,
-                    artworkKey: $0.artworkKey,
-                    trackArtworkKey: $0.trackArtworkKey
-                )
+            let targets: [DulcetDownloadedAssetTarget] = await withCheckedContinuation { continuation in
+                _ = client.readProtectedDownloadedAssets { @Sendable assets in
+                    continuation.resume(returning: (assets ?? []).map {
+                        DulcetDownloadedAssetTarget(rawID: $0.rawId, artist: $0.artist, title: $0.title,
+                                                    artworkKey: $0.artworkKey, trackArtworkKey: $0.trackArtworkKey)
+                    })
+                }
             }
-            guard !targets.isEmpty else { return }
+            guard !Task.isCancelled, generation == reconciliationGeneration, self.client === client,
+                  reconciled, remoteEligible, !identityRejected, allowAutomaticDownloadsOnCurrentNetwork,
+                  !targets.isEmpty else { return }
             await sync(account, targets)
         }
     }
