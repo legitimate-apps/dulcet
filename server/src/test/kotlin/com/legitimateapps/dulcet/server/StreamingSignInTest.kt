@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.streaming.StreamingServices
+import com.legitimateapps.dulcet.server.streaming.objects
 import com.legitimateapps.dulcet.server.streaming.text
 import com.legitimateapps.dulcet.server.v1.j
 import kotlinx.coroutines.CompletableDeferred
@@ -9,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 
@@ -107,5 +109,39 @@ class StreamingSignInTest {
         assertEquals("wait", connect(user, "qobuz", "").text("type"))
         assertEquals("replaced", step(user, "tidal", "").text("reason"))
         assertEquals("tidal", withTimeout(5_000) { aborted.await() })
+    }
+
+    @Test fun `only a yes from this download page gives consent once`() = signIn { assistant, user ->
+        val player = "playback_backend"
+        val consent = "soloist_download_consent"
+        val choice = j("type" to "form", "step_id" to player, "entries" to listOf(j("key" to player, "value" to "soloist")))
+        val terms = j("type" to "form", "step_id" to "soloist_terms", "entries" to listOf(j("key" to consent, "value" to true)))
+        val sent = mutableListOf<JsonObject>()
+        var form = choice
+        assistant.setup = { command, args ->
+            when (command) {
+                "config/providers/setup" -> 200 to j("flow_id" to "one", "type" to "external", "step_id" to "authenticate").toString()
+                "config/flows/get" -> 200 to form.toString()
+                "config/flows/submit" -> {
+                    val values = args.getValue("values") as JsonObject
+                    sent += values
+                    form = if (player in values) terms else choice
+                    200 to form.toString()
+                }
+                else -> null
+            }
+        }
+        fun key(page: JsonObject) = page["fields"].objects().single().text("key")!!
+        connect(user, "spotify", "")
+        val first = key(answer(user, "one", j(), ""))
+        assertEquals(first, key(step(user, "one", "")))
+        for (old in listOf(j(), j(consent to true), j(first to false), j(first to "true"), j("other" to true))) {
+            answer(user, "one", old, "")
+        }
+        assertTrue(sent.isEmpty())
+        val next = key(answer(user, "one", j(first to true), ""))
+        assertNotEquals(first, next)
+        answer(user, "one", j(first to true), "")
+        assertEquals(listOf(j(player to "soloist"), j(consent to true)), sent)
     }
 }
