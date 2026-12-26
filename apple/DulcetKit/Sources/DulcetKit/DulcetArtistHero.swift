@@ -260,6 +260,12 @@ struct DulcetArtistHero<Actions: View>: View {
         .onAppear { picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store) }
         .onChange(of: artwork) { _, _ in picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store) }
         .onChange(of: fallback) { _, _ in picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store) }
+        .onChange(of: store.coversArrive) { _, arrive in
+            // Missed while the server was away, the photo comes when the covers do.
+            if arrive, picture.image == nil || picture.isFallback {
+                picture.load(artwork: artwork, fallback: fallback, pixelHeight: height * 3, store: store)
+            }
+        }
         .onDisappear { picture.cancel() }
     }
 
