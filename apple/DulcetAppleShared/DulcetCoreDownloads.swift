@@ -175,13 +175,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             guard let error = error as? URLError else { return response == nil && error == nil }
             switch error.code {
             case .backgroundSessionRequiresSharedContainer, .backgroundSessionInUseByAnotherProcess,
-                 .backgroundSessionWasDisconnected, .cannotFindHost, .cannotConnectToHost,
+                 .backgroundSessionWasDisconnected, .timedOut, .cannotFindHost, .cannotConnectToHost,
                  .dnsLookupFailed, .notConnectedToInternet, .secureConnectionFailed,
                  .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
                  .serverCertificateNotYetValid, .cannotParseResponse, .badServerResponse, .httpTooManyRedirects:
                 return true
-            case .timedOut:
-                return task.countOfBytesReceived <= 0
             case .networkConnectionLost, .cancelled:
                 return response == nil && task.countOfBytesReceived <= 0
             default: return false
@@ -3313,6 +3311,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let current = stamp?.credentialGeneration.map { $0 == credentialGeneration } ?? !client.connectionsEnrolled
         let resumeData = canResume && current && loaded?.isEmpty == false ? loaded : nil
         let rejectedResumeData = resumedTaskIdentifiers.remove(task.taskIdentifier) != nil && resumeData == nil
+        let outcome: AppleDownloadStatusOutcomeDto
         if let urlError = error as? URLError,
            let reason = urlError.networkUnavailableReason,
            reason == .cellular || reason == .expensive || reason == .constrained,
@@ -3327,27 +3326,23 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             return false
         }
         if end.serverUnavailable {
-            let outcome = client.recordServerAway(downloadIdentifier: downloadIdentifier, resumeData: resumeData,
+            outcome = client.recordServerAway(downloadIdentifier: downloadIdentifier, resumeData: resumeData,
                 routeBaseUrl: routeBaseURL, receivedBytes: task.countOfBytesReceived,
                 wallClockMilliseconds: Date().downloadWallClockMilliseconds)
-            publish(.queued, for: itemID)
-            scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
-            return false
-        }
-        if rejectedResumeData {
-            let outcome = client.rejectResumeData(downloadIdentifier: downloadIdentifier)
-            publish(outcome.retryExhausted ? .failed : .queued, for: itemID)
-            if outcome.retryExhausted { notifyDownloadStopped(rawID: rawID) }
+        } else if rejectedResumeData {
+            let rejected = client.rejectResumeData(downloadIdentifier: downloadIdentifier)
+            publish(rejected.retryExhausted ? .failed : .queued, for: itemID)
+            if rejected.retryExhausted { notifyDownloadStopped(rawID: rawID) }
             return true
+        } else {
+            outcome = client.recordResumeData(downloadIdentifier: downloadIdentifier, data: resumeData,
+                routeBaseUrl: routeBaseURL, receivedBytes: task.countOfBytesReceived,
+                wallClockMilliseconds: Date().downloadWallClockMilliseconds)
         }
-        let outcome = client.recordResumeData(
-            downloadIdentifier: downloadIdentifier, data: resumeData, routeBaseUrl: routeBaseURL,
-            receivedBytes: task.countOfBytesReceived, wallClockMilliseconds: Date().downloadWallClockMilliseconds
-        )
-        publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)
+        publish(outcome.retryExhausted ? .failed : (DulcetDownloadState(rawValue: outcome.state) ?? .interrupted), for: itemID)
         if outcome.retryExhausted { notifyDownloadStopped(rawID: rawID) }
         else { scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value) }
-        return true
+        return outcome.state != "queued"
     }
 
     private var downloadInboxURL: URL {

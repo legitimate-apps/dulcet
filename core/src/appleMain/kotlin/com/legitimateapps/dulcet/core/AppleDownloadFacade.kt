@@ -1093,10 +1093,14 @@ public class AppleDownloadClient(
     private fun holdsQueue(error: DomainError, id: DownloadId): Boolean {
         if (!error.isServerAway()) return false
         if (error !is DomainError.Server.Unknown && error !is DomainError.Server.HttpStatus) return true
-        // A signed-in answer proves reachability. Only a delivered song proves the stream works.
-        val delivered = lastDelivery ?: return true
-        val row = engine?.record(id) ?: return true
-        return row.retryNotBeforeWallClock == null || row.updatedAtWallClock > delivered
+        return !anotherSongArrived(id)
+    }
+
+    // A signed-in answer proves reachability. Only a delivered song proves the stream works.
+    private fun anotherSongArrived(id: DownloadId): Boolean {
+        val delivered = lastDelivery ?: return false
+        val row = engine?.record(id) ?: return false
+        return row.retryNotBeforeWallClock != null && row.updatedAtWallClock <= delivered
     }
 
     @OptIn(ExperimentalForeignApi::class)
@@ -1110,6 +1114,9 @@ public class AppleDownloadClient(
         requireReconciled()
         val policy = requireNotNull(engine)
         val id = DownloadId(downloadIdentifier)
+        if (receivedBytes > 0 && anotherSongArrived(id)) {
+            return recordResumeData(downloadIdentifier, resumeData, routeBaseUrl, receivedBytes, wallClockMilliseconds)
+        }
         val bytes = if (connectionsEnrolled && routeBaseUrl == null) null else resumeData?.toDownloadByteArray()
         if (bytes != null && bytes.isNotEmpty()) {
             policy.recordResumeData(id, bytes, wallClockMilliseconds, receivedBytes, routeBaseUrl ?: account.normalizedBaseUrl)
@@ -1137,7 +1144,7 @@ public class AppleDownloadClient(
         requireReconciled()
         val policy = requireNotNull(engine)
         val downloadId = DownloadId(downloadIdentifier)
-        val gotFurther = if (data == null || data.length == 0uL || !allowsResume(downloadIdentifier) ||
+        val gotFurther = if (data == null || data.length == 0UL || !allowsResume(downloadIdentifier) ||
             (connectionsEnrolled && routeBaseUrl == null)
         ) {
             policy.clearResumeData(downloadId)

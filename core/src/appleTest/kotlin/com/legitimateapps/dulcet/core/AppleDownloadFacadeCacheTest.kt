@@ -66,18 +66,25 @@ class AppleDownloadFacadeCacheTest {
         assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Wav, 1, 1, 1, true))
         val id = client.meteredDownloadIdentifiers().single()
         client.finishDownload(id, 500, "application/json", -1, -1, 2)
+        assertTrue(client.enqueueOriginalDownload("partial", AudioContainer.Wav, 1, 1, 2, true))
+        val partial = client.meteredDownloadIdentifiers().single { it != id }
+        val data = byteArrayOf(1).toData()
+        client.recordServerAway(partial, data, null, 10, 2)
+        assertEquals(0L, client.retryAttemptCount("partial"))
         client.checkServerNow()
         client.identityValidator = { null }
         runBlocking { assertNull(client.validateServerIdentity()) }
         assertEquals(0L, client.retryAttemptCount("broken"))
         assertTrue(client.enqueueOriginalDownload("good", AudioContainer.Wav, 1, 1, 3, true))
-        val good = client.meteredDownloadIdentifiers().single { it != id }
+        val good = client.meteredDownloadIdentifiers().single { it != id && it != partial }
         val file = assertNotNull(client.fileTarget(good).temporaryFilePath).toPath()
         FileSystem.SYSTEM.createDirectories(assertNotNull(file.parent))
         FileSystem.SYSTEM.write(file) { write(waveAudio()) }
         assertEquals("downloaded", client.finishDownload(good, 200, "audio/wav", 60, -1, 4).state)
         client.finishDownload(id, 500, "application/json", -1, -1, 5)
         assertEquals(1L, client.retryAttemptCount("broken"))
+        client.recordServerAway(partial, data, null, 10, 5)
+        assertEquals(1L, client.retryAttemptCount("partial"))
         assertEquals(0L, client.serverNotBefore)
     }
 
