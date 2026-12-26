@@ -49,6 +49,8 @@ internal data class AuthenticatedEndpointResponseHeaders(
     val totalCount: String? = null,
     /** `Cache-Control`, read only by cover art to learn how long the server says an image stays current. */
     val cacheControl: String? = null,
+    /** Strong `ETag` for `If-Range` continuation on original streams. */
+    val etag: String? = null,
 )
 
 private data class AuthenticatedEndpointHttpSnapshot(
@@ -437,6 +439,7 @@ internal class AuthenticatedEndpointClient(
             contentRange = headers[HttpHeaders.ContentRange],
             totalCount = headers["X-Total-Count"],
             cacheControl = headers[HttpHeaders.CacheControl],
+            etag = headers[HttpHeaders.ETag],
         ),
         location = headers[HttpHeaders.Location],
     )

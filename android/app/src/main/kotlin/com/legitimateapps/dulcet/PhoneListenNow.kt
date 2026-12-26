@@ -64,6 +64,12 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
     val failure = if (connection.hasConnectionNotice()) null else states.values.firstNotNullOfOrNull { state ->
         state.value?.let { resources.listenNowFailure(it) }
     }
+    // Somebody who hasn't played anything begins with the server's music, until they have shelves of their own.
+    val start = if (home && blank && failure == null && !connection.hasConnectionNotice()) {
+        listOf(ListenNowShelf.Random, ListenNowShelf.Newest).associateWith { shelf ->
+            rememberSurface(session, "start:${shelf.wireName}") { openListenNow(shelf) }.state.collectAsState().value
+        }.filterValues { it == null || it.freshness == AndroidLibraryFreshness.Loading || it.items.isNotEmpty() }
+    } else emptyMap()
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         topBar = {
@@ -103,7 +109,8 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
                 resume?.let { HistoryResumeCard(account, actions, it) }
                 }
                 if (blank && failure != null) item("unreachable") { ListenNowUnreachable(failure.headline, session) }
-                if (home && blank && failure == null && !connection.hasConnectionNotice()) item("nothingPlayed") {
+                items(start.keys.toList(), key = { "start." + it.wireName }) { LibraryShelf(account, it, start[it], actions, page, myLibrary) }
+                if (home && blank && start.isEmpty() && failure == null && !connection.hasConnectionNotice()) item("nothingPlayed") {
                     EmptyState(DulcetIcons.MusicNote, stringResource(R.string.home_nothing_played),
                         modifier = Modifier.testTag("listenNow.empty"), actionLabel = stringResource(R.string.home_find_music),
                         onAction = { actions.openRoute("new") }, actionTag = "listenNow.findMusic", fillsPage = true)

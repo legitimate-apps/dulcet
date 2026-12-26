@@ -1,11 +1,5 @@
 package com.legitimateapps.dulcet
 
-import androidx.compose.ui.test.getBoundsInRoot
-
-import androidx.compose.ui.test.performScrollToIndex
-import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertIsDisplayed
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
@@ -13,26 +7,31 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import com.legitimateapps.dulcet.core.AndroidAlbumListType
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
-import com.legitimateapps.dulcet.library.toReaderAccount
 import com.legitimateapps.dulcet.library.AlbumSort
 import com.legitimateapps.dulcet.library.LibraryLifecycle
 import com.legitimateapps.dulcet.library.LibraryObservation
 import com.legitimateapps.dulcet.library.LibraryObservationState
 import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.toReaderAccount
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
 import com.legitimateapps.dulcet.search.conformance.PlatformNetwork
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.realTimeMillis
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -42,7 +41,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -73,13 +71,7 @@ class PhoneGenresAndAlbumSortTest {
 
     @After fun close() {
         AndroidLibraryReader.testPageSize = null
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
         context.getSharedPreferences("dulcet.ui", 0).edit().clear().commit()
@@ -126,16 +118,16 @@ class PhoneGenresAndAlbumSortTest {
             .config.getOrElseNullable(SemanticsProperties.VerticalScrollAxisRange) { null }?.let { it.maxValue() > 0f } == true
         fun awaitQuiet(untilFull: Boolean = false) {
             var seen = -1
-            var changed = System.nanoTime()
+            var changed = realTimeMillis()
             var longestGap = 0L
             await("the reads to settle") {
                 val now = offsets().size
-                val at = System.nanoTime()
+                val at = realTimeMillis()
                 if (now != seen) {
                     if (seen >= 0) longestGap = maxOf(longestGap, at - changed)
                     seen = now; changed = at
                     false
-                } else at - changed > maxOf(TimeUnit.MILLISECONDS.toNanos(300), 2 * longestGap) &&
+                } else at - changed > maxOf(300L, 2 * longestGap) &&
                     (!untilFull || overflows())
             }
         }
@@ -449,8 +441,7 @@ class PhoneGenresAndAlbumSortTest {
     private fun savedSort(): String {
         var value: String? = null
         AndroidLibraryReader.forAccount(context, account.toReaderAccount(), true).libraryDepthState { value = it.sort("albums") }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (value == null && System.nanoTime() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        waitOnMain("saved album sort", pollMillis = 5) { value != null }
         return checkNotNull(value)
     }
 
@@ -481,11 +472,6 @@ class PhoneGenresAndAlbumSortTest {
         compose.onNodeWithTag(tag).fetchSemanticsNode().config[LibraryObservation]
 
     private fun await(what: String, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!runCatching(condition).getOrDefault(false)) {
-            compose.waitForIdle()
-            check(System.nanoTime() < deadline) { "never: $what; requests=${server.endpoints()}" }
-            Thread.sleep(10)
-        }
+        waitOnMain(what, compose = compose, detail = { "requests=${server.endpoints()}" }, condition = condition)
     }
 }

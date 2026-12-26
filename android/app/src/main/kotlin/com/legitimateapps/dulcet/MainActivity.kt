@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.joinWorks
 import com.legitimateapps.dulcet.join.here
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencyOwner
+import com.legitimateapps.dulcet.ui.rememberTypedText
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import kotlinx.coroutines.flow.first
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -87,6 +89,7 @@ class MainActivity : ComponentActivity() {
         // A recreated activity has already acted on its launch intent; only a fresh one reads it.
         if (savedInstanceState == null) {
             requests.accept(intent)
+            follow(intent)
         }
         setContent {
             DulcetTheme {
@@ -101,6 +104,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         requests.accept(intent)
+        follow(intent)
+    }
+
+    /** Opened again from the recent apps, the link of back then counts for nothing. */
+    private fun follow(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        JoinLink.read(intent.dataString)?.takeIf { joinWorks || it is JoinLink.Server }?.let { joining.link.value = it }
     }
 }
 
@@ -114,10 +124,14 @@ internal fun AccountConnectScreen(
     val signOut by viewModel.signOut.state.collectAsStateWithLifecycle()
     val adding by viewModel.adding.collectAsStateWithLifecycle()
     val replacement by viewModel.replacement.offer.collectAsStateWithLifecycle()
-    replacement?.let { offer ->
+    replacement?.let showOffer@{ offer ->
+        offer.warning?.let { warning ->
+            SignOutDialogs(warning, viewModel.replacement.callbacks(offer))
+            return@showOffer
+        }
         androidx.compose.material3.AlertDialog(onDismissRequest = { viewModel.replacement.answer(false) },
             modifier = Modifier.testTag("account.replacement"),
-            title = { Text(stringResource(SharedR.string.account_replacement_title)) },
+            title = { Text(stringResource(SharedR.string.account_replacement_title, offer.serverName)) },
             text = { Text(stringResource(SharedR.string.account_replacement_body, offer.downloadCount)) },
             confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.replacement.answer(true) },
                 modifier = Modifier.testTag("account.replacement.confirm")) { Text(stringResource(SharedR.string.account_replacement_confirm)) } },
@@ -147,12 +161,14 @@ internal fun AccountConnectScreen(
         SigningOutSurface(signOut, signOutCallbacks)
         return
     }
+    if (joining != null) JoinLinked(joining, viewModel, storedAccount?.normalizedBaseUrl, adding)
     if (storedAccount != null && !adding) {
         val actions = remember(storedAccount) {
             AccountActions(
                 serverName = runCatching { java.net.URI(storedAccount.normalizedBaseUrl).host }.getOrNull()
                     ?.takeIf { it.isNotBlank() } ?: storedAccount.normalizedBaseUrl,
                 username = storedAccount.username,
+                activeServerId = storedAccount.providerInstanceId,
                 requestSignOut = viewModel.signOut::request,
                 savedServers = viewModel.savedAccounts(), selectServer = viewModel::switchServer,
                 addServer = viewModel::addServer,
@@ -161,7 +177,7 @@ internal fun AccountConnectScreen(
         }
         CompositionLocalProvider(LocalAccountActions provides actions) {
             androidx.compose.runtime.key(storedAccount.providerInstanceId) {
-                PhoneApp(storedAccount, searchDependencies, requests, restoredAccount = true)
+                PhoneApp(storedAccount, searchDependencies, requests, restoredAccount = true, streamingOwner = viewModel.streaming)
             }
         }
         return
@@ -194,6 +210,43 @@ internal fun AccountConnectScreen(
         onCancelAdding = if (adding) viewModel::cancelAdding else null,
         onJoin = if (joining != null && joinWorks) ({ joinOpen = true }) else null,
     )
+}
+
+/** What a link brought, as far as the account comes into it. [signedInAt] is the server that is open here. */
+@Composable
+private fun JoinLinked(joining: JoinViewModel, account: AccountConnectViewModel, signedInAt: String?, adding: Boolean) {
+    val link by joining.link.collectAsStateWithLifecycle()
+    val done = { joining.link.value = null }
+    val signInFirst = stringResource(SharedR.string.join_add_sign_in_first, joining.helping.me.kind.here(LocalContext.current))
+    when (val now = link) {
+        is JoinLink.NewDevice -> LaunchedEffect(now, signedInAt) {
+            if (signedInAt == null) {
+                joining.notice.value = signInFirst
+                done()
+            } else if (adding) account.cancelAdding()
+        }
+        // Nobody is asked about an address that only leads home: it stands in the form, and nothing is sent yet.
+        is JoinLink.Server -> if (signedInAt == null && JoinLink.isAtHome(now.address)) {
+            LaunchedEffect(now) {
+                account.updateServerUrl(now.address)
+                done()
+            }
+        } else if (signedInAt != null && JoinLink.isSame(now.address, signedInAt)) {
+            LaunchedEffect(now) { done() }
+        } else androidx.compose.material3.AlertDialog(
+            onDismissRequest = done,
+            modifier = Modifier.testTag("join.server"),
+            title = { Text(stringResource(SharedR.string.join_your_server)) },
+            text = { Text(now.address) },
+            confirmButton = { androidx.compose.material3.TextButton({
+                if (signedInAt != null) account.addServer()
+                account.updateServerUrl(now.address)
+                done()
+            }, Modifier.testTag("join.server.yes")) { Text(stringResource(SharedR.string.join_your_server_yes)) } },
+            dismissButton = { androidx.compose.material3.TextButton(done, Modifier.testTag("join.server.no")) { Text(stringResource(SharedR.string.join_no)) } },
+        )
+        null -> Unit
+    }
 }
 
 /** What has to be said over whichever page is there: how letting somebody in ended after its page was left, and where the music stayed. */
@@ -238,6 +291,9 @@ private fun AccountConnectContent(
     val density = LocalDensity.current
     // StateFlow can conflate a fast retry that produces the same validation error.
     var submissions by remember { mutableIntStateOf(0) }
+    val address = rememberTypedText(state.serverUrl, onServerUrlChanged)
+    val username = rememberTypedText(state.username, onUsernameChanged)
+    val password = rememberTypedText(state.password, onPasswordChanged)
     var submittedAddress by remember { mutableStateOf(state.serverUrl) }
     val addressFailure = (state.status as? AccountConnectStatus.Failed)?.presentation?.takeIf {
         it.title == SharedR.string.error_invalid_url_title || it.title == SharedR.string.error_internationalized_url_title
@@ -271,8 +327,8 @@ private fun AccountConnectContent(
                 verticalArrangement = Arrangement.spacedBy(DulcetSpacing.s),
             ) {
                 OutlinedTextField(
-                    value = state.serverUrl,
-                    onValueChange = onServerUrlChanged,
+                    value = address.text,
+                    onValueChange = address::type,
                     label = { Text(stringResource(R.string.server_address)) },
                     placeholder = { Text(stringResource(R.string.server_address_placeholder)) },
                     isError = addressError != null,
@@ -292,8 +348,8 @@ private fun AccountConnectContent(
                 if (addressError != null) AccountStatusCard(status, noticeSemantics, showRecovery = false)
             }
             OutlinedTextField(
-                value = state.username,
-                onValueChange = onUsernameChanged,
+                value = username.text,
+                onValueChange = username::type,
                 label = { Text(stringResource(R.string.username)) },
                 enabled = !connecting,
                 singleLine = true,
@@ -301,8 +357,8 @@ private fun AccountConnectContent(
                 modifier = Modifier.fillMaxWidth().testTag("account.username"),
             )
             OutlinedTextField(
-                value = state.password,
-                onValueChange = onPasswordChanged,
+                value = password.text,
+                onValueChange = password::type,
                 label = { Text(stringResource(R.string.password)) },
                 enabled = !connecting,
                 singleLine = true,

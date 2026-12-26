@@ -199,6 +199,12 @@ class HelpingHere(context: Context, scope: CoroutineScope, tell: (String) -> Uni
         home.ready()
         helping.scan(text)
     }
+
+    /** From a link: the phone's own camera read it. */
+    suspend fun read(text: String) {
+        home.ready()
+        helping.read(text)
+    }
 }
 
 /** Null when nobody is signed in, or the saved account can't be read. */

@@ -17,6 +17,7 @@ import kotlin.math.abs
 import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 
 public enum class SearchResultType {
     Track,
@@ -391,7 +392,12 @@ internal class LibrarySearchSession(
     private val library: () -> MyLibrarySearchable? = { null },
 ) {
     private val cache: BoundSeenCache get() = reader.cache
-    private val local = SeenCacheSearch(reader.cache, reader.downloads)
+    private val local = SeenCacheSearch(reader.cache, ::localTrackIds)
+    private var localTracks: Set<String>? = null
+
+    /** One file check per song for the whole query, including the server's answer. */
+    private fun localTrackIds(): Set<String> =
+        localTracks ?: reader.downloads.localTrackRawIds(cache.serverId).also { localTracks = it }
 
     /** Dulcet Server answers one letter with the best-known names that begin with it; others with whatever holds it. */
     private val minimumServerQueryLength: Int get() = if (reader.listsSongsByTitle) 1 else config.minimumServerQueryLength
@@ -432,10 +438,14 @@ internal class LibrarySearchSession(
     val isClosed: Boolean get() = closed
 
     /** One keystroke: publishes the device's rows and schedules the server's. Returns false on a local failure. */
-    fun updateQuery(value: String, checkCurrent: () -> Unit = {}): Boolean {
+    fun updateQuery(
+        value: String,
+        typedAt: TimeMark = reader.config.monotonic.markNow(),
+        checkCurrent: () -> Unit = {},
+    ): Boolean {
         reader.checkConfined()
         try {
-            query(value, checkCurrent)
+            query(value, typedAt, checkCurrent)
             return true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -444,7 +454,11 @@ internal class LibrarySearchSession(
         }
     }
 
-    private fun query(value: String, checkCurrent: () -> Unit = {}) {
+    private fun query(
+        value: String,
+        typedAt: TimeMark = reader.config.monotonic.markNow(),
+        checkCurrent: () -> Unit = {},
+    ) {
         if (closed) return
         checkCurrent()
         generation += 1
@@ -483,7 +497,7 @@ internal class LibrarySearchSession(
         if (!asksServer(trimmed)) return
         val submitted = generation
         serverJob = reader.scope.launch {
-            delay(config.debounceMillis)
+            delay(config.debounceMillis - typedAt.elapsedNow().inWholeMilliseconds)
             if (submitted != generation || closed) return@launch
             startDeadline(submitted)
             readPage(trimmed, submitted) { outcome ->
@@ -495,6 +509,7 @@ internal class LibrarySearchSession(
     private fun asksServer(trimmed: String) = normalizeSearchText(trimmed).isNotEmpty() && trimmed.length >= minimumServerQueryLength
 
     private fun cancelServerRead() {
+        localTracks = null
         serverJob?.cancel()
         serverJob = null
         issuedOnPath = null
@@ -592,6 +607,7 @@ internal class LibrarySearchSession(
     fun republishLocalPlayability() {
         reader.checkConfined()
         if (closed) return
+        localTracks = null
         try {
             publish()
         } catch (cancelled: CancellationException) {
@@ -639,13 +655,21 @@ internal class LibrarySearchSession(
         }
     }
 
+    internal fun retryOnForeground() {
+        if (closed || serverJob?.isActive == true || searchedLibrary != null || !authorized()) return
+        val error = (scope as? SearchScope.DeviceServerFailed)?.error
+        if (error?.automaticRetryFloorMillis() != null || (scope is SearchScope.DeviceOffline && serverUnreachable)) {
+            reReadQuietly(foregroundRetry = true)
+        }
+    }
+
     private fun serverAnswerIsCurrent(): Boolean {
         val readAt = serverReadAt ?: return false
         val epoch = reader.sessionEpoch?.key ?: return false
         return serverReadEpoch == epoch && cache.now() - readAt < reader.config.revalidateWithinMillis
     }
 
-    private fun reReadQuietly() {
+    private fun reReadQuietly(foregroundRetry: Boolean = false) {
         val trimmed = text.trim()
         if (!asksServer(trimmed)) {
             if (scope != SearchScope.DeviceWhileServerPending) query(text)
@@ -655,7 +679,7 @@ internal class LibrarySearchSession(
         cancelServerRead()
         serverJob = reader.scope.launch {
             if (scope == SearchScope.DeviceWhileServerPending) startDeadline(submitted)
-            readPage(trimmed, submitted) { outcome ->
+            readPage(trimmed, submitted, foregroundRetry) { outcome ->
                 adopt(outcome, local.search(trimmed).items) { device, server -> keepPositions(device, server) }
             }
         }
@@ -684,7 +708,7 @@ internal class LibrarySearchSession(
         val returned = server.filter { it.type == SearchResultType.Track && RecordingKey.of(it) != null }
         if (returned.isEmpty()) return device
         val downloaded = if (device.any { it.type == SearchResultType.Track }) {
-            runCatching { reader.downloads.localTrackRawIds(cache.serverId) }.getOrDefault(emptySet())
+            runCatching { localTrackIds() }.getOrDefault(emptySet())
         } else {
             emptySet()
         }
@@ -747,10 +771,15 @@ internal class LibrarySearchSession(
     }
 
     /** A child of the same debounced job. Publish the normal page before waiting for this optional read. */
-    private suspend fun readPage(query: String, submitted: Long, accept: (ServerOutcome) -> Unit) = coroutineScope {
+    private suspend fun readPage(
+        query: String,
+        submitted: Long,
+        foregroundRetry: Boolean = false,
+        accept: (ServerOutcome) -> Unit,
+    ) = coroutineScope {
         // A new keystroke replaces the query, but the server still asked us to wait.
         val previous = (scope as? SearchScope.DeviceServerFailed)?.error
-        val retry = previous is DomainError.Server.Busy || previous?.isGatewayFailure == true
+        val retry = foregroundRetry || previous is DomainError.Server.Busy || previous?.isGatewayFailure == true
         busyUntil?.let { delay(-it.elapsedNow()) }
         if (!authorized() || (retry && !reader.foreground)) return@coroutineScope
         val lyrics = if (config.searchLyrics && query.splitToSequence(' ', '\t', '\n', '\r')
@@ -766,9 +795,9 @@ internal class LibrarySearchSession(
             val wait = ((error as? DomainError.Server.Busy)?.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
             if (error is DomainError.Server.Busy) busyUntil = reader.config.monotonic.markNow() + wait
             publish()
-            if (!reader.foreground || !authorized()) return@coroutineScope
+            if (!reader.foreground || !authorized()) throw CancellationException()
             delay(wait)
-            if (closed || submitted != generation || !reader.foreground || !authorized()) return@coroutineScope
+            if (closed || submitted != generation || !reader.foreground || !authorized()) throw CancellationException()
             floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
             outcome = readServer(query, retry = true)
         }
@@ -879,7 +908,7 @@ internal class LibrarySearchSession(
         checkCurrent()
         val pending = reader.overlay.pending(cache.serverId, items.mapTo(mutableSetOf()) { it.member() })
         val downloaded = if (items.any { it.type == SearchResultType.Track }) {
-            reader.downloads.localTrackRawIds(cache.serverId)
+            localTrackIds()
         } else {
             emptySet()
         }
@@ -889,7 +918,7 @@ internal class LibrarySearchSession(
         val offline = !reader.songsCanStream && items.any { it.type != SearchResultType.Track }
         val local = if (offline) {
             if (items.any { it.type == SearchResultType.Track }) downloaded
-            else runCatching { reader.downloads.localTrackRawIds(cache.serverId) }.getOrNull()
+            else runCatching { localTrackIds() }.getOrNull()
         } else null
         val playableAlbums = mutableSetOf<String>()
         val playableArtists = mutableSetOf<String>()

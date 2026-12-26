@@ -1064,6 +1064,9 @@ public interface AppleLibraryWindowListener {
 
 /** Receives search publications, on the main thread, until the subscription is closed. */
 public interface AppleLibrarySearchListener {
+    /** Copies the rows on the reader's thread before delivery, as for a window. */
+    public fun prepareSearchPublication(publication: AppleLibrarySearchPublication) {}
+
     public fun onSearchPublication(publication: AppleLibrarySearchPublication)
 }
 
@@ -1355,9 +1358,10 @@ public class AppleLibrarySearchSubscription internal constructor(
 
     public fun updateQuery(text: String) {
         if (listener.load() == null) return
+        val typedAt = TimeSource.Monotonic.markNow()
         lastTyped.store(text)
         call(typed = text) { current ->
-            current.updateQuery(text) {
+            current.updateQuery(text, typedAt) {
                 if (lastTyped.load() != text || listener.load() == null || client.isClosed) {
                     throw CancellationException("Search superseded")
                 }
@@ -1468,6 +1472,11 @@ public class AppleLibrarySearchSubscription internal constructor(
             publication.topResultIndex, publication.serverPending,
         )
         memory.shown(numbered.query, numbered.rows)
+        try {
+            listener.load()?.prepareSearchPublication(numbered)
+        } catch (_: Throwable) {
+            // A listener's failure must not stop delivery.
+        }
         client.onMain { deliver(numbered) }
     }
 

@@ -798,8 +798,20 @@ public class ApplePlaybackQueueClient private constructor(
     public fun moveEntry(queueEntryId: String, toIndex: Int): ApplePlaybackQueueTransitionDto =
         runClosed { controllerOrThrow().move(QueueEntryId(queueEntryId), toIndex) }
 
+    public fun moveEntries(queueEntryIds: List<String>, beforeEntryId: String?): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().moveAll(queueEntryIds.mapTo(mutableSetOf(), ::QueueEntryId), beforeEntryId?.let(::QueueEntryId))
+    }
+
+    public fun arrangeUpcoming(queueEntryIds: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().arrangeUpcoming(queueEntryIds.map(::QueueEntryId))
+    }
+
     public fun removeEntry(queueEntryId: String): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().remove(QueueEntryId(queueEntryId))
+    }
+
+    public fun removeEntries(queueEntryIds: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().removeAll(queueEntryIds.mapTo(mutableSetOf(), ::QueueEntryId))
     }
 
     public fun clearUpcoming(): ApplePlaybackQueueTransitionDto = runClosed {

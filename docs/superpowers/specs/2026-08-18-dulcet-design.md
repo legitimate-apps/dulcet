@@ -1905,8 +1905,8 @@ default. The preference is:
   quality, the lighter one is dropped and the playing one goes on.
   Only a track-owned failure of the Automatic MP3 retries the original, once in the same
   listen at the saved position. Connection and account failures retain normal recovery.
-  A foreground 429 waits Retry-After, capped at ten seconds per wait within the transport
-  retry budget. Pause stops polling until Play. Skip, stop and sign-out cancel the wait. Record delivered format
+  A foreground read honours a busy server's `Retry-After` within the transport retry budget (§12.9).
+  Pause stops polling until Play. Skip, stop and sign-out cancel the wait. Record delivered format
   and range support before handing bytes to the decoder. The controller decides seekability
   for both the app and remote controls. Prefer downloads. An online
   original request excludes lighter cache entries. Cache only complete validated representations
@@ -2241,10 +2241,13 @@ Listing route and interruption events is not a policy. The normative policy:
   15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
   monotonic clock (never persisted; a try already under way can still run to the request timeout).
   Finding none of the server's addresses ready is such a loss too, and so is a gateway that could not reach
-  the server (502–504, 520–524, 530) unless its body is JSON or XML: the song keeps what it has. A returning network
-  or path/topology change wakes any waiting or in-flight read immediately so the same item
+  the server (502–504, 520–524, 530) unless its body is JSON or XML. A 503 with a usable `Retry-After`
+  counts as busy like a 429 (§16.14), even if the body is cut short, unless its envelope reports an
+  authentication error. Neither refusal counts against the address. A foreground read waits at least
+  the requested interval or returns `Server.Busy` if it would exceed the remaining transport budget.
+  A returning network or path/topology change wakes a connectivity retry immediately so the same item
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
-  meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
+  meanwhile the engine shows buffering once buffered audio runs out. Any other refusal, rejected
   redirect, validation failure, or TLS/certificate error (`NSURLError` server-certificate family
   and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcode without such
   a tag is never asked again, and a stream that has answered no read fails at once. A connection cut during the
@@ -2264,14 +2267,19 @@ Listing route and interruption events is not a policy. The normative policy:
   and one last try inside 60 s) and fail immediately on single-address accounts. The five-restart
   limit counts recovery episodes (not individual probes inside one continuous outage), stopping
   repeated same-spot drop loops whose episodes each fail within 30 s of song of the one before.
-  Android still enforces `PlaybackRetryPolicy.maximumTotalWait = 60.seconds` (known divergence;
-  Android parity with Apple's 30-minute ride-out is a follow-up).
+  Android matches this 30-minute ride-out (2026-12-25): `AndroidPlaybackDataSource` continues
+  ETag-tagged originals at the exact byte with `If-Range` and opens a beside request after 5 s
+  of silence, while `AndroidPlaybackController` waits up to 30 minutes across single- and
+  multi-address accounts, wakes within a second on network or server return (dropping a hanging
+  open only on a network switch), keeps the queue waiting on Next/Previous without a line, and
+  holds audio focus, becoming-noisy handling and a wake lock only while waiting to play.
   While recovery waits, the time row shows buffering at the last confirmed position. Pause,
   an interruption or a lost output (unplugged or out of range, not a speaker the person picks)
   leaves the song paused there, even at 0:00 before its first sound. A restart already opening
   opens paused. The wait ends without a warning and the network's return starts nothing.
   Play retries the same listen with a fresh time budget. Only progress counts toward a play
   (§15.2). A failure of the song itself still follows §12.12.
+  On Android a recovery that waits when the Play is withdrawn is shown as the failure with Try Again.
 - **A read that falls silent (Apple).** What a dead spot cuts off doesn't fail: it hangs until its connection sends
   again, long after the line is back, or until its own limit of 60 s. So a byte-range read of a raw stream, or of a
   ranged transcode backed by a strong `ETag`, that has
@@ -2899,11 +2907,13 @@ Move Up/Down and Remove actions in place of swipe gestures.
 
 ### 12.14 Sound Check
 
-On iPhone, iPad, Mac and Apple TV, Settings places Sound Check beside Dolby Atmos. The switch
-defaults to off and belongs to the device. A change leaves the playing item alone and rebuilds
-the next preload unless the handoff has already begun. Capture the stereo level once per
-listening session, including bypass. Keep it across seeks, stalls and replacement attempts
-such as route recovery. A promoted preload brings its own session level.
+On iPhone, iPad, Mac and Apple TV, Settings places Sound Check beside Dolby Atmos; on Android
+phone and Android TV, Playback settings show Sound Check with the line "Evens out volume between
+songs.". The switch defaults to off and belongs to the device. A change leaves the playing item
+alone and rebuilds the next preload unless the handoff has already begun (on Android, only when
+the preload's gain changes, so an unchanged prepared song keeps its prefetched bytes). Capture
+the stereo level once per listening session, including bypass. Keep it across seeks, stalls and
+replacement attempts such as route recovery. A promoted preload brings its own session level.
 
 Use the song's gain in dB and linear peak from OpenSubsonic `replayGain.trackGain` and
 `replayGain.trackPeak`, or Dulcet API v1 `loudness.trackGainDb` and `loudness.trackPeak`.
@@ -2917,7 +2927,12 @@ fields independently. Limit the correction to −20…0 dB and cap it at −20 l
 when the peak is known. Install attenuation on the
 AVPlayerItem at time zero before insertion. Each side of a gapless transition or crossfade
 retains its own mix. Listener volume stays independent. Off, unknown gain and actual Atmos
-renditions bypass processing. A stereo fallback uses the song's level.
+renditions bypass processing. A stereo fallback uses the song's level. On Android, a custom
+`MediaCodecAudioRenderer` and 16-bit PCM `AudioProcessor` scale each stream by its `MediaItem`
+gain keyed on `outputStreamOffsetUs` before `AudioTrack` (each crossfade player has its own
+processor; E-AC-3 JOC and AC-4 formats bypass), leaving `player.volume` to listener volume,
+sleep fade and crossfade; when an incoming `AndroidTrack` lacks loudness values while Sound Check
+is on, the controller looks them up off the main thread from `localTrack` and `cache_track`.
 
 Track discovery can delay initial attachment. If discovery is still pending at natural end,
 start the successor immediately at unity on the same asset with ordinary startup recovery.
@@ -9169,6 +9184,23 @@ from the last row reached and shuffles each new portion until the genre ends. An
 playlist play in their order. Play Next and Play Last insert the requested songs, including collections
 such as Favorites, without interrupting the current song. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
 
+**2026-12-25 — Sound Check on Android (§12.14).** Android phone and Android TV gain the
+device-scoped Sound Check switch in Playback settings ("Evens out volume between songs."), off
+by default. Loudness metadata (`trackGainDb`, `trackPeak`) now flows through `AndroidTrack` and
+all Android library/search/radio/download/Auto adapters, with an off-main fallback to `localTrack`
+and `cache_track` when Sound Check is on. A `MediaCodecAudioRenderer` + 16-bit PCM `AudioProcessor`
+scales decoded samples per stream offset before `AudioTrack` (bypassing Atmos MIME types and
+keeping `player.volume` for volume, sleep fade and crossfade), and toggling Sound Check discards
+a prepared preload only when its gain changes.
+
+**2026-12-25 — Android plays on through dead spots (§12.9, §12.12).** Android now matches iPhone's
+30-minute outage ride-out for both single- and multi-address accounts: `AndroidPlaybackDataSource`
+continues ETag-tagged originals in place at the exact byte with `If-Range` (including across bounded
+256 KB recovery pieces) and hedges after 5 s of silence; `AndroidPlaybackController` sets
+`queue.waitsForServer`, wakes immediately on network or server return (cancelling hanging opens on a
+network switch), holds focus, becoming-noisy handling and a wake lock until `Play` reaches Media3,
+and raises Media3's stuck-buffering timeout past 30 minutes.
+
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections
 too, and it stood still six times. The app asks for a song piece by piece over minutes, and each piece waited for the disks anew.
@@ -12223,6 +12255,31 @@ screen. The player and background downloads on Apple's systems use requests sign
 this doesn't hold back. An id is public: this protects from a stranger's machine that happens to
 stand there, not from one that copies the id. Whoever does that gets a device's own key, good until
 it is removed, or the token of a password, which can be sent again. Only `https` prevents that.
+
+**2026-12-25 — A new server at home is found by its bare address, and somebody is asked before going on without encryption.**
+A server that was just set up at home answers on port 4533 without `https`. An address typed without
+`http://` is still tried over `https` first. When that hasn't answered after 1.5 seconds, or has
+failed, the same address gets one unsigned `GET /rest/ping.view` without a name, on port 80 and then
+4533 unless a port was typed; `https` gets 4.5 seconds more at most once music has answered there.
+Only an answer in the Subsonic form counts, and only then the app asks once: "Connect without
+encryption?", with the address, and that others on this network could get into the account. Cancel
+leaves the form as it was; nothing signed goes out before the answer. This is for private addresses
+and names that only a home network knows, and for an address that a person has just typed: never for
+a saved account, a reconnect, a device's own key, a bad certificate or a public name. A redirect
+from `http` to `https` on the same machine is followed, to another machine it is not. The switch
+"Allow HTTP on this local network" stays for whoever types `http://`.
+
+**2026-12-25 — Links into the apps: a new device's code, and a server's address.**
+The square on a new device's screen is `https://getdulcet.com/join/#q1.…`, so that a phone's ordinary
+camera opens Dulcet with it. It is read like the app's own scan: a connection to private addresses
+only, and "Let … in?" with the device's name before anything is handed over. Signed out, the app says
+to sign in first and drops the code. What stands behind `#` is never sent to the website; the page
+there, for whoever doesn't have the app or has a system that didn't open it, has one button that
+hands the code on (`dulcet://join/#q1.…`). The first form of the square, `dulcet-join:q1.…`, is still
+read. `dulcet://server/#u=…` comes from the first page of somebody's own server and only fills in the
+address; name and password are typed. An address that doesn't lead home, or any while somebody is
+signed in, is shown in full first: "Is this your server?" The development apps use `dulcet-dev://`.
+An address link opened again from Android's list of recent apps counts for nothing.
 
 **2026-10-21 — Preserve media across authenticated saved-username confirmation.**
 A successful reconnect with the exact saved username and password may confirm a different username

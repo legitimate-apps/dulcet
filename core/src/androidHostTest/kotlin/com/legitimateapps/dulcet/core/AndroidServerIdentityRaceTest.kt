@@ -36,32 +36,49 @@ class AndroidServerIdentityRaceTest {
         }
     }
 
-    @Test fun establishedContactStaysOpenDuringBackgroundValidationButClosesOnFailure() = runTest {
-        for (failure in listOf("success", "transport", "throw", "swap")) {
-            val id = UUID.randomUUID().toString()
-            assertNull(AndroidServerIdentity.validate(id) { null })
-            val acceptedAuthorization = AndroidServerIdentity.authorizationEpoch(id)
-            val release = CompletableDeferred<Unit>()
-            val probe = async { runCatching { AndroidServerIdentity.validate(id) {
-                release.await()
-                when (failure) {
-                    "transport" -> DomainError.Transport.Cancelled
-                    "throw" -> error("identity fixture failure")
-                    "swap" -> DomainError.Protocol.ServerIdentityChanged
-                    else -> null
+    @Test fun verifiedContactSurvivesTransportLossButClosesOnServerAnswersAndUnverifiedStaysClosed() = runTest {
+        val cases: List<Pair<String, suspend () -> DomainError?>> = listOf(
+            "success" to { null },
+            "unreachable" to { DomainError.Transport.Unreachable },
+            "timeout" to { DomainError.Transport.Timeout },
+            "cancelled-error" to { DomainError.Transport.Cancelled },
+            "io-exception" to { throw java.io.IOException("dead spot") },
+            "cancellation" to { kotlinx.coroutines.awaitCancellation() },
+            "swap" to { DomainError.Protocol.ServerIdentityChanged },
+            "auth-refused" to { DomainError.Auth.InvalidCredentials },
+            "server-error" to { DomainError.Server.Unknown(500) },
+            "throw" to { error("identity fixture failure") },
+        )
+        val preservesVerified = setOf("success", "unreachable", "timeout", "cancelled-error", "io-exception", "cancellation")
+        for (alreadyVerified in listOf(true, false)) {
+            for ((name, action) in cases) {
+                val id = UUID.randomUUID().toString()
+                if (alreadyVerified) assertNull(AndroidServerIdentity.validate(id) { null })
+                val acceptedAuthorization = AndroidServerIdentity.authorizationEpoch(id)
+                val release = CompletableDeferred<Unit>()
+                val probe = async {
+                    runCatching { AndroidServerIdentity.validate(id) { release.await(); action() } }
                 }
-            } } }
-            runCurrent()
-            assertTrue(AndroidServerIdentity.isVerified(id),
-                "Starting an independent background probe cannot revoke already established contact")
-            release.complete(Unit)
-            probe.await()
-            assertEquals(failure == "success", AndroidServerIdentity.isVerified(id))
-            if (failure == "success") assertEquals(acceptedAuthorization, AndroidServerIdentity.authorizationEpoch(id),
-                "An ordinary matching probe must not retire accepted work")
-            if (failure == "swap") {
-                AndroidServerIdentity.validate(id) { null }
-                assertTrue(AndroidServerIdentity.isVerified(id), "A fresh saved-identity negotiation reopens contact")
+                runCurrent()
+                assertEquals(alreadyVerified, AndroidServerIdentity.isVerified(id),
+                    "Starting a background probe cannot change verification state ($name, verified=$alreadyVerified)")
+                release.complete(Unit)
+                if (name == "cancellation") {
+                    runCurrent()
+                    probe.cancel()
+                }
+                probe.join()
+                val expectedVerified = if (alreadyVerified) name in preservesVerified else name == "success"
+                assertEquals(expectedVerified, AndroidServerIdentity.isVerified(id),
+                    "Case $name (alreadyVerified=$alreadyVerified)")
+                if (alreadyVerified && name in preservesVerified) {
+                    assertEquals(acceptedAuthorization, AndroidServerIdentity.authorizationEpoch(id),
+                        "Preserving contact must not retire accepted work ($name)")
+                }
+                if (alreadyVerified && name == "swap") {
+                    assertNull(AndroidServerIdentity.validate(id) { null })
+                    assertTrue(AndroidServerIdentity.isVerified(id), "A fresh saved-identity negotiation reopens contact")
+                }
             }
         }
     }

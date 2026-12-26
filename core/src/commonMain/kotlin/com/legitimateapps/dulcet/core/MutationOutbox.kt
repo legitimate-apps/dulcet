@@ -1117,6 +1117,9 @@ internal class LibraryReaderSession(
                 flushRecordingFailure { if(discoverStore.pendingCount()!=0L)discoverAccount().flush() }
             }
         }
+        reader.retryFailedSearches = {
+            searches.toList().forEach(LibrarySearchSession::retryOnForeground)
+        }
         reader.localPlayabilityChanged = {
             searches.removeAll { it.isClosed }
             searches.toList().forEach(LibrarySearchSession::republishLocalPlayability)

@@ -30,6 +30,7 @@ public object AndroidServerIdentity {
     private val validating = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Int>>(emptyMap())
     /** Waits only for probes already in flight; it never chooses Connect or authenticates by itself. */
     public suspend fun awaitValidation(id: String) { validating.first { (it[id] ?: 0) == 0 } }
+    internal fun isBeingChecked(id: String): Boolean = (validating.value[id] ?: 0) > 0
     /** A background reader may have learned stronger lineage than a legacy credential contains. */
     public fun acceptedIdentity(context: Context, id: String, fallback: String): String {
         val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
@@ -69,6 +70,10 @@ public object AndroidServerIdentity {
     } }
     internal fun isRejected(id: String): Boolean = id in rejected
     public fun isVerified(id: String): Boolean = id in mutableVerified.value && !isRejected(id)
+    private fun preservesVerified(error: DomainError): Boolean =
+        error == DomainError.Transport.Unreachable ||
+            error == DomainError.Transport.Timeout ||
+            error == DomainError.Transport.Cancelled
     internal suspend fun validate(
         id: String,
         // Narrow race-test seam after the decision lock, before registry lookup and dispatch.
@@ -83,6 +88,7 @@ public object AndroidServerIdentity {
         }
         try {
             val error = validation()
+            var restored = false
             var rejectedEpoch: Long? = null
             val outcome = synchronized(validationLock) {
                 if (generations[id] != generation) {
@@ -96,13 +102,15 @@ public object AndroidServerIdentity {
                         // The current probe authenticated saved lineage. Reopen with a new lifetime,
                         // never the token captured by work started before rejection. Older probes
                         // cannot reach this branch; ordinary matching probes keep accepted work valid.
-                        if (rejected.remove(id)) retireAuthorization(id)
+                        restored = rejected.remove(id)
+                        if (restored) retireAuthorization(id)
                         mutableVerified.update { it + id }
-                    } else mutableVerified.update { it - id }
+                    } else if (!preservesVerified(error)) mutableVerified.update { it - id }
                     if (id in rejected) DomainError.Protocol.ServerIdentityChanged else error
                 }
             }
             // Do not acquire the composition registry's lock while holding the gate's lock.
+            if (restored) AndroidDownloadController.resumeAfterRejection(id)
             val epoch = rejectedEpoch ?: return outcome
             beforeRejectedNotification()
             AndroidLibraryReader.currentFor(id)?.rejectServerIdentity(epoch)
@@ -114,7 +122,11 @@ public object AndroidServerIdentity {
             }
         } catch (failure: Throwable) {
             synchronized(validationLock) {
-                if (generations[id] == generation) mutableVerified.update { it - id }
+                if (generations[id] == generation &&
+                    failure !is java.io.IOException &&
+                    failure !is kotlinx.coroutines.CancellationException) {
+                    mutableVerified.update { it - id }
+                }
             }
             throw failure
         } finally {
@@ -134,12 +146,14 @@ public object AndroidServerIdentity {
         val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
         try {
             ServerIdentityStore(store.database).accept(providerInstanceId, identity)
-            synchronized(validationLock) {
-                if (generations[providerInstanceId] == generation) {
-                    rejected -= providerInstanceId
+            val restored = synchronized(validationLock) {
+                if (generations[providerInstanceId] != generation) false else {
+                    val wasRejected = rejected.remove(providerInstanceId)
                     mutableVerified.update { it + providerInstanceId }
+                    wasRejected
                 }
             }
+            if (restored) AndroidDownloadController.resumeAfterRejection(providerInstanceId)
         }
         finally { store.close() }
     }

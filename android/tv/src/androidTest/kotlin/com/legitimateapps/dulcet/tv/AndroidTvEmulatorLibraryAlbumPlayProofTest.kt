@@ -144,27 +144,26 @@ class AndroidTvEmulatorLibraryAlbumPlayProofTest {
                     val cutMicros = (System.nanoTime() - marker) / 1_000
                     relay.cut()
                     relay.release()
-                    await("control: the held identity ping was refused, and its failed probe closed contact") {
-                        answered.get() && !contact.isOpen() && relay.connectionDiagnostics(marker).lineSequence().any { line ->
+                    await("control: the held identity ping was refused") {
+                        answered.get() && relay.connectionDiagnostics(marker).lineSequence().any { line ->
                             val accepted = Regex("accept=(\\d+)us").find(line)?.groupValues?.get(1)?.toLongOrNull()
                             accepted != null && accepted <= cutMicros &&
                                 line.contains("refused GET /rest/ping")
                         }
                     }
-                    check(contact.isChosen()) { "A failed probe must not withdraw the person's connection choice" }
-                    println("ANDROID TV ALBUM CONTROL held-validation=true play-received=true contact-open=false " +
+                    check(contact.isChosen() && contact.isOpen()) { "A dead spot must not close a server that was known" }
+                    println("ANDROID TV ALBUM CONTROL held-validation=true play-received=true contact-open=true " +
                         "chosen=true refused-ping=true")
                 } else remote(KeyEvent.KEYCODE_DPAD_CENTER)
 
                 if (relay == null) observer.bind()
                 await("the album queued before any Autoplay continuation") {
                     observer.state().let { state ->
-                        state.queue.count { !it.isAutoplay } == expected.size && (relay == null || state.needsReconnect)
+                        state.queue.count { !it.isAutoplay } == expected.size && (relay == null || state.playWhenReady)
                     }
                 }
                 if (relay != null) {
-                    check(observer.state().needsReconnect) { "Control requires Play to have been held with contact still closed" }
-                    awaitNode("the held album explains why it is waiting") { exists("tv.player.needsReconnect") }
+                    check(!observer.state().needsReconnect) { "A known server's album waits for the line, not for a sign-in" }
                     check(observer.state().positionMilliseconds == 0L) { "The closed relay must not have started streaming" }
                     relay.makeReachable()
                 }

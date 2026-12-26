@@ -51,7 +51,7 @@ class HomeWithoutEncryptionTest {
     private fun signIn(address: String, typed: Boolean = true, plain: Boolean = false) =
         runBlocking { AccountConnector().connect(AccountConnectionRequest(address, "sam", "a password", plain), typed = typed) }
 
-    @Test fun aHomeServerWithoutHttpsIsFoundAndHearsNothingBeforeTheYes() = music().use { server ->
+    @Test fun aHomeServerWithoutHttpsIsFoundAndHearsNothingBeforeTheYes(): Unit = music().use { server ->
         for (typed in listOf(server.address, "http://${server.address}", " HTTP://${server.address}/ ")) {
             server.heard.clear()
             val found = assertIs<AccountConnectionResult.Failed>(signIn(typed))
@@ -59,14 +59,15 @@ class HomeWithoutEncryptionTest {
             assertTrue(server.heard.isNotEmpty() && server.heard.none { "sam" in it || "u=" in it || "t=" in it || "p=" in it }, "$typed: ${server.heard}")
         }
         assertIs<AccountConnectionResult.Connected>(signIn("http://${server.address}", plain = true))
+        Unit
     }
 
-    @Test fun aSavedAccountIsNeverAskedAbout() = music().use { server ->
+    @Test fun aSavedAccountIsNeverAskedAbout(): Unit = music().use { server ->
         assertNull(assertIs<AccountConnectionResult.Failed>(signIn(server.address, typed = false)).plainHttpAddress)
         assertTrue(server.heard.isEmpty(), "${server.heard}")
     }
 
-    @Test fun aWebPageIsNoMusicServer() = PlainServer { json("<html>A router</html>") }.use { server ->
+    @Test fun aWebPageIsNoMusicServer(): Unit = PlainServer { json("<html>A router</html>") }.use { server ->
         val failed = assertIs<AccountConnectionResult.Failed>(signIn(server.address))
         assertEquals(null to DomainError.Transport.Unreachable, failed.plainHttpAddress to failed.error)
     }

@@ -9,6 +9,16 @@ import java.nio.channels.UnresolvedAddressException
 /** The connection stands, but no longer on the network the server was asked on. Nothing was sent. */
 internal class NetworkChangedFailure : IOException("The network changed")
 
+internal fun Throwable.isNetworkChanged(): Boolean {
+    var current: Throwable? = this
+    repeat(MAX_CAUSE_DEPTH) {
+        val candidate = current ?: return false
+        if (candidate is NetworkChangedFailure) return true
+        current = candidate.cause
+    }
+    return false
+}
+
 internal actual fun provesNeverConnected(failure: Throwable): Boolean {
     var current: Throwable? = failure
     repeat(MAX_CAUSE_DEPTH) {

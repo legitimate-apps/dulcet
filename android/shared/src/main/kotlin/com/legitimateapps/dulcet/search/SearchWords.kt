@@ -19,7 +19,8 @@ public object SearchWords {
 
     public fun offered(query: String, rows: List<AndroidLibrarySearchRow>): List<SearchWord> {
         val typed = query.trim().replace(spaces, " ").lowercase(Locale.ROOT)
-        val results = rows.take(CONSIDERED).map { it.item }
+        val considered = rows.take(CONSIDERED)
+        val results = considered.map { it.item }
         if (typed.isEmpty() || results.isEmpty()) return emptyList()
         val key = Folded(typed).text
         val words = mutableListOf<SearchWord>()
@@ -38,10 +39,11 @@ public object SearchWords {
             result.credits.map { plain(it.name) + " " + plain(result.title) }.filter { Folded(it).text.startsWith(key) }.forEach { offer(it) }
         }
         names.forEach { offer(it) }
-        // Nothing found has the words in it: they were a slip of the finger.
-        val first = results.first()
+        // Nothing found has the words in it: they were a slip of the finger, unless a line of the lyrics has them.
+        val firstRow = considered.first()
+        val first = firstRow.item
         val all = Folded((listOf(first.title, first.albumTitle.orEmpty()) + first.credits.map { it.name }).joinToString(" ")).text
-        if (words.isEmpty() && !key.split(' ').all { it in all }) offer(plain(first.title), evenWithout = true)
+        if (words.isEmpty() && firstRow.lyricLine == null && !key.split(' ').all { it in all }) offer(plain(first.title), evenWithout = true)
         return words
     }
 

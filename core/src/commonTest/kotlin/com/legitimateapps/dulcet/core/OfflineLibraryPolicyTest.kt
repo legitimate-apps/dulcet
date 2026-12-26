@@ -281,6 +281,17 @@ class OfflineLibraryPolicyTest {
         assertNull(engine.record(request("evictable").identity))
     }
 
+    @Test fun whatIsOverTheBudgetLeavesTheCacheTooAndNothingDoesWhereThatIsNotEnough() = fixture { engine, policy ->
+        val song = AUDIO.size.toLong()
+        cache(policy, "first", 1)
+        cache(policy, "second", 2)
+        engine.enqueue(request("wanted", song))
+        assertIs<DownloadScheduleResult.DiskBudgetExceeded>(engine.schedule(context().copy(diskBudgetBytes = song - 1)))
+        assertEquals(song * 2, policy.stats("a").cacheBytes)
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(context().copy(diskBudgetBytes = song)))
+        assertEquals(0, policy.stats("a").cacheBytes)
+    }
+
     @Test fun aFullDeviceHoldsWhatLoadsByItselfAndLetsWhatWasAskedForGoFirst() = fixture { engine, policy ->
         fun free(automatic: Long, requested: Long) =
             engine.schedule(context().copy(diskBudgetBytes = 1_000, freeSpace = DownloadFreeSpace(automatic, requested)))
@@ -657,11 +668,16 @@ class OfflineLibraryPolicyTest {
             engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
             assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId, metadata())).record
         }
+        val kept = rows.last()
+        FileSystem.SYSTEM.write(engine.files.mixPath(kept)) { write(AUDIO) }
         policy.setProtectedIdentities(rows.map { it.identity }.toSet())
         policy.releaseExplicitDownloads("a", listOf("playing", "kept"))
         policy.markCacheAccess(rows.first().identity, 2)
         assertIs<OfflinePlaybackPlanResult.NotDownloaded>(policy.offlinePlaybackPlan("a", "playing", 2))
-        engine.enqueue(request("kept"))
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(engine.offlinePlaybackPlan(kept.identity))
+        engine.prepareManualRetryIfNeeded(kept.identity, 2)
+        assertEquals(kept.downloadId, engine.enqueue(request("kept")).downloadId)
+        assertEquals(AUDIO.size.toLong(), engine.files.mixBytes(kept))
         assertIs<OfflinePlaybackPlanResult.Available>(policy.offlinePlaybackPlan("a", "kept", 2))
         assertEquals(setOf("kept"), OnDeviceMedia.trackSets(database.database, "a", null, null).local)
         assertEquals(setOf("kept"), OnDeviceMedia.localTracks(database.database, "a", null, null, setOf("playing", "kept")))
