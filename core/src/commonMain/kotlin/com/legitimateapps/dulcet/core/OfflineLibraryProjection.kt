@@ -289,7 +289,9 @@ internal class OfflineLibraryReconcilePlanner(private val database: DulcetDataba
             .executeAsOneOrNull()
         if (!sameMediaBindingEpoch(mediaBindingEpoch, stored)) null
         else DownloadsRead(
-            readDownloadRecords(database, serverId).groupBy { it.identity.rawId },
+            database.deferredRemovals().let { removed ->
+                readDownloadRecords(database, serverId).filterNot { it.identity in removed }.groupBy { it.identity.rawId }
+            },
             database.offlineLibraryQueries.selectServerRetentions(serverId).executeAsList()
                 .filter { it.explicit_download == 0L && it.automatic_download == 0L }
                 .mapTo(mutableSetOf()) { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) },

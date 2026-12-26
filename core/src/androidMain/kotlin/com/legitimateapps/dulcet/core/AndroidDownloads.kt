@@ -636,7 +636,8 @@ public class AndroidDownloadController internal constructor(
         }
         publish()
         val removedRawIds = release.removed.mapTo(mutableSetOf()) { it.identity.rawId }
-        if (removedRawIds.isNotEmpty()) onDownloadedChanged(removedRawIds)
+        val changed = removedRawIds + release.deferredProtectedRawIds
+        if (changed.isNotEmpty()) onDownloadedChanged(changed)
         scheduleNext()
         return AndroidDownloadRemovalOutcome(
             removedRawIds = removedRawIds,
@@ -1347,14 +1348,16 @@ public class AndroidDownloadController internal constructor(
         try {
             withContext(database) {
                 if (closed || !engine.isMediaBindingCurrent()) return@withContext
+                val removed = store.database.deferredRemovals()
                 val rows = engine.records(account.providerInstanceId)
                 val waiting = waitingForWiFiPredicateLocked()
                 synchronized(publicationLock) {
                     if (closed || !engine.isMediaBindingCurrent()) return@synchronized
                     mutableOfflineSettings.value = offline.settings(account.providerInstanceId)
                     mutableOfflineStats.value = offline.stats(account.providerInstanceId, waiting)
-                    playableRawIds = rows.filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
-                        .mapTo(mutableSetOf()) { it.identity.rawId }
+                    playableRawIds = rows.filter {
+                        it.identity !in removed && (it.state == DownloadState.Complete || it.state == DownloadState.Stale)
+                    }.mapTo(mutableSetOf()) { it.identity.rawId }
                     mutableStatuses.value = rows
                         .filterNot { engine.isCacheOnly(it.identity) }
                         .sortedBy { it.identity.transcodeProfile == DownloadIdentity.ORIGINAL_PROFILE }

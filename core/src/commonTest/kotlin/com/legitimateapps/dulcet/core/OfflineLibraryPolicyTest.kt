@@ -660,7 +660,11 @@ class OfflineLibraryPolicyTest {
         policy.setProtectedIdentities(rows.map { it.identity }.toSet())
         policy.releaseExplicitDownloads("a", listOf("playing", "kept"))
         policy.markCacheAccess(rows.first().identity, 2)
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(policy.offlinePlaybackPlan("a", "playing", 2))
         engine.enqueue(request("kept"))
+        assertIs<OfflinePlaybackPlanResult.Available>(policy.offlinePlaybackPlan("a", "kept", 2))
+        assertEquals(setOf("kept"), OnDeviceMedia.trackSets(database.database, "a", null, null).local)
+        assertEquals(setOf("kept"), OnDeviceMedia.localTracks(database.database, "a", null, null, setOf("playing", "kept")))
         cache(policy, "ordinary", 3)
         assertTrue(engine.destinationExists(rows.first().downloadId))
 

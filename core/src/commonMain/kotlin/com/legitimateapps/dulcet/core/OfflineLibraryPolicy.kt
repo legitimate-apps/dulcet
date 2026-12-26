@@ -6,6 +6,13 @@ import okio.FileHandle
 // An unowned file needs no download ordering. Reserve one rank until playback releases it or the app restarts.
 internal const val REMOVE_AFTER_PLAYBACK = Long.MIN_VALUE
 
+internal val com.legitimateapps.dulcet.database.Offline_media_retention.isDeferredRemoval: Boolean
+    get() = explicit_download == 0L && automatic_download == 0L && added_rank == REMOVE_AFTER_PLAYBACK
+
+internal fun DulcetDatabase.deferredRemovals(): Set<DownloadIdentity> =
+    offlineLibraryQueries.selectDeferredRemovals(REMOVE_AFTER_PLAYBACK).executeAsList()
+        .mapTo(mutableSetOf()) { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) }
+
 public data class OfflineLibrarySettings(val automaticDownloadsEnabled: Boolean, val cacheBudgetBytes: Long)
 public data class AutomaticDownloadMember(val request: DownloadRequest, val addedAtWallClock: Long)
 public data class OfflineLibraryReconciliation(val queued: List<DownloadRecord>, val removed: List<DownloadRecord>)
@@ -486,8 +493,7 @@ internal class OfflineLibraryPolicy(
         (releasedServers + (identities - protected).map { it.serverId }).forEach(::artworkOwnersChanged)
         protected = identities.toSet()
         released.forEach { id ->
-            val owner = engine.retention(id) ?: return@forEach
-            if (owner.explicit_download == 0L && owner.automatic_download == 0L && owner.added_rank == REMOVE_AFTER_PLAYBACK) {
+            if (engine.retention(id)?.isDeferredRemoval == true) {
                 engine.remove(id, forceDeleteUnpinnedLyrics = true)
             }
         }
@@ -526,6 +532,7 @@ internal class OfflineLibraryPolicy(
         for (row in retainedRows + matchingCacheRows + fallbackCacheRows) {
             if (row.state != DownloadState.Complete && row.state != DownloadState.Stale) continue
             val result = engine.offlinePlaybackPlan(row.identity)
+            if (result is OfflinePlaybackPlanResult.NotDownloaded) continue
             if (result is OfflinePlaybackPlanResult.Available && engine.verifyOffline(result.plan) == OfflinePlaybackVerification.Valid) {
                 markCacheAccess(row.identity, wallClockMilliseconds)
                 return result

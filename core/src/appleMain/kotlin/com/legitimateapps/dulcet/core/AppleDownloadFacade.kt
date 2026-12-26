@@ -1131,7 +1131,8 @@ public class AppleDownloadClient(
     public fun status(rawId: String, allowAutomaticDownloads: Boolean): AppleDownloadStatusOutcomeDto = try {
         requireReconciled()
         val policy = requireNotNull(engine)
-        status(policy.recordsForItem(account.providerInstanceId, rawId), allowAutomaticDownloads, policy::isCacheOnly,
+        val rows = policy.recordsForItem(account.providerInstanceId, rawId).filterNot { policy.retention(it.identity)?.isDeferredRemoval == true }
+        status(rows, allowAutomaticDownloads, policy::isCacheOnly,
             { policy.destinationMatchesMetadata(it.downloadId) }, ::hasMeteredOverride)
     } catch (_: Throwable) {
         AppleDownloadStatusOutcomeDto("notDownloaded", "persistence", null)

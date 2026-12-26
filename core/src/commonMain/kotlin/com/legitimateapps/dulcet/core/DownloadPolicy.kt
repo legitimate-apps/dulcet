@@ -926,7 +926,7 @@ internal class DownloadPolicyEngine(
         requireReconciled()
         requireMediaBinding(identity.serverId)
         val row = store.byIdentity(identity) ?: return OfflinePlaybackPlanResult.NotDownloaded
-        if (row.state != DownloadState.Complete && row.state != DownloadState.Stale) {
+        if (retention(identity)?.isDeferredRemoval == true || (row.state != DownloadState.Complete && row.state != DownloadState.Stale)) {
             return OfflinePlaybackPlanResult.NotDownloaded
         }
         if (!files.destinationExists(row)) return OfflinePlaybackPlanResult.MissingFile
