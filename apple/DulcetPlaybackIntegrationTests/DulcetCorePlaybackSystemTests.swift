@@ -2348,6 +2348,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
         await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
         XCTAssertNil(fixture.queue.configureOfflineDelivery().errorKind)
+        // It takes the queue offline; the controller, asked for the same, says afterwards what it knows.
+        fixture.queue.setNetworkAvailable(available: true)
         return fixture
     }
 
