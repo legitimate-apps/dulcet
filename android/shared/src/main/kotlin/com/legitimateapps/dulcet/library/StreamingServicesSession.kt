@@ -4,7 +4,11 @@ import android.os.SystemClock
 import androidx.compose.runtime.mutableStateMapOf
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidStreamingServices
+import com.legitimateapps.dulcet.core.AndroidStreamingSongs
 import com.legitimateapps.dulcet.core.AndroidStreamingStepOutcome
+import com.legitimateapps.dulcet.core.AndroidTrack
+import com.legitimateapps.dulcet.core.StreamingWanted
+import com.legitimateapps.dulcet.core.StreamingWantedAlbum
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
 import com.legitimateapps.dulcet.core.StreamingFinds
@@ -111,6 +115,29 @@ public class StreamingServicesSession internal constructor(
     /** What a station has, or with a service would have, beside the library's songs; null where the server didn't say. */
     public suspend fun finds(station: String): StreamingFinds? = suspendCancellableCoroutine { waiting ->
         services.finds(station) { if (waiting.isActive) waiting.resume(it.finds) }
+    }
+
+    /** Ask for the album first. If no service has that edition, try its songs individually. */
+    public fun findAlbum(album: StreamingWantedAlbum?, songs: List<StreamingWanted>, found: (Map<String, AndroidTrack>) -> Unit): Job = scope.launch {
+        val connections = state.value.connections
+        var on = album
+        val pending = songs.toMutableList()
+        var stalls = 0
+        while (pending.isNotEmpty() && stalls < 5 && state.value.connections == connections) {
+            val next = pending.take(25)
+            val answer = suspendCancellableCoroutine<AndroidStreamingSongs?> { waiting ->
+                services.find(next, on) { if (waiting.isActive) waiting.resume(it) }
+            }
+            if (state.value.connections != connections) break
+            if (answer?.albumFound == false && on != null) { on = null; continue }
+            if (answer != null && pending.removeAll { it.key in answer.found || it.key in answer.missing }) {
+                stalls = 0
+                if (answer.found.isNotEmpty()) found(answer.found)
+            } else {
+                stalls++
+                delay(1_000)
+            }
+        }
     }
 
     /** Moves the connection at [from] to [to] in the order they are asked. */
