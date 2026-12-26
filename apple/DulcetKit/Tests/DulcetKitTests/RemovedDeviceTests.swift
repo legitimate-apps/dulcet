@@ -260,8 +260,7 @@ struct RemovedDeviceTests {
         let store = DulcetPresentationStore(source: source)
         if connector.requests.isEmpty { store.submitAccountConnection() }
         credentials.failures["here"] = failure
-        store.fillIn(.init(serverURL: saved.serverURL, username: "sam", password: "dulcet_dk_2.key@home", allowLocalHTTP: false))
-        store.submitAccountConnection()
+        store.signIn(.init(.init(serverURL: saved.serverURL, username: "sam", password: "dulcet_dk_2.key@home", allowLocalHTTP: false)))
         fail(.invalidCredentials)
         #expect(!ended.contains(other.password))
         #expect(failure == .credentialMissing || ended.isEmpty)
@@ -276,15 +275,14 @@ struct RemovedDeviceTests {
         source.onKeyDropped = { ended.append($0.password) }
         let store = DulcetPresentationStore(source: source)
         func letIn(_ key: String) {
-            store.fillIn(.init(serverURL: saved.serverURL, username: "sam", password: key, allowLocalHTTP: false))
-            store.submitAccountConnection()
+            store.signIn(.init(.init(serverURL: saved.serverURL, username: "sam", password: key, allowLocalHTTP: false)))
         }
         store.cancelAccountConnection()
         #expect(ended.isEmpty, "The saved one stays, whatever is cancelled")
         letIn("dulcet_dk_2.key@home")
         fail(.transportTimeout)
         #expect(ended.isEmpty, "The server is only out of reach: the same key is tried again")
-        letIn("dulcet_dk_2.key@home")
+        store.submitAccountConnection()
         store.cancelAccountConnection()
         #expect(ended == ["dulcet_dk_2.key@home"] && store.accountPassword.isEmpty)
         letIn("dulcet_dk_3.key@home")
