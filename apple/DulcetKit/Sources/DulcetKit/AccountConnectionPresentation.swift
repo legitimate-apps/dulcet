@@ -827,6 +827,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var accountRemovalTask: Task<Void, Never>?
     private var accountRemovalWatchdog: Task<Void, Never>?
     private var accountRemovalID: UUID?
+    private var committedRemoval: (@MainActor () -> Void)?
     private var removalStep = ""
     private var removalStepStarted = ContinuousClock.now
     /// When this device's own key was last asked about after something was refused.
@@ -2010,7 +2011,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 DulcetCollage.shown.remove(serverID: retiringID)
 #endif
                 if let remover = self.artworkFetcher as? any DulcetArtworkCacheRemoving {
-                    await remover.removeCachedArtwork(serverID: retiringID)
+                    remover.removeCachedArtwork(serverID: retiringID)
                 }
                 saveAndConfigure()
             }
@@ -3449,49 +3450,45 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 } else {
                     downloadsRemoved = true
                 }
-                // On download timeout, retain artwork with the still-saved account.
-                guard !Task.isCancelled else {
-                    self.failAccountRemoval(removalID)
-                    return
-                }
                 guard self.accountRemovalID == removalID else { return }
                 guard downloadsRemoved else {
                     self.failAccountRemoval(removalID)
                     return
                 }
-                self.watchRemovalStep("artwork", id: removalID)
-                if let removedServerID {
-                    self.artworkMemoryCache.remove(serverID: removedServerID)
+                // From here even a credential timeout must land on the signed-out screen.
+                self.committedRemoval = { [weak self] in
+                    guard let self else { return }
+                    if let removedServerID {
+                        self.artworkMemoryCache.remove(serverID: removedServerID)
 #if !os(tvOS)
-                    DulcetCollage.shown.remove(serverID: removedServerID)
+                        DulcetCollage.shown.remove(serverID: removedServerID)
 #endif
-                    if let cacheRemover { await cacheRemover.removeCachedArtwork(serverID: removedServerID) }
+                        cacheRemover?.removeCachedArtwork(serverID: removedServerID)
+                    }
+                    self.finishAccountRemoval()
                 }
-                guard !Task.isCancelled else {
-                    self.failAccountRemoval(removalID)
-                    return
-                }
-                guard self.accountRemovalID == removalID else { return }
-                // Delete the credential only after downloads report success and the artwork
-                // adapter returns. Artwork deletion is best effort: its Void adapter swallows
-                // filesystem errors, so return does not verify that cached files were erased.
-                // Before this point, failure/cancellation retains the saved credential; artwork
-                // may already be gone if failure occurs after its cleanup attempt.
                 self.watchRemovalStep("credential", id: removalID)
                 self.onAccountEnding?()
                 do {
-                    try self.credentialStore?.delete()
+                    try await self.credentialStore?.deleteRetiredAccount(removedServerID)
                 } catch {
                     self.failAccountRemoval(removalID)
                     return
                 }
-                self.finishAccountRemoval()
+                guard self.accountRemovalID == removalID else { return }
+                self.completeCommittedRemoval()
             } onCancel: { [weak self] in
                 Task { @MainActor [weak self] in
                     self?.failAccountRemoval(removalID)
                 }
             }
         }
+    }
+
+    private func completeCommittedRemoval() {
+        let completion = committedRemoval
+        committedRemoval = nil
+        completion?()
     }
 
     private func watchRemovalStep(_ step: String, id: UUID) {
@@ -3510,7 +3507,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private func logRemovalFailure() {
         let elapsed = removalStepStarted.duration(to: .now)
         let deleted = switch removalStep {
-        case "credential", "artwork": "yes"
+        case "credential": "yes"
         case "files_and_rows": "possible"
         default: "no"
         }
@@ -3526,14 +3523,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private func failAccountRemoval(_ removalID: UUID) {
         guard accountRemovalID == removalID else { return }
         logRemovalFailure()
+        if committedRemoval != nil {
+            completeCommittedRemoval()
+            return
+        }
         accountRemovalID = nil
         accountRemovalWatchdog?.cancel()
         accountRemovalWatchdog = nil
         accountRemovalTask?.cancel()
         accountRemovalTask = nil
-        // Successful download cleanup clears its configuration before artwork/credential work.
-        // Every recovery path must restore it, including watchdog and explicit cancellation.
-        // configure also advances the download generation before a stale continuation resumes.
         if case let .connected(account) = self.currentSnapshot.accountConnection {
             self.configurePlayback(account: account, request: self.currentSnapshot.accountForm)
         } else {

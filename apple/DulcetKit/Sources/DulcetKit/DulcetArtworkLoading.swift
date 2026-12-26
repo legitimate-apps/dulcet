@@ -167,7 +167,7 @@ public protocol DulcetStoredArtworkReading: AnyObject {
 
 @MainActor
 public protocol DulcetArtworkCacheRemoving: AnyObject {
-    func removeCachedArtwork(serverID: String) async
+    func removeCachedArtwork(serverID: String)
 }
 
 public extension DulcetArtworkLoading {

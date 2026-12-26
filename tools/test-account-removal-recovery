@@ -39,6 +39,8 @@ framing = (method(download_source, 'cancelFramingVerifications')
            if '    private func cancelFramingVerifications(' in download_source else '')
 presentation = source('apple/DulcetKit/Sources/DulcetKit/AccountConnectionPresentation.swift')
 extra = ['watchRemovalStep', 'logRemovalFailure'] if 'func watchRemovalStep(' in presentation else []
+if 'func completeCommittedRemoval(' in presentation:
+    extra.append('completeCommittedRemoval')
 methods = '\n'.join(method(presentation, name) for name in
                     ['removeAccount', 'failAccountRemoval', 'cancelAccountRemoval', 'dismissAccountRemovalFailure'] + extra)
 
@@ -133,13 +135,13 @@ __DOWNLOAD__
 __FRAMING__
 }
 @MainActor protocol DulcetArtworkCacheRemoving: AnyObject {
-    func removeCachedArtwork(serverID: String) async
+    func removeCachedArtwork(serverID: String)
 }
 @MainActor final class Artwork: DulcetArtworkCacheRemoving {
     var shouldSuspend = true
     var continuation: CheckedContinuation<Void, Never>?
-    func removeCachedArtwork(serverID: String) async {
-        if shouldSuspend { await withCheckedContinuation { continuation = $0 } }
+    func removeCachedArtwork(serverID: String) {
+        if shouldSuspend { Task { await withCheckedContinuation { continuation = $0 } } }
     }
     func resume() { let saved = continuation; continuation = nil; saved?.resume() }
 }
@@ -160,6 +162,7 @@ __FRAMING__
 @MainActor final class Credentials {
     var deletes = 0
     func delete() throws { deletes += 1 }
+    func deleteRetiredAccount(_ id: String?) async throws { try delete() }
 }
 enum Connection: Equatable {
     case connected(String), connecting, saved(serverName: String), disconnected
@@ -198,6 +201,7 @@ struct Snapshot {
     var artworkFetcher: AnyObject?
     var downloadController: (any DulcetDownloadControlling)?
     var credentialStore: Credentials? = Credentials()
+    var committedRemoval: (@MainActor () -> Void)?
     var removalStep = ""
     var removalStepStarted = ContinuousClock.now
     var accountRemovalID: UUID?
@@ -323,8 +327,8 @@ struct Failure: Error, CustomStringConvertible { var description: String }
             } else if name == "offline-saved-recovery" {
                 let presentation = Presentation()
                 let artwork = Artwork()
-                downloads.shouldSuspend = false
-                artwork.shouldSuspend = true
+                downloads.shouldSuspend = true
+                artwork.shouldSuspend = false
                 presentation.downloadController = downloads
                 presentation.artworkFetcher = artwork
                 presentation.currentSnapshot.accountConnection = .connecting
@@ -332,10 +336,10 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                 presentation.savedReconnectEnabled = false
                 presentation.removeAccount()
                 let firstWorker = presentation.accountRemovalTask!
-                try await until { artwork.continuation != nil }
+                try await until { downloads.continuation != nil }
                 try await until { presentation.accountRemovalStatus == .failed }
                 presentation.dismissAccountRemovalFailure()
-                artwork.resume()
+                downloads.resume()
                 await firstWorker.value
                 try require(presentation.accountRemovalStatus == .idle &&
                             presentation.currentSnapshot.state == .accountSavedDisconnected &&
@@ -344,10 +348,10 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                             "Keep Account on an offline saved account must return to saved and resume reconnect")
                 presentation.removeAccount()
                 let secondWorker = presentation.accountRemovalTask!
-                try await until { artwork.continuation != nil }
+                try await until { downloads.continuation != nil }
                 try await until { presentation.accountRemovalStatus == .failed }
-                artwork.shouldSuspend = false
-                artwork.resume()
+                downloads.shouldSuspend = false
+                downloads.resume()
                 await secondWorker.value
                 presentation.removeAccount()
                 let retryWorker = presentation.accountRemovalTask!
@@ -357,8 +361,8 @@ struct Failure: Error, CustomStringConvertible { var description: String }
             } else {
                 let presentation = Presentation()
                 let artwork = Artwork()
-                downloads.shouldSuspend = false
-                artwork.shouldSuspend = name == "keep-account"
+                downloads.shouldSuspend = name == "keep-account"
+                artwork.shouldSuspend = name == "success"
                 presentation.downloadController = downloads
                 presentation.artworkFetcher = artwork
                 let reader = ReaderSession()
@@ -380,14 +384,13 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                                 reader.closes == 1 && downloads.stateRefreshes == 1,
                                 "removal did not finish and refresh once the reader stopped")
                 } else if name == "keep-account" {
-                    try await until { artwork.continuation != nil }
-                    try require(downloads.account == nil, "cleanup must clear configuration before recovery")
+                    try await until { downloads.continuation != nil }
                     try await until { presentation.accountRemovalStatus == .failed }
                     presentation.dismissAccountRemovalFailure()
-                    artwork.resume()
+                    downloads.resume()
                     await worker.value
                     try require(downloads.account == "kept" && downloads.client != nil &&
-                                downloads.stateRefreshes == 1 &&
+                                downloads.stateRefreshes == 0 &&
                                 presentation.currentSnapshot.state == .accountConnected &&
                                 presentation.credentialStore?.deletes == 0 && !presentation.finished,
                                 "Keep Account returned connected with downloads unconfigured")
@@ -398,6 +401,10 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                     try require(presentation.finished && presentation.credentialStore?.deletes == 1 &&
                                 downloads.account == nil && downloads.stateRefreshes == 1,
                                 "ordinary successful removal did not finish and refresh")
+                    if name == "success" {
+                        try await until { artwork.continuation != nil }
+                        artwork.resume()
+                    }
                 }
             }
             print("\(name): PASS")
