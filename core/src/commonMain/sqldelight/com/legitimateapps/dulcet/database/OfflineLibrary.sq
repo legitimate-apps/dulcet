@@ -73,7 +73,9 @@ ORDER BY last_access_wall;
 reconcileSourceSize:
 UPDATE download SET state = CASE
   WHEN transcode_profile = 'original' AND file_size_bytes = :size THEN 'complete'
-  ELSE 'stale' END
+  ELSE 'stale' END,
+  platform_resume_data = NULL,
+  resume_data_created_at_wall_clock = NULL
 WHERE server_id = :server_id AND raw_id = :raw_id AND state IN ('complete', 'stale')
   AND transcode_profile IN (
     SELECT transcode_profile FROM download_policy_state
@@ -82,6 +84,14 @@ WHERE server_id = :server_id AND raw_id = :raw_id AND state IN ('complete', 'sta
       AND (download.transcode_profile != 'original' OR installed_source_size_bytes = download.file_size_bytes)
       AND ((source_size_bytes > 0 AND source_size_bytes != :size)
         OR (download.state = 'stale' AND download.file_size_bytes = :size))
+  );
+
+resetChangedRefreshRetry:
+UPDATE download_policy_state SET retry_attempt = 0, retry_not_before_wall_clock = NULL
+WHERE server_id = :server_id AND raw_id = :raw_id AND source_size_bytes != :size
+  AND transcode_profile = 'original' AND EXISTS (
+    SELECT 1 FROM download d WHERE d.server_id = :server_id AND d.raw_id = :raw_id
+      AND d.transcode_profile = 'original' AND d.state IN ('complete', 'stale')
   );
 
 adoptLiveSourceSnapshot:

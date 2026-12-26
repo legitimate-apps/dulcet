@@ -1078,10 +1078,12 @@ internal class DownloadPolicyEngine(
         val isBusy = error is DomainError.Server.Busy ||
             (error is DomainError.Server.Unknown && error.code == 503) ||
             (error is DomainError.Server.HttpStatus && error.status == 503)
-        val nextAttempt = if (gotFurther || isBusy) row.retryAttempt else row.retryAttempt + 1
+        val superseded = row.isRefreshing && store.transferSource(row) != row.serverSnapshot.sizeBytes
+        val nextAttempt = if (gotFurther || isBusy || superseded) row.retryAttempt else row.retryAttempt + 1
         val exhausted = !isBusy && nextAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
         val retryDelay = when {
             exhausted -> Long.MAX_VALUE
+            superseded -> retryBackoffMilliseconds(1)
             error == DomainError.Auth.InvalidCredentials || error == DomainError.Auth.DeviceRemoved ||
                 error == DomainError.Auth.Forbidden -> Long.MAX_VALUE
             isBusy -> {
@@ -1745,7 +1747,10 @@ internal val DownloadRecord.isOriginalFile: Boolean
 /** Part of the transaction that accepted the live track. */
 internal fun DulcetDatabase.reconcileServerItem(serverId: String, rawId: String, snapshot: DownloadServerSnapshot) {
     val size = snapshot.sizeBytes?.takeIf { it > 0 }
-    if (size != null) offlineLibraryQueries.reconcileSourceSize(size, serverId, rawId)
+    if (size != null) {
+        offlineLibraryQueries.reconcileSourceSize(size, serverId, rawId)
+        offlineLibraryQueries.resetChangedRefreshRetry(serverId, rawId, size)
+    }
     offlineLibraryQueries.adoptLiveSourceSnapshot(snapshot.durationMilliseconds, size, serverId, rawId)
 }
 
