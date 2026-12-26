@@ -395,6 +395,8 @@
     <string name="car_radio">Radio</string>
     <string name="station_create">Create Station</string>
     <string name="streaming_hint_more">%1$s and more</string>
+    <string name="streaming_hint_station">Hear new songs on this station</string>
+    <string name="streaming_hint_connect">Connect a streaming service</string>
     <string name="radio_none">No Stations Yet</string>
     <string name="radio_paused">Paused</string>
     <string name="radio_nothing">%1$s has nothing to play right now.</string>

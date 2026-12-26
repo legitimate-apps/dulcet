@@ -102,6 +102,29 @@ class TvNowPlayingControlsTest {
         assertEquals("seek=200000", actions.calls.last())
     }
 
+    @Test fun theStationHintTakesTheRemoteFromTheScrubberUntilBack() {
+        var shown by mutableStateOf(false)
+        var connected = false
+        val card = TvPlayerHint(emptyList(), { connected = true }, { shown = false })
+        compose.setContent { TvTheme { TvNowPlayingScreen(null, playing(), actions, hint = card.takeIf { shown }) } }
+        compose.waitForIdle()
+        key("tv.player.playpause", Key.DirectionUp)
+        assertTrue(focused("tv.player.scrubber"))
+        compose.runOnIdle { shown = true }
+        compose.waitForIdle()
+        val connect = "tv.player.hint.connect"
+        assertTrue(focused(connect))
+        key(connect, Key.DirectionRight)
+        key(connect, Key.DirectionLeft)
+        assertTrue(focused(connect))
+        key(connect, Key.DirectionCenter)
+        assertTrue(connected)
+        key(connect, Key.Back)
+        assertFalse(exists(connect))
+        assertTrue(focused("tv.player.playpause"))
+        assertTrue(actions.calls.isEmpty())
+    }
+
     @Test fun aTrackThatCannotSeekHasNoScrubberStop() {
         compose.setContent {
             MaterialTheme(colorScheme = darkColorScheme()) { TvNowPlayingScreen(null, playing().copy(seekable = false), actions) }

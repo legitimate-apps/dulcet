@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.Dp
 import com.legitimateapps.dulcet.library.ServiceHint
 import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.serviceNames
@@ -102,11 +103,11 @@ private fun OnCover(account: SearchAccount, hint: ServiceHint, width: Dp, height
         Column(Modifier.padding(edge), verticalArrangement = Arrangement.spacedBy(edge)) {
             Row(horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.m), verticalAlignment = Alignment.CenterVertically) {
                 if (!small) Covers(account, hint, if (low) covers.coerceAtMost(1) else covers, large = true)
-                Text(stringResource(if (small) R.string.streaming_hint_title else R.string.streaming_hint_station), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(if (small) R.string.streaming_hint_title else SharedR.string.streaming_hint_station), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Close(hint, Color.White.copy(alpha = 0.16f))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                val spoken = stringResource(R.string.streaming_hint_connect)
+                val spoken = stringResource(SharedR.string.streaming_hint_connect)
                 Button({ hint.connecting = true }, Modifier.fillMaxWidth().testTag("service.hint.connect").semantics { contentDescription = spoken },
                     colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
                     contentPadding = PaddingValues(horizontal = DulcetSpacing.m, vertical = DulcetSpacing.s)) {
@@ -159,7 +160,7 @@ private fun Words(hint: ServiceHint, modifier: Modifier) = Column(modifier) {
 
 @Composable
 private fun Connect(hint: ServiceHint) {
-    val spoken = stringResource(R.string.streaming_hint_connect)
+    val spoken = stringResource(SharedR.string.streaming_hint_connect)
     Button({ hint.connecting = true }, Modifier.testTag("service.hint.connect").semantics { contentDescription = spoken },
         contentPadding = PaddingValues(horizontal = DulcetSpacing.l, vertical = DulcetSpacing.s)) { Text(stringResource(R.string.connect), maxLines = 1) }
 }

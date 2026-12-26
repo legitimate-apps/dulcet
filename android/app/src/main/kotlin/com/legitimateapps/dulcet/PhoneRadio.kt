@@ -244,7 +244,7 @@ private fun StationTile(account: SearchAccount, station: AndroidRadioStation, ac
 @Composable
 private fun DiscoveryPlace(station: AndroidRadioStation, waiting: Boolean, modifier: Modifier) {
     val hint = LocalServiceHint.current ?: return
-    val line = stringResource(R.string.streaming_hint_connect)
+    val line = stringResource(SharedR.string.streaming_hint_connect)
     val outline = MaterialTheme.colorScheme.primary
     val shape = MaterialTheme.shapes.medium
     Box(modifier.aspectRatio(1f).clip(shape).clickable(enabled = !waiting) { hint.connecting = true }
