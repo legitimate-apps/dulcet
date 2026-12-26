@@ -231,6 +231,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
     private var serverOffsetAttempt: (id: String, milliseconds: Int64)?
     private var routePlaybackWanted = false
+    /// The session that Play on a list, Next or the end of a song brought up. Nobody chose that song itself.
+    private var takesAnySong: String?
     /// Recovery can expire without the listener having asked for silence.
     private var failedWhilePlaying: String?
     var wantsPlaybackConnectionRecovery: Bool { routePlaybackWanted && wireClient != nil && hasIdentityAuthority }
@@ -1305,7 +1307,25 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if waitsForAnotherSignIn == nil { waitForAnotherSignIn() }
         } else { stopWaitingForAnotherSignIn() }
         refreshQueueAvailability()
-        if !pending { startWhatAwaitedConnection() }
+        if !pending {
+            goOnWithWhatIsHere()
+            startWhatAwaitedConnection()
+        }
+    }
+
+    /// Nothing comes from the server, and the song that was to play hasn't sounded yet. If nobody chose that one, the next
+    /// song that is on this device plays instead of a wait as long as the dead spot. The core finds it: without the server
+    /// only what is here can be skipped to.
+    private func goOnWithWhatIsHere() {
+        guard routePlaybackWanted, !connectionPending, !(networkAvailable && serverAvailable && wireClient != nil), listenLink == nil,
+              let snapshot = queueClient.snapshot().snapshot, snapshot.canSkipPastCurrent, let session = snapshot.currentSession,
+              session.playbackSessionId == takesAnySong, !progressingSessions.contains(session.playbackSessionId) else { return }
+        let id = DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)
+        guard catalog[id].flatMap({ downloadController?.offlinePlaybackAsset(for: $0) }) == nil else { return }
+        Self.log.notice("goes on with a song that is here")
+        clearCurrentEntryRecoveryBudget()
+        startOrStop(queueClient.nextForSession(playbackSessionId: session.playbackSessionId, shouldAutoPlay: true,
+            takesOverPreloaded: false), asksServer: true)
     }
 
     /// Each song has the whole limit, counted from when it began to wait for another try.
@@ -1352,6 +1372,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             wakeTransportRetries(topologyChanged: returned)
         } else if lost {
             askDeviceForAutoplay()
+            goOnWithWhatIsHere()
         }
         if returned {
             discoverAutomaticQuality()
@@ -1431,7 +1452,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // A lookup out on a connection that ended can name nothing this queue can use, and
             // its row was never answered: the next connection asks again.
             cancelQueueMetadataFill()
-            if lost { askDeviceForAutoplay() }
+            if lost {
+                askDeviceForAutoplay()
+                goOnWithWhatIsHere()
+            }
             return
         }
         if returned { resetAutoplayBackoff() }
@@ -1569,6 +1593,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // stop to wait for first, and the engine plays as soon as the item can, rather than
         // after Ready reaches the main actor and an autoplay goes back to the engine.
         start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe)
+        takesAnySong = intent.isSongChosen ? nil : transition.startDirective?.playbackSessionId
+        goOnWithWhatIsHere()
     }
 
     /// Restores the saved queue from the tracks the library can currently speak for.
@@ -1888,7 +1914,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 shouldAutoPlay: session.phase == Self.failedPhase ? failedWhilePlaying == session.attemptId : skipKeepsPlaying,
                 takesOverPreloaded: canTakeOverPreload)
             if let next = preload, next.attemptID == transition.takeOverAttemptId { takeOver(next, transition) }
-            else { startOrStop(transition, asksServer: true) }
+            else {
+                startOrStop(transition, asksServer: true)
+                takesAnySong = transition.startDirective?.playbackSessionId
+            }
         case .previous:
             clearCurrentEntryRecoveryBudget()
             guard queueClient.acceptsCommand(playbackSessionId: sessionID, requiresSeekable: false) else { return }
@@ -3236,6 +3265,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             completePendingStart(attemptID: attemptID, seekability: seekability)
         }
         if let directive = transition.startDirective {
+            if endedSession != nil { takesAnySong = directive.playbackSessionId }
             start(directive, presentsPausedSelection: recoveryError != nil && !directive.shouldAutoPlay,
                 continuingAtBoundary: continuingAtBoundary)
         } else if case let .playbackProgressBegan(attemptID, _, _) = event,
