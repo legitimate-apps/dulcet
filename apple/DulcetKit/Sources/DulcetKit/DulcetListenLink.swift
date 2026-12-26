@@ -23,6 +23,8 @@ public struct DulcetListenRows: Equatable, Sendable {
 
 /// This device's player, as a session drives it. Ids are those of its own queue entries.
 @MainActor public protocol DulcetListenPlaying: AnyObject {
+    var listenAccount: UUID { get }
+    var listenProvider: String? { get }
     var listenRows: DulcetListenRows? { get }
     /// Starts these songs in place of the queue. `named` gets their ids in the same order, before any of
     /// them opens, because opening asks for the shared name. `setsOwnAside`: the queue they replace is this
@@ -46,6 +48,7 @@ public struct DulcetListenRows: Equatable, Sendable {
 
 /// What the player tells the session while one is on.
 @MainActor public protocol DulcetListenObserving: AnyObject {
+    func accountEnding()
     func queueChanged()
     /// The song that is playing has come to its own end.
     func songEnded()
@@ -65,6 +68,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     private(set) var queue: DulcetListenQueue
     /// The song everyone else hears now and this device doesn't have.
     private(set) var missing: Missing? { didSet { if missing != oldValue { onMissing?(missing) } } }
+    var onAccountEnd: (() -> Void)?
     var onSend: ((DulcetListenState) -> Void)?
     var onMissing: ((Missing?) -> Void)?
 
@@ -77,6 +81,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     var onOwnChange: ((DulcetListenNotice) -> Void)?
 
     private weak var player: (any DulcetListenPlaying)?
+    private let account: UUID
     private let token: String
     private let providerInstanceID: String
     private let candidates: (DulcetListenEntry) async -> [DulcetTrack]?
@@ -102,19 +107,32 @@ public struct DulcetListenRows: Equatable, Sendable {
     init(me: UUID, player: any DulcetListenPlaying, token: String, providerInstanceID: String,
          candidates: @escaping (DulcetListenEntry) async -> [DulcetTrack]?) {
         queue = DulcetListenQueue(me: me)
+        account = player.listenAccount
         self.player = player
         self.token = token
         self.providerInstanceID = providerInstanceID
         self.candidates = candidates
     }
 
-    func stop() { search?.cancel() }
+    func accountEnding() {
+        stop()
+        onAccountEnd?()
+    }
+
+    func stop() {
+        search?.cancel()
+        player = nil
+        onSend = nil
+    }
+
+    private var active: Bool { player?.listenAccount == account && player?.listenProvider == providerInstanceID }
 
     // MARK: From here to the others
 
     var needsQueue: Bool { queue.state.turn == 0 }
 
     func startWithOwnQueue() {
+        guard active else { return }
         shareAll(player?.listenRows)
     }
 
@@ -132,7 +150,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     }
 
     func queueChanged() {
-        guard !applying, queue.state.turn > 0, let rows = player?.listenRows else { return }
+        guard active, !applying, queue.state.turn > 0, let rows = player?.listenRows else { return }
         guard let before = last else { return }
         guard rows != before else { return }
         last = rows
@@ -243,6 +261,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     // MARK: From the others to here
 
     func receive(_ state: DulcetListenState) {
+        guard active else { return }
         if let reply = queue.receive(state) { onSend?(reply) }
         show()
     }
@@ -250,7 +269,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     /// Brings this device's queue to the shared one.
     private func show() {
         let state = queue.state
-        guard let player, let current = state.current else { return }
+        guard active, let player, let current = state.current else { return }
         resolve(state.entries)
         everShared.formUnion(state.entries.map(\.id))
         guard shownList != state.list || shownTurn != state.turn || last == nil
@@ -364,6 +383,7 @@ public struct DulcetListenRows: Equatable, Sendable {
                 // Away from the server, the song may still be there. Everyone else plays on meanwhile.
                 while tracks == nil, !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(3))
+                    guard !Task.isCancelled else { return }
                     tracks = await candidates(entry)
                 }
                 guard !Task.isCancelled, let self else { return }

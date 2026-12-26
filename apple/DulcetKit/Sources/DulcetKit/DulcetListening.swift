@@ -60,7 +60,6 @@ struct DulcetListenQuestion: Codable, Sendable {}
     @ObservationIgnored private let conversation = GroupStateObserver()
 #endif
 
-    private static let host = UUID()
     private nonisolated static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "Listening")
 
     public init(player: any DulcetListenPlaying,
@@ -82,7 +81,7 @@ struct DulcetListenQuestion: Codable, Sendable {}
 
     /// What Share offers for the song that is playing; nil while nothing is.
     public func activity(for track: DulcetTrack?) -> DulcetListenActivity? {
-        track.map { DulcetListenActivity(title: $0.title, artist: $0.artistNames.joined(separator: ", "), host: Self.host) }
+        track.map { DulcetListenActivity(title: $0.title, artist: $0.artistNames.joined(separator: ", "), host: player.listenAccount) }
     }
 
 #if os(macOS)
@@ -107,12 +106,15 @@ struct DulcetListenQuestion: Codable, Sendable {}
 #endif
 
     /// Leaves; the others go on.
-    public func leave() { session?.leave() }
+    public func leave() {
+        session?.leave()
+        end()
+    }
 
     private func begin(_ session: GroupSession<DulcetListenActivity>) {
         self.session?.leave()
         end()
-        guard let account = account() else {
+        guard let account = account(), account.providerInstanceID == player.listenProvider else {
             Self.log.notice("session refused, no account")
             session.leave()
             return
@@ -130,6 +132,10 @@ struct DulcetListenQuestion: Codable, Sendable {}
         self.messenger = messenger
         self.link = link
         isOn = true
+        link.onAccountEnd = { [weak self, weak link] in
+            guard let self, let link, self.link === link else { return }
+            self.leave()
+        }
         link.onSend = { [weak self] in
             self?.send($0, to: .all)
             self?.nameCurrentSong()
@@ -142,7 +148,7 @@ struct DulcetListenQuestion: Codable, Sendable {}
             guard let session else { return }
             session.showNotice(GroupSessionEvent(originator: session.localParticipant, action: $0.action, url: nil))
         }
-        let hosts = session.activity.host == Self.host && hosted.insert(session.id).inserted
+        let hosts = session.activity.host == player.listenAccount && hosted.insert(session.id).inserted
         Self.log.notice("session began hosts=\(hosts, privacy: .public)")
 
         // The session reports on queues of its own; everything here belongs to the main one.
@@ -166,7 +172,7 @@ struct DulcetListenQuestion: Codable, Sendable {}
             },
             Task { [weak self, weak link] in
                 for await (_, context) in messenger.messages(of: DulcetListenQuestion.self) {
-                    guard let self, let link, link.queue.state.turn > 0 else { continue }
+                    guard let self, let link, self.link === link, link.queue.state.turn > 0 else { continue }
                     self.send(link.stateForNewcomers, to: .only(context.source))
                 }
             },

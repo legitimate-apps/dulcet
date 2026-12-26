@@ -501,6 +501,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// Must finish in the caller's MainActor turn, before the download adapter opens a new
     /// binding. Cancelled callbacks may still arrive; their generation cannot prepare old media.
     private func invalidatePlaybackForMediaBindingChange() {
+        listenLink?.accountEnding()
+        listenAccount = UUID()
         resetRouteRecovery()
         automaticRecoveryEpisodesByEntry = [:]
         recoveryConfirmBaselineByEntry = [:]
@@ -2212,6 +2214,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     // MARK: Listening together
 
+    private(set) var listenAccount = UUID()
+    var listenProvider: String? { presentationAccount?.providerInstanceID }
     private weak var listenLink: (any DulcetListenObserving)?
     /// A call or lost headphones silenced this device alone. The others' next song must not sound here.
     private var listenWaitsForPlay = false

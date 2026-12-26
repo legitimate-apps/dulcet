@@ -168,7 +168,20 @@ import Testing
         #expect(!link.needsQueue)
     }
 
+    @MainActor @Test func aLinkCannotFollowAChangedAccountEvenOnTheSameServer() {
+        let player = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        player.listenAccount = UUID()
+        player.listenRows = .init(rows: [.init(id: "other", track: track("Private"))], current: "other", session: "2", plays: false)
+        link.startWithOwnQueue()
+        link.receive(started([song("Together")], [Self.b])[0].state)
+        #expect(link.needsQueue)
+        #expect(player.listenRows?.current == "other")
+    }
+
     @MainActor private final class Player: DulcetListenPlaying {
+        var listenAccount = UUID()
+        var listenProvider: String? { "p" }
         var listenRows: DulcetListenRows?
         var setAside: [Bool] = []
         init(rows: DulcetListenRows) { listenRows = rows }
