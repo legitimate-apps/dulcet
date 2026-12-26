@@ -3239,7 +3239,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             setPlaybackPaused(true)
             interruptMeasurements()
             routePlaybackWanted = false; routeRecoveryTask?.cancel(); routeRecoveryTask = nil
-        case .resumed where listenLink != nil:
+        case let .resumed(attemptID, _) where transition.snapshot?.currentSession?.attemptId == attemptID.rawValue:
+            #if !os(macOS)
+            guard listenLink != nil else { break }
+            #endif
             setPlaybackPaused(false)
             routePlaybackWanted = true
         case .interruptionEnded(_, shouldResume: true):

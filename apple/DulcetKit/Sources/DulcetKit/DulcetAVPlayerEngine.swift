@@ -3035,6 +3035,18 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 silencePlayer(untilPlay: true)
                 updateSystemTransport(for: current, isPlaying: false)
             }
+            #if os(macOS)
+            // Core Audio can pause the player on either side of a default output change.
+            if !becomingNoisy, current.playRequested, group == nil {
+                queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self, weak current] in
+                    guard let self, let current, self.current === current, current.playRequested,
+                          !current.endEmitted, !current.failureEmitted, !current.waitingForRefresh,
+                          !current.isSeeking, group == nil, player.currentItem === current.item else { return }
+                    if player.status == .failed { resetMediaServices() }
+                    else if player.timeControlStatus == .paused { playWhenRestored() }
+                }
+            }
+            #endif
             emit(.routeChanged(
                 attemptID: current.plan.attemptID,
                 old: old,
