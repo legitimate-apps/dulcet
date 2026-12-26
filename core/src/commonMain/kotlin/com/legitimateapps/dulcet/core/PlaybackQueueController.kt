@@ -226,7 +226,7 @@ internal class PlaybackQueueController(
         playback.currentSession?.let { session ->
             val attempt = session.currentAttempt
             if (session.terminalOutcomes.none { it.attemptId == attempt.attemptId }) {
-                attempt.position?.let { resumePositions.save(session.itemId, it) }
+                (playback.pendingStart ?: attempt.position)?.let { resumePositions.save(session.itemId, it) }
             }
         }
     }
@@ -253,7 +253,6 @@ internal class PlaybackQueueController(
         skippedPastFailures.clear()
         val effects = if (keepPlaying) emptyList() else {
             pausedStartAttempt = null
-            routeRecoveryCheckpoint = null
             val finalized = playback.clearQueue()
             check(finalized is PlaybackTransitionResult.Applied)
             // The personal position was saved at entry. A shared listen may be the very same song.
@@ -266,10 +265,6 @@ internal class PlaybackQueueController(
         val queueEntryId: QueueEntryId,
         val start: PlaybackSessionStart,
     )
-
-    // A failed metadata/source preparation has no new decoder observation. Keep the prior
-    // confirmed checkpoint until this listen actually progresses or an explicit seek replaces it.
-    private var routeRecoveryCheckpoint: Pair<PlaybackSessionId, Duration>? = null
 
     private var autoplayEnabled = false
     /** Bumped whenever an outstanding AutoPlay request stops describing what the queue wants. */
@@ -937,6 +932,7 @@ internal class PlaybackQueueController(
         val retry = playback.retryAfterFailure(attemptId)
         check(retry is PlaybackTransitionResult.Applied)
         if (askedUnavailableAttempt == failed.attemptId) askedUnavailableAttempt = attemptId
+        playback.pendingStart = if (sharing) null else resumePositions.restore(entry.providerItemId)
         return PlaybackQueueTransition(
             snapshot = snapshot(),
             startDirective = PlaybackQueueStartDirective(
@@ -945,7 +941,7 @@ internal class PlaybackQueueController(
                 attemptId = attemptId,
                 itemId = entry.providerItemId,
                 duration = entry.duration,
-                resumePosition = if (sharing) null else resumePositions.restore(entry.providerItemId),
+                resumePosition = playback.pendingStart,
                 shouldAutoPlay = true,
             ),
             effects = retry.effects,
@@ -959,11 +955,11 @@ internal class PlaybackQueueController(
     fun retryCurrentForRouteRecovery(shouldAutoPlay: Boolean): PlaybackQueueTransition {
         val session = playback.currentSession ?: return emptyTransition()
         if (session.failedAtTheEnd) return emptyTransition()
-        val confirmed = routeRecoveryCheckpoint?.takeIf { it.first == session.playbackSessionId }?.second
+        val confirmed = playback.pendingStart
             ?: session.currentAttempt.position
         val retried = retryCurrent(allowUnavailableCurrent = true)
         val directive = retried.startDirective ?: return retried
-        routeRecoveryCheckpoint = confirmed?.let { session.playbackSessionId to it }
+        playback.pendingStart = confirmed
         if (!shouldAutoPlay) pausedStartAttempt = directive.attemptId
         return retried.copy(startDirective = directive.copy(
             resumePosition = confirmed, shouldAutoPlay = shouldAutoPlay))
@@ -983,12 +979,12 @@ internal class PlaybackQueueController(
         val session = playback.currentSession ?: return emptyTransition()
         if (session.currentAttempt.attemptId != failedAttemptId || session.failedAtTheEnd) return emptyTransition()
         val paused = failedAttemptId == pausedStartAttempt
-        val position = routeRecoveryCheckpoint?.takeIf { it.first == session.playbackSessionId }?.second
+        val position = playback.pendingStart
             ?: session.currentAttempt.position
             ?: requestedResumePosition
         val retried = retryCurrent(allowUnavailableCurrent = true)
         val directive = retried.startDirective ?: return retried
-        routeRecoveryCheckpoint = position?.let { session.playbackSessionId to it }
+        playback.pendingStart = position
         if (paused) pausedStartAttempt = directive.attemptId
         return retried.copy(startDirective = directive.copy(
             resumePosition = position, shouldAutoPlay = shouldAutoPlay && !paused))
@@ -1137,7 +1133,7 @@ internal class PlaybackQueueController(
         pausedStartAttempt = start.attemptId
         skippedPastFailures.clear()
         val directive = start.directive(entry, shouldAutoPlay = false, resume = true)
-        routeRecoveryCheckpoint = directive.resumePosition?.let { start.playbackSessionId to it }
+        playback.pendingStart = directive.resumePosition
         return PlaybackQueueTransition(
             snapshot(),
             directive,
@@ -1235,8 +1231,6 @@ internal class PlaybackQueueController(
         // the queue: that entry has not been reached (§12.8).
         val forCurrentAttempt = accepted &&
             event.attemptId == playback.currentSession?.currentAttempt?.attemptId
-        if (forCurrentAttempt && (event is PlaybackEngineEvent.PlaybackProgressBegan ||
-                event is PlaybackEngineEvent.SeekCompleted)) routeRecoveryCheckpoint = null
         if (event is PlaybackEngineEvent.PlaybackProgressBegan && forCurrentAttempt) {
             failureChain.clear()
             // The server gave the chosen song, so a later loss is an ordinary one.
@@ -1702,7 +1696,7 @@ internal class PlaybackQueueController(
         }
         check(coreTransition is PlaybackTransitionResult.Applied)
         val directive = start.directive(entry, resume = resume)
-        routeRecoveryCheckpoint = directive.resumePosition?.let { start.playbackSessionId to it }
+        playback.pendingStart = directive.resumePosition
         return PlaybackQueueTransition(
             snapshot(),
             directive,

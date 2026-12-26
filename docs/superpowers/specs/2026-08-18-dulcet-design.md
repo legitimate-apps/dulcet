@@ -3038,7 +3038,9 @@ no audio passes between them.
 - **Afterwards.** The inviter keeps playing without a pause when the group ends or they leave. Their queue,
   edits and position stay saved throughout, including across a relaunch. Only a whole list chosen by someone
   else makes them a guest for the rest of the session. Guests use a temporary queue and get their own back
-  paused at its saved place on leaving, session end, account switch or relaunch. List feeding, station paging,
+  paused at its saved place on leaving, session end, account switch or relaunch. During restoration the saved
+  place stands until a seek succeeds or playback progresses, even across another stop or switch.
+  List feeding, station paging,
   AutoPlay and crossfade rest while together and resume with the personal queue.
 - **Not in it.** Apple TV and Android.
 

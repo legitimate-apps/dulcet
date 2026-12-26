@@ -184,6 +184,7 @@ internal class PlaybackCoreStateMachine {
         var resumeCadenceElapsed: Duration = Duration.ZERO,
         var resumeCadenceAnchor: PlaybackMonotonicTime? = null,
         var resumePositionClearedAtEnd: Boolean = false,
+        var pendingStart: Duration? = null,
     )
 
     private enum class RetiredAttemptKind { FinalizedSession, DiscardedPreload }
@@ -201,6 +202,12 @@ internal class PlaybackCoreStateMachine {
 
     public val currentSession: PlaybackSessionSnapshot?
         get() = currentSessionId?.let(::sessionSnapshot)
+
+    // Opening a decoder can report zero before it reaches the saved place. Keep the
+    // checkpoint separate from observations used to count a play.
+    var pendingStart: Duration?
+        get() = currentSessionId?.let { sessions.getValue(it).pendingStart }
+        set(value) { currentSessionId?.let { sessions.getValue(it).pendingStart = value } }
 
     internal val retainedSessionStateCount: Int get() = sessions.size
     internal val trackedAttemptOwnerCount: Int get() = attemptOwners.size
@@ -352,6 +359,8 @@ internal class PlaybackCoreStateMachine {
             }
         }
 
+        if (event is PlaybackEngineEvent.PlaybackProgressBegan || event is PlaybackEngineEvent.SeekCompleted ||
+            event is PlaybackEngineEvent.EndedNaturally) session.pendingStart = null
         updateCurrentAttempt(session, event)
         terminalOutcome(event)?.let(session.terminalOutcomes::add)
         if (event is PlaybackEngineEvent.EngineTornDown) {
@@ -670,7 +679,7 @@ internal class PlaybackCoreStateMachine {
     private fun finalizeSession(session: MutableSession): List<PlaybackCoreEffect> {
         val effects = applyAccumulator(session, ScrobbleAccumulatorEvent.SessionFinalized)
             .toMutableList()
-        val position = session.currentAttempt.position
+        val position = session.pendingStart ?: session.currentAttempt.position
         if (session.resumePositionClearedAtEnd) {
             effects += PlaybackCoreEffect.ClearResumePosition(session.start.itemId)
         } else if (position != null) {
@@ -699,11 +708,11 @@ internal class PlaybackCoreStateMachine {
         }
         is PlaybackEngineEvent.Paused -> {
             session.resetResumeCadence()
-            listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, event.position))
+            listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, session.pendingStart ?: event.position))
         }
-        is PlaybackEngineEvent.Skipped -> session.persistOrClearTerminalPosition(event.position)
+        is PlaybackEngineEvent.Skipped -> session.persistOrClearTerminalPosition(session.pendingStart ?: event.position)
         is PlaybackEngineEvent.FailedAfterPartial ->
-            session.persistOrClearTerminalPosition(event.position)
+            session.persistOrClearTerminalPosition(session.pendingStart ?: event.position)
         is PlaybackEngineEvent.PositionChanged -> session.resumeCadenceEffect(event)
         is PlaybackEngineEvent.SeekCompleted -> {
             session.resetResumeCadence()
@@ -721,7 +730,7 @@ internal class PlaybackCoreStateMachine {
                 if (session.resumePositionClearedAtEnd) {
                     emptyList()
                 } else {
-                    session.currentAttempt.position?.let {
+                    (session.pendingStart ?: session.currentAttempt.position)?.let {
                         listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, it))
                     }.orEmpty()
                 }
@@ -732,7 +741,7 @@ internal class PlaybackCoreStateMachine {
             if (session.resumePositionClearedAtEnd) {
                 emptyList()
             } else {
-                session.currentAttempt.position?.let {
+                (session.pendingStart ?: session.currentAttempt.position)?.let {
                     listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, it))
                 }.orEmpty()
             }
@@ -764,7 +773,7 @@ internal class PlaybackCoreStateMachine {
         if (resumeCadenceElapsed < RESUME_PERSIST_CADENCE) return emptyList()
         resumeCadenceElapsed = Duration.ZERO
         return listOf(
-            PlaybackCoreEffect.PersistResumePosition(start.itemId, event.mediaPosition),
+            PlaybackCoreEffect.PersistResumePosition(start.itemId, pendingStart ?: event.mediaPosition),
         )
     }
 

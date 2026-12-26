@@ -10,6 +10,34 @@ import kotlin.time.Duration.Companion.seconds
 
 class PlaybackQueueAccountSwitchTest {
     @Test
+    fun stoppingTwiceWhileRestoringKeepsTheSavedPlaceUntilPlaybackBegins() {
+        val fixture = Fixture()
+        try {
+            val item = assertNotNull(fixture.controller.replaceAndStart(request("a")).startDirective).itemId
+            fixture.resumes.save(item, 41.seconds)
+            val controller = fixture.newController()
+            val first = assertNotNull(controller.restoreCurrentPaused().startDirective).attemptId
+            fixture.apply(controller.recordPlaybackEvent(PlaybackEngineEvent.Skipped(first, 0.seconds, PlaybackSkipReason.User)))
+            assertEquals(41.seconds, fixture.resumes.restore(item))
+            fixture.apply(controller.selectAccount("b"))
+            fixture.apply(controller.selectAccount("a"))
+            val second = assertNotNull(controller.restoreCurrentPaused().startDirective)
+            assertEquals(41.seconds, second.resumePosition)
+            fixture.apply(controller.recordPlaybackEvent(PlaybackEngineEvent.Paused(second.attemptId, 0.seconds)))
+            fixture.apply(controller.recordPlaybackEvent(
+                PlaybackEngineEvent.EngineTornDown(second.attemptId, PlaybackEngineTeardownReason.Released),
+            ))
+            val reopened = fixture.newController()
+            val third = assertNotNull(reopened.restoreCurrentPaused().startDirective)
+            assertEquals(41.seconds, third.resumePosition)
+            fixture.apply(reopened.recordPlaybackEvent(PlaybackEngineEvent.SeekCompleted(third.attemptId, 41.seconds, 0.seconds)))
+            assertEquals(0.seconds, fixture.resumes.restore(item))
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun switchingBackRestoresEachAccountsOrderSelectionRepeatShuffleAndResume() {
         val fixture = Fixture()
         try {

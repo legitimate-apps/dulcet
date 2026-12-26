@@ -544,8 +544,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // The retired listener is deliberately fenced. Retire the core session synchronously
         // too, rather than leaving an old Progressing session behind the new delivery binding.
         if let session {
-            _ = queueClient.recordSkipped(attemptId: session.attemptId,
-                positionMilliseconds: max(0, session.positionMilliseconds), reason: "user")
+            _ = queueClient.recordEngineTornDown(attemptId: session.attemptId, reason: "released")
         }
         wireSource = nil
         wireAccessEnabled = false
