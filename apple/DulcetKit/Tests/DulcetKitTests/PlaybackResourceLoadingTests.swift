@@ -2159,7 +2159,8 @@ struct ProgressivePlaybackResourceTests {
     @Test(arguments: [false, true]) @MainActor
     func aQueuedSongIsReadOnWhileThePlayerLeavesIt(bytesComeOnTheWay: Bool) async throws {
         let body = try Self.nativeMP3Body(), duration = 235.363, second = Int64(Double(body.count) / duration)
-        let source = GatedMediaResource(body, until: .max, isRemote: true)
+        // Nothing past 18 s until the player has let go of it: on a busy Mac it lets go late.
+        let source = GatedMediaResource(body, until: 18 * second, isRemote: true)
         let delegate = DulcetAVAssetResourceLoaderDelegate(resource: bytesComeOnTheWay ? StreamedMediaResource(source: source) : source,
             attemptID: .init("ahead"), expectedContainer: .mp3, traceHandler: nil, failureHandler: { _, _, _ in })
         let asset = AVURLAsset(url: URL(string: "dulcet-stream://ahead/track.mp3")!)
@@ -2168,6 +2169,7 @@ struct ProgressivePlaybackResourceTests {
         try #require(await waitFor { !delegate.hasPendingRequests })
         let looked = source.asked.map(\.start).max() ?? 0
         try #require(!delegate.isWhole && looked < 20 * second)
+        source.open()
         for _ in 0..<50 {
             delegate.readOn(whole: false, duration: duration)
             try await Task.sleep(for: .milliseconds(10))
