@@ -2909,7 +2909,11 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         let data = context.gathered.prefix(count)
         context.gathered = Data(context.gathered.dropFirst(count))
         context.loadingRequest.dataRequest?.respond(with: data)
-        lock.withLock { if context.startOffset <= given { given = max(given, context.handedOffset) } }
+        lock.withLock {
+            guard context.startOffset <= given else { return }
+            given = max(given, context.handedOffset)
+            if let length = context.contentInformation?.contentLength, length > 0, given >= length { hasWhole = true }
+        }
         traceHandler?(.responded(requestID: context.requestID, byteCount: count))
     }
 
@@ -3289,10 +3293,6 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 self.hand(data.prefix(responseLength), to: context)
                 if context.nextOffset >= information.contentLength ||
                     (!context.requestsToEnd && context.nextOffset >= context.requestedEndExclusive) {
-                    if context.startOffset == 0 && context.nextOffset >= information.contentLength &&
-                        information.contentLength > 0 {
-                        self.lock.withLock { self.hasWhole = true }
-                    }
                     self.complete(context)
                 } else {
                     self.loadNextChunk(context)
@@ -3346,10 +3346,6 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 case let .loaded(_, information):
                     if context.nextOffset >= information.contentLength ||
                        (!context.requestsToEnd && context.nextOffset >= context.requestedEndExclusive) {
-                        if context.startOffset == 0 && context.nextOffset >= information.contentLength &&
-                            information.contentLength > 0 {
-                            self.lock.withLock { self.hasWhole = true }
-                        }
                         self.complete(context)
                     } else { self.loadNextChunk(context) }
                 }
