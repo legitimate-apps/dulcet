@@ -54,7 +54,8 @@ internal class CatalogEpochReader(private val transport: LibraryEndpointTranspor
         return CatalogEpoch(status.lastScan, folders, status.scanning)
     }
 
-    suspend fun readScanStatus(): ScanStatusReading = parseScanStatus(transport.checkedRequest("getScanStatus")).also(onStatus)
+    suspend fun readScanStatus(): ScanStatusReading =
+        transport.request("getScanStatus", emptyMap()).scanStatus().also(onStatus)
 }
 
 /**

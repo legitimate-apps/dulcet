@@ -863,8 +863,27 @@ private fun malformed(): Nothing =
 /** [songs]: how many the server has written by now. A first import grows for hours under one [lastScan]. */
 internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean, val songs: Long? = null)
 
-internal fun parseScanStatus(body: String): ScanStatusReading {
-    val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
+internal fun parseScanStatus(body: String): ScanStatusReading = LibraryEndpointResponse(200, body, "").scanStatus()
+
+internal fun LibraryEndpointResponse.scanStatus(): ScanStatusReading {
+    val payload = try {
+        okPayload()
+    } catch (failure: LibraryRequestFailure) {
+        if (failure.error is DomainError.Auth || failure.error is DomainError.Server.Busy) throw failure
+        if (statusCode == 404 || statusCode == 501) return ScanStatusReading(null, false)
+        val error = parseLibraryEnvelope(body)?.payload?.get("error") as? JsonObject
+        val message = error?.string("message").orEmpty().lowercase()
+        if (statusCode in 200..299 && (error.int("code") == 70 ||
+                listOf("not supported", "unsupported", "not implemented", "unknown method", "unknown endpoint").any { it in message })
+        ) return ScanStatusReading(null, false)
+        throw failure
+    }
+    if ("scanStatus" !in payload) {
+        if (statusCode !in 200..299 && statusCode != 404 && statusCode != 501) {
+            throw LibraryRequestFailure(statusWithoutEnvelope(statusCode, retryAfter))
+        }
+        return ScanStatusReading(null, false)
+    }
     val status = payload["scanStatus"] as? JsonObject ?: malformed()
     val scanning = (status["scanning"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
         ?: malformed()
