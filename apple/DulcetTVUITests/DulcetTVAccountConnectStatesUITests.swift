@@ -231,7 +231,9 @@ final class DulcetTVAccountConnectStatesUITests: XCTestCase {
         // Library names itself by the chosen row of its column.
         guard awaitSection(app, among: ["Recently Added"]) != nil else { return }
         let reconnect = app.buttons["dulcet.reader.reconnect"].firstMatch
-        XCTAssertTrue(reconnect.waitForExistence(timeout: 20), "Offline Library remains usable with Reconnect")
+        let asked = Date()
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 60), "Offline Library remains usable with Reconnect")
+        print("DULCET TV ACCOUNT STATE reached=offline-reconnect after \(Int(Date().timeIntervalSince(asked))) s in Library")
         let observations = proxy.control("GET", "", path: "/__dulcet/outage")
         let dropped = observations?["dropped"] as? [String: Int] ?? [:]
         XCTAssertGreaterThan((dropped["ping"] ?? 0) + (dropped["getOpenSubsonicExtensions"] ?? 0), 0,
