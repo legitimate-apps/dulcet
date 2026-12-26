@@ -1238,8 +1238,9 @@ public class AndroidDownloadController internal constructor(
         instances -= this
         scope.cancel()
         closeNetworkAccess()
-        // The store is released on the database thread, after anything already queued there.
         CoroutineScope(database).launch {
+            scope.coroutineContext[Job]?.join()
+            runningTasks.first { it == 0 }
             try {
                 localLeases.clear()
                 refreshProtection()

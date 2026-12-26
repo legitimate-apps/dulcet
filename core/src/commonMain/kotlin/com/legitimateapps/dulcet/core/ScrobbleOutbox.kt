@@ -332,6 +332,7 @@ internal class ScrobbleOutboxDeliveryWorker(
                     entry.toSubmittedPlay()
                 }
                 val sent = sender.send(ScrobbleEndpointRequest(event))
+                currentCoroutineContext().ensureActive()
                 when (sent) {
                     is ScrobbleSendResult.Sent -> {
                         attemptedEntries += entry

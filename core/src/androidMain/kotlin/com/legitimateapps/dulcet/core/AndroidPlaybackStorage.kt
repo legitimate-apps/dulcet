@@ -108,7 +108,23 @@ public class AndroidPlaybackStorage private constructor(
             return true
         }
 
-        public suspend fun drain(): Boolean = withContext(dispatcher) { flush() }
+        private val closing = mutableSetOf<Job>()
+
+        internal fun closeAfter(owner: Job, store: DulcetDatabaseStore) {
+            writes.launch {
+                val shutdown = checkNotNull(coroutineContext[Job])
+                closing.add(shutdown)
+                owner.join()
+                closing.remove(shutdown)
+                pending.addLast { store.close() }
+                flush()
+            }
+        }
+
+        public suspend fun drain(): Boolean = withContext(dispatcher) {
+            while (closing.isNotEmpty()) closing.first().join()
+            flush()
+        }
 
         /** Called on [dispatcher]. Activation waits until the service validates the saved record again. */
         public fun read(context: Context, account: PlaybackEndpointAccount): AndroidPlaybackStorage {

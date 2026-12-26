@@ -2951,7 +2951,7 @@ public class AndroidPlaybackController internal constructor(
         if (!current()) return false
         if (previous == expected) return installAccount(expected)
         if (!withContext(AndroidPlaybackStorage.dispatcher) {
-                AndroidMediaBindingIdentity.sameAccount(store, previous, expected)
+                !closed && AndroidMediaBindingIdentity.sameAccount(store, previous, expected)
             }) return false
         return !closed && current() && (account == expected || account == previous && installAccount(expected))
     }
@@ -3024,7 +3024,12 @@ public class AndroidPlaybackController internal constructor(
         retiredNetworkClients.forEach { it() }
         retiredNetworkClients.clear()
         sender.close(); scrobbleRequests.close(); requests.close(); wire.close()
-        storage?.close() ?: store.close()
+        val owner = scope.coroutineContext.job
+        if (storage == null && owner.isCompleted) store.close()
+        else {
+            storage?.commit()
+            AndroidPlaybackStorage.closeAfter(owner, store)
+        }
     }
 
     public companion object {
