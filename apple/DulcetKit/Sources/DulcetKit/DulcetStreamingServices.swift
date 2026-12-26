@@ -264,6 +264,8 @@ public final class DulcetStreamingServices {
         Task {
             // Not saved: what the server has shows again.
             guard let page = await server.orderStreamingServices(next.map(\.id)) else { return await refresh() }
+            // What was found so far came in the old order.
+            songs.forget()
             take(page)
         }
     }

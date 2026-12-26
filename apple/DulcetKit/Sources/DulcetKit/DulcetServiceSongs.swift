@@ -150,7 +150,8 @@ struct DulcetOutsideSong {
     let services: DulcetServiceSongs?
     private let generation: Int
     private var looked: [Int: DulcetTrack] = [:]
-    private var queued: Set<Int> = []
+    /// As they went into the queue. After a change of the services the same song can be found anew under another id.
+    private var queued: [Int: DulcetTrack] = [:]
     /// The server or the service gave no answer: what is here plays without waiting for the rest.
     private(set) var isSilent = false
 
@@ -163,7 +164,7 @@ struct DulcetOutsideSong {
 
     func isCurrent(in store: DulcetPresentationStore?) -> Bool { store?.librarySession === session && generation == session.readerGeneration }
 
-    func track(_ at: Int) -> DulcetTrack? { songs[at].track ?? looked[at] ?? (songs[at].ref == nil ? services?.track(songs[at].item) : nil) }
+    func track(_ at: Int) -> DulcetTrack? { queued[at] ?? songs[at].track ?? looked[at] ?? (songs[at].ref == nil ? services?.track(songs[at].item) : nil) }
 
     /// Finds the song at `order`'s start, of the server or of the service, and with it whatever else comes in the same answer.
     func find(first order: ArraySlice<Int>) async {
@@ -194,8 +195,8 @@ struct DulcetOutsideSong {
 
     /// Takes the songs known by now and not queued yet, with their places.
     func take() -> [(at: Int, track: DulcetTrack)] {
-        let new = songs.indices.compactMap { at in queued.contains(at) ? nil : track(at).map { (at: at, track: $0) } }
-        queued.formUnion(new.map(\.at))
+        let new = songs.indices.compactMap { at in queued[at] != nil ? nil : track(at).map { (at: at, track: $0) } }
+        new.forEach { queued[$0.at] = $0.track }
         return new
     }
 
