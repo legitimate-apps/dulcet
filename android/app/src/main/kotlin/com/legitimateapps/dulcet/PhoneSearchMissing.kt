@@ -165,7 +165,7 @@ private fun MissingRow(missing: PhoneSearchMissing, item: DiscoverItem, index: I
     val session = missing.session
     val publication by session.publication.collectAsState()
     val access = publication?.access
-    val canAsk = access?.canAddWish == true && item.wishable && item.target != null ||
+    val canAsk = access?.canAddWish == true && item.canBeRequested ||
         publication?.wishes?.any { it.isFor(item.target) && !it.isRefused } == true
     var refused by remember(session, item.id) { mutableStateOf(false) }
     val outside = rememberOutsidePlayback(enabled = item.kind == "song")
@@ -261,7 +261,7 @@ internal fun SearchRequest(session: DiscoverWishlistSession, item: DiscoverItem,
     if (wish != null) PhoneRequestedButton(item.title, wishStateName(wish, wish.wish?.state ?: "requested"), wish.wish?.state,
         remove = if (access?.canRemoveWish == true) ({ session.remove(wish.key) { refused(it is DiscoverResult.Failed) } }) else null,
         modifier = Modifier.testTag("search.requested.$tag"))
-    else if (access?.canAddWish == true && item.wishable && item.target != null) PhoneRequestButton(item.title, Modifier.testTag("search.request.$tag")) {
+    else if (access?.canAddWish == true && item.canBeRequested) PhoneRequestButton(item.title, Modifier.testTag("search.request.$tag")) {
         refused(false); session.add(item, source) { refused(it is DiscoverResult.Failed) }
     }
 }

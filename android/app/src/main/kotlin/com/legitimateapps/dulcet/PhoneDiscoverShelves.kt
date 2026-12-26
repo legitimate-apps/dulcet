@@ -347,7 +347,7 @@ private fun ShelfMusicItem(session: DiscoverWishlistSession, item: DiscoverItem,
     }
     // A whole artist is never one request: their page lists the albums.
     val canAsk = item.kind != "artist" && item.availability.status != "held" && item.target != null &&
-        (wish != null || item.wishable && state?.access?.canAddWish == true)
+        (wish != null || item.canBeRequested && state?.access?.canAddWish == true)
     var refused by remember(session, tag) { mutableStateOf(false) }
     val request: @Composable () -> Unit = { SearchRequest(session, item, tag, source) { refused = it } }
     val more: @Composable () -> Unit = {

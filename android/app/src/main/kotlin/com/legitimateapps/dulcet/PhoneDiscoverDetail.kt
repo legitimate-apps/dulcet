@@ -142,7 +142,7 @@ internal fun DiscoverRequest(session: DiscoverWishlistSession, item: DiscoverIte
     val tag = Modifier.testTag("discover.wish.${item.kind}.$index")
     if (wish != null) PhoneRequestedButton(item.title, wishStateName(wish, wish.wish?.state ?: "requested"), wish.wish?.state,
         remove = if (access?.canRemoveWish == true) ({ session.remove(wish.key) { failed((it as? DiscoverResult.Failed)?.error) } }) else null, modifier = tag)
-    else if (access?.canAddWish == true && item.wishable && item.target != null) PhoneRequestButton(item.title, tag) {
+    else if (access?.canAddWish == true && item.canBeRequested) PhoneRequestButton(item.title, tag) {
         session.add(item, source) { failed((it as? DiscoverResult.Failed)?.error) }
     }
 }
@@ -231,7 +231,7 @@ internal fun DiscoverAlbumCard(
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val openRef = item.availability.libraryItems.firstOrNull()
     val canRemove = wish != null && access?.canRemoveWish == true
-    val canAdd = wish == null && access?.canAddWish == true && item.wishable && item.target != null
+    val canAdd = wish == null && access?.canAddWish == true && item.canBeRequested
     val canReject = access?.canRejectMatch == true && item.availability.libraryItems.isNotEmpty()
     val wishLabel = stringResource(if (canRemove) R.string.discover_remove_wish_named else R.string.discover_add_wish_named, item.title)
     val menuItems: (@Composable (closeMenu: () -> Unit) -> Unit)? =

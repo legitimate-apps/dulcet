@@ -194,8 +194,11 @@ internal fun rememberDiscoverCover(session: DiscoverWishlistSession, id: String?
     return cover
 }
 
+/** Of an album that is here, its own page knows what is missing. */
+internal val DiscoverItem.canBeRequested: Boolean get() = wishable && target != null && availability.status != "held"
+
 private fun DiscoverItem.canChangeWish(wish: WishRow?, access: DiscoverFeatureAccess?): Boolean =
-    if (wish != null) access?.canRemoveWish == true else access?.canAddWish == true && wishable && target != null && availability.status != "held"
+    if (wish != null) access?.canRemoveWish == true else access?.canAddWish == true && canBeRequested
 
 @Composable
 internal fun DiscoverItemActions(session: DiscoverWishlistSession, item: DiscoverItem, index: Int, source: WishSource,
@@ -242,7 +245,7 @@ internal fun DiscoverWishIcon(session: DiscoverWishlistSession, item: DiscoverIt
             modifier = modifier.testTag("discover.wish.${item.kind}.$index")) {
             Icon(DulcetIcons.Requested, stringResource(R.string.discover_remove_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
         }
-    } else if (wish == null && access?.canAddWish == true && item.wishable && item.target != null) {
+    } else if (wish == null && access?.canAddWish == true && item.canBeRequested) {
         IconButton(onClick = { session.add(item, source) { failed((it as? DiscoverResult.Failed)?.error) } },
             modifier = modifier.testTag("discover.wish.${item.kind}.$index")) {
             Icon(DulcetIcons.Request, stringResource(R.string.discover_add_wish_named, item.title), tint = MaterialTheme.colorScheme.primary)
