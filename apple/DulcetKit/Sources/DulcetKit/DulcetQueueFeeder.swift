@@ -12,7 +12,7 @@ final class DulcetQueueFeeder {
         case songs(DulcetLibraryQuery)
         /// The songs of a list's albums after the last album queued.
         case albums(DulcetLibraryQuery)
-        /// The songs of My Library, in the order they have there.
+        /// The songs of My Library, in the order they had there when the queue was started.
         case myLibrary
 
         var remembersDraws: Bool {
@@ -85,6 +85,8 @@ final class DulcetQueueFeeder {
         var lastBatch: Set<String>
         /// Everything Shuffle has put in this queue, oldest first.
         var drawn: [String] = []
+        /// My Library as its page showed it: every page of it sorts and filters the same songs anew.
+        var order: [String] = []
         /// The list has nothing more.
         var ended = false
     }
@@ -103,12 +105,13 @@ final class DulcetQueueFeeder {
     var isFed: Bool { feed != nil }
 
     /// Called after the queue was handed `tracks`, which end at `place` in their list.
-    func begin(_ source: Source, named name: String, queued tracks: [DulcetTrack], endingAt place: Place = Place(), in session: DulcetLibrarySession) {
+    func begin(_ source: Source, named name: String, queued tracks: [DulcetTrack], endingAt place: Place = Place(),
+               inOrder order: [String] = [], in session: DulcetLibrarySession) {
         stop()
         guard !tracks.isEmpty, let account = session.account else { return }
         let ids = tracks.map(\.id.rawID)
         feed = Feed(source: source, name: name, provider: account.providerInstanceID, username: account.username,
-                    place: place, lastBatch: Set(ids), drawn: source.remembersDraws ? ids : [])
+                    place: place, lastBatch: Set(ids), drawn: source.remembersDraws ? ids : [], order: order)
     }
 
     /// Another queue was started, this one was cleared, or its account is being removed.
@@ -145,7 +148,7 @@ final class DulcetQueueFeeder {
         case .shuffle:
             draw(attempt: 1, in: session, turn: mine, goOn: goOn)
         case .myLibrary:
-            readMyLibrary(from: feed.place, in: session, turn: mine, goOn: goOn)
+            readMyLibrary(feed.order, from: feed.place, in: session, turn: mine, goOn: goOn)
         case let .songs(query):
             readOn(query, count: Self.songBatch, in: session, turn: mine) { [weak self] run in
                 var drawn = Set(feed.drawn)
@@ -201,8 +204,13 @@ final class DulcetQueueFeeder {
         }
     }
 
-    private func readMyLibrary(from place: Place, in session: DulcetLibrarySession, turn mine: Int, goOn: @escaping GoOn) {
-        let all = session.myLibrary.songs
+    private func readMyLibrary(_ order: [String], from place: Place, in session: DulcetLibrarySession, turn mine: Int, goOn: @escaping GoOn) {
+        var all = session.myLibrary.songs
+        if !order.isEmpty {
+            let songs = Dictionary(session.myLibrary.unfilteredSongs.map { ($0.id.rawID, $0) }, uniquingKeysWith: { first, _ in first })
+            // One taken out since keeps no place, so where the queue is comes from the songs still here.
+            all = order.compactMap { songs[$0] }
+        }
         let places = Dictionary(all.enumerated().map { ($1.id.rawID, $0) }, uniquingKeysWith: { first, _ in first })
         // A library still being read has none of them yet.
         guard !all.isEmpty, let from = place.passed.isEmpty ? 0 : place.passed.reversed().lazy.compactMap({ places[$0] }).first.map({ $0 + 1 })
@@ -275,7 +283,7 @@ final class DulcetQueueFeeder {
     }
 }
 
-private extension DulcetLibraryQuery {
+extension DulcetLibraryQuery {
     /// The page whose sort and filter this list follows.
     var category: String? {
         switch request.kind {
@@ -303,6 +311,7 @@ extension DulcetQueueFeeder {
         var place: Place
         var lastBatch: [String]
         var drawn: [String]
+        var order: [String]?
         var ended: Bool
     }
 
@@ -313,7 +322,7 @@ extension DulcetQueueFeeder {
               let stored = try? JSONDecoder().decode(Stored.self, from: data),
               let source = Self.source(stored) else { return }
         feed = Feed(source: source, name: stored.name, provider: stored.provider, username: stored.username, place: stored.place,
-                    lastBatch: Set(stored.lastBatch), drawn: stored.drawn, ended: stored.ended)
+                    lastBatch: Set(stored.lastBatch), drawn: stored.drawn, order: stored.order ?? [], ended: stored.ended)
     }
 
     private func save() {
@@ -323,7 +332,9 @@ extension DulcetQueueFeeder {
                             lastBatch: feed.lastBatch.sorted(), drawn: feed.drawn.suffix(Self.storedDraws), ended: feed.ended)
         switch feed.source {
         case .shuffle: break
-        case .myLibrary: stored.kind = "myLibrary"
+        case .myLibrary:
+            stored.kind = "myLibrary"
+            stored.order = feed.order
         case let .songs(query):
             stored.kind = "songs"
             stored.list = query.request.kind

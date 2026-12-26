@@ -314,6 +314,7 @@ struct DulcetNowPlayingView: View {
         .dulcetNavigationTitle(presentation == .destination ? DulcetStrings.nowPlaying : "")
         .onGeometryChange(for: Bool.self) { sideBySide($0.size) } action: {
             regularLayout = $0
+            if $0, showingQueue { hidingSideColumn = false }
         }
 #if os(macOS)
         .onChange(of: showingLyrics ? DulcetMacSidePanel.lyrics : queueIsVisible ? .queue : nil, initial: true) { store.playerPanel = $1 }
@@ -829,13 +830,15 @@ struct DulcetNowPlayingView: View {
     }
 
     private var queueIsVisible: Bool {
-        showingQueue || (regularLayout && !hidingSideColumn && !showingLyrics)
+        regularLayout ? !hidingSideColumn && !showingLyrics : showingQueue
     }
 
     private func toggleUpNext() {
         switchPanel(shows: !showingQueue) {
             if regularLayout {
                 hidingSideColumn = showingLyrics ? false : !hidingSideColumn
+                // Hidden here, it doesn't come back when the window is narrow again.
+                if hidingSideColumn { showingQueue = false }
                 showingLyrics = false
             } else {
                 showingQueue.toggle()

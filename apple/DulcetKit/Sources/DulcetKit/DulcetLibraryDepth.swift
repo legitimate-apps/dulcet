@@ -81,6 +81,22 @@ public extension DulcetLibrarySession {
         _ = (reader as? any DulcetLibraryDepthReading)?.rememberSearched(kind, rawID: rawID)
     }
 
+    /// The list's own filter, or nil while it shows everything.
+    internal func filter(ofCategory category: String?) -> String? {
+        guard let category, let filter = libraryDepth.filters[category], filter != "all" else { return nil }
+        return filter
+    }
+
+    /// What a list says that its filter has emptied, with the way back: the list itself isn't empty.
+    internal func emptiedByFilter(ofCategory category: String?) -> DulcetReaderEmptyState? {
+        guard let category, let filter = filter(ofCategory: category) else { return nil }
+        return DulcetReaderEmptyState(
+            title: filter == "downloaded" ? DulcetStrings.filterNothingDownloaded : DulcetStrings.filterNoFavorites, hint: nil,
+            systemImage: "line.3.horizontal.decrease",
+            action: DulcetStateAction(DulcetStrings.filterShowAll, isDefaultAction: false,
+                accessibilityIdentifier: "dulcet.filter.showAll") { [weak self] in self?.setLibraryCategory(category, filter: "all") })
+    }
+
     /// Online, a fresh sample of the whole server. Offline, every song downloaded here, wherever it
     /// stands in the list; only a device without downloads falls back to the listed songs that play.
     func shuffleLibrarySongs(using store: DulcetPresentationStore) {
@@ -430,7 +446,7 @@ struct DulcetLibrarySongsPage: View {
     private func shuffle(_ model: DulcetLibraryWindowModel) {
         if downloaded {
             store.playReaderTracks(model.window?.playableTracks ?? [], shuffle: true, sourceKind: .library, sourceID: nil, sourceName: sourceName)
-        } else { store.librarySession?.shuffleLibrarySongs(using: store) }
+        } else { store.shuffleList(model, sourceName: sourceName) }
     }
 
     private func shuffleAll(_ model: DulcetLibraryWindowModel) -> some View {
@@ -478,8 +494,13 @@ struct DulcetLibrarySongsPage: View {
                     if scrollsStatus { DulcetReaderStatusView(window: model.window, localCollection: true) }
 #if os(iOS)
                     if !downloaded || model.window?.hasContent == true {
-                        DulcetListPlayActions(identifier: "dulcet.songs") {
-                            store.playSongs(from: model, sourceName: sourceName)
+                        DulcetListPlayActions(identifier: "dulcet.songs", isEnabled: model.window?.hasContent == true) {
+                            // The downloads are all in the list, and nothing reads on after them.
+                            if downloaded {
+                                store.playReaderTracks(model.window?.playableTracks ?? [], sourceKind: .library, sourceID: nil, sourceName: sourceName)
+                            } else {
+                                store.playSongs(from: model, sourceName: sourceName)
+                            }
                         } shuffle: { shuffle(model) }
                     }
 #elseif os(macOS)
@@ -487,7 +508,8 @@ struct DulcetLibrarySongsPage: View {
 #endif
                 }
 #if os(iOS)
-                DulcetReaderListRows(model: model) { window in
+                DulcetReaderListRows(model: model,
+                                     emptyState: store.librarySession?.emptiedByFilter(ofCategory: downloaded ? "downloaded" : "songs")) { window in
                     songRows(window, model: model)
                 }
 #else
