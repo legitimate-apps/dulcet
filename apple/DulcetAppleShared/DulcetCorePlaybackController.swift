@@ -2121,23 +2121,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     @discardableResult
     func edit(_ intent: DulcetQueueEditIntent) -> Bool {
-        var removed: [String] = []
-        if listenLink != nil {
-            switch intent {
-            case let .removeEntries(ids): removed = ids.map(\.rawValue)
-            case .clearUpcoming:
-                if let snapshot = queueClient.snapshot().snapshot {
-                    removed = snapshot.entries.dropFirst(Int(snapshot.currentIndex) + 1).map(\.queueEntryId)
-                }
-            default: break
-            }
-        }
         guard applyQueueIntent(intent) else { return false }
         switch intent {
-        case .jump, .goOn: break
+        case .jump: break
         case let .move(id, _): listenLink?.moved([id.rawValue])
         case let .moveEntries(ids, _): listenLink?.moved(ids.map(\.rawValue))
-        default: listenLink?.queueChanged(removing: removed)
+        case let .removeEntries(ids): listenLink?.queueChanged(removing: ids.map(\.rawValue), clear: false)
+        default: listenLink?.queueChanged(removing: [], clear: intent == .clearUpcoming)
         }
         listenRefreshPreload()
         return true
@@ -2288,10 +2278,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard account != nil, let snapshot = queueClient.snapshot().snapshot else { return nil }
         let queue = presentedQueue(snapshot)
         return DulcetListenRows(
-            rows: queue.entries.map { .init(id: $0.id.rawValue, track: $0.track) },
+            rows: queue.entries.map { .init(id: $0.id.rawValue, track: $0.track, autoplay: $0.isAutoplay) },
             current: queue.currentEntryIndex.map { queue.entries[$0].id.rawValue },
             session: snapshot.currentSession?.playbackSessionId,
-            plays: listenWaitsForPlay || routePlaybackWanted
+            plays: listenWaitsForPlay || routePlaybackWanted, shuffled: snapshot.shuffleEnabled
         )
     }
 
@@ -2308,9 +2298,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             engine.stopForAccountChange()
             routePlaybackWanted = false
         }
-        let name = started.snapshot?.currentSession.flatMap { link.audioName(of: $0.queueEntryId, next: false) }
+        let name = (started.snapshot?.currentSession).flatMap { link.audioName(of: $0.queueEntryId, next: false) }
         engine.joinGroup(currentName: name, connect)
-        applyListeningPreference()
+        _ = queueClient.setCrossfadeSeconds(seconds: 0)
         return true
     }
 
@@ -2342,39 +2332,22 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         fillQueueMetadata(afresh: true)
     }
 
-    func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, named: ([String]) -> Void) {
-        startQueue(tracks, at: index, plays: plays && !listenWaitsForPlay, named: named)
-    }
-
-    func listenAdd(_ tracks: [DulcetTrack], named: ([String]) -> Void) {
-        let before = Set(queueClient.snapshot().snapshot?.entries.map(\.queueEntryId) ?? [])
-        catalog.merge(tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let transition = queueClient.enqueue(insertion: ApplePlaybackQueueInsertionDto(
-            items: tracks.map { Self.queueItem($0) }, sourceKind: DulcetPlaybackQueueSourceKind.library.rawValue, sourceRawId: nil,
-            sourceDisplayName: DulcetPlaybackStrings.listeningTogether, mode: "playLater"
-        ), allowUnavailable: true)
-        guard transition.errorKind == nil else { return }
-        named(queueClient.snapshot().snapshot?.entries.map(\.queueEntryId).filter { !before.contains($0) } ?? [])
-        applyEdit(transition)
-    }
-
-    func listenRemove(_ ids: [String]) {
-        edit(.removeEntries(ids.map(DulcetQueueEntryID.init)))
-    }
-
-    func listenArrange(_ ids: [String]) {
-        guard let snapshot = queueClient.snapshot().snapshot else { return }
-        let upcoming = snapshot.entries.dropFirst(Int(snapshot.currentIndex) + 1).map(\.queueEntryId)
-        let available = Set(upcoming)
-        let wanted = ids.filter(available.contains)
-        guard !upcoming.starts(with: wanted) else { return }
-        applyEdit(queueClient.arrangeUpcoming(queueEntryIds: wanted))
-    }
-
-    func listenJump(to id: String, plays: Bool) {
-        let transition = queueClient.jumpTo(queueEntryId: id, allowUnavailable: true)
-        guard transition.errorKind == nil else { return }
-        startShared(transition, plays: plays && !listenWaitsForPlay)
+    func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, start: Bool, plays: Bool) {
+        for row in rows { catalog[row.track.id] = row.track }
+        let request = ApplePlaybackQueueRequestDto(
+            items: rows.map { Self.queueItem($0.track) }, sourceKind: DulcetPlaybackQueueSourceKind.library.rawValue,
+            sourceRawId: nil, sourceDisplayName: DulcetPlaybackStrings.listeningTogether, startIndex: Int32(index),
+            shuffle: original != nil, station: nil
+        )
+        let transition = queueClient.showSharedQueue(request: request, ids: rows.map(\.id), original: original,
+            autoplay: rows.filter(\.autoplay).map(\.id), start: start)
+        guard transition.errorKind == nil else { return publishFailure() }
+        if start {
+            queueGeneration += 1
+            startShared(transition, plays: plays && !listenWaitsForPlay)
+        } else {
+            applyEdit(transition)
+        }
     }
 
     var listenPreparedName: String? { preload?.inEngine == true ? preload?.sharedName : nil }
@@ -2393,19 +2366,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         retireStart()
         if let preload { discardPreload(preload, reason: "listening-missing") }
         execute(.stop(commandID: commandID("listening-missing")))
-    }
-
-    private func startQueue(_ tracks: [DulcetTrack], at index: Int, plays: Bool, named: ([String]) -> Void) {
-        guard account != nil, !tracks.isEmpty else { return }
-        catalog.merge(tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let transition = queueClient.replaceAndStart(request: ApplePlaybackQueueRequestDto(
-            items: tracks.map { Self.queueItem($0) }, sourceKind: DulcetPlaybackQueueSourceKind.library.rawValue,
-            sourceRawId: nil, sourceDisplayName: DulcetPlaybackStrings.listeningTogether, startIndex: Int32(index), shuffle: false, station: nil
-        ), allowUnavailable: true)
-        guard transition.errorKind == nil else { return publishFailure() }
-        queueGeneration += 1
-        named(queueClient.snapshot().snapshot?.entries.map(\.queueEntryId) ?? [])
-        startShared(transition, plays: plays)
     }
 
     private func startShared(_ transition: ApplePlaybackQueueTransitionDto, plays: Bool) {

@@ -497,17 +497,6 @@ internal class PersistentQueueStore(
         }
     }
 
-    /** A shared queue names the new order of the songs both listeners have. */
-    fun arrangeUpcoming(serverId: ServerId, queueEntryIds: List<QueueEntryId>) = write {
-        database.transaction {
-            val state = load(serverId)
-            val first = state.currentIndex?.plus(1) ?: 0
-            val upcoming = state.entries.drop(first).associateBy(QueueEntry::queueEntryId).toMutableMap()
-            val moved = queueEntryIds.mapNotNull { upcoming.remove(it) }
-            moveBlock(state, first, moved, upcoming.values.toList(), gap = 0)
-        }
-    }
-
     private fun moveBlock(state: QueueState, first: Int, moved: List<QueueEntry>, rest: List<QueueEntry>, gap: Int) {
         if (moved.indices.all { state.entries[first + gap + it] == moved[it] }) return
         // Park the lifted rows beyond both unique position ranges. Close gaps to the left

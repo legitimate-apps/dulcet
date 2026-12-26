@@ -384,6 +384,29 @@ public class ApplePlaybackQueueClient private constructor(
         }
     }
 
+    public fun showSharedQueue(
+        request: ApplePlaybackQueueRequestDto,
+        ids: List<String>,
+        original: List<String>?,
+        autoplay: List<String>,
+        start: Boolean,
+    ): ApplePlaybackQueueTransitionDto = runClosed {
+        val source = QueueSourceContext(QueueSourceKind.Library, null, request.sourceDisplayName)
+        val automatic = autoplay.toSet()
+        val entries = request.items.mapIndexed { index, dto ->
+            val item = dto.toQueueItem()
+            val added = if (ids[index] in automatic) QueueAddedBy.Autoplay else QueueAddedBy.PlayNow
+            QueueEntry(QueueEntryId(ids[index]), item.itemId, source, added, item.duration, item.albumRawId)
+        }
+        val state = QueueState(
+            ServerId(entries.first().providerItemId.providerInstanceId), entries, request.startIndex,
+            QueueRepeatMode.Off, if (original == null) QueueShuffleState.Disabled else QueueShuffleState.Enabled,
+            request.station?.toStation(),
+        )
+        val byId = entries.associateBy { it.queueEntryId.value }
+        controllerOrThrow().showSharedQueue(state, original?.mapNotNull(byId::get) ?: entries, start)
+    }
+
     public fun finishSharedQueue(attemptId: String): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().finishSharedQueue(AttemptId(attemptId))
     }
@@ -864,10 +887,6 @@ public class ApplePlaybackQueueClient private constructor(
 
     public fun moveEntries(queueEntryIds: List<String>, beforeEntryId: String?): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().moveAll(queueEntryIds.mapTo(mutableSetOf(), ::QueueEntryId), beforeEntryId?.let(::QueueEntryId))
-    }
-
-    public fun arrangeUpcoming(queueEntryIds: List<String>): ApplePlaybackQueueTransitionDto = runClosed {
-        controllerOrThrow().arrangeUpcoming(queueEntryIds.map(::QueueEntryId))
     }
 
     public fun removeEntry(queueEntryId: String): ApplePlaybackQueueTransitionDto = runClosed {

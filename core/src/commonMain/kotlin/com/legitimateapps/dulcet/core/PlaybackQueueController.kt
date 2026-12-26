@@ -210,9 +210,7 @@ internal class PlaybackQueueController(
     fun beginSharing(temporary: PersistentQueueStore, hosts: Boolean = false): PlaybackQueueTransition {
         check(!sharing && temporary !== ownQueues)
         val own = ownQueues.loadActive()
-        if (hosts && own != null) {
-            temporary.replaceQueue(own, activate = true)
-        } else if (own != null) temporary.activate(own.serverId)
+        if (own != null) temporary.activate(own.serverId)
         saveCurrentPosition()
         invitation = own.takeIf { hosts }
         queues = temporary
@@ -223,6 +221,14 @@ internal class PlaybackQueueController(
             invitation = null
             throw failure
         }
+    }
+
+    fun showSharedQueue(state: QueueState, original: List<QueueEntry>, start: Boolean): PlaybackQueueTransition {
+        check(sharing)
+        val selected = state.entries[checkNotNull(state.currentIndex)]
+        queues.replaceQueue(state, original, activate = true)
+        return if (start) beginSession(selected, replacingQueue = true, allowUnavailableCurrent = true)
+        else editedTransition()
     }
 
     private fun rememberOwnEntry() {
@@ -789,13 +795,6 @@ internal class PlaybackQueueController(
     fun moveAll(queueEntryIds: Set<QueueEntryId>, beforeEntryId: QueueEntryId?): PlaybackQueueTransition {
         val serverId = queues.activeServerId() ?: return emptyTransition()
         queues.moveAll(serverId, queueEntryIds, beforeEntryId)
-        skippedPastFailures.clear()
-        return editedTransition()
-    }
-
-    fun arrangeUpcoming(queueEntryIds: List<QueueEntryId>): PlaybackQueueTransition {
-        val serverId = queues.activeServerId() ?: return emptyTransition()
-        queues.arrangeUpcoming(serverId, queueEntryIds)
         skippedPastFailures.clear()
         return editedTransition()
     }
@@ -1509,7 +1508,7 @@ internal class PlaybackQueueController(
         val current = state.currentIndex ?: return null
         // A stop point owns this boundary: nothing hands over at it (§12.8).
         stopPoint?.let { if (state.stopsAfterCurrent(it)) return null }
-        // The inviter's saved queue can contain rows outside the shared order and its own repeat mode.
+        // Some listeners have no local copy of the shared successor.
         if (sharing) {
             val index = state.order.positions[sharedNext ?: return null] ?: return null
             return state.entries[index].takeIf { index != current && canPlayItem(it.providerItemId) }

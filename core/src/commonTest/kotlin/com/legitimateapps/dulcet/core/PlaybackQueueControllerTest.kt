@@ -22,6 +22,8 @@ class PlaybackQueueControllerTest {
             val station = QueueStation(StationSource.Genre, "jazz", "Jazz", "order", 37)
             val start = assertNotNull(controller.replaceAndStart(request(listOf("a", "b", "c")).copy(station = station)).startDirective)
             controller.beginSharing(PersistentQueueStore(DulcetDatabaseStore.open(temporary).database), hosts = true)
+            val invited = PersistentQueueStore(DulcetDatabaseStore.open(fixture.driver).database).load(SERVER)
+            controller.showSharedQueue(invited, invited.entries, start = false)
             assertNull(controller.takeAutoplayRequest())
             val sharedNext = controller.snapshot().entries.last().queueEntryId
             val next = assertNotNull(controller.preloadNext(start.playbackSessionId, sharedNext).preloadDirective)

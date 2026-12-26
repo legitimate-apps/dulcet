@@ -93,66 +93,50 @@ import Testing
         #expect(reply == nil && queue.state.entries == [songs[0]])
     }
 
-    @MainActor @Test func removingSeveralSongsAndRefillingTheSharedQueueSendsOneMessage() throws {
-        let rows = (0..<201).map { DulcetListenRows.Row(id: String($0), track: track(String($0))) }
-        let player = Player(rows: DulcetListenRows(rows: rows, current: "0", session: "1", plays: true))
-        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
-        link.startWithOwnQueue()
-        var other = DulcetListenQueue(me: Self.b)
-        _ = other.receive(link.queue.state)
-        var sent: [DulcetListenState] = []
-        link.onSend = { sent.append($0) }
-
-        player.listenRows?.rows.removeSubrange(1...120)
-        link.queueChanged(removing: rows[1...120].map(\.id))
-
-        #expect(sent.count == 1)
-        let state = try #require(sent.first)
-        _ = other.receive(state)
-        #expect(other.state.current == "0")
-        #expect(other.state.upcoming.map(\.id) == rows.dropFirst(121).map(\.id))
-    }
-
-    @MainActor @Test func onlyAnExplicitRemovalCanTakeASongFromTheInvitersQueue() throws {
+    @MainActor @Test func editsAndJumpsUseOneTemporaryOrderAndLeaveTheInvitersQueueIntact() throws {
         let rows = (0..<300).map { DulcetListenRows.Row(id: String($0), track: track(String($0))) }
-        let player = Player(rows: .init(rows: rows, current: "0", session: "1", plays: true))
-        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
-        #expect(link.begin(hosts: true) { _ in })
-        var guest = DulcetListenQueue(me: Self.b)
-        _ = guest.receive(link.queue.state)
-        let added = guest.perform(.add([song("Extra")], after: "0"))
-        link.receive(try #require(added))
-        let moved = guest.perform(.move(["5"], before: "2"))
-        link.receive(try #require(moved))
-        let jumped = guest.perform(.go(leaving: 1, to: "119", playing: true, ended: false))
-        link.receive(try #require(jumped))
-        #expect(player.listenRows?.current == "119")
-        _ = guest.receive(link.queue.state)
-        let removal = guest.perform(.remove(["123"]))
-        let data = try JSONEncoder().encode(#require(removal))
-        let object = try JSONSerialization.jsonObject(with: data)
-        var legacy = try #require(object as? [String: Any])
-        legacy["removed"] = nil
-        link.receive(try JSONDecoder().decode(DulcetListenState.self, from: JSONSerialization.data(withJSONObject: legacy)))
-        #expect(player.listenRows?.rows == rows)
-        var other = DulcetListenQueue(me: Self.c)
-        _ = other.receive(link.queue.state)
-        let removed = other.perform(.remove(["124"]))
-        link.receive(try #require(removed))
-        #expect(player.listenRows?.rows == rows.filter { $0.id != "124" })
-    }
-
-    @Test func aWholeLibraryStillFitsInOneMessage() throws {
-        let long = String(repeating: "Ä long title ", count: 6)
-        let token = DulcetListenEntry.serverToken(serverIdentity: "server", session: Self.a)
-        let songs = (0..<40_000).map { DulcetListenEntry(id: UUID().uuidString, title: "\(long)\($0)", artists: [long], album: long, seconds: 200, songID: UUID().uuidString, serverToken: token) }
-        var queue = DulcetListenQueue(me: Self.a)
-        let sent = queue.perform(.replace(songs, current: songs[500].id))
-        let state = try #require(sent)
-        #expect(state.entries.count == DulcetListenState.maximumUpcoming + DulcetListenState.maximumPlayed + 1)
-        let data = try JSONEncoder().encode(state)
-        #expect(data.count < 200_000)
-        #expect(try JSONDecoder().decode(DulcetListenState.self, from: data) == state)
+        let one = Player(rows: .init(rows: rows, current: "0", session: "1", plays: true))
+        let two = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let host = DulcetListenLink(me: Self.a, player: one, token: "t", providerInstanceID: "p") { _ in [] }
+        let guest = DulcetListenLink(me: Self.b, player: two, token: "t", providerInstanceID: "p") { _ in [] }
+        _ = host.begin(hosts: true) { _ in }
+        _ = guest.begin(hosts: false) { _ in }
+        guest.receive(host.queue.state)
+        #expect(one.starts == 0 && one.listenRows?.rows.count == 151)
+        one.listenRows?.rows.append(rows[1])
+        one.listenRows?.rows.remove(at: 1)
+        host.moved(["1"])
+        guest.receive(host.queue.state)
+        #expect(two.listenRows?.rows.last?.id == "1")
+        two.listenRows?.rows.remove(at: 1)
+        guest.queueChanged(removing: ["2"])
+        two.listenRows?.rows.append(.init(id: "extra", track: track("Extra")))
+        guest.queueChanged(removing: [])
+        host.receive(guest.queue.state)
+        #expect(one.listenRows?.rows.last?.id == "extra")
+        two.listenRows?.rows[1...].reverse()
+        two.listenRows?.shuffled = true
+        guest.shuffled()
+        host.receive(guest.queue.state)
+        #expect(one.listenRows?.rows.map(\.id) == two.listenRows?.rows.map(\.id))
+        #expect(host.nextEntryID == "extra" && guest.nextEntryID == "extra")
+        host.step(forward: true, plays: true)
+        guest.receive(host.queue.state)
+        #expect(one.listenRows?.current == "extra" && two.listenRows?.current == "extra")
+        let jump = try #require(two.listenRows?.rows.last?.id)
+        two.listenRows?.current = jump
+        guest.pickedEntry()
+        host.receive(guest.queue.state)
+        guest.receive(host.queue.state)
+        #expect(host.nextEntryID == "151" && guest.nextEntryID == "151")
+        #expect(one.listenRows?.rows.map(\.id) == two.listenRows?.rows.map(\.id))
+        guest.step(forward: true, plays: true)
+        host.receive(guest.queue.state)
+        #expect(one.listenRows?.current == "151" && two.listenRows?.current == "151")
+        host.stop()
+        guest.stop()
+        #expect(one.listenRows?.rows == rows && one.listenRows?.current == "151")
+        #expect(one.listenRows?.plays == true && one.listenRows?.shuffled == false)
     }
 
     @Test func aServerIsKnownWithinASessionAndNeverAcrossTwo() {
@@ -282,27 +266,9 @@ import Testing
         for _ in 0..<100 where link.missing == nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(link.missing?.title == "B" && link.queue.state.current == songs[1].id)
         link.step(forward: true, plays: false)
-        #expect(player.listenRows?.current == "shared1" && player.listenRows?.plays == true)
+        #expect(player.listenRows?.current == "c" && player.listenRows?.plays == true)
         link.step(forward: false, plays: true)
         #expect(link.missing?.title == "B" && link.queue.state.current == songs[1].id)
-    }
-
-    @MainActor @Test func distantChoicesCarryTheSongsAroundThemInBothDirections() {
-        let rows = (0..<400).map { DulcetListenRows.Row(id: String($0), track: track(String($0))) }
-        let player = Player(rows: .init(rows: rows, current: "0", session: "1", plays: true))
-        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
-        var other = DulcetListenQueue(me: Self.b)
-        link.onSend = { _ = other.receive($0) }
-        link.startWithOwnQueue()
-        let original = other.state
-        for index in [200, 4] {
-            player.listenRows?.current = String(index)
-            link.pickedEntry()
-            #expect(!other.state.replaces(original))
-            #expect(other.state.current == String(index))
-            #expect(other.state.entries.first?.id == String(max(0, index - 20)))
-            #expect(other.state.entries.last?.id == String(index + 150))
-        }
     }
 
     @Test func simultaneousMovesKeepBothPairsInTheirChosenOrder() {
@@ -324,19 +290,11 @@ import Testing
         var listenPreparedName: String?
         func listenRefreshPreload() {}
         init(rows: DulcetListenRows) { listenRows = rows }
-        func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, named: ([String]) -> Void) {
-            starts += 1
-            let ids = tracks.indices.map { "shared\($0)" }
-            named(ids)
-            listenRows = DulcetListenRows(rows: zip(ids, tracks).map { .init(id: $0, track: $1) }, current: ids[index], session: "2", plays: plays)
-        }
-        func listenAdd(_ tracks: [DulcetTrack], named: ([String]) -> Void) {}
-        func listenRemove(_ ids: [String]) { listenRows?.rows.removeAll { ids.contains($0.id) } }
-        func listenArrange(_ ids: [String]) {}
-        func listenJump(to id: String, plays: Bool) {
+        func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, start: Bool, plays: Bool) {
+            if start { starts += 1 }
+            let id = rows[index].id
             if own?.rows.contains(where: { $0.id == id }) == true { own?.current = id }
-            listenRows?.current = id
-            listenRows?.plays = plays
+            listenRows = .init(rows: rows, current: id, session: String(starts), plays: plays, shuffled: original != nil)
         }
         func listenStepOut() { listenRows?.plays = false }
         func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {

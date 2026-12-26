@@ -5,15 +5,22 @@ public struct DulcetListenRows: Equatable, Sendable {
     public struct Row: Equatable, Sendable {
         public let id: String
         public let track: DulcetTrack
-        public init(id: String, track: DulcetTrack) { self.id = id; self.track = track }
+        public var autoplay: Bool
+        public init(id: String, track: DulcetTrack, autoplay: Bool = false) {
+            self.id = id
+            self.track = track
+            self.autoplay = autoplay
+        }
     }
     public var rows: [Row]
     public var current: String?
     /// Changes with every start of a song, also when the same one starts again.
     public var session: String?
     public var plays: Bool
+    public var shuffled = false
 
-    public init(rows: [Row], current: String?, session: String?, plays: Bool) {
+    public init(rows: [Row], current: String?, session: String?, plays: Bool, shuffled: Bool = false) {
+        self.shuffled = shuffled
         self.rows = rows
         self.current = current
         self.session = session
@@ -26,15 +33,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     var listenAccount: UUID { get }
     var listenProvider: String? { get }
     var listenRows: DulcetListenRows? { get }
-    /// Starts these songs in place of the queue. `named` gets their ids in the same order, before any of
-    /// them opens, because opening asks for the shared name.
-    func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, named: ([String]) -> Void)
-    /// Adds at the end.
-    func listenAdd(_ tracks: [DulcetTrack], named: ([String]) -> Void)
-    func listenRemove(_ ids: [String])
-    /// Brings what comes after the current song into this order.
-    func listenArrange(_ ids: [String])
-    func listenJump(to id: String, plays: Bool)
+    func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, start: Bool, plays: Bool)
     /// Falls silent without stopping the others, until the next jump or start.
     func listenStepOut()
     var listenPreparedName: String? { get }
@@ -65,7 +64,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     func replay(plays: Bool)
     func pickedQueue()
     func pickedEntry()
-    func queueChanged(removing ids: [String])
+    func queueChanged(removing ids: [String], clear: Bool)
     func moved(_ ids: [String])
     func shuffled()
     func songFailed()
@@ -106,18 +105,11 @@ public enum DulcetListenWait: Equatable, Sendable {
     private let providerInstanceID: String
     private let candidates: (DulcetListenEntry) async -> [DulcetTrack]?
 
-    /// Own queue entry to shared entry. Without an entry here both have the same id.
-    private var sharedID: [String: String] = [:]
-    private var localID: [String: String] = [:]
+    private var remaining: ArraySlice<DulcetListenRows.Row> = []
     private var found: [String: DulcetTrack] = [:]
     private var absent: Set<String> = []
-    private var suppliesQueue = false
     private var search: Task<Void, Never>?
-    /// The queue here when both were last the same.
-    private var last: DulcetListenRows?
-    private var shownList = 0
     private var shownTurn = 0
-    private var applying = false
     private var awaitingName: String?
     private var failed: (id: String, turn: Int)?
 
@@ -134,7 +126,9 @@ public enum DulcetListenWait: Equatable, Sendable {
     func begin(hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
         guard active, let player else { return false }
         if hosts { startWithOwnQueue() }
-        return player.listenBegin(self, hosts: hosts, connect: connect)
+        guard player.listenBegin(self, hosts: hosts && !needsQueue, connect: connect) else { return false }
+        if !needsQueue { show(adopting: hosts) }
+        return true
     }
 
     func accountEnding() {
@@ -172,7 +166,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
 
     func songFailed() {
-        guard active, let current = queue.state.current, player?.listenRows?.current.map(shared) == current else { return }
+        guard active, let current = queue.state.current, player?.listenRows?.current == current else { return }
         failed = (current, queue.state.turn)
         show()
     }
@@ -181,21 +175,19 @@ public enum DulcetListenWait: Equatable, Sendable {
     @discardableResult func songEnded(at seconds: Double) -> Bool {
         guard active, waiting == nil, let rows = player?.listenRows,
               let current = queue.state.entries.first(where: { $0.id == queue.state.current }),
-              rows.current.map(shared) == current.id else { return false }
+              rows.current == current.id else { return false }
         // Servers often give whole seconds. A shorter copy finishing here cannot end the others' song.
         if let duration = current.seconds, seconds + 1 < duration {
             songFailed()
             return false
         }
-        if !hasNext { refill(rows) }
         guard let next = queue.state.upcoming.first else { return true }
         advance(to: next, plays: true, ended: true)
         return false
     }
 
     func preloadAdvanced() {
-        guard active, let rows = player?.listenRows, rows.current.map(shared) == queue.state.current else { return }
-        last = rows
+        guard active, let rows = player?.listenRows, rows.current == queue.state.current else { return }
         shownTurn = queue.state.turn
         show()
     }
@@ -203,8 +195,8 @@ public enum DulcetListenWait: Equatable, Sendable {
     var hasNext: Bool { !queue.state.upcoming.isEmpty }
     var nextEntryID: String? {
         guard waiting == nil, let next = queue.state.upcoming.first,
-              player?.listenRows?.current.map(shared) == queue.state.current else { return nil }
-        return local(next.id)
+              player?.listenRows?.current == queue.state.current else { return nil }
+        return found[next.id] == nil ? nil : next.id
     }
 
     private var previous: DulcetListenEntry? {
@@ -228,184 +220,123 @@ public enum DulcetListenWait: Equatable, Sendable {
     private func advance(to entry: DulcetListenEntry, plays: Bool, ended: Bool) {
         let turn = queue.state.turn
         guard queue.perform(.go(leaving: turn, to: entry.id, playing: plays, ended: ended)) != nil else { return }
-        if let rows = player?.listenRows, waiting == nil { refill(rows) }
+        refill()
         onSend?(queue.state)
         if !ended { onOwnChange?(.skipped(to: entry.title)) }
         show()
     }
 
     func audioName(of id: String, next: Bool) -> String? {
-        let id = shared(id)
         if next {
             guard waiting == nil, queue.state.upcoming.first?.id == id,
-                  player?.listenRows?.current.map(shared) == queue.state.current else { return nil }
+                  player?.listenRows?.current == queue.state.current else { return nil }
         } else if id != queue.state.current { return nil }
         return queue.state.audioName(id, next: next)
     }
 
     func pickedQueue() {
-        guard active, !applying else { return }
-        shareAll(player?.listenRows)
+        startWithOwnQueue()
+        show()
         onOwnChange?(.changedQueue)
     }
 
     func pickedEntry() {
-        guard active, !applying, let rows = player?.listenRows, let current = rows.current else { return }
-        guard let entry = queue.state.entries.first(where: { $0.id == shared(current) }) else {
-            return shareAll(rows, sameQueue: true)
-        }
-        last = rows
+        guard active, let rows = player?.listenRows, let current = rows.current else { return }
+        addNewRows(rows)
+        guard let entry = queue.state.entries.first(where: { $0.id == current }) else { return }
+        shownTurn = queue.state.turn + 1
         waiting = nil
         missing = nil
-        perform(.go(leaving: queue.state.turn, to: entry.id, playing: true, ended: false))
-        refill(rows)
-        onSend?(queue.state)
-        onOwnChange?(.skipped(to: entry.title))
+        advance(to: entry, plays: true, ended: false)
     }
 
-    func queueChanged(removing ids: [String]) {
-        guard active, !applying, !needsQueue, let rows = player?.listenRows, let before = last, rows != before else { return }
-        last = rows
-        // A removal can also refill the shared window. Send the resulting list once.
-        let revision = queue.state.revision
-        if !ids.isEmpty { perform(.remove(ids.map(shared))) }
-        shareEdits(rows, before: before)
-        refill(rows)
-        if queue.state.revision != revision { onSend?(queue.state) }
-    }
-
-    private func shareAll(_ rows: DulcetListenRows?, sameQueue: Bool = false) {
+    private func shareAll(_ rows: DulcetListenRows?) {
         guard let rows, let current = rows.current, let now = rows.rows.firstIndex(where: { $0.id == current }) else { return }
         search?.cancel()
-        if !sameQueue {
-            sharedID = [:]
-            localID = [:]
-        }
-        suppliesQueue = true
         missing = nil
         waiting = nil
-        last = rows
-        let window = rows.rows[max(0, now - DulcetListenState.maximumPlayed)...min(rows.rows.count - 1, now + DulcetListenState.maximumUpcoming)]
-        perform(.replace(window.map(entry), current: shared(current), sameQueue: sameQueue))
+        let end = min(rows.rows.count, now + 1 + DulcetListenState.maximumUpcoming)
+        remaining = rows.rows[end...]
+        let first = max(0, now - DulcetListenState.maximumPlayed)
+        let songs = rows.rows[first..<end].map(entry)
+        _ = queue.perform(.replace(songs, current: current, shuffled: rows.shuffled, plays: rows.plays))
+        shownTurn = queue.state.turn
         onSend?(queue.state)
     }
 
-    private func shareEdits(_ rows: DulcetListenRows, before: DulcetListenRows) {
-        let thenIDs = Set(before.rows.map(\.id))
+    func queueChanged(removing ids: [String], clear: Bool = false) {
+        guard active, !needsQueue, let rows = player?.listenRows else { return }
+        let revision = queue.state.revision
+        if clear {
+            remaining = []
+            _ = queue.perform(.clearUpcoming)
+        } else if !ids.isEmpty {
+            _ = queue.perform(.remove(ids))
+        }
+        addNewRows(rows)
+        refill()
+        if queue.state.revision != revision {
+            onSend?(queue.state)
+            show()
+        }
+    }
+
+    private func addNewRows(_ rows: DulcetListenRows) {
         let known = Set(queue.state.entries.map(\.id))
-        let limit = rows.rows.firstIndex { $0.id == rows.current }.map { $0 + DulcetListenState.maximumUpcoming } ?? 0
-        var anchor: String?, group: [DulcetListenRows.Row] = [], added: [DulcetListenRows.Row] = [], next = false
-        func flush() {
-            guard !group.isEmpty else { return }
-            perform(.add(group.map(entry), after: anchor))
-            next = next || anchor == rows.current.map(shared)
-            added += group
-            group = []
-        }
-        for row in rows.rows.prefix(limit + 1) {
-            if thenIDs.contains(row.id) || known.contains(shared(row.id)) {
-                flush()
-                anchor = shared(row.id)
-            } else {
-                group.append(row)
-            }
-        }
-        flush()
-        if let first = added.first { onOwnChange?(next ? .playsNext(first.track.title) : .added(first.track.title)) }
+        let added = rows.rows.filter { !known.contains($0.id) }
+        guard let first = added.first, let index = rows.rows.firstIndex(where: { $0.id == first.id }) else { return }
+        let anchor = rows.rows[..<index].last?.id
+        _ = queue.perform(.add(added.map(entry), after: anchor))
+        onOwnChange?(anchor == rows.current ? .playsNext(first.track.title) : .added(first.track.title))
     }
 
     func moved(_ ids: [String]) {
-        guard active, !applying, let rows = player?.listenRows else { return }
-        last = rows
-        let lifted = Set(ids)
-        guard let end = rows.rows.lastIndex(where: { lifted.contains($0.id) }) else { return }
-        let before = rows.rows[(end + 1)...].first.map { shared($0.id) }
-        let upcoming = Set(queue.state.upcoming.map(\.id))
-        let outside = ids.filter { !upcoming.contains(shared($0)) }
-        if !outside.isEmpty || (suppliesQueue && before.map { !upcoming.contains($0) } == true) {
-            return shareOrder(rows, bringing: Set(outside))
-        }
-        let revision = queue.state.revision
-        perform(.move(ids.map(shared), before: before))
-        if queue.state.revision != revision { onSend?(queue.state) }
+        guard active, let rows = player?.listenRows?.rows,
+              let end = rows.lastIndex(where: { ids.contains($0.id) }) else { return }
+        if let state = queue.perform(.move(ids, before: rows[(end + 1)...].first?.id)) { onSend?(state) }
+        show()
     }
 
     func shuffled() {
-        guard active, !applying, let rows = player?.listenRows else { return }
-        last = rows
-        shareOrder(rows)
+        guard active, let rows = player?.listenRows else { return }
+        if let state = queue.perform(.shuffle(rows.rows.map(\.id), enabled: rows.shuffled)) { onSend?(state) }
+        show()
     }
 
-    private func shareOrder(_ rows: DulcetListenRows, bringing: Set<String> = []) {
-        let state = queue.state
-        guard let now = rows.rows.firstIndex(where: { $0.id == rows.current }),
-              shared(rows.rows[now].id) == state.current else { return }
-        let known = Dictionary(state.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let window: [DulcetListenEntry]
-        if suppliesQueue {
-            let first = max(0, now - DulcetListenState.maximumPlayed)
-            window = rows.rows[first...min(rows.rows.count - 1, now + DulcetListenState.maximumUpcoming)]
-                .map { known[shared($0.id)] ?? entry($0) }
-        } else {
-            // A guest shuffles the songs they have. Leave missing copies in their slots.
-            let upcoming = Set(state.upcoming.map(\.id))
-            let ordered = rows.rows[(now + 1)...].compactMap { row -> DulcetListenEntry? in
-                let id = shared(row.id)
-                if upcoming.contains(id) { return known[id] }
-                return bringing.contains(row.id) && known[id] == nil ? entry(row) : nil
-            }
-            let present = Set(ordered.map(\.id))
-            var order = ordered.makeIterator()
-            let arranged = state.entries.map { present.contains($0.id) ? (order.next() ?? $0) : $0 }
-            window = arranged + Array(order)
-        }
-        if queue.perform(.reorder(turn: state.turn, entries: window)) != nil { onSend?(queue.state) }
-    }
-
-    /// Sends the next part of a queue longer than one message holds.
-    private func refill(_ rows: DulcetListenRows) {
-        guard suppliesQueue, queue.state.upcoming.count < Self.refillsBelow, let end = queue.state.entries.last?.id,
-              let place = rows.rows.firstIndex(where: { shared($0.id) == end }) else { return }
-        let more = rows.rows[(place + 1)...].prefix(DulcetListenState.maximumUpcoming - Self.refillsBelow)
-        if !more.isEmpty { perform(.add(more.map(entry), after: end)) }
+    private func refill() {
+        guard !remaining.isEmpty, queue.state.upcoming.count < Self.refillsBelow else { return }
+        let more = remaining.prefix(DulcetListenState.maximumUpcoming - queue.state.upcoming.count)
+        remaining = remaining.dropFirst(more.count)
+        _ = queue.perform(.add(more.map(entry), after: nil))
     }
 
     private func entry(_ row: DulcetListenRows.Row) -> DulcetListenEntry {
-        DulcetListenEntry(id: shared(row.id), row.track, serverToken: token)
-    }
-
-    private func shared(_ id: String) -> String { sharedID[id] ?? id }
-
-    private func perform(_ change: DulcetListenChange) {
-        guard let state = queue.perform(change) else { return }
-        switch change {
-        case .replace, .go:
-            shownList = state.list
-            shownTurn = state.turn
-        default: break
-        }
+        found[row.id] = row.track
+        var entry = DulcetListenEntry(id: row.id, row.track, serverToken: token)
+        entry.autoplay = row.autoplay
+        return entry
     }
 
     // MARK: From the others to here
 
     func receive(_ state: DulcetListenState) {
-        guard active else { return }
+        guard active, state.format == DulcetListenState.currentFormat else { return }
         let before = queue.state
         let reply = queue.receive(state)
-        if queue.state.replaces(before) { suppliesQueue = false }
+        guard before != queue.state else { return }
+        if before.listID != queue.state.listID { remaining = [] }
         let revision = queue.state.revision
-        show()
-        // The owner of a long list may be following someone else's skip.
-        if waiting == nil, shownList == queue.state.list, let rows = player?.listenRows { refill(rows) }
+        refill()
         if reply != nil || revision != queue.state.revision { onSend?(queue.state) }
+        show()
     }
 
     /// Brings this device's queue to the shared one.
-    private func show(afterGrace: Bool = false) {
+    private func show(afterGrace: Bool = false, resolved: Bool = false, adopting: Bool = false) {
         let state = queue.state
         guard active, let player, let current = state.current else { return }
         let name = state.audioName(current)
-        if !afterGrace, state.ended, waiting == nil, shownList == state.list, shownTurn + 1 == state.turn,
+        if !afterGrace, state.ended, waiting == nil, shownTurn + 1 == state.turn,
            player.listenPreparedName == name {
             // The other player's end can arrive before our own handover. Give it time to finish.
             guard awaitingName != name else { return }
@@ -419,14 +350,13 @@ public enum DulcetListenWait: Equatable, Sendable {
         }
         awaitingName = nil
         defer { player.listenRefreshPreload() }
-        resolve(state.entries)
-        let needsJump = shownTurn != state.turn || player.listenRows?.current.map(shared) != current || waiting != nil
+        if !resolved { resolve(state.entries) }
+        let rows = player.listenRows
+        let needsJump = !adopting && (shownTurn != state.turn || rows?.current != current || waiting != nil)
         let unavailable = absent.contains(current) || (failed?.id == current && failed?.turn == state.turn)
-        guard unavailable || shownList != state.list || needsJump || last == nil
-                || known(state).map(\.id) != sharedOrder(state) || !takenOut(of: state).isEmpty else { return }
         guard let song = state.entries.first(where: { $0.id == current }) else { return }
         if unavailable || found[current] == nil {
-            if shownTurn != state.turn || waiting == nil { change { player.listenStepOut() } }
+            if shownTurn != state.turn || waiting == nil { player.listenStepOut() }
             if unavailable {
                 missing = Missing(title: song.title, hasNext: state.upcoming.first.map { found[$0.id] != nil } ?? false)
                 waiting = .missing(song.title)
@@ -437,87 +367,27 @@ public enum DulcetListenWait: Equatable, Sendable {
             shownTurn = state.turn
             return
         }
-        let here = known(state)
+        let here = state.entries.compactMap { entry in
+            found[entry.id].map { DulcetListenRows.Row(id: entry.id, track: $0, autoplay: entry.autoplay) }
+        }
         missing = nil
         waiting = nil
-        change {
-            if last == nil || shownList != state.list || local(current) == nil {
-                sharedID = [:]
-                localID = [:]
-                let index = here.firstIndex { $0.id == current } ?? 0
-                player.listenStart(here.compactMap { found[$0.id] }, at: index, plays: state.playing) { learn($0, here) }
-            } else {
-                bringListTogether(state, here, player)
-                if needsJump, let id = local(current) { player.listenJump(to: id, plays: state.playing) }
-            }
-        }
-        shownList = state.list
         shownTurn = state.turn
-    }
-
-    private func bringListTogether(_ state: DulcetListenState, _ here: [DulcetListenEntry], _ player: any DulcetListenPlaying) {
-        let gone = takenOut(of: state)
-        if !gone.isEmpty { player.listenRemove(gone) }
-        let new = here.filter { local($0.id) == nil }
-        if !new.isEmpty { player.listenAdd(new.compactMap { found[$0.id] }) { learn($0, new) } }
-        // A jump can trim the history. Leave the intervening songs in place.
-        if here.map(\.id) != sharedOrder(state) {
-            player.listenArrange(here.compactMap { local($0.id) })
-        }
-    }
-
-    private func change(_ body: () -> Void) {
-        applying = true
-        body()
-        applying = false
-        last = player?.listenRows
-    }
-
-    private func learn(_ ids: [String], _ entries: [DulcetListenEntry]) {
-        for (id, entry) in zip(ids, entries) {
-            sharedID[id] = entry.id
-            localID[entry.id] = id
-        }
-    }
-
-    /// The id here of a shared entry, if this device's queue has it.
-    private func local(_ id: String) -> String? {
-        let id = localID[id] ?? id
-        return player?.listenRows?.rows.contains { $0.id == id } == true ? id : nil
-    }
-
-    private func known(_ state: DulcetListenState) -> [DulcetListenEntry] { state.entries.filter { found[$0.id] != nil } }
-
-    /// The shared songs in the order of this device's queue.
-    private func sharedOrder(_ state: DulcetListenState) -> [String] {
-        guard let rows = player?.listenRows else { return [] }
-        let ids = Set(state.entries.map(\.id))
-        let order = rows.rows.map { shared($0.id) }
-        if rows.current.map(shared) == state.current, let now = order.firstIndex(where: { $0 == state.current }) {
-            // A new window can have the right relative order but sit behind the old one.
-            let upcoming = state.upcoming.map(\.id).filter { found[$0] != nil }
-            if !order[(now + 1)...].starts(with: upcoming) { return [] }
-        }
-        return order.filter(ids.contains)
-    }
-
-    private func takenOut(of state: DulcetListenState) -> [String] {
-        guard let removed = state.removed, let rows = player?.listenRows else { return [] }
-        let gone = Set(removed).subtracting(state.entries.map(\.id))
-        return rows.rows.map(\.id).filter { $0 != rows.current && gone.contains(shared($0)) }
+        guard needsJump || rows?.rows.map(\.id) != here.map(\.id) || rows?.shuffled != (state.original != nil),
+              let index = here.firstIndex(where: { $0.id == current }) else { return }
+        player.listenShow(here, at: index, original: state.original, start: needsJump, plays: state.playing)
     }
 
     /// Finds every song on this device's server: at once when the server is the same, otherwise by
     /// asking, the one that is playing first.
     private func resolve(_ entries: [DulcetListenEntry]) {
-        for row in player?.listenRows?.rows ?? [] where found[shared(row.id)] == nil { found[shared(row.id)] = row.track }
+        search?.cancel()
         for entry in entries where found[entry.id] == nil && !token.isEmpty && entry.serverToken == token && entry.media != nil {
             found[entry.id] = entry.track(onServer: providerInstanceID)
         }
         let now = entries.firstIndex { $0.id == queue.state.current } ?? 0
         let open = (Array(entries[now...]) + Array(entries[..<now])).filter { found[$0.id] == nil && !absent.contains($0.id) }
         guard !open.isEmpty else { return }
-        search?.cancel()
         search = Task { [weak self, candidates] in
             for (place, entry) in open.enumerated() {
                 guard !Task.isCancelled else { return }
@@ -532,7 +402,7 @@ public enum DulcetListenWait: Equatable, Sendable {
                 guard !Task.isCancelled, let self else { return }
                 if let track = DulcetListenMatch.best(entry, in: tracks ?? []) { self.found[entry.id] = track } else { self.absent.insert(entry.id) }
                 // The first song as soon as it is known; the others in a few steps, not one by one.
-                if place == 0 || place % 10 == 9 || place == open.count - 1 { self.show() }
+                if place == 0 || place % 10 == 9 || place == open.count - 1 { self.show(resolved: true) }
             }
         }
     }
