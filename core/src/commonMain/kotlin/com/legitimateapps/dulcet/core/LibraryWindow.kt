@@ -2625,6 +2625,7 @@ internal class AlbumDetailWindow(
 ) : ReaderHandle(reader, asked, listener, forCar) {
     /** The album asked for, or the one that has taken its place on the server since. */
     private var album = asked
+    val openAlbumId: String get() = album.rawId
     private var gone = false
 
     /** Fresh only when its MEMBERSHIP was read under the current epoch (review finding S1). */

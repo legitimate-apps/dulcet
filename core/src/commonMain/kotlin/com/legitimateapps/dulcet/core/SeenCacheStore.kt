@@ -550,6 +550,7 @@ internal class BoundSeenCache internal constructor(
 ) {
     fun fitsAlbumCopy(total: Int): Boolean = total > 0 && total <= ceilings.albums && ceilings.lists > 1
     var openLists: () -> Set<String> = { emptySet() }
+    var openAlbums: () -> Set<String> = { emptySet() }
     private val queries get() = database.seenCacheQueries
     internal val depthQueries get() = database.libraryDepthQueries
     private val releaseMetadata by lazy {
@@ -1720,8 +1721,10 @@ internal class BoundSeenCache internal constructor(
             return true
         }
 
+        val shownAlbums by lazy { openAlbums() }
         fun releaseOneDetail(): Boolean {
-            val album = queries.selectReleasableDetails(serverId, 1).executeAsOneOrNull() ?: return false
+            val album = queries.selectReleasableDetails(serverId, 1L + shownAlbums.size).executeAsList()
+                .firstOrNull { it !in shownAlbums } ?: return false
             queries.releaseDetail(serverId, album)
             return true
         }
@@ -1747,7 +1750,10 @@ internal class BoundSeenCache internal constructor(
         reduce(
             count = { known.albums },
             ceiling = ceilings.albums,
-            candidates = { queries.selectEvictableAlbums(serverId, it).executeAsList() },
+            candidates = { limit ->
+                queries.selectEvictableAlbums(serverId, limit + shownAlbums.size).executeAsList()
+                    .asSequence().filterNot(shownAlbums::contains).take(limit.toInt()).toList()
+            },
             delete = { rawId ->
                 queries.deleteCredits(serverId, "album", rawId)
                 queries.deleteAlbum(serverId, rawId)
