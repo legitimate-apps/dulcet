@@ -55,7 +55,8 @@ class OfflineLibraryRetentionSafetyTest {
         val playing = songs.first().request.identity
         f.policy.setProtectedIdentities(setOf(playing))
         f.policy.releaseExplicitDownloads("account-a", listOf("playing"))
-        assertIs<OfflinePlaybackPlanResult.Available>(f.engine.offlinePlaybackPlan(playing))
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(f.engine.offlinePlaybackPlan(playing), "Nothing starts from it again")
+        assertTrue(f.files.destinationExists(assertNotNull(f.engine.record(playing))), "What plays keeps its file to the end")
         f.policy.setProtectedIdentities(emptySet())
         assertNull(f.engine.record(playing))
         assertIs<OfflinePlaybackPlanResult.Available>(f.engine.offlinePlaybackPlan(songs.last().request.identity))
