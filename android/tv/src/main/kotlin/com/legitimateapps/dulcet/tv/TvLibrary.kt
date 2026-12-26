@@ -411,6 +411,7 @@ internal fun TvLibraryEntry(
                         LocalTvNavigation provides navigation,
                         LocalTvSignInAgain provides onSignInAgain,
                         LocalTvCreateStation provides createStation,
+                        LocalTvRemoteMusic provides tvRemoteMusic(playbackState, session, account.providerInstanceId, plays),
                         LocalPlayingPage provides playingPage(playbackState, playback),
                     ) {
                         val playingRawId = playbackState.queue.getOrNull(playbackState.currentIndex ?: -1)?.track?.rawId
@@ -2179,11 +2180,11 @@ private fun TvDetailActions(
     // Close enough that Pause, wider than Play, still leaves all four on one line beside an album.
     FlowRow(horizontalArrangement = Arrangement.spacedBy(TvSpacing.s), verticalArrangement = Arrangement.spacedBy(TvSpacing.s)) {
         if (playable) {
-            TvAction(stringResource(if (playing != null) R.string.tv_player_pause else R.string.tv_play), "$tag.play",
+            TvAction(stringResource(if (playing != null) R.string.tv_player_pause else R.string.tv_play), "$tag.play", playKey = true,
                 icon = if (playing != null) DulcetIcons.Pause else DulcetIcons.Play, default = true,
                 enabled = playEnabled || playing != null, primary = true, modifier = actionModifier.height(TV_CONTROL_HEIGHT),
                 onClick = playing?.pause ?: onPlay)
-            TvAction(stringResource(R.string.tv_shuffle), "$tag.shuffle", icon = DulcetIcons.Shuffle,
+            TvAction(stringResource(R.string.tv_shuffle), "$tag.shuffle", playKey = true, icon = DulcetIcons.Shuffle,
                 enabled = playEnabled, outlined = true, modifier = actionModifier.height(TV_CONTROL_HEIGHT), onClick = onShuffle)
         }
         if (onFavourite != null) {
@@ -2285,7 +2286,7 @@ internal fun TvTrackRow(track: AndroidLibraryItem.Track, position: Int, playing:
             onClick = if (unavailable) onUnavailable else onPlay,
             onLongClick = if (choices.isEmpty()) null else ({ menu = true }),
             modifier = Modifier.weight(1f).then(if (entry != null) Modifier.focusRequester(entry) else Modifier)
-                .tvFocus(rowTag, default).semantics {
+                .tvFocus(rowTag, default).tvPlayItem(null, track.rawId, title, if (unavailable) onUnavailable else onPlay).semantics {
                     if (unavailable) contentDescription = "$title, $detail"
                 },
             supporting = supporting,
@@ -2697,9 +2698,9 @@ private fun TvGenreScreen(
                     listSpacing = TvSpacing.s,
                     actions = if (playable) {
                         {
-                            TvAction(stringResource(R.string.tv_play), "genre.play", icon = DulcetIcons.Play,
+                            TvAction(stringResource(R.string.tv_play), "genre.play", playKey = true, icon = DulcetIcons.Play,
                                 default = true) { play(null, false) }
-                            TvAction(stringResource(R.string.tv_shuffle), "genre.shuffle", icon = DulcetIcons.Shuffle,
+                            TvAction(stringResource(R.string.tv_shuffle), "genre.shuffle", playKey = true, icon = DulcetIcons.Shuffle,
                                 outlined = true) { play(null, true) }
                         }
                     } else null,
@@ -2918,12 +2919,19 @@ internal fun TvCard(account: SearchAccount, item: AndroidLibraryItem, tag: Strin
     val entity = tvItemArtworkEntity(item)
     val artwork = tvItemArtworkKey(item)
     val artist = item is AndroidLibraryItem.Artist
+    val remote = when (item) {
+        is AndroidLibraryItem.Album -> AndroidQueueSource.Album
+        is AndroidLibraryItem.Artist -> AndroidQueueSource.Artist
+        is AndroidLibraryItem.Playlist -> AndroidQueueSource.Playlist
+        else -> null
+    }
+    val play = if (item is AndroidLibraryItem.Genre) Modifier else Modifier.tvPlayItem(remote, item.rawId, item.displayTitle(), onClick)
     val shape = if (artist) CircleShape else RoundedCornerShape(TV_CARD_RADIUS)
     StandardCardContainer(
         modifier = if (width != null) Modifier.width(width.dp) else Modifier.fillMaxWidth(),
         imageCard = { interaction ->
             Card(onClick = onClick, onLongClick = onLongClick, interactionSource = interaction,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, default, entry = entry)
+                modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, default, entry = entry).then(play)
                     .semantics { text = AnnotatedString(item.displayTitle()) },
                 shape = CardDefaults.shape(shape),
                 scale = CardDefaults.scale(focusedScale = TV_CARD_FOCUS_SCALE),
@@ -3066,6 +3074,7 @@ internal fun TvAction(
     enabled: Boolean = true,
     outlined: Boolean = false,
     primary: Boolean = false,
+    playKey: Boolean = false,
     entry: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -3074,7 +3083,8 @@ internal fun TvAction(
         if (icon != null) Icon(icon, null, Modifier.size(TV_CONTROL_ICON))
         Text(label, Modifier.padding(start = if (icon != null) TvSpacing.s else 0.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    val m = modifier.tvFocus(tag, default, entry = entry).semantics { description?.let { contentDescription = it } }
+    val m = modifier.tvFocus(tag, default, entry = entry)
+        .tvPlay(onClick.takeIf { enabled && playKey }).semantics { description?.let { contentDescription = it } }
     // tv-material's own indication: a quiet surface at rest, the inverse fill when focused, so the
     // focused control is the only bright one on the screen.
     if (outlined) OutlinedButton(onClick = onClick, enabled = enabled, modifier = m, content = content)

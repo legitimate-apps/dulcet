@@ -264,13 +264,15 @@ internal fun TvDeviceSongs(account: SearchAccount, session: LibrarySession, play
                         Box(Modifier.weight(1f)) { TvLibraryCategoryControls(controls, sorts = publication.songSorts(
                             listOf("title" to "Title (A–Z)", "titleDescending" to "Title (Z–A)", "artist" to "Artist", "mostPlayed" to "Most played"),
                             stringResource(SharedR.string.library_sort_server_order))) }
+                        val enabled = !shuffle.busy && (!downloaded && !offline || tracks.any { it.canBeQueued() })
+                        val shuffleAll: () -> Unit = {
+                            if (downloaded || offline) playTracks(plays, account.providerInstanceId, tracks, null, title, true) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
+                            else shuffle.start(plays, account.providerInstanceId, title) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
+                        }
                         Button(
-                            onClick = {
-                                if (downloaded || offline) playTracks(plays, account.providerInstanceId, tracks, null, title, true) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
-                                else shuffle.start(plays, account.providerInstanceId, title) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
-                            },
-                            enabled = !shuffle.busy && (!downloaded && !offline || tracks.any { it.canBeQueued() }),
-                            modifier = Modifier.height(TV_CONTROL_HEIGHT).tvFocus("library.$key.shuffleAll"),
+                            onClick = shuffleAll,
+                            enabled = enabled,
+                            modifier = Modifier.height(TV_CONTROL_HEIGHT).tvFocus("library.$key.shuffleAll").tvPlay(shuffleAll.takeIf { enabled }),
                         ) {
                             Icon(DulcetIcons.Shuffle, null, Modifier.size(20.dp))
                             Text(stringResource(if (offline && !downloaded) SharedR.string.library_shuffle_available else SharedR.string.library_shuffle_all),

@@ -41,6 +41,7 @@ import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import com.legitimateapps.dulcet.core.AccountConnector
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -549,7 +550,12 @@ internal fun TvSearchResult(
                     else -> false
                 }
             }
-            .tvFocus("search.result.$index"),
+            .tvFocus("search.result.$index")
+            .tvPlayItem(when (result.type) {
+                SearchResultType.Album -> AndroidQueueSource.Album
+                SearchResultType.Artist -> AndroidQueueSource.Artist
+                SearchResultType.Track -> null
+            }, result.id.rawId, result.title, onActivate),
         leading = {
             TvArtwork(
                 account, result.artworkKey, TV_ROW_ART_REQUEST,

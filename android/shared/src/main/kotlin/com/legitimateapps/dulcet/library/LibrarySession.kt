@@ -400,8 +400,11 @@ public class LibrarySession internal constructor(
         return try { result.await() } finally { window.close() }
     }
 
+    public suspend fun collectionForPlayback(query: AndroidLibraryQuery): AndroidLibraryPublication =
+        playbackWindow(query) { it.tracksSettled() }
+
     public suspend fun albumsForPlayback(ids: List<String>): List<AndroidLibraryPublication> = coroutineScope {
-        ids.map { id -> async { playbackWindow(AndroidLibraryQuery.Album(id)) { it.tracksSettled() } } }.awaitAll()
+        ids.map { id -> async { collectionForPlayback(AndroidLibraryQuery.Album(id)) } }.awaitAll()
     }
 
     public fun openDownloaded(): LibrarySurface = openSurface("downloaded") { reader.openWindow(AndroidLibraryQuery.Downloaded, it) }

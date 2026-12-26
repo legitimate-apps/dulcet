@@ -75,7 +75,7 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
                                     .fillMaxHeight().background(MaterialTheme.colorScheme.primary))
                             }
                         }
-                        TvAction("Resume", "listenNow.resume", icon = DulcetIcons.Play, entry = true) { playback.playFromApp() }
+                        TvAction("Resume", "listenNow.resume", icon = DulcetIcons.Play, playKey = true, entry = true) { playback.playFromApp() }
                     }
                 }
             }

@@ -198,7 +198,7 @@ private fun Modifier.stationWords(station: AndroidRadioStation, actions: TvStati
         false -> stringResource(SharedR.string.radio_paused)
         null -> null
     }
-    return semantics {
+    return tvPlay(actions.press.takeIf { station.id != DISCOVERY_PLACE && actions.playing == null }).semantics {
         if (station.id != DISCOVERY_PLACE) contentDescription = station.queueTitle
         state?.let { stateDescription = it }
     }
