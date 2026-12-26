@@ -386,6 +386,12 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             if (step.text("type") !in setOf("finish", "abort")) attempt("a sign-in could not be followed by its events") { events = listen(flow) }
             watch(flow).invokeOnCompletion { events?.abort() }
         }
+        // The apps open the browser as soon as they get its address.
+        if (service == SPOTIFY && step.text("type") == "external" && step.text("step_id") == "authenticate") {
+            flow.spotifyForm = "authenticate"
+            return j("id" to flow.id, "service" to service, "type" to "form", "title" to "Sign In to Spotify",
+                "fields" to listOf(j("key" to "network", "type" to "note", "label" to ServiceWords.SPOTIFY_NETWORK)))
+        }
         return present(flow, step, origin)
     }
 
@@ -481,6 +487,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             return step(userId, id, origin)
         }
         val form = flow.spotifyForm
+        if (form == "authenticate") return step(userId, id, origin)
         if (form != null && form in PLAYER_FORMS) {
             val next = spotifyPlayer(form, values) { submit(flow, it) } ?: return step(userId, id, origin)
             return present(flow, next, origin)

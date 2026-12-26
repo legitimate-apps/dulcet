@@ -45,6 +45,7 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
  * between them. What isn't named here keeps the service's own words.
  */
 internal object ServiceWords {
+    const val SPOTIFY_NETWORK = "To pair Spotify, use the Spotify app on a device connected to the same network as your server."
     const val TIDAL_CODE = "Enter this code at link.tidal.com. Dulcet continues automatically once you approve."
 
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
