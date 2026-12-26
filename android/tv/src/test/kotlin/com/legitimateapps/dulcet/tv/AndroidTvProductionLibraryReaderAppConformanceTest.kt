@@ -1,8 +1,6 @@
 package com.legitimateapps.dulcet.tv
 
 import android.app.Application
-import android.content.ComponentName
-import android.content.Intent
 import android.os.Looper
 import androidx.activity.ComponentDialog
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -12,14 +10,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
-import androidx.lifecycle.Lifecycle
 import com.legitimateapps.dulcet.playback.PlaybackService
 import com.legitimateapps.dulcet.search.conformance.awaitEntry
 import com.legitimateapps.dulcet.search.conformance.DisposableServer
 import com.legitimateapps.dulcet.search.conformance.albumId
+import com.legitimateapps.dulcet.search.conformance.bindPlayback
 import com.legitimateapps.dulcet.search.conformance.deliverStarts
 import org.robolectric.Robolectric
-import org.robolectric.RuntimeEnvironment
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import androidx.compose.ui.input.key.Key
@@ -414,19 +411,9 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
      */
     @Test fun albumAndArtistPlayQueueEveryTrackAndNowPlayingIsReachableFromEveryScreen() {
         environment.proxy.unpark()
-        val app = RuntimeEnvironment.getApplication()
         val service = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val binder = checkNotNull(service.get().onBind(Intent(PlaybackService.LOCAL_BIND))) { "setup: no local binder" }
-            shadowOf(app).setComponentNameAndServiceForBindServiceForIntent(
-                Intent(app, PlaybackService::class.java).setAction(PlaybackService.LOCAL_BIND),
-                ComponentName(app, PlaybackService::class.java),
-                binder,
-            )
-            // The screen binds the service when it starts; it started before the binding existed.
-            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-            val playback = checkNotNull(service.get().playback) { "setup: the service has no controller" }
+            val playback = compose.activityRule.scenario.bindPlayback(service.get())
             assertTrue(playback.state.value.queue.isEmpty(), "setup: nothing is queued yet")
             assertFalse(exists("tv.nav.nowplaying"), "Now playing is offered only while something plays")
 
@@ -513,19 +500,9 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
      */
     @Test fun aTrackItsAlbumAndAnotherTrackGoIntoANewPlaylistWithTheRemoteAndTheServerHoldsEach() {
         environment.proxy.unpark()
-        val app = RuntimeEnvironment.getApplication()
         val service = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val binder = checkNotNull(service.get().onBind(Intent(PlaybackService.LOCAL_BIND))) { "setup: no local binder" }
-            shadowOf(app).setComponentNameAndServiceForBindServiceForIntent(
-                Intent(app, PlaybackService::class.java).setAction(PlaybackService.LOCAL_BIND),
-                ComponentName(app, PlaybackService::class.java),
-                binder,
-            )
-            // The queue button, which carries Add to playlist, is offered while a playback service is bound.
-            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-            checkNotNull(service.get().playback) { "setup: the service has no controller" }
+            compose.activityRule.scenario.bindPlayback(service.get())
 
             val server = environment.server
             val songs = server.get("getAlbum", mapOf("id" to server.albumId(ALBUM))).getJSONObject("album").getJSONArray("song")
@@ -731,19 +708,9 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
      */
     @Test fun aTrackAddedAfterTheNetworkWentIsShownPendingOnThePlaylistAndSentAtReconnect() {
         environment.proxy.unpark()
-        val app = RuntimeEnvironment.getApplication()
         val service = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val binder = checkNotNull(service.get().onBind(Intent(PlaybackService.LOCAL_BIND))) { "setup: no local binder" }
-            shadowOf(app).setComponentNameAndServiceForBindServiceForIntent(
-                Intent(app, PlaybackService::class.java).setAction(PlaybackService.LOCAL_BIND),
-                ComponentName(app, PlaybackService::class.java),
-                binder,
-            )
-            // The queue button, which carries Add to playlist, is offered while a playback service is bound.
-            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-            checkNotNull(service.get().playback) { "setup: the service has no controller" }
+            compose.activityRule.scenario.bindPlayback(service.get())
 
             val server = environment.server
             val songs = server.get("getAlbum", mapOf("id" to server.albumId(ALBUM))).getJSONObject("album").getJSONArray("song")

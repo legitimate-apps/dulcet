@@ -23,12 +23,12 @@ import com.legitimateapps.dulcet.playback.PlaybackService
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.conformance.HostCredentialCipher
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
+import com.legitimateapps.dulcet.search.conformance.awaitController
 import com.legitimateapps.dulcet.search.conformance.leaveEarlierRun
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.After
 import org.junit.Rule
@@ -164,7 +164,7 @@ class TvSavedLaunchNowPlayingTest {
     private fun launch(account: SearchAccount): AndroidPlaybackController {
         val controller = Robolectric.buildService(PlaybackService::class.java).create().also { service = it }
         controller.get().onBind(Intent(PlaybackService.LOCAL_BIND))
-        val playback = assertNotNull(controller.get().playback, "the service builds the saved account's controller")
+        val playback = controller.get().awaitController()
         // As TvPlaybackActivity hosts the player.
         compose.setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {

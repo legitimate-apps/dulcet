@@ -16,10 +16,10 @@ import com.legitimateapps.dulcet.search.SearchPresenter
 import com.legitimateapps.dulcet.search.conformance.HostCredentialCipher
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
 import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.awaitController
 import com.legitimateapps.dulcet.search.conformance.leaveEarlierRun
 import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.After
 import org.junit.Rule
@@ -85,8 +85,7 @@ class SavedLaunchPlaybackTest {
     private fun launch(account: SearchAccount): AndroidPlaybackController {
         val controller = Robolectric.buildService(PlaybackService::class.java).create().also { service = it }
         controller.get().onBind(Intent(PlaybackService.LOCAL_BIND))
-        waitOnMain("the saved queue") { controller.get().playback != null }
-        val playback = assertNotNull(controller.get().playback, "the service builds the saved account's controller")
+        val playback = controller.get().awaitController()
         val dependencies = object : SearchHostDependencies {
             override fun loadAccount(context: Context): SearchAccount = account
             override fun createPresenter(account: SearchAccount, context: Context, foreground: Boolean): SearchPresenter =

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
+import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.playback.PlaybackService
 import java.lang.management.ManagementFactory
 import java.time.Duration
@@ -103,7 +104,13 @@ fun closeLibraryReader(timeoutMillis: Long = 60_000) {
     waitOnMain("library reader to close", timeoutMillis = timeoutMillis, pollMillis = 5) { closed }
 }
 
-fun com.legitimateapps.dulcet.playback.PlaybackService.ensurePlayback(): com.legitimateapps.dulcet.core.AndroidPlaybackController? {
+/** Observe the local bind without starting another account read on its behalf. */
+fun PlaybackService.awaitController(): AndroidPlaybackController {
+    waitOnMain("the bound controller") { playback != null }
+    return checkNotNull(playback)
+}
+
+fun PlaybackService.ensurePlayback(): AndroidPlaybackController? {
     val loading = preparePlayback()
     waitOnMain("the saved playback account") { loading.isCompleted }
     return kotlinx.coroutines.runBlocking { loading.await() }
