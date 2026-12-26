@@ -924,8 +924,9 @@ internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<Cach
     if (record.rawId != expectedRawId) malformed()
     val songs = playlist.arrayOrEmpty("entry").map { it as? JsonObject ?: malformed() }
     val tracks = songs.map { it.readerTrack(null) }
-    val adders = buildMap { songs.forEachIndexed { at, song -> song.playlistAdder()?.let { put(tracks[at].rawId, it) } } }
-    return record.copy(addedBy = adders) to tracks
+    val adders = buildMap { songs.forEachIndexed { at, song -> song.playlistAdder()?.let { put(at.toString(), it) } } }
+    val ids = songs.mapNotNull { it.optionalOpaqueId("dulcetEntryId") }.takeIf { it.isNotEmpty() && it.size == songs.size && it.toSet().size == it.size }
+    return record.copy(places = PlaylistPlaces(ids, adders)) to tracks
 }
 
 /** `getStarred2`, in the server's order: artists, then albums, then songs. */

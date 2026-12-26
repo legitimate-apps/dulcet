@@ -349,8 +349,8 @@ internal data class CachePlaylistRecord(
     val peopleNames: List<PlaylistPerson> = emptyList(),
     /** Someone shared it with this account, which hasn't opened it yet. */
     val isNew: Boolean = false,
-    /** Who put each song in, by the song's id. Null in a response without the songs, which leaves what is known. */
-    val addedBy: Map<String, PlaylistAdder>? = null,
+    /** Entry identities and contributors in playlist order. Null in a response without the songs, which leaves what is known. */
+    val places: PlaylistPlaces? = null,
 )
 
 /** Entities carried by one response, written with it in one transaction. */
@@ -885,7 +885,7 @@ internal class BoundSeenCache internal constructor(
                 playlist.comment, playlist.isPublic?.toLong(), playlist.readonly?.toLong(),
                 playlist.ownerName, playlist.inLibrary?.toLong(), playlist.shared?.toLong(),
                 playlist.mayRename?.toLong(), playlist.mayPublish?.toLong(), playlist.mayDelete?.toLong(),
-                playlist.people?.toLong(), playlist.addedBy?.toCacheText(), playlist.peopleNames.toCacheText(), playlist.isNew.toLong(),
+                playlist.people?.toLong(), playlist.places?.toCacheText(), playlist.peopleNames.toCacheText(), playlist.isNew.toLong(),
             )
             return true
         }
@@ -906,7 +906,7 @@ internal class BoundSeenCache internal constructor(
             may_publish = playlist.mayPublish?.toLong(),
             may_delete = playlist.mayDelete?.toLong(),
             people = playlist.people?.toLong(),
-            added_by = playlist.addedBy?.toCacheText(),
+            added_by = playlist.places?.toCacheText(),
             people_names = playlist.peopleNames.toCacheText(),
             // Opened here is opened, whatever a server says that hasn't heard of it.
             is_new = if (playlist.isNew && existing.is_new == PLAYLIST_OPENED) PLAYLIST_OPENED else playlist.isNew.toLong(),
@@ -1335,9 +1335,8 @@ internal class BoundSeenCache internal constructor(
         }
     }
 
-    /** Who put each song in the playlist, by the song's id, as its songs were last read. */
-    fun playlistAdders(rawId: String): Map<String, PlaylistAdder> =
-        playlistAdders(queries.selectPlaylistAddedBy(serverId, rawId).executeAsOneOrNull()?.added_by)
+    fun cachedPlaces(rawId: String): PlaylistPlaces? =
+        queries.selectPlaylistAddedBy(serverId, rawId).executeAsOneOrNull()?.added_by?.let { playlistPlaces(it) }
 
     fun playlist(rawId: String): CachedPlaylist? =
         queries.selectPlaylist(serverId, rawId).executeAsOneOrNull()?.toCached()

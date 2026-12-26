@@ -60,6 +60,40 @@ class PlaylistEditingTest {
     }
 
     @Test
+    fun removingTheFirstOfTwoIdenticalSongsKeepsTheSecond() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1", "song-1", "song-2"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        session.setOnline(false)
+        session.playlists.remove(p.id, setOf(0), detail.last.items.map { it.rawId })
+        session.reader.reconnect()
+        advanceUntilIdle()
+        assertEquals(listOf("0"), env.server.writes().single().all("songIndexToRemove"))
+    }
+
+    @Test
+    fun equalSongsKeepTheirContributorsAndTheRemovalNamesTheEntry() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1", "song-1"))
+        env.server.detail = { body ->
+            var at = 0
+            body.replace("\"entry\"", "\"dulcetPeople\":2,\"entry\"")
+                .replace(Regex("\"title\"")) { "\"dulcetAddedBy\":\"$at\",\"dulcetEntryId\":\"place-${at++}\",\"title\"" }
+        }
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        fun people() = detail.last.items.map { (it as LibraryItem.Track).addedBy?.name }
+        assertEquals(listOf("0", "1"), people())
+        session.playlists.move(p.id, 0, 1, detail.last.items.map { it.rawId })
+        assertEquals(listOf("1", "0"), people())
+        session.playlists.remove(p.id, setOf(1), detail.last.items.map { it.rawId })
+        assertEquals(listOf("1"), people())
+        advanceUntilIdle()
+        assertEquals("place-0", env.server.writes().single().one("dulcetEntryIdToRemove"))
+    }
+
+    @Test
     fun aRemovalOnAnUnchangedListSendsTheVerifiedPositionAndIsReadBack() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1", "song-2", "song-3", "song-2"))
         val session = env.session()

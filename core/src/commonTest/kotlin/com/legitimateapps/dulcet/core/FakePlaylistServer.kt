@@ -66,6 +66,7 @@ internal class FakePlaylistServer(
     val applyThenLose = mutableSetOf<String>()
 
     /** Another client, between a write's arrival and its application. */
+    var detail: (String) -> String = { it }
     var beforeWrite: (Request) -> Unit = {}
 
     /** Whether `createPlaylist` answers with the playlist (OpenSubsonic) or an empty `ok`. */
@@ -150,7 +151,7 @@ internal class FakePlaylistServer(
         "getPlaylists" -> ok(""""playlists":{"playlist":[${playlists.filter(::visible).sortedBy { it.name.lowercase() }.joinToString(",") { header(it) }}]}""")
         "getPlaylist" -> {
             val p = playlists.firstOrNull { it.id == request.one("id") }?.takeIf(::visible)
-            if (p == null) error(70) else ok(""""playlist":{${header(p).removeSurrounding("{", "}")},"entry":[${p.entries.joinToString(",") { songJson(it) }}]}""")
+            if (p == null) error(70) else ok(detail(""""playlist":{${header(p).removeSurrounding("{", "}")},"entry":[${p.entries.joinToString(",") { songJson(it) }}]}"""))
         }
         "createPlaylist" -> {
             val id = request.one("playlistId")
