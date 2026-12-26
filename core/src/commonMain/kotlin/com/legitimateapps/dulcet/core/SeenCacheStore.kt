@@ -1185,6 +1185,18 @@ internal class BoundSeenCache internal constructor(
         }
     }
 
+    /** The unpaged artist index can be larger than the device can hold as a second list. */
+    fun writeArtistList(stamp: CacheWriteStamp, state: CachedListState, body: String) = database.transaction {
+        saveListInTransaction(state)
+        queries.deleteListMembers(serverId, state.listKey)
+        var size = 0
+        readArtists(body) { artist ->
+            upsertArtist(stamp, artist)
+            queries.insertListMember(serverId, state.listKey, (size++).toLong(), CacheItemKind.Artist.wireName, artist.rawId)
+        }
+        saveListInTransaction(state.copy(endLoadedOffset = size))
+    }
+
     /** Replaces a whole single-response list (one server read, §16.12) and its entities. */
     fun writeWholeList(
         stamp: CacheWriteStamp,
@@ -1459,12 +1471,24 @@ internal class BoundSeenCache internal constructor(
      * kind — a publication's cost must not grow by statements per item (review finding S7). Gone
      * entities are excluded. Credits are the row's primary artist, which is all a list row shows.
      */
-    fun listRows(listKey: String): List<CachedListRow> {
+    fun membersOutsidePage(key: String, members: List<CacheListMember>, start: Int, end: Int): Set<CacheListMember> = buildSet {
+        members.groupBy { it.kind }.forEach { (kind, rows) ->
+            rows.chunked(LISTS_AT_ONCE).forEach { chunk ->
+                queries.membersOutsidePage(serverId, kind.wireName, chunk.map { it.rawId }, key, start.toLong(), end.toLong())
+                    .executeAsList().forEach { add(CacheListMember(kind, it)) }
+            }
+        }
+    }
+
+    fun countMembersInPage(key: String, start: Int, end: Int): Int =
+        queries.countMembersInPage(serverId, key, start.toLong(), end.toLong()).executeAsOne().toInt()
+
+    fun listRows(listKey: String, start: Long = 0, end: Long = Long.MAX_VALUE): List<CachedListRow> {
         val rows = mutableListOf<CachedListRow>()
-        val fallbackArtwork = queries.selectListAlbumArtworkFallbacks(serverId, listKey).executeAsList()
+        val fallbackArtwork = queries.selectListAlbumArtworkFallbacks(serverId, listKey, start, end).executeAsList()
             .mapNotNull { row -> row.artwork_key?.let { row.album_raw_id to it } }
             .toMap()
-        queries.selectListAlbumRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListAlbumRows(serverId, listKey, start, end).executeAsList().forEach {
             val table = it.asTable()
             var album = table.toCached(primaryCredit(CreditRole.AlbumArtist, table.artist_name, table.artist_raw_id))
             if (album.record.artworkKey == null) {
@@ -1474,17 +1498,17 @@ internal class BoundSeenCache internal constructor(
             }
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Album, album = album)
         }
-        queries.selectListArtistRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListArtistRows(serverId, listKey, start, end).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Artist, artist = it.asTable().toCached())
         }
-        queries.selectListTrackRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListTrackRows(serverId, listKey, start, end).executeAsList().forEach {
             val table = it.asTable()
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Track, track = table.toCached(primaryCredit(CreditRole.Artist, table.artist_name, table.artist_raw_id)))
         }
-        queries.selectListPlaylistRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListPlaylistRows(serverId, listKey, start, end).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Playlist, playlist = it.asTable().toCached())
         }
-        queries.selectListGenreRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListGenreRows(serverId, listKey, start, end).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Genre, genre = it.raw_id)
         }
         rows.sortBy { it.position }

@@ -22,6 +22,7 @@ class LibraryWindowTest {
         val reader = env.reader(NO_LOOK_AHEAD)
         reader.connect()
         val pubs = Publications(env.server)
+        env.server.artists = List(1025) { "id-$it" to "Artist $it" }
         val first = reader.open(LibraryQuery.Artists(), pubs)
         val second = reader.open(LibraryQuery.Artists(), pubs)
         advanceUntilIdle()

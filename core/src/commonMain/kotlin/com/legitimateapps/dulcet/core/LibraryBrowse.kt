@@ -8,6 +8,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -615,6 +620,7 @@ internal suspend fun LibraryEndpointTransport.checkedRequest(
     parameters: Map<String, String> = emptyMap(),
 ): String {
     val response = request(endpoint, parameters)
+    if (endpoint == "getArtists" && response.statusCode == 200 && response.body.hasArtistSuccessStatus()) return response.body
     response.okPayload(read = endpoint.isLibraryRead)
     return response.body
 }
@@ -881,14 +887,38 @@ internal fun parseReaderAlbum(body: String, expectedRawId: String): Pair<CacheAl
     return record to tracks
 }
 
-internal fun parseReaderArtists(body: String): List<CacheArtistRecord> {
-    val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
-    val container = payload["artists"] as? JsonObject ?: malformed()
-    return container.arrayOrEmpty("index").flatMap { index ->
-        (index as? JsonObject ?: malformed()).arrayOrEmpty("artist").map {
-            (it as? JsonObject ?: malformed()).readerArtist()
-        }
-    }.distinctBy { it.rawId }
+// getArtists is unpaged. Check the status without building a JSON tree for every artist,
+// then decode just one artist object at a time with the same fields as the detail reader.
+@Serializable private class ArtistEnvelope<T>(@SerialName("subsonic-response") val response: T)
+@Serializable private class ArtistStatus(val status: String)
+@Serializable private class ArtistResponse<T>(val artists: ArtistIndex<T>)
+@Serializable private class ArtistIndex<T>(val index: List<ArtistGroup<T>> = emptyList())
+@Serializable private class ArtistGroup<T>(val artist: List<T> = emptyList())
+
+private class ArtistRow(private val accept: (CacheArtistRecord) -> Unit) : KSerializer<Unit> {
+    override val descriptor = JsonObject.serializer().descriptor
+    override fun deserialize(decoder: Decoder) = accept(JsonObject.serializer().deserialize(decoder).readerArtist())
+    override fun serialize(encoder: Encoder, value: Unit): Unit = error("Read only")
+}
+
+private fun String.hasArtistSuccessStatus(): Boolean = try {
+    LIBRARY_JSON.decodeFromString(ArtistEnvelope.serializer(ArtistStatus.serializer()), this).response.status == "ok"
+} catch (_: IllegalArgumentException) {
+    false
+}
+
+internal fun readArtists(body: String, accept: (CacheArtistRecord) -> Unit) {
+    val seen = mutableSetOf<String>()
+    val row = ArtistRow { if (seen.add(it.rawId)) accept(it) }
+    try {
+        LIBRARY_JSON.decodeFromString(ArtistEnvelope.serializer(ArtistResponse.serializer(row)), body)
+    } catch (_: kotlinx.serialization.SerializationException) {
+        malformed()
+    }
+}
+
+internal fun parseReaderArtists(body: String): List<CacheArtistRecord> = buildList {
+    readArtists(body) { add(it) }
 }
 
 /** `getArtistInfo2`'s similar artists. A server without any leaves the list out; one it does not hold has no id. */
