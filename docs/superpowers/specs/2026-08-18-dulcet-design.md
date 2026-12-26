@@ -3025,25 +3025,35 @@ Apple TV and Android do not join.
   leaves and gets their own queue back.
 - **Sound.** The inviter keeps the open player item, playback session and attempt. Its entry has the same
   ID in the temporary queue. The coordinator names the item by that ID and the turn, so a replay starts
-  afresh. Crossfade rests during the group.
+  afresh. Crossfade and Repeat are unavailable. A sleep timer silences only the listener who set it.
+  The others keep playing, and that listener can rejoin with Play.
 - **Order.** Everyone edits a temporary copy of the same list. The invitation starts with up to 20 songs
   behind and 150 ahead. Below 50 ahead the inviter adds the next part from the order at invitation time.
-  Only the shared part appears in Up Next. Dragging to the end and Add to Queue use that end. A new list
-  chosen for everyone replaces the invitation and its private continuation. A large update travels in
-  parts and takes effect together.
+  Up Next shows the shared songs, including automatic picks even when this listener has AutoPlay off.
+  Play Next and Add to Queue insert into the shared order even while sitting a song out. A new list
+  chosen for everyone replaces the invitation and its private continuation.
+- **Delivery.** A large update travels in parts and takes effect together. After a failed send, retry
+  the latest queue with increasing pauses until delivery succeeds or the session ends. Answer an
+  older revision with the newer one.
 - **Choices.** Concurrent skips leave a turn once. Pending additions and moves can be repeated on the
   winning list. Shuffle, moves and removals change the shared order and prepared successor without
   restarting the current song. Previous after three seconds or on the first song restarts it for everyone.
+  A choice waiting for the server belongs to the queue where it was made. Dismiss open queue questions
+  when the queue changes and ignore late answers.
 - **Songs.** A session token identifies the same server. Elsewhere match title, artist, album and length.
   A missing, failed or short copy sits out. A finish within a second of the expected end allows handover
   to the prepared song. An end reported elsewhere allows two seconds for that handover here.
 - **More music.** Whoever chose the list supplies its pages and controls AutoPlay. Another listener on
-  the same server can take over a station or a paged list from its shared place. Someone joining after
-  completion gets the stopped list. Play starts a new turn. Play or Try Again can retry a failed last song.
+  the same server can take over a station or continue a public list after the last shared song. When
+  the supplier leaves, My Library ends with the songs already shared. AutoPlay can follow. If it
+  already found nothing more, stop at the end. Someone joining after completion gets the stopped
+  list. Play starts a new turn. Play or Try Again can retry a failed last song.
 - **Leaving.** Discard the temporary queue. Guests return paused at their saved places. The inviter
   continues at the current position if the original entry is playing, otherwise returns to the last
-  original entry reached. Only that selection and place carry back. The saved songs, order, Shuffle,
-  station and library paging position stay personal. An abrupt quit leaves the pre-group queue on disk.
+  original entry reached, even if the audio engine shut down. Save the selection and position together
+  in one transaction. The saved order, Shuffle, station and library paging position stay personal.
+  Returning with AutoPlay off removes upcoming automatic picks. Quitting during the session leaves
+  the pre-group queue on disk.
 
 ---
 
