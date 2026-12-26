@@ -241,6 +241,8 @@ public final class DulcetPlaylistMaker {
     /// Asks how it is going with `id` while it is being made. Run by what shows it, as its `task`, so nobody is asked once it has
     /// left the screen, and once for all of them however many show it.
     public func follow(_ id: String) async {
+        // Somebody has just come to look, or the server is back.
+        looks[id]?.failures = 0
         while !closed, recipes[id]?.isActive == true {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             // Whether anybody is there to make it is said with the whole list only.
