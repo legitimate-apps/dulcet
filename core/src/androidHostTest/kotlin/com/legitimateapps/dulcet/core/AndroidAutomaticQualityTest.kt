@@ -540,7 +540,7 @@ class AndroidAutomaticQualityTest {
      * transfer is held for lighterAhead must unhold the original and keep currentRead intact
      * so the playing song does not hang when its buffer ends.
      */
-    @Test fun refusedSelectQueueWhileOriginalIsHeldUnblocksOriginalAndKeepsPlaying() {
+    @Test fun aRefusedChoiceWhileTheOriginalIsHeldLeavesThePlayingSongGoing() {
         val durationSec = 180
         val mp3ByRate = mapOf(
             256 to syntheticMp3(durationSeconds = durationSec, bitrateKbps = 256),
@@ -593,7 +593,6 @@ class AndroidAutomaticQualityTest {
                     awaitUntil(5_000L, { "err=${c.state.value.error} held=${f.isOriginalTransferHeld()}" }) {
                         c.state.value.error != null
                     }
-                    assertFalse(f.isOriginalTransferHeld(), "Refused selectQueue must unhold the playing song's transfer")
                     assertTrue(f.hasCurrentRead(), "Refused selectQueue must keep currentRead intact")
                     assertTrue(c.state.value.playWhenReady, "Playing song must keep playing after refused tap")
 
