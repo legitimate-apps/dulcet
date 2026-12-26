@@ -771,6 +771,14 @@ internal class LibraryFavourites(
         var favouritesChanged = false
         var superseded = 0
         val deferred = mutableSetOf<String>()
+        val waiting = mutableListOf<Pair<PendingMutation, Boolean>>()
+        suspend fun deliver(change: PendingMutation, sent: Boolean): Boolean? {
+            if (reader.afterReconnectEpoch != null && change.needsEpoch) {
+                waiting += change to sent
+                return null
+            }
+            return settle(change, sent)
+        }
         // An authenticated ping was answered this flush: a later refusal of access is its request's own.
         var accountAnswers = false
         // This flush met a 429 of its own: the run of them goes on.
@@ -804,7 +812,7 @@ internal class LibraryFavourites(
                 .takeUnless { change.field == MutationField.InLibrary && change.value == 0 && outbox.membership.holdsSongsOf(change.target) }
             when (val decision = decideDelivery(change, server?.first, server?.second)) {
                 DeliveryDecision.AlreadyApplied -> {
-                    when (settle(change, sent = false)) {
+                    when (deliver(change, sent = false)) {
                         null -> deferred += "${change.target.rawId}|${change.key}"
                         false -> refused += 1
                         true -> {
@@ -846,7 +854,7 @@ internal class LibraryFavourites(
                         thrown.error
                     }
                     if (failure == null) {
-                        when (settle(attempted, sent = true)) {
+                        when (deliver(attempted, sent = true)) {
                             null -> deferred += "${change.target.rawId}|${change.key}"
                             false -> refused += 1
                             true -> {
@@ -913,6 +921,7 @@ internal class LibraryFavourites(
                 }
             }
         }
+        if (waiting.isNotEmpty()) reader.afterReconnectEpoch?.add { finishReconnect(waiting) }
         val pending = outbox.pendingCount().toInt()
         busyRun.flushed(met429, sent, pending)
         if (favouritesChanged) reader.favouritesChanged()
@@ -920,14 +929,12 @@ internal class LibraryFavourites(
         MutationFlushReport(sent, saved, adopted, refused, superseded, deferred.size, stoppedBy, pending)
     } }
 
+    private val PendingMutation.needsEpoch: Boolean
+        get() = catalogKey != null && value > 0 && this.field != MutationField.InLibrary
+
     /** True when saved, false when refused, null when still waiting for an answer. */
     private suspend fun settle(change: PendingMutation, sent: Boolean): Boolean? {
-        if (change.catalogKey != null && change.value > 0 && change.field != MutationField.InLibrary) {
-            val later = reader.afterReconnectEpoch
-            if (later != null) {
-                later.add { finishReconnect(change, sent) }
-                return null
-            }
+        if (change.needsEpoch) {
             val epoch = reader.sessionEpoch
             if (epoch != null && (epoch.scanning || (epoch.key != null && epoch.key != change.catalogKey))) {
                 val confirmed = confirm(change)
@@ -940,13 +947,18 @@ internal class LibraryFavourites(
         return true
     }
 
-    private suspend fun finishReconnect(change: PendingMutation, sent: Boolean): Unit = withContext(OutboxRequests) {
+    private suspend fun finishReconnect(waiting: List<Pair<PendingMutation, Boolean>>) = withContext(OutboxRequests) {
         lock.withLock {
-            if (outbox.pendingFor(change.target, change.field)?.localSequence != change.localSequence) return@withLock
-            if (settle(change, sent) == true) {
-                if (change.field == MutationField.Starred) reader.favouritesChanged()
-                if (sent) reader.scope.launch { reader.rereadSmartPlaylists() }
+            var hearts = false
+            var saved = false
+            for ((change, sent) in waiting) {
+                if (outbox.pendingFor(change.target, change.field)?.localSequence != change.localSequence) continue
+                if (settle(change, sent) != true) continue
+                if (change.field == MutationField.Starred) hearts = true
+                if (sent) saved = true
             }
+            if (hearts) reader.favouritesChanged()
+            if (saved) reader.scope.launch { reader.rereadSmartPlaylists() }
         }
     }
 
