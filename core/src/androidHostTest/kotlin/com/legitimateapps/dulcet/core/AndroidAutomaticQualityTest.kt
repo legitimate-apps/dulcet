@@ -871,8 +871,7 @@ class AndroidAutomaticQualityTest {
         private fun noteBytesSent(id: String, maxBitRate: String?, bytesJustSent: Int): Boolean {
             val trigger = byteThrottle
             if (trigger != null && trigger.id == id && trigger.maxBitRate == maxBitRate) {
-                if (trigger.remaining.addAndGet(-bytesJustSent.toLong()) <= 0L && trigger.tripped.compareAndSet(false, true)) {
-                }
+                if (trigger.remaining.addAndGet(-bytesJustSent.toLong()) <= 0L) trigger.tripped.set(true)
             }
             val hold = streamHold ?: return false
             if (hold.id != id || hold.maxBitRate != maxBitRate) return false
