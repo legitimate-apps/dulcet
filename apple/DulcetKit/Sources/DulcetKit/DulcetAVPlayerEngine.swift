@@ -1000,11 +1000,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         case let .preloadNext(commandID, plan):
             preload(plan, commandID: commandID, completion: completion)
         case let .discardPreloaded(commandID, attemptID):
-            guard let preloaded, preloaded.plan.attemptID == attemptID else {
+            if let preloaded, preloaded.plan.attemptID == attemptID {
+                discardPreloadedItem(preloaded)
+            } else if current?.plan.attemptID == attemptID {
+                // The queue discarded this song before it heard of the advance. The outgoing
+                // end already sent will start whatever now follows it, if anything.
+                stop(reason: .user, withdrawsSystemEntry: .afterHandover)
+            } else {
                 completion(.rejected(commandID: commandID, reason: .invalidState))
                 return
             }
-            discardPreloadedItem(preloaded)
             completion(.completed(commandID: commandID, result: .withoutData))
         case let .takeOverPreloaded(commandID, attemptID):
             // The end came first. The command only repeats what has happened.
@@ -3283,6 +3288,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func watchForSilentStall(_ context: PlayerItemContext, at time: DulcetMonotonicInstant) {
         guard !context.endEmitted, !context.failureEmitted, !context.waitingForRefresh else { return }
         if context.isSeeking {
+            let resource = context.plan.resource as? any DulcetPlaybackResourceLoading
+            guard context.playRequested, resource?.waitingForServerCapacity != true else {
+                context.stallSince = nil
+                context.stallReasserted = false
+                return
+            }
             let bytes = context.resourceBytes
             if bytes != context.seekBytes {
                 context.seekBytes = bytes

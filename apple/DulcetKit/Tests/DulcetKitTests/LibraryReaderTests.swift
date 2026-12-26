@@ -664,6 +664,25 @@ func unknownDurationWaitsForTheDecoderWithoutInventingTime() throws {
 // MARK: - The session
 
 @Test @MainActor
+func externalPlaybackAfterARefusedSwitchUsesTheReadersAccount() throws {
+    let first = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "first", password: "one", allowLocalHTTP: false)
+    let second = DulcetAccountConnectRequest(serverURL: first.serverURL, username: "second", password: "two", allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(second, providerInstanceID: "b", serverIdentity: "home")
+    try credentials.save(first, providerInstanceID: "a", serverIdentity: "home")
+    let connector = ControlledAccountConnector()
+    let session = DulcetLibrarySession(factory: RecordingReaderFactory(), reachability: ManualReachability())
+    let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials, librarySession: session)
+    source.selectSavedServer("b")
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .invalidCredentials, serverName: "Music"))))
+    source.prepareForExternalPlayback()
+    #expect(connector.requests.last == first && connector.savedIdentities.last == "home")
+    connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: first.serverURL, canonicalUsername: first.username, serverIdentity: "home")))
+    #expect(credentials.providerInstanceID == "a")
+    #expect(try credentials.load(providerInstanceID: "b") == second)
+}
+
+@Test @MainActor
 func aSavedAccountIsReadFromTheDeviceBeforeAnyScreenSubscribes() throws {
     let factory = RecordingReaderFactory()
     let reachability = ManualReachability()
@@ -3127,6 +3146,26 @@ func aViewThatReadsIsOnlineRedrawsWhenOnlyTheNetworkChanges() throws {
 }
 
 
+@Test @MainActor
+func aTimerRetryKeepsTheNewPasswordOrKey() throws {
+    let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "sam", password: "old", allowLocalHTTP: false)
+    for password in ["new", "dulcet_dk_2.key@home"] {
+        let credentials = SavedServerMemoryCredentials(), connector = ControlledAccountConnector(), delays = ManualDelays()
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "home")
+        let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials, reconnectDelays: delays)
+        source.onKeyDropped = { _ in Issue.record("The new key is still in use") }
+        let store = DulcetPresentationStore(source: source)
+        store.cancelAccountConnection()
+        let new = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: saved.username, password: password, allowLocalHTTP: false)
+        if new.holdsDeviceKey { store.signIn(.init(new, savedID: "here")) }
+        else { store.accountPassword = password; store.submitAccountConnection() }
+        connector.complete(.failed(.init(kind: .knownServerError, serverName: "Music", title: "", message: "", recovery: "", automaticRetryFloor: .zero)))
+        delays.advance(by: .seconds(2))
+        #expect(connector.requests == [saved, new, new])
+        #expect(connector.savedIdentities == ["home", "", ""])
+    }
+}
+
 /// Launch negotiation is shared by automatic and manual triggers. Its transient backoff never
 /// reads on a tight loop, and it stops in the background or on loss of the network.
 @Test @MainActor
@@ -3168,11 +3207,10 @@ func aTimerRetryIsDrawnAsTheSavedAccountUntilReconnectReplacesIt() {
     let delays = ManualDelays()
     let saved = DulcetAccountConnectRequest(serverURL: readerAccount.normalizedServerURL,
         username: readerAccount.username, password: readerAccount.password, allowLocalHTTP: false)
-    let store = DulcetPresentationStore(source: DulcetAccountDataSource(
-        connector: connector,
-        credentialStore: ReaderTestCredentials(persisted: saved, providerInstanceID: "provider-reader"),
-        reconnectDelays: delays
-    ))
+    let (store, _, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader",
+        factory: RecordingReaderFactory(), connector: connector, delays: delays)
+    /// The line above every page.
+    var line: DulcetConnectionIndicator.Cause? { store.readerConnectionIndicator()?.cause }
     func failTransiently() {
         connector.complete(.failed(DulcetAccountFailurePresentation(kind: .transportUnreachable,
             serverName: "Music", title: "Offline", message: "Offline", recovery: "Reconnect",
@@ -3180,12 +3218,13 @@ func aTimerRetryIsDrawnAsTheSavedAccountUntilReconnectReplacesIt() {
     }
     #expect(store.snapshot.accountConnection == .connecting)
     #expect(store.quietReconnectServerName == nil, "the launch attempt is shown as connecting")
+    #expect(line == .connecting)
     failTransiently()
-    #expect(store.quietReconnectServerName == nil)
+    #expect(store.quietReconnectServerName == nil && line == .serverUnreachable)
     delays.advance(by: .seconds(2))
     #expect(connector.requests.count == 2)
     #expect(store.snapshot.accountConnection == .connecting)
-    #expect(store.quietReconnectServerName == "music.example.invalid")
+    #expect(store.quietReconnectServerName == "music.example.invalid" && line == .serverUnreachable, "Try Again stays there")
     failTransiently()
     #expect(store.snapshot.accountConnection == .saved(serverName: "music.example.invalid"))
     #expect(store.quietReconnectServerName == nil)
@@ -3196,7 +3235,7 @@ func aTimerRetryIsDrawnAsTheSavedAccountUntilReconnectReplacesIt() {
     store.submitAccountConnection()
     #expect(connector.requests.count == 4, "Reconnect replaces the retry rather than joining it")
     #expect(store.snapshot.accountConnection == .connecting)
-    #expect(store.quietReconnectServerName == nil, "the person's attempt is shown as connecting")
+    #expect(store.quietReconnectServerName == nil && line == .connecting, "the person's attempt is shown as connecting")
     failTransiently()
     guard case .failed = store.snapshot.accountConnection else {
         Issue.record("A Reconnect the person pressed tells its failure: \(store.snapshot.accountConnection)")
@@ -5118,9 +5157,10 @@ private final class FeederRig {
     }
 
     /// The queue as it now is; songs land after a turn, as they do in the store.
-    func queue(_ raw: [String], playing: Int) async {
-        feeder.queueChanged(.init(songs: raw.map { item("track", $0).id }, playing: playing), in: session) { [weak self] tracks, _ in
+    func queue(_ raw: [String], playing: Int, repeatsAll: Bool = false) async {
+        feeder.queueChanged(.init(songs: raw.map { item("track", $0).id }, playing: playing, repeatsAll: repeatsAll), in: session) { [weak self] tracks, _ in
             self?.added.append(tracks.map(\.id.rawID))
+            return true
         }
         await settle()
     }
@@ -5180,6 +5220,26 @@ func myLibraryPlaysOnInTheOrderItWasStartedIn() async throws {
     again.reader.libraryHandler?(library)
     await again.queue(["a", "b"], playing: 0)
     #expect(again.added == [["c", "e"]])
+}
+
+@Test @MainActor
+func myLibraryPlaysPastTheSavedSliceAndRepeatsFromTheTop() async throws {
+    let name = "queue-feeder-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let first = try FeederRig()
+    first.feeder.remember(in: defaults)
+    let queued = try #require(item("track", "500").playableTrack)
+    first.feeder.begin(.myLibrary, named: "Songs", queued: [queued], endingAt: .init(passed: ["500"]),
+                       inOrder: (0...5301).map(String.init), in: first.session)
+    let again = try FeederRig()
+    again.feeder.remember(in: defaults)
+    // Only the first song, the queue's end, the last saved song and two more remain.
+    again.reader.libraryHandler?(.init(availability: .available, songs: songs(["0", "500", "5299", "5300", "5301"])))
+    await again.queue(["500"], playing: 0)
+    #expect(again.added == [["5299", "5300", "5301"]])
+    await again.queue(["5301"], playing: 0, repeatsAll: true)
+    #expect(again.added.last?.first == "0")
 }
 
 @Test @MainActor

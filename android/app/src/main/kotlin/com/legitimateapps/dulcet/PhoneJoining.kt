@@ -129,7 +129,7 @@ internal class JoinViewModel(application: Application) : AndroidViewModel(applic
     val newDevices = NewDevices(application)
 
     init {
-        viewModelScope.launch { helping.helping.step.collect { if (it is JoinHelping.Step.Ended && it.outcome == JoinSession.Outcome.SIGNED_IN) newDevices.letIn(it.name) } }
+        viewModelScope.launch { helping.helping.step.collect { if (it is JoinHelping.Step.Ended && it.outcome == JoinSession.Outcome.SIGNED_IN) it.by?.let(newDevices::letInAs) } }
     }
 
     /** This phone as a new device, from opening its page until that is left. */

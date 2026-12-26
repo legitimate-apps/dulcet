@@ -1703,7 +1703,7 @@ internal class PlaybackQueueController(
         canSkipPastCurrent = otherEntryIndex(QueueTravel.Forward) != null,
         autoplayEnabled = autoplayEnabled,
         autoplayActive = autoplayIsActive(),
-        awaitingAutoplay = station == null && finishedAwaitingAutoplayKey != null && finishedAwaitingAutoplayKey == autoplayKey(),
+        awaitingAutoplay = finishedAwaitingAutoplayKey != null && finishedAwaitingAutoplayKey == autoplayKey(),
         stopPoint = stopPoint,
         crossfadeIntoNext = crossfadeIntoNext(),
         station = station,

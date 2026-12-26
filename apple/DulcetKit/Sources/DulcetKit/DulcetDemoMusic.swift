@@ -46,7 +46,7 @@ extension DulcetPresentationStore {
     /// The guest's name and our address were never typed here, so an attempt that came to nothing leaves the fields empty.
     func emptyDemoFields() {
         guard formIsGuest, !savedIsGuest else { return }
-        fillIn(DulcetAccountConnectRequest(serverURL: "", username: "", password: "", allowLocalHTTP: false))
+        fillIn(DulcetAccountConnectRequest.empty)
     }
 
     /// Nobody is signed in and nothing is on its way.
@@ -55,17 +55,17 @@ extension DulcetPresentationStore {
     }
 
     func startDemo() async throws {
+        let form = accountFormRequest
         let guest = try await DulcetDemoMusic.newGuest()
         // Somebody may have signed in to their own server in the meantime.
-        guard !Task.isCancelled, canStartDemo else { return }
-        fillIn(DulcetAccountConnectRequest(serverURL: DulcetDemoMusic.serverURL, username: guest.username, password: guest.password, allowLocalHTTP: false))
-        submitAccountConnection()
+        guard !Task.isCancelled, canStartDemo, accountFormRequest == form else { return }
+        submitDemo(.init(serverURL: DulcetDemoMusic.serverURL, username: guest.username, password: guest.password, allowLocalHTTP: false))
         while true {
             try? await Task.sleep(for: .milliseconds(100))
             switch snapshot.accountConnection {
             case .connecting: continue
             // Straight to the music, not to the account page the sign-in runs on.
-            case .connected: if isDemoGuest { selectDestination(.listenNow) }; return
+            case .connected: if isDemoGuest { selectDestination(.listenNow); demosBegun += 1 }; return
             // The account page says why.
             case .idle, .saved, .failed: emptyDemoFields(); return
             }

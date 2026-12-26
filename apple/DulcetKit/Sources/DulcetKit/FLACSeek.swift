@@ -287,11 +287,16 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         return min(idx.length - start, max(count, min(2 * last.bytes.count, four, Int(DulcetPlaybackPieces.largest))))
     }
 
+    enum ReadAhead: Sendable {
+        case beginning, whole, limit, cancelled
+        case failed(DulcetPlaybackFailure, DulcetPlaybackSourceRefreshReason?)
+    }
+
     /// Reads the song's beginning before anyone asks for it, or all of it. AVFoundation opens the song behind the one
     /// that plays, looks at its first moments and then asks for nothing more until its turn has come. One piece for
     /// each call, so that the link is judged anew for the next: nil when more is to come, else how it ended.
     /// The metadata comes last. With it the file is complete, and the cache keeps it even if its turn never comes.
-    func readOn(whole: Bool = false) async -> DulcetPlaybackResourceLoadOutcome? {
+    func readOn(whole: Bool = false) async -> ReadAhead? {
         guard let idx = try? await opening?.value else { return .cancelled }
         guard ahead == nil else { return nil }
         let rate = (idx.length - idx.audio) / max(1, idx.samples / max(1, idx.rate))
@@ -300,28 +305,29 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         var start = max(idx.audio, contiguousEnd)
         while let hit = block(at: start) { start = hit.start + hit.bytes.count }
         guard !reads.contains(start) else { return nil }
-        let done = DulcetPlaybackResourceLoadOutcome.loaded(data: Data(), contentInformation: .init(
-            contentLength: Int64(idx.length), supportsByteRanges: true))
         let isMusic = start < goal
         let count: Int
         if isMusic {
             count = piece(start, min(131072, idx.length - start), idx)
         } else {
-            guard whole, start == idx.length, let gap = skipped.first, !metadataStarted,
-                  mayRefillMetadata else { return done }
+            guard whole else { return .beginning }
+            guard start == idx.length else { return .limit }
+            guard let gap = skipped.first, !metadataStarted, mayRefillMetadata else { return .whole }
             (start, count) = (gap.lowerBound, min(262144, gap.count))
         }
-        var ended: DulcetPlaybackResourceLoadOutcome?
+        var ended: ReadAhead?
         let piece = Task {
             defer { ahead = nil }
             do {
                 let (data, info) = try await fetch(start, count)
-                // A file that changed meanwhile is found out by the song's own read.
-                guard info.contentLength == idx.length, data.count <= count else { return ended = .cancelled }
+                guard info.contentLength == idx.length, data.count <= count else { throw Failure() }
                 if isMusic { return early.append((start, Array(data))) }
                 guard let gap = skipped.first, gap.lowerBound == start else { return }
                 skipped.replaceSubrange(0..<1, with: data.count < gap.count ? [start + data.count..<gap.upperBound] : [])
-            } catch let failure as Failure { ended = isMusic ? failure.outcome : done } catch { ended = .cancelled }
+            } catch let failure as Failure {
+                if case let .failed(error, reason) = failure.outcome { ended = .failed(error, reason) }
+                else { ended = .cancelled }
+            } catch { ended = .cancelled }
         }
         ahead = (start..<(start + count), piece)
         await withTaskCancellationHandler { await piece.value } onCancel: { piece.cancel() }

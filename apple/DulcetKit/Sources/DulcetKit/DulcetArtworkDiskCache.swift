@@ -295,7 +295,8 @@ public actor DulcetArtworkDiskCache {
         if pendingRemovals.withLock({ $0.remove(serverID) != nil }) { remove(serverID: serverID) }
     }
 
-    public func remove(serverID: String) {
+    @discardableResult
+    public func remove(serverID: String) -> Bool {
         roughRead = roughRead.filter { $0.serverID != serverID }
         let directory = serverDirectory(for: serverID)
         protectedPathsByServer[serverID] = nil
@@ -303,12 +304,16 @@ public actor DulcetArtworkDiskCache {
         streamEntries[serverID] = nil
         streamInventoryDates[serverID] = nil
         streamOwnershipNeedsRetry.remove(serverID)
-        try? fileManager.removeItem(at: streamDirectory(for: serverID))
-        try? fileManager.removeItem(at: directory)
-        try? fileManager.removeItem(at: protectedServerDirectory(for: serverID))
+        var removed = true
+        for location in [streamDirectory(for: serverID), directory, protectedServerDirectory(for: serverID)] {
+            do { try fileManager.removeItem(at: location) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile {}
+            catch { removed = false }
+        }
         for entry in (indexedEntries ?? [:]).values.filter({ $0.url.deletingLastPathComponent().path == directory.path }) {
             forget(entry.url)
         }
+        return removed
     }
 
     public func remove(_ key: DulcetArtworkCacheKey) {

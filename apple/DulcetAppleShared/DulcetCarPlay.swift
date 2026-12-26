@@ -97,7 +97,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         guard let library else { return }
         let both = withObservationTracking {
             guard let mine = actions.store?.librarySession?.myLibrary, mine.availability != .unknown else { return showsBoth ?? true }
-            return mine.availability == .available && !mine.songs.isEmpty
+            return mine.availability == .available && !mine.unfilteredSongs.isEmpty
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeLibrary() }
         }
@@ -121,9 +121,9 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         library.updateSections([
             CPListSection(items: [
                 action("Shuffle", symbol: "shuffle") { [weak self] in try await self?.startPlaying { try await $0.shuffleLibrary() } },
-                folder("Artists", symbol: "music.mic", query: .artists, local: \.artists),
-                folder("Albums", symbol: "square.stack", query: .albums(.alphabeticalByName), local: \.albums),
-                folder("Songs", symbol: "music.note", query: .songs, local: \.songs)
+                folder("Artists", symbol: "music.mic", query: .artists, local: \.unfilteredArtists),
+                folder("Albums", symbol: "square.stack", query: .albums(.alphabeticalByName), local: \.unfilteredAlbums),
+                folder("Songs", symbol: "music.note", query: .songs, local: \.unfilteredSongs)
             ] + kept, header: "My Library", sectionIndexTitle: nil),
             CPListSection(items: server, header: "Server Library", sectionIndexTitle: nil)
         ])
@@ -416,22 +416,37 @@ private extension CPListTemplate {
 }
 
 /// A page's wait for its rows. A driver isn't left with a spinner: after five seconds the page says the
-/// server can't be reached, and it still fills when the rows come.
+/// server can't be reached, and it still fills when the rows come. Every new try would start the wait again, so
+/// the page doesn't go back to "Loading…" for one.
 @MainActor
 private final class DulcetCarPlayPatience {
     private var task: Task<Void, Never>?
+    private var gaveUp = false
 
-    func wait(_ template: CPListTemplate, online: Bool) {
-        guard online else { end(); return template.sections.isEmpty ? template.sayUnreachable() : () }
-        guard task == nil else { return }
-        template.wait()
-        task = Task { [weak template] in
-            guard (try? await Task.sleep(for: .seconds(5))) != nil, let template, template.sections.isEmpty else { return }
-            template.sayUnreachable()
+    func waitForAccount(_ template: CPListTemplate, store: DulcetPresentationStore) {
+        if store.librarySession?.waitingForFirstUnlock == true {
+            end()
+            template.say("Unlock your iPhone to see your music.")
+        } else if store.snapshot.accountConnection == .connecting {
+            wait(template, online: true)
+        } else {
+            end()
+            template.askToConnect()
         }
     }
 
-    func end() { task?.cancel(); task = nil }
+    func wait(_ template: CPListTemplate, online: Bool) {
+        guard online else { return template.sections.isEmpty ? giveUp(template) : end() }
+        guard task == nil, !gaveUp else { return }
+        template.wait()
+        task = Task { [weak self, weak template] in
+            guard (try? await Task.sleep(for: .seconds(5))) != nil, let template, template.sections.isEmpty else { return }
+            self?.giveUp(template)
+        }
+    }
+
+    func giveUp(_ template: CPListTemplate) { end(); gaveUp = true; template.sayUnreachable() }
+    func end() { task?.cancel(); task = nil; gaveUp = false }
 }
 
 /// A page can appear again before its one-shot observation has fired.
@@ -524,11 +539,11 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
     private func render(_ store: DulcetPresentationStore) {
         guard let session = store.librarySession, let account = session.account else {
             shown = nil
-            return store.snapshot.accountConnection == .connecting ? patience.wait(template, online: true) : template.askToConnect()
+            return patience.waitForAccount(template, store: store)
         }
         let sections = model.sections, failed = model.hasFailed
         // Stations are made on the server as they play. A list that is open stays through a gap in the connection.
-        guard session.isOnline && !failed || shown != nil else { return template.sayUnreachable() }
+        guard session.isOnline && !failed || shown != nil else { return patience.giveUp(template) }
         guard let sections else { return patience.wait(template, online: true) }
         patience.end()
         guard sections.contains(where: { !$0.stations.isEmpty }) else { shown = nil; return template.say("No Stations Yet") }
@@ -602,6 +617,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private var wantedFirst: Int?
     private var answeredLetter = 0
     private var letter: String?
+    private var sortedLocal: (source: [DulcetReaderItem], items: [DulcetReaderItem])?
     private var shown: Shown?
     private var latest: (items: [DulcetReaderItem], window: DulcetLibraryWindow?)?
     private let patience = DulcetCarPlayPatience()
@@ -636,6 +652,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         anchor = nil
         wantedFirst = nil
         answeredLetter = 0
+        letter = nil
+        sortedLocal = nil
         tracks = [:]
         pictures = []
         covers.cancel()
@@ -676,15 +694,25 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         } onChange: { [weak self] in
             self?.observe()
         }
-        if let session, session.account != nil { if localItems(session) == nil { model.open(in: session) } }
-        else { store.prepareForExternalPlayback() }
+        guard let session, session.account != nil else { return store.prepareForExternalPlayback() }
+        guard isServerList(in: session) else { return }
+        model.open(in: session)
+        if let letter {
+            self.letter = nil
+            model.jumpToLetter(letter)
+        }
     }
 
-    /// The person's own Library when that is what the phone shows, and there is something in it.
+    /// Also the person's own list, opened before it was known that this server keeps none.
+    private func isServerList(in session: DulcetLibrarySession) -> Bool { local == nil || session.myLibrary.availability == .unavailable }
+
     private func localItems(_ session: DulcetLibrarySession) -> [DulcetReaderItem]? {
         guard let local, session.myLibrary.availability == .available else { return nil }
         let items = session.myLibrary[keyPath: local]
-        return items.isEmpty ? nil : Self.byName(items)
+        if let sortedLocal, sortedLocal.source == items { return sortedLocal.items }
+        let sorted = Self.byName(items)
+        sortedLocal = (items, sorted)
+        return sorted
     }
 
     private static func byName(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
@@ -694,10 +722,10 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private func render(_ store: DulcetPresentationStore) {
         guard let session = store.librarySession, session.account != nil else {
             shown = nil
-            return store.snapshot.accountConnection == .connecting ? patience.wait(template, online: true) : template.askToConnect()
+            return patience.waitForAccount(template, store: store)
         }
         let own = localItems(session)
-        let window = own == nil ? model.window : nil
+        let window = isServerList(in: session) ? model.window : nil
         guard var items = own ?? window?.playlists(in: folder, on: session.account?.providerInstanceID), own != nil || window?.freshness != .loading,
               !(window?.items.isEmpty == true && window?.itemsState == .loading) else { return patience.wait(template, online: session.isOnline) }
         patience.end()
@@ -713,7 +741,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                     template.clearList()
                     return template.say(reason.listMessage)
                 }
-                return template.sayUnreachable()
+                return patience.giveUp(template)
             }
             return template.say("Nothing here yet")
         }
@@ -884,16 +912,16 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let letters = all.enumerated().filter { $0.offset % step == 0 || $0.offset == all.count - 1 }.map(\.element)
         let template = CPListTemplate(title: "Go to a Letter", sections: [CPListSection(items: letters.map { letter in
             let item = CPListItem(text: letter, detailText: nil)
-            item.handler = { [weak self, weak owner] _, completion in
+            item.handler = { [weak self, weak owner, weak model] _, completion in
                 completion()
-                guard let self else { return }
+                guard let self, !self.closed, self.model === model else { return }
                 if let items {
                     // Names that start with a number or a sign can stand before A as well as after Z.
                     let index = items.firstIndex { letter == "#" ? Self.letter(of: $0.displayTitle) == "#" : Self.isLetter(Self.letter(of: $0.displayTitle), from: letter) }
                     self.wantedFirst = index ?? items.indices.last
                     self.observe()
                 }
-                else { self.model.jumpToLetter(letter) }
+                else { self.letter = letter }
                 owner?.controller?.popTemplate(animated: true) { _, _ in }
             }
             return item
