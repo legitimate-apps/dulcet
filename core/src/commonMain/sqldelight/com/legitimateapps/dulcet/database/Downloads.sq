@@ -172,6 +172,9 @@ FROM download AS d
 JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
 ORDER BY d.server_id, p.enqueue_sequence, d.download_id;
 
+updateDownloadPath:
+UPDATE download SET file_relative_path = ? WHERE download_id = ?;
+
 updateDownloadState:
 UPDATE download SET state = ? WHERE download_id = ?;
 
@@ -311,7 +314,11 @@ SELECT d.download_id, p.retry_not_before_wall_clock
 FROM download AS d
 JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
 LEFT JOIN offline_media_retention AS r USING (server_id, raw_id, transcode_profile)
-WHERE d.server_id = ? AND d.state IN ('queued', 'interrupted', 'downloading')
+WHERE d.server_id = ? AND (d.state IN ('queued', 'interrupted', 'downloading')
+    OR (d.state = 'stale' AND d.transcode_profile = 'original' AND p.delivered_bitrate_kbps IS NULL
+        AND p.source_size_bytes > 0 AND p.source_size_bytes != d.file_size_bytes
+        AND NOT EXISTS (SELECT 1 FROM cache_track t WHERE t.server_id = d.server_id
+          AND t.raw_id = d.raw_id AND t.source_container = 'other')))
   AND (r.server_id IS NULL OR r.explicit_download = 1 OR r.automatic_download = 1)
 ORDER BY p.retry_not_before_wall_clock LIMIT 1;
 

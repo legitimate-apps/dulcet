@@ -167,6 +167,7 @@ public class AppleOfflineLibraryHydrationDto internal constructor(
  */
 public class AppleMyLibraryReconcilePlanDto internal constructor(
     public val needsReconcile: Boolean,
+    public val hasDownloadWork: Boolean,
     public val hydration: AppleOfflineLibraryHydrationDto?,
 )
 
@@ -457,18 +458,23 @@ public class AppleDownloadClient(
         }
     }
 
+    public fun isRefreshingDownload(downloadIdentifier: String): Boolean = try {
+        requireReconciled()
+        requireNotNull(engine).record(DownloadId(downloadIdentifier))?.isRefreshing == true
+    } catch (_: Throwable) { true }
+
     public fun canStartDownload(downloadIdentifier: String): Boolean = try {
         val policy = requireNotNull(engine)
         val row = policy.record(DownloadId(downloadIdentifier))
         row != null && row.identity.serverId == account.providerInstanceId &&
-            row.state == DownloadState.Downloading && !policy.isCacheOnly(row.identity)
+            row.isTransferring && !policy.isCacheOnly(row.identity)
     } catch (_: Throwable) { false }
 
     public fun releasePreparedDownload(downloadIdentifier: String) {
         try {
             val policy = requireNotNull(engine)
             val row = policy.record(DownloadId(downloadIdentifier)) ?: return
-            if (row.identity.serverId == account.providerInstanceId && row.state == DownloadState.Downloading) {
+            if (row.identity.serverId == account.providerInstanceId && row.isTransferring) {
                 policy.pauseForUnmeteredNetwork(row.downloadId, null, row.updatedAtWallClock)
             }
         } catch (_: Throwable) { }
@@ -508,7 +514,7 @@ public class AppleDownloadClient(
             restoredRequestRouteBase(routeBaseUrl) ?: return false
         } else account.normalizedBaseUrl
         row.identity.serverId == account.providerInstanceId && row.credentialGeneration == credentialGeneration &&
-            row.state == DownloadState.Interrupted && !policy.isCacheOnly(row.identity) &&
+            (row.state == DownloadState.Interrupted || row.needsRefresh) && !policy.isCacheOnly(row.identity) &&
             MediaBindingIdentity.sameEndpoint(base, routeBaseUrl)
     } catch (_: Throwable) { false }
 
@@ -699,7 +705,7 @@ public class AppleDownloadClient(
         val result = requireNotNull(offline).releaseExplicitDownloads(account.providerInstanceId, rawIds)
         result.removed.forEach { clearMeteredOverride(it.downloadId) }
         AppleDownloadRemovalOutcomeDto(
-            taskIdentifiersToCancel = result.removed.map { it.downloadId.value },
+            taskIdentifiersToCancel = result.removed.map { it.downloadId.value } + result.cancelledRefreshes.map { it.value },
             removedRawIds = result.removed.map { it.identity.rawId }.distinct(),
             retainedByAutomaticRawIds = result.retainedByAutomaticRawIds.toList(),
             deferredProtectedRawIds = result.deferredProtectedRawIds.toList(),
@@ -887,7 +893,7 @@ public class AppleDownloadClient(
         completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
     ): AppleDownloadOperation = prepareNextDownload(wallClockMilliseconds, diskBudgetBytes,
         unknownLengthReservationBytes, allowAutomaticDownloads, requireMeteredOverride,
-        prioritizeMeteredOverride, Long.MAX_VALUE, Long.MAX_VALUE, completion)
+        prioritizeMeteredOverride, !requireMeteredOverride, Long.MAX_VALUE, Long.MAX_VALUE, completion)
 
     /** [automaticFreeBytes], [requestedFreeBytes]: [DownloadFreeSpace], as the system just answered. */
     public fun prepareNextDownload(
@@ -897,6 +903,7 @@ public class AppleDownloadClient(
         allowAutomaticDownloads: Boolean,
         requireMeteredOverride: Boolean,
         prioritizeMeteredOverride: Boolean,
+        allowRefresh: Boolean,
         automaticFreeBytes: Long,
         requestedFreeBytes: Long,
         completion: (AppleDownloadPreparationOutcomeDto) -> Unit,
@@ -917,7 +924,9 @@ public class AppleDownloadClient(
             }
             prepareScheduled(
                 policy, context,
-                eligibleOnCurrentNetwork = { !requireMeteredOverride || it.downloadId.value in overrides },
+                eligibleOnCurrentNetwork = {
+                    if (it.needsRefresh) allowRefresh else !requireMeteredOverride || it.downloadId.value in overrides
+                },
                 prioritize = { prioritizeMeteredOverride && it.downloadId.value in overrides },
             )
         } catch (_: CancellationException) {
@@ -1520,6 +1529,7 @@ public class AppleDownloadClient(
             } catch (_: Throwable) { null }
             val dto = AppleMyLibraryReconcilePlanDto(
                 plan?.needsReconcile ?: true,
+                plan?.hasDownloadWork == true,
                 plan?.hydration?.let { AppleOfflineLibraryHydrationDto(it.enabled, it.albumIds, it.trackIds, it.playlistIds) },
             )
             try { completion(dto) } catch (_: Throwable) { }
@@ -1887,7 +1897,7 @@ public class AppleDownloadClient(
         }
         val sessionId = PlaybackSessionId("download-session:${secureRandomBytes(16).toLowerHex()}")
         val attemptId = AttemptId("download-attempt:${secureRandomBytes(16).toLowerHex()}")
-        val activeQuality = downloadQuality
+        val activeQuality = if (row.isRefreshing) DownloadQuality.Original else downloadQuality
         val sourceContainer = database?.database?.seenCacheQueries
             ?.selectTrack(account.providerInstanceId, row.identity.rawId)
             ?.executeAsOneOrNull()

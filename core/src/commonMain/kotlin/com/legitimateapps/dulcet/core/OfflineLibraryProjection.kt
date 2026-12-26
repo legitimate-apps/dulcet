@@ -214,7 +214,11 @@ internal data class OfflineLibraryHydration(
  * [needsReconcile]: whether [OfflineLibraryPolicy.reconcileFromSeenCache] would queue, write or
  * release anything now. False only when the reconcile is certain to be a no-op.
  */
-internal data class OfflineLibraryPlan(val needsReconcile: Boolean, val hydration: OfflineLibraryHydration?)
+internal data class OfflineLibraryPlan(
+    val needsReconcile: Boolean,
+    val hydration: OfflineLibraryHydration?,
+    val hasDownloadWork: Boolean = false,
+)
 
 /** What a server's download states are told from, read together. */
 internal class DownloadsRead(
@@ -259,7 +263,10 @@ internal class OfflineLibraryReconcilePlanner(private val database: DulcetDataba
             projection.missingPlaylistIds(serverId, automatic),
         )
         val (members, complete) = projection.members(serverId, automatic, 0, 0)
-        return OfflineLibraryPlan(reconcileWouldChange(serverId, members, complete, protected, allowNewDownloads), hydration)
+        return OfflineLibraryPlan(
+            reconcileWouldChange(serverId, members, complete, protected, allowNewDownloads), hydration,
+            database.downloadsQueries.nextDownloadWork(serverId).executeAsOneOrNull() != null,
+        )
     }
 
     /**

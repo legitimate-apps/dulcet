@@ -82,6 +82,7 @@ public data class ExplicitDownloadRemovalResult(
     val removed: List<DownloadRecord>,
     val retainedByAutomaticRawIds: Set<String>,
     val deferredProtectedRawIds: Set<String>,
+    val cancelledRefreshes: List<DownloadId>,
 )
 
 /**
@@ -94,6 +95,7 @@ internal class OfflineLibraryPolicy(
 ) {
     private val queries get() = database.offlineLibraryQueries
     private val writes = mutableMapOf<String, CacheWrite>()
+    private val retiredPlaybackFiles = mutableListOf<DownloadRecord>()
     private var protected = emptySet<DownloadIdentity>()
     private val artworkUsage = mutableMapOf<String, ArtworkUsage>()
     private val ownershipRevision = mutableMapOf<String, Long>()
@@ -102,6 +104,9 @@ internal class OfflineLibraryPolicy(
     private val projection = OfflineLibraryProjection(database)
 
     init {
+        engine.retireReplacedFile = { row ->
+            if (row.identity in protected) retiredPlaybackFiles += row else engine.files.deleteOldCopy(row)
+        }
         engine.cacheReconciliationHandler = {
             database.downloadsQueries.selectAllDownloads().executeAsList().filter {
                 engine.ownsMediaServer(it.server_id) && it.state !in setOf("complete", "stale") && it.download_id !in writes
@@ -439,6 +444,7 @@ internal class OfflineLibraryPolicy(
         val removed = mutableListOf<DownloadRecord>()
         val retainedByAutomatic = mutableSetOf<String>()
         val deferredProtected = mutableSetOf<String>()
+        val cancelledRefreshes = mutableListOf<DownloadId>()
         rawIds.asSequence().filter(String::isNotBlank).distinct().forEach { rawId ->
             val retainedRows = engine.recordsForItem(serverId, rawId).filterNot { isCache(it.identity) }
             retainedRows.forEach { row ->
@@ -459,6 +465,10 @@ internal class OfflineLibraryPolicy(
                             REMOVE_AFTER_PLAYBACK,
                             old?.last_access_wall ?: row.updatedAtWallClock,
                         )
+                        if (row.isRefreshing) {
+                            engine.pauseForUnmeteredNetwork(row.downloadId, null, row.updatedAtWallClock)
+                            cancelledRefreshes += row.downloadId
+                        }
                         deferredProtected += rawId
                     }
                     else -> {
@@ -467,7 +477,7 @@ internal class OfflineLibraryPolicy(
                 }
             }
         }
-        return ExplicitDownloadRemovalResult(removed, retainedByAutomatic, deferredProtected)
+        return ExplicitDownloadRemovalResult(removed, retainedByAutomatic, deferredProtected, cancelledRefreshes)
     }
 
     fun setProtectedIdentities(identities: Set<DownloadIdentity>) {
@@ -477,6 +487,12 @@ internal class OfflineLibraryPolicy(
         val releasedServers = released.map { it.serverId }.toSet()
         (releasedServers + (identities - protected).map { it.serverId }).forEach(::artworkOwnersChanged)
         protected = identities.toSet()
+        retiredPlaybackFiles.removeAll { row ->
+            if (row.identity in protected) false else {
+                engine.files.deleteOldCopy(row)
+                true
+            }
+        }
         released.forEach { id ->
             if (engine.retention(id)?.isDeferredRemoval == true) {
                 engine.remove(id, forceDeleteUnpinnedLyrics = true)

@@ -3635,7 +3635,10 @@ and reconciliation against a changed server item. The platform owns the **execut
   Finished files stay as they are: they belong to the account, not to its password.
 - **Server-side change** in a known positive source size marks the file stale. Durations can be
   rounded differently. A stale original already at the reported length is current, and without
-  a known size it stays playable as it is. **Revision 104:**
+  a known size it stays playable as it is. A retained original of a different length, including
+  one downloaded by hand, refreshes on an unmetered connection. It counts and plays throughout.
+  The replacement must validate at the latest reported size before its new path becomes current.
+  Playback and preload keep the previous path and its mix until they let go. **Revision 104:**
   there is no next sync. The change is detected when the track's album is next read live, and after
   every catalog-epoch change the albums containing downloads are re-read at concurrency 1 (§16.11
   rule 4). A track is `gone` when a successful `getAlbum` of its album no longer lists it, or when a

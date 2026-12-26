@@ -459,7 +459,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func requiresWiFi(_ identifier: String) -> Bool {
-        !automaticDownloadsOnCellular && client?.hasMeteredOverride(downloadIdentifier: identifier) != true
+        client?.isRefreshingDownload(downloadIdentifier: identifier) == true ||
+            (!automaticDownloadsOnCellular && client?.hasMeteredOverride(downloadIdentifier: identifier) != true)
     }
 
     private func taskMatchesNetworkPolicy(_ task: URLSessionTask, wifiOnly: Bool) -> Bool {
@@ -472,9 +473,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// Replace tasks whose embedded transport policy no longer matches the current intent.
     private func updateTaskNetworkPolicy() {
         guard reconciled, let client else { return }
-        let overrides = automaticDownloadsOnCellular ? [] : Set(client.meteredDownloadIdentifiers())
         for (token, transfer) in framingVerificationSessions {
-            let wifiOnly = !automaticDownloadsOnCellular && !overrides.contains(transfer.downloadIdentifier)
+            let wifiOnly = requiresWiFi(transfer.downloadIdentifier)
             if wifiOnly != transfer.wifiOnly ||
                 (wifiOnly && !allowAutomaticDownloadsOnCurrentNetwork && !canStageWiFiOnlyTasks) {
                 framingVerificationSessions.removeValue(forKey: token)?.session.invalidateAndCancel()
@@ -485,7 +485,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             guard let identifier = task.downloadIdentifier, !removedTaskIdentifiers.contains(taskID),
                   !completedTaskIdentifiers.contains(taskID), task.state != .completed,
                   client.ownsDownloadTask(downloadIdentifier: identifier) else { continue }
-            let wifiOnly = !automaticDownloadsOnCellular && !overrides.contains(identifier)
+            let wifiOnly = requiresWiFi(identifier)
             if !taskMatchesNetworkPolicy(task, wifiOnly: wifiOnly) ||
                 (wifiOnly && !allowAutomaticDownloadsOnCurrentNetwork && !canStageWiFiOnlyTasks) {
                 requeueForNetworkPolicy(task, identifier: identifier)
@@ -602,7 +602,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func notifyDownloadStopped(rawID: String) {
-        guard stoppedNoticeRawIDs.insert(rawID).inserted else { return }
+        guard client?.status(rawId: rawID).state != "stale", stoppedNoticeRawIDs.insert(rawID).inserted else { return }
         downloadStoppedNoticeHandler?()
     }
 
@@ -1479,6 +1479,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 // arrivals used to be what retried a stalled preparation; a plan with nothing to
                 // change keeps that nudge. Preparing runs off the main thread.
                 if plan.needsReconcile { self.reconcileMyLibrary() } else { self.scheduleNextDownload() }
+                if plan.hasDownloadWork, !self.remoteEligible { self.beginRemoteValidation() }
                 if self.awaitingInitialMembership {
                     self.awaitingInitialMembership = false
                     self.resumeAfterInitialMembership()
@@ -2198,7 +2199,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     guard let self, generation == reconciliationGeneration, remoteEligible, !identityRejected else { return }
                     let deliver = { @MainActor [weak self] in
                         guard let self, generation == reconciliationGeneration, remoteEligible, !identityRejected else { return }
-                        let overrides: Set<String> = automaticDownloadsOnCellular ? [] : Set(client?.meteredDownloadIdentifiers() ?? [])
                         for task in tasks where !removedTaskIdentifiers.contains(task.taskIdentifier)
                             && (task.downloadIdentifier.map { self.client?.ownsDownloadTask(downloadIdentifier: $0) == true } ?? false) {
                             let current: Bool
@@ -2217,7 +2217,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                 requeueForNetworkPolicy(task, identifier: identifier)
                                 continue
                             }
-                            let wifiOnly = !automaticDownloadsOnCellular && !overrides.contains(identifier)
+                            let wifiOnly = requiresWiFi(identifier)
                             if !taskMatchesNetworkPolicy(task, wifiOnly: wifiOnly) {
                                 requeueForNetworkPolicy(task, identifier: identifier)
                             } else if task.state == .suspended {
@@ -2389,6 +2389,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             allowAutomaticDownloads: true,
             requireMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork && !hasWiFiStagingCapacity,
             prioritizeMeteredOverride: !allowAutomaticDownloadsOnCurrentNetwork,
+            allowRefresh: !networkExpensiveOrConstrained,
             automaticFreeBytes: freeSpace.automatic.addingClamped(arrived),
             requestedFreeBytes: freeSpace.requested.addingClamped(arrived)
         ) { [weak self] outcome in
@@ -2401,7 +2402,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     scheduleAfterPreparation = false
                     handlePreparationOutcome(outcome, fallbackItemID: nil)
                     if outcome.prepared == nil { flushPendingMissingNotice(); fillMixes() }
-                    if wakeAgain || (outcome.terminalState == "waitingForWiFi" && allowAutomaticDownloadsOnCurrentNetwork) {
+                    if wakeAgain || (outcome.terminalState == "waitingForWiFi" && !networkExpensiveOrConstrained) {
                         scheduleNextDownload()
                     }
                 }
@@ -2452,7 +2453,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // A secured OS delivery may have promoted while preparation was suspended in identity
         // validation or URL resolution. Its committed bytes win over the stale prepared URL.
         let current = client.status(rawId: itemID.rawID)
-        if current.errorKind == nil, ["downloaded", "stale"].contains(current.state) {
+        if current.errorKind == nil, current.state == "downloaded" {
             missingFileRawIDs.remove(itemID.rawID)
             pendingMissingNoticeRawIDs.remove(itemID.rawID)
             publish(DulcetDownloadState(rawValue: current.state) ?? .downloaded, for: itemID)
@@ -2863,7 +2864,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 return removeSecuredDownload(secured) // A late old completion cannot change the new attempt's row.
             }
             if let rawID = client.fileTarget(downloadIdentifier: identifier).rawId,
-               ["downloaded", "stale"].contains(client.status(rawId: rawID).state) {
+               client.status(rawId: rawID).state == "downloaded" {
                 return removeSecuredDownload(secured)
             }
             if let token = secured.deliveryToken, latestDeliveryTokens[identifier] == token {
@@ -3468,7 +3469,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func publish(_ state: DulcetDownloadState, for id: DulcetProviderItemID) {
         if state == .downloaded { refreshArtworkBudget() }
-        statusHandler?(id, state)
+        // Transfer failures concern the incoming copy. The installed song still counts and plays.
+        if (state == .interrupted || state == .failed || state == .queued), status(for: id) == .stale {
+            statusHandler?(id, .stale)
+        } else {
+            statusHandler?(id, state)
+        }
         notifyDownloadStateChanged()
     }
 

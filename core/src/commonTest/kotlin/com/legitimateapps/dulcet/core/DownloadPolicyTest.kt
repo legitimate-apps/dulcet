@@ -191,8 +191,66 @@ class DownloadPolicyTest {
             changed.reconcile(emptyList(), mapOf(SERVER_ID to 2L))
             assertEquals(if (stale) DownloadState.Stale else DownloadState.Complete, changed.record(row.downloadId)?.state)
             assertEquals(2L, changed.record(row.downloadId)?.credentialGeneration)
-            assertEquals(DownloadScheduleResult.NothingQueued, changed.schedule(scheduleContext()))
+            val next = changed.schedule(scheduleContext())
+            if (stale) assertTrue(assertIs<DownloadScheduleResult.Start>(next).record.isRefreshing)
+            else assertEquals(DownloadScheduleResult.NothingQueued, next)
         }
+    }
+
+    @Test
+    fun aRequestedSongKeepsPlayingUntilTheLatestOriginalTakesItsPlace() = withFixture { fixture ->
+        val engine = fixture.engine
+        val files = fixture.files
+        val policy = OfflineLibraryPolicy(fixture.database.database, engine)
+        val cache = SeenCacheStore(fixture.database, SeenCacheWallClock { NOW })
+            .bind(CacheBinding(SERVER_ID, "http://127.0.0.1", "fixture"))
+        fun source(size: Long, container: AudioContainer) = cache.writeEntities(
+            CacheWriteStamp(cache.issue(), NOW, null), CacheEntitySource.Detail,
+            CacheEntities(tracks = listOf(CacheTrackRecord(OPAQUE_RAW_ID, null, "Song",
+                sourceContainer = container, sourceSizeBytes = size))),
+        )
+        engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        source(MP3_BYTES.size.toLong(), AudioContainer.Mp3)
+        val row = engine.enqueue(request())
+        fun deliver(bytes: ByteArray, type: String): DownloadPromotionResult {
+            engine.writeCompletedTemporaryFile(row.downloadId, bytes)
+            return engine.promote(row.downloadId, DownloadResponseMetadata(type, PlaybackContentLength.Exact(bytes.size.toLong())))
+        }
+        assertIs<DownloadPromotionResult.Promoted>(deliver(MP3_BYTES, "audio/mpeg"))
+        val playing = assertIs<OfflinePlaybackPlanResult.Available>(engine.offlinePlaybackPlan(row.identity)).plan
+        policy.setProtectedIdentities(setOf(row.identity))
+        FileSystem.SYSTEM.write(files.mixPath(row)) { writeUtf8("mix") }
+
+        source(32, AudioContainer.Wav)
+        val context = scheduleContext()
+        assertEquals(DownloadScheduleResult.WaitingForUnmeteredNetwork,
+            engine.schedule(context.copy(allowAutomaticDownloads = false)))
+        assertEquals(DownloadScheduleResult.NotEnoughSpace,
+            engine.schedule(context.copy(freeSpace = DownloadFreeSpace(31, 100))))
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(context))
+        assertEquals(DownloadScheduleResult.NothingQueued, engine.schedule(context))
+        source(64, AudioContainer.Wav)
+        assertIs<DownloadPromotionResult.Rejected>(deliver(wav(32), "audio/wav"))
+        val retry = requireNotNull(engine.recordFailure(row.downloadId, DomainError.Protocol.UnexpectedBinary, NOW))
+        assertEquals(DownloadState.Stale, engine.record(row.downloadId)?.state)
+        assertEquals(DownloadScheduleResult.NothingQueued, engine.schedule(context))
+        val ready = context.copy(wallClockMilliseconds = retry.retryAtWallClock)
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(ready))
+        val restored = DownloadPolicyEngine(fixture.database.database, fixture.files)
+        restored.reconcile(listOf(OutstandingDownloadTask(row.downloadId)), mapOf(SERVER_ID to 1L))
+        assertEquals(DownloadScheduleResult.NothingQueued, restored.schedule(ready))
+        val current = assertIs<DownloadPromotionResult.Promoted>(deliver(wav(64), "audio/wav")).record
+        assertTrue(current.fileRelativePath.endsWith(".wav"))
+        assertEquals(64L, current.exactByteLength)
+        assertEquals(DownloadState.Complete, current.state)
+        assertEquals(DownloadScheduleResult.NothingQueued, engine.schedule(ready))
+        assertIs<OfflinePlaybackLoadResult.Audio>(engine.loadOffline(playing))
+        assertTrue(files.exists(files.mixPath(row)))
+        assertFalse(files.exists(files.mixPath(current)))
+        policy.setProtectedIdentities(emptySet())
+        assertFalse(files.destinationExists(row))
+        assertFalse(files.exists(files.mixPath(row)))
+        assertTrue(files.destinationExists(current))
     }
 
     @Test

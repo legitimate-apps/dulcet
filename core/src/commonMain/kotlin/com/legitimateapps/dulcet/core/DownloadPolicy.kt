@@ -361,6 +361,8 @@ internal class DownloadPolicyEngine(
 
     private fun storedMediaBinding(serverId: String): String? = database.libraryDepthQueries
         .selectEntry(serverId, MEDIA_BINDING_CATEGORY, MEDIA_BINDING_KEY).executeAsOneOrNull()
+
+    internal var retireReplacedFile: (DownloadRecord) -> Unit = files::deleteOldCopy
     internal var cachePressureHandler: ((serverId: String, requiredBytes: Long) -> Unit)? = null
     internal var cacheReconciliationHandler: (() -> Unit)? = null
         set(value) {
@@ -427,33 +429,43 @@ internal class DownloadPolicyEngine(
             // can be used, on Apple on the main thread, and playback validates what it opens.
             val stands = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
                 row.exactByteLength != null && destination != null && files.destinationMatchesMetadata(row, destination)
-            // Older versions also marked a rounded duration stale. The file is already here.
-            if (stands && row.state == DownloadState.Stale && row.isOriginalFile &&
-                destination?.size == row.serverSnapshot.sizeBytes
-            ) {
-                store.markComplete(row.downloadId, requireNotNull(row.exactByteLength))
-            }
-            if (
-                currentCredentialGeneration != null &&
-                currentCredentialGeneration != row.credentialGeneration
-            ) {
-                // The songs on the device belong to the account, not to its password.
-                if (stands) {
-                    store.adoptCredentialGeneration(row, currentCredentialGeneration)
-                    recovered += row.downloadId
-                    return@forEach
+            val changedSignIn = currentCredentialGeneration != null && currentCredentialGeneration != row.credentialGeneration
+            if (stands) {
+                // The file belongs to the account. Only a request for its replacement uses the password.
+                if (changedSignIn) {
+                    store.adoptCredentialGeneration(row, requireNotNull(currentCredentialGeneration))
+                    if (row.needsRefresh) {
+                        if (row.downloadId in activeTaskIds) cancel += row.downloadId
+                        forgetResumeData(row.downloadId)
+                        store.resetRetry(row, row.updatedAtWallClock)
+                    }
                 }
+                if (row.isRefreshing) {
+                    if (!changedSignIn && row.downloadId in activeTaskIds) return@forEach
+                    store.setRefresh(row, false)
+                    interrupted += row.downloadId
+                } else {
+                    recovered += row.downloadId
+                    if (!changedSignIn && row.needsRefresh && row.downloadId !in activeTaskIds &&
+                        resumesTemporaryFile(row)
+                    ) resumable += row.downloadId
+                }
+                // Older versions also marked a rounded duration stale.
+                if (row.state == DownloadState.Stale && row.isOriginalFile && destination?.size == row.serverSnapshot.sizeBytes) {
+                    store.markComplete(row.downloadId, requireNotNull(row.exactByteLength))
+                }
+                return@forEach
+            }
+            if (changedSignIn) {
                 if (row.downloadId in activeTaskIds) cancel += row.downloadId
                 forgetResumeData(row.downloadId) // It would ask with the old sign-in.
-                store.requeueForCredentialChange(row, currentCredentialGeneration)
+                store.requeueForCredentialChange(row, requireNotNull(currentCredentialGeneration))
                 interrupted += row.downloadId
                 return@forEach
             }
 
             if (destination != null) {
-                if (stands) {
-                    recovered += row.downloadId
-                } else if (recoverDestination(row)) {
+                if (recoverDestination(row)) {
                     recovered += row.downloadId
                 } else {
                     forgetResumeData(row.downloadId)
@@ -578,11 +590,12 @@ internal class DownloadPolicyEngine(
             explicitPlaylistTrackIds(context.serverId)
         }
         fun isManual(row: DownloadRecord): Boolean {
+            if (row.state == DownloadState.Stale) return false
             val ownership = retentionByIdentity[row.identity]
             return ownership == null || ownership.explicit_download == 1L || row.identity.rawId in explicitPlaylistTracks
         }
         fun isRetryEligible(row: DownloadRecord): Boolean =
-            row.state in setOf(DownloadState.Queued, DownloadState.Interrupted) &&
+            row.awaitingTransfer &&
                 (row.retryNotBeforeWallClock == null ||
                     row.retryNotBeforeWallClock <= context.wallClockMilliseconds)
 
@@ -592,7 +605,7 @@ internal class DownloadPolicyEngine(
             .thenBy { it.enqueueSequence }).filter { row ->
             val ownership = retentionByIdentity[row.identity]
             (ownership == null || ownership.explicit_download == 1L || ownership.automatic_download == 1L) &&
-                isRetryEligible(row)
+                isRetryEligible(row) && (row.state != DownloadState.Stale || sourceContainer(row) != AudioContainer.Other)
         }
         val allowed = candidates.filter { row ->
             (context.allowAutomaticDownloads || isManual(row)) && eligibleOnCurrentNetwork(row)
@@ -604,9 +617,9 @@ internal class DownloadPolicyEngine(
         }
 
         fun reservation(row: DownloadRecord): Long =
-            row.exactByteLength ?: row.serverSnapshot.sizeBytes ?: context.unknownLengthReservationBytes
+            row.reservationBytes(context.unknownLengthReservationBytes)
         // An executor may have handed many songs to its system at once; their bytes are spoken for.
-        val onTheirWay = rows.filter { it.state == DownloadState.Downloading }.sumOf(::reservation)
+        val onTheirWay = rows.filter { it.isTransferring }.sumOf(::reservation)
         fun fitsDevice(row: DownloadRecord): Boolean {
             val free = context.freeSpace ?: return true
             return reservation(row) <= (if (isManual(row)) free.requestedBytes else free.automaticBytes) - onTheirWay
@@ -644,7 +657,8 @@ internal class DownloadPolicyEngine(
         ) {
             return DownloadScheduleResult.TranscodeBudgetReservedForPlayback
         }
-        store.markStarted(eligible.downloadId)
+        if (eligible.state == DownloadState.Stale) store.setRefresh(eligible, true)
+        else store.markStarted(eligible.downloadId)
         val started = requireNotNull(ownedRecord(eligible.downloadId))
         return DownloadScheduleResult.Start(
             record = started,
@@ -673,7 +687,9 @@ internal class DownloadPolicyEngine(
         val explicitPlaylistTracks = if (includeAutomatic) emptySet() else explicitPlaylistTrackIds(serverId)
         return store.forServer(serverId)
             .asSequence()
-            .filter { it.state == DownloadState.Queued || it.state == DownloadState.Interrupted }
+            .filter { it.awaitingTransfer && it.retryNotBeforeWallClock != null }
+            .filter { it.state != DownloadState.Stale || (includeAutomatic && !isCacheOnly(it.identity) &&
+                sourceContainer(it) != AudioContainer.Other) }
             .filter { row ->
                 if (includeAutomatic) true
                 else {
@@ -787,12 +803,11 @@ internal class DownloadPolicyEngine(
     ): DownloadRecord? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
+        if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return row
         if (row.transferQuality != null && row.transferQuality != quality.wireName) {
             forgetResumeData(downloadId)
         }
-        if (arrivesAs != null && quality.maxBitRateKbps == null && arrivesAs != row.expectedContainer &&
-            row.state != DownloadState.Complete && row.state != DownloadState.Stale
-        ) {
+        if (arrivesAs != null && quality.maxBitRateKbps == null && arrivesAs != row.expectedContainer) {
             database.downloadsQueries.updateDownloadExpectedContainer(
                 arrivesAs.databaseValue(),
                 row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
@@ -807,6 +822,10 @@ internal class DownloadPolicyEngine(
         return ownedRecord(downloadId)
     }
 
+    private fun sourceContainer(row: DownloadRecord): AudioContainer? =
+        database.seenCacheQueries.selectTrack(row.identity.serverId, row.identity.rawId)
+            .executeAsOneOrNull()?.source_container?.let(::audioContainerFromCacheWireName)
+
     fun promote(
         downloadId: DownloadId,
         metadata: DownloadResponseMetadata,
@@ -814,7 +833,13 @@ internal class DownloadPolicyEngine(
     ): DownloadPromotionResult {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return DownloadPromotionResult.UnknownDownload
-        if (files.destinationExists(row)) {
+        val refresh = row.needsRefresh
+        if (refresh && isCacheOnly(row.identity)) {
+            files.deleteTemporary(row)
+            store.setRefresh(row, false)
+            return DownloadPromotionResult.UnknownDownload
+        }
+        if (!refresh && files.destinationExists(row)) {
             val recovered = recoverDestination(row)
             val completed = ownedRecord(downloadId)
             return if (recovered && completed != null) {
@@ -828,6 +853,8 @@ internal class DownloadPolicyEngine(
         val transferCap = row.transferQuality?.let(DownloadQuality::fromWireName)?.maxBitRateKbps
         val expectedForTransfer = acceptedContainers ?: if (transferCap != null) {
             listOf(AudioContainer.Mp3)
+        } else if (refresh) {
+            listOf(sourceContainer(row) ?: row.expectedContainer)
         } else {
             listOf(row.expectedContainer)
         }
@@ -847,19 +874,43 @@ internal class DownloadPolicyEngine(
             return DownloadPromotionResult.Rejected(validation.result.error)
         }
 
-        val deliveredBitRateKbps = transferCap?.takeIf { container == AudioContainer.Mp3 }
-        // This ordering is the integrity boundary: no destination can appear before validation.
-        database.downloadsQueries.updateDownloadDeliveredFormat(
-            expected_container = container.databaseValue(),
-            delivered_codec = container.codecWireName(),
-            delivered_bitrate_kbps = deliveredBitRateKbps?.toLong(),
-            server_id = row.identity.serverId,
-            raw_id = row.identity.rawId,
-            transcode_profile = row.identity.transcodeProfile,
-        )
-        files.atomicPromote(row)
-        store.markComplete(downloadId, validation.fileLength)
-        forgetResumeData(downloadId)
+        fun recordFormat() {
+            database.downloadsQueries.updateDownloadDeliveredFormat(
+                expected_container = container.databaseValue(),
+                delivered_codec = container.codecWireName(),
+                delivered_bitrate_kbps = transferCap?.takeIf { container == AudioContainer.Mp3 }?.toLong(),
+                server_id = row.identity.serverId,
+                raw_id = row.identity.rawId,
+                transcode_profile = row.identity.transcodeProfile,
+            )
+        }
+        if (refresh) {
+            // A player can reopen either file by name for a later range. Publish a new pair of paths.
+            val path = "${downloadId.value}.${secureRandomBytes(8).toLowerHex()}.${container.fileExtension()}"
+            val installed = database.transactionWithResult {
+                val current = ownedRecord(downloadId) ?: return@transactionWithResult false
+                if (current.serverSnapshot.sizeBytes != validation.fileLength || !current.needsRefresh ||
+                    isCacheOnly(current.identity)
+                ) return@transactionWithResult false
+                database.downloadsQueries.updateDownloadPath(path, downloadId.value)
+                recordFormat()
+                store.markComplete(downloadId, validation.fileLength)
+                store.resetRetry(row, row.updatedAtWallClock)
+                files.atomicPromote(row.copy(fileRelativePath = path))
+                true
+            }
+            if (!installed) {
+                files.deleteTemporary(row)
+                return DownloadPromotionResult.Rejected(DomainError.Protocol.UnexpectedBinary)
+            }
+            retireReplacedFile(row)
+        } else {
+            // Recovery needs the format before a new file can appear at its destination.
+            recordFormat()
+            files.atomicPromote(row)
+            store.markComplete(downloadId, validation.fileLength)
+        }
+        if (keepsResumeDataInFiles) files.deleteResumeData(downloadId)
         return DownloadPromotionResult.Promoted(requireNotNull(ownedRecord(downloadId)))
     }
 
@@ -1005,6 +1056,7 @@ internal class DownloadPolicyEngine(
     ): DownloadRetryDecision? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
+        if (row.state == DownloadState.Complete) return null
         val isBusy = error is DomainError.Server.Busy ||
             (error is DomainError.Server.Unknown && error.code == 503) ||
             (error is DomainError.Server.HttpStatus && error.status == 503)
@@ -1027,7 +1079,7 @@ internal class DownloadPolicyEngine(
             wallClockMilliseconds.saturatingAdd(retryDelay)
         }
         store.recordRetry(row, nextAttempt, retryAt, wallClockMilliseconds)
-        store.markInterrupted(downloadId)
+        store.endTransfer(row, interrupted = true)
         return DownloadRetryDecision(nextAttempt, retryAt, exhausted = exhausted)
     }
 
@@ -1094,11 +1146,11 @@ internal class DownloadPolicyEngine(
     ): DownloadRecord? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
-        if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return row
+        if (row.state == DownloadState.Complete) return row
         if (resumeData != null && resumeData.isNotEmpty()) {
             keepResumeData(downloadId, resumeData, wallClockMilliseconds, receivedBytes, routeBaseUrl)
         }
-        store.markQueued(downloadId)
+        store.endTransfer(row, interrupted = false)
         return ownedRecord(downloadId)
     }
 
@@ -1110,9 +1162,9 @@ internal class DownloadPolicyEngine(
     ): DownloadRecord? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
-        if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return row
+        if (row.state == DownloadState.Complete) return row
         if (waitMilliseconds == 0L) {
-            if (row.state != DownloadState.Queued) return row
+            if (row.state != DownloadState.Queued && !(row.needsRefresh && row.awaitingTransfer)) return row
             database.downloadsQueries.updateDownloadRetry(
                 retry_attempt = row.retryAttempt,
                 retry_not_before_wall_clock = null,
@@ -1126,7 +1178,7 @@ internal class DownloadPolicyEngine(
         forgetResumeData(downloadId)
         val retryAt = wallClockMilliseconds + waitMilliseconds
         database.transaction {
-            store.markQueued(downloadId)
+            store.endTransfer(row, interrupted = false)
             database.downloadsQueries.updateDownloadRetry(
                 retry_attempt = row.retryAttempt,
                 retry_not_before_wall_clock = retryAt,
@@ -1172,16 +1224,17 @@ internal class DownloadPolicyEngine(
     ): DownloadRetryDecision? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
+        if (row.state == DownloadState.Complete) return null
         val nextAttempt = row.retryAttempt + 1
         val updatedAt = wallClockMilliseconds ?: row.updatedAtWallClock
         forgetResumeData(downloadId)
         return if (nextAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS) {
             store.recordRetry(row, nextAttempt, Long.MAX_VALUE, updatedAt)
-            store.markInterrupted(downloadId)
+            store.endTransfer(row, interrupted = true)
             DownloadRetryDecision(nextAttempt, Long.MAX_VALUE, exhausted = true)
         } else {
             store.recordRetry(row, nextAttempt, updatedAt, updatedAt)
-            store.markQueued(downloadId)
+            store.endTransfer(row, interrupted = false)
             DownloadRetryDecision(nextAttempt, updatedAt, exhausted = false)
         }
     }
@@ -1469,7 +1522,9 @@ internal class DownloadPolicyEngine(
         return if (validation.result is PlaybackStreamValidationResult.Audio) {
             store.markComplete(row.downloadId, validation.fileLength)
             forgetResumeData(row.downloadId)
-            if (row.state == DownloadState.Stale) store.markStale(row.downloadId)
+            if (row.state == DownloadState.Stale && (!row.isOriginalFile || validation.fileLength != row.serverSnapshot.sizeBytes)) {
+                store.markStale(row.downloadId)
+            }
             true
         } else {
             files.deleteDestination(row)
@@ -1614,6 +1669,10 @@ internal class DownloadFileStore(
     fun deleteRetired(row: DownloadRecord) {
         tryDelete(temporaryPath(row))
         tryDelete(resumeDataPath(row.downloadId))
+        deleteOldCopy(row)
+    }
+
+    fun deleteOldCopy(row: DownloadRecord) {
         if (!row.identity.isTranscoded) tryDelete(mixPath(row))
         tryDelete(destinationPath(row))
     }
@@ -1672,8 +1731,26 @@ internal fun DulcetDatabase.reconcileServerItem(serverId: String, rawId: String,
     offlineLibraryQueries.adoptLiveSourceSnapshot(snapshot.durationMilliseconds, size, serverId, rawId)
 }
 
+internal val DownloadRecord.needsRefresh: Boolean
+    get() = state == DownloadState.Stale && isOriginalFile &&
+        serverSnapshot.sizeBytes?.let { it > 0 && it != fileSizeBytes } == true
+
+// The installed file stays stale and playable. Only the active request owns transfer_quality.
+internal val DownloadRecord.isRefreshing: Boolean
+    get() = state == DownloadState.Stale && transferQuality != null
+
+internal val DownloadRecord.isTransferring: Boolean
+    get() = state == DownloadState.Downloading || isRefreshing
+
+internal val DownloadRecord.awaitingTransfer: Boolean
+    get() = state == DownloadState.Queued || state == DownloadState.Interrupted || (needsRefresh && !isRefreshing)
+
+internal fun DownloadRecord.reservationBytes(unknown: Long): Long =
+    if (state == DownloadState.Stale) serverSnapshot.sizeBytes ?: unknown
+    else exactByteLength ?: serverSnapshot.sizeBytes ?: unknown
+
 internal val DownloadRecord.isRetryExhausted: Boolean
-    get() = state == DownloadState.Interrupted && retryNotBeforeWallClock == Long.MAX_VALUE &&
+    get() = (state == DownloadState.Interrupted || needsRefresh) && retryNotBeforeWallClock == Long.MAX_VALUE &&
         retryAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
 
 /** Every download row of [serverId], for a reader on a connection of its own. */
@@ -1731,6 +1808,21 @@ private class SqlDownloadStore(private val database: DulcetDatabase) {
 
     fun all(): List<DownloadRecord> = queries.selectAllDownloads(mapper = ::downloadRecord)
         .executeAsList()
+
+    fun setRefresh(row: DownloadRecord, active: Boolean) {
+        queries.updateDownloadTransferQuality(
+            if (active) DownloadQuality.Original.wireName else null,
+            row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
+        )
+    }
+
+    fun endTransfer(row: DownloadRecord, interrupted: Boolean) {
+        when {
+            row.state == DownloadState.Stale -> setRefresh(row, false)
+            interrupted -> markInterrupted(row.downloadId)
+            else -> markQueued(row.downloadId)
+        }
+    }
 
     fun markStarted(id: DownloadId) { queries.markDownloadStarted(id.value) }
     fun markInterrupted(id: DownloadId) { queries.markDownloadInterrupted(id.value) }

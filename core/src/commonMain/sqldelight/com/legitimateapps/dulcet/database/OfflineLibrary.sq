@@ -86,7 +86,11 @@ WHERE server_id = :server_id AND raw_id = :raw_id AND state IN ('complete', 'sta
 adoptLiveSourceSnapshot:
 UPDATE download_policy_state SET
   source_duration_milliseconds = coalesce(:duration, source_duration_milliseconds),
-  source_size_bytes = coalesce(:size, source_size_bytes)
+  source_size_bytes = coalesce(:size, source_size_bytes),
+  transfer_quality = CASE WHEN EXISTS (
+    SELECT 1 FROM download d WHERE d.server_id = :server_id AND d.raw_id = :raw_id
+      AND d.transcode_profile = download_policy_state.transcode_profile AND d.state = 'complete'
+  ) THEN NULL ELSE transfer_quality END
 WHERE server_id = :server_id AND raw_id = :raw_id;
 
 selectSourceSnapshot:
