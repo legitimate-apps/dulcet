@@ -13,9 +13,21 @@ import kotlin.time.Duration.Companion.milliseconds
 /** A service can disappear while its last write is queued. Its successor opens on the same lane. */
 public class AndroidPlaybackStorage private constructor(
     internal val store: DulcetDatabaseStore,
-    private val serverId: ServerId,
+    context: Context,
+    account: PlaybackEndpointAccount,
 ) : AutoCloseable {
+    private val serverId = ServerId(account.providerInstanceId)
+    internal val artwork = AndroidArtworkRepository(context, account)
+    internal val prefetchDir = java.io.File(context.cacheDir, "dulcet-prefetch")
     internal val queues = PersistentQueueStore(store.database).apply { prepare(serverId, ::submit) }
+    internal val currentTrack = queues.loadActive()?.let { state ->
+        val rawId = state.currentIndex?.let { state.entries[it].providerItemId.rawId } ?: return@let null
+        val row = store.database.seenCacheQueries.selectTrack(serverId.value, rawId).executeAsOneOrNull()
+            ?.takeUnless { it.title.isNullOrBlank() || it.gone != 0L || it.metadata_missing != 0L } ?: return@let null
+        AndroidTrack(serverId.value, rawId, row.title.orEmpty(), row.artist_name, row.album_title,
+            row.duration_milliseconds, row.artwork_key, row.album_raw_id, artistRawId = row.artist_raw_id,
+            trackGainDb = row.track_gain_db, trackPeak = row.track_peak)
+    }
     private val positions = store.database.resumePositionQueries.selectPositions(serverId.value) { id, ms ->
         id to ms.milliseconds
     }.executeAsList().toMap().toMutableMap()
@@ -50,7 +62,7 @@ public class AndroidPlaybackStorage private constructor(
             context.getSharedPreferences("listening-session", Context.MODE_PRIVATE).all
             context.getSharedPreferences(SoundCheck.PREFERENCES_NAME, Context.MODE_PRIVATE).all
             val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
-            return try { AndroidPlaybackStorage(store, ServerId(account.providerInstanceId)) }
+            return try { AndroidPlaybackStorage(store, context.applicationContext, account) }
             catch (failure: Throwable) { store.close(); throw failure }
         }
     }

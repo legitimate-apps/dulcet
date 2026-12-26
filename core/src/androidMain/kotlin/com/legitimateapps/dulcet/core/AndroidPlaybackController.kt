@@ -424,7 +424,7 @@ public class AndroidPlaybackController internal constructor(
     private var artworkJob: Job? = null
     private var artworkBytes: Pair<String, ByteArray>? = null
     private var artwork: AndroidArtworkRepository? =
-        if (boundaries == null) AndroidArtworkRepository(context, account) else boundaries.artwork
+        if (boundaries == null) storage?.artwork ?: AndroidArtworkRepository(context, account) else boundaries.artwork
     private var failure: DomainError? = null
     private var skipNotice: AndroidSkipNotice? = null
     private var skipNoticeSequence = 0L
@@ -453,7 +453,7 @@ public class AndroidPlaybackController internal constructor(
             }
             publish()
         })
-    private val prefetchDir = File(playbackContext.cacheDir, "dulcet-prefetch")
+    private val prefetchDir = storage?.prefetchDir ?: File(playbackContext.cacheDir, "dulcet-prefetch")
     private var preloadJob: Job? = null
     private var preloadPumpJob: Job? = null
     private var activePumpJob: Job? = null
@@ -787,8 +787,8 @@ public class AndroidPlaybackController internal constructor(
         // opened as a core session: its entries would otherwise be reachable by Next, Previous
         // and Up Next and requested with this account's credentials.
         if (ownsActiveQueue()) {
+            storage?.currentTrack?.let(::remember)
             queue.restoreCurrentPaused().startDirective?.let {
-                // The title arrives with the song's own metadata; nothing is invented meanwhile.
                 start(it)
             }
             // Android asks a service it has just started what it could play on: the queue is there at once.
