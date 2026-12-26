@@ -501,19 +501,19 @@ extension DulcetSystemActions {
         let session = try await readySession(patience: 0)
         var songs = try await songs(of: match, in: session, startingQueue: true)
         Self.log.notice("start stage spoken songs \(songs.first.count, privacy: .public)")
+        // A refused start leaves the previous queue in place. It must never receive the other albums.
+        let previousQueue = store?.currentQueueCheck()
         try enqueue(songs.first, kind: match.source, name: match.title, id: match.sourceID, shuffle: shuffle, after: choice)
+        let sameQueue = previousQueue?() == false ? store?.currentQueueCheck() : nil
         if let place = songs.genrePlace, let session = store?.librarySession {
             store?.queueFeeder.begin(.songs(.songsByGenre(match.title)), named: match.title, queued: songs.first, endingAt: place, in: session)
         }
         await setRepeat(repeats)
-        guard let rest = songs.rest else { return }
-        let queued = Set(songs.first.map(\.id))
+        guard let rest = songs.rest, let sameQueue else { return }
         songs.rest = nil
         Task { [weak store] in
             for await more in rest {
-                // Something else may play by now.
-                guard let store, let player = store.snapshot.nowPlaying, queued.contains(player.current.id) || player.queue.contains(where: { queued.contains($0.id) }),
-                      player.sourceDisplayName == match.title else { return }
+                guard let store, sameQueue() else { return }
                 store.editQueue(.goOn(.init(tracks: shuffle ? more.shuffled() : more, sourceKind: match.source, sourceID: match.sourceID, sourceDisplayName: match.title),
                                        keepingHeard: DulcetQueueFeeder.keptHeard))
             }
