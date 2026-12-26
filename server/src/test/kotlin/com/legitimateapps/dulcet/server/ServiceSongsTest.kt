@@ -48,6 +48,10 @@ class ServiceSongsTest {
     }
 
     @Test fun `a scanned sign-in belongs to one person and expires when they change steps`() = station {
+        val other = ctx.users.create("second", "password", false)
+        ctx.db.write {
+            for (id in listOf(user, other.id)) execute("INSERT OR REPLACE INTO api_profile(user_id,display_name) VALUES(?, 'Family')", id)
+        }
         var page = j("flow_id" to "sign-in", "type" to "external", "url" to "https://music.example/", "copy_text" to "1234")
         assistant.setup = { command, _ -> if (command in setOf("config/providers/setup", "config/flows/get")) 200 to page.toString() else null }
         val services = ctx.serviceSongs.services!!
@@ -58,7 +62,7 @@ class ServiceSongsTest {
         assertTrue(path.startsWith("/streaming/open/"))
         repeat(2) {
             val html = client.get(path).bodyAsText()
-            assertTrue("listener" in html && "1234" in html && "https://music.example/" in html)
+            assertTrue("Family (listener)" in html && "1234" in html && "https://music.example/" in html)
         }
         page = j("type" to "progress")
         services.step(user, "sign-in", "https://home.example/music")

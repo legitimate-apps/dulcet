@@ -361,7 +361,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     // ---- connecting ----------------------------------------------------------------------------
 
     internal fun personName(userId: String) = ctx.db.read {
-        string("SELECT COALESCE(NULLIF(TRIM(p.display_name),''),u.name) FROM user u LEFT JOIN api_profile p ON p.user_id=u.id WHERE u.id=?", userId)
+        string("""WITH people AS (
+            SELECT u.id,u.name,COALESCE(NULLIF(TRIM(p.display_name),''),u.name) AS display
+            FROM user u LEFT JOIN api_profile p ON p.user_id=u.id
+        ) SELECT CASE WHEN EXISTS (SELECT 1 FROM people other WHERE other.id<>me.id AND other.display=me.display COLLATE NOCASE)
+            THEN display || ' (' || name || ')' ELSE display END FROM people me WHERE id=?""", userId)
     }
 
     private class Visit(step: JsonObject, val target: String?, val words: String?, until: Long?) {

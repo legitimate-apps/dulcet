@@ -19,7 +19,7 @@ follow [Discover](dulcet-discover-extension.md).
 | `setDulcetStreamingTaste` | `artists` | none |
 
 Both `dulcetStreaming` and every `dulcetStreamingStep` include `person` (the signed-in account ID, a string) and
-`personName` (its display name or username, a string). Both fields are optional when reading older servers.
+`personName` (its display name or username, with the username in parentheses if the name is shared). Both fields are optional when reading older servers.
 Use the ID to compare accounts on the same server.
 
 `dulcetStreaming` has `service[]`, what the person can play from in the order it is asked, and `available[]`, what
