@@ -6,6 +6,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** Retention and deletion acceptance checks owned separately from the policy implementation. */
 class OfflineLibraryRetentionSafetyTest {
