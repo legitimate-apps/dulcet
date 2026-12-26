@@ -48,6 +48,8 @@ internal object ServiceWords {
     const val TIDAL_CODE = "Enter this code at link.tidal.com. Dulcet continues automatically once you approve."
 
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
+        step == "playback_backend" -> "Choose a Spotify Player"
+        step == "soloist_download" || step == "soloist_terms" -> "Download Spotify Soloist?"
         step == "soloist_api_key" -> "Your Spotify Key"
         isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || step == "authenticate" || said == null -> "Sign In to ${ServiceKind.name(service)}"
         else -> plain(said)
@@ -56,10 +58,20 @@ internal object ServiceWords {
     /** Nothing where the page or the form itself says what to do. */
     fun text(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         isSignIn || service == "apple_music" && step != "app_token" || step == "authenticate" -> null
-        step == "soloist_api_key" -> "Spotify gives everyone with Premium a key of their own. Choose Generate API Key on its page, copy the key and paste it here. By connecting you accept Spotify's terms for it."
+        step == "playback_backend" -> "Spotify Soloist works with Premium. Choose librespot only if you used it in the past year."
+        step == "soloist_download" || step == "soloist_terms" -> "Leave this off to choose another player."
+        step == "soloist_api_key" -> "On Spotify's Soloist page, choose Generate API Key. Paste the key here."
         service == "tidal" && step == "device_login" -> TIDAL_CODE
         step == "device_login" -> "Check that ${ServiceKind.name(service)} shows this code"
         else -> plain(said)
+    }
+
+    fun label(key: String?, said: String?) = when (key) {
+        "playback_backend" -> "Player"
+        "soloist_download_consent" -> "Allow this server to download Spotify Soloist from Spotify, keep it and update it automatically."
+        "soloist_api_key" -> "API key"
+        "soloist_api_key_hint" -> "Leave this blank to keep your current key."
+        else -> said
     }
 
     /** The name in Spotify's list is Music Assistant's own and can't be changed. */

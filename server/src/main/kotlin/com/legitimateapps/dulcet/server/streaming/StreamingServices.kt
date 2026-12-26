@@ -32,6 +32,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
@@ -351,10 +352,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val began = System.currentTimeMillis()
         /** Forms without a question answered so far. */
         var skipped = 0
-        /** Spotify's terms are open: they are accepted together with the key that is asked for in their place. */
-        @Volatile var atTerms = false
-        /** Spotify's player was chosen for it. */
-        @Volatile var chosen = false
+        @Volatile var spotifyForm: String? = null
         @Volatile var developerToken: String? = null
         val ending = Mutex()
         /** How it ended, `done` or `failed`; kept for whoever asks once more. */
@@ -482,13 +480,13 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             hand(flow, mapOf(APPLE_TOKEN to token, "$APPLE_TOKEN-timestamp" to Instant.now().epochSecond.toString()))
             return step(userId, id, origin)
         }
-        // SoundCloud's web player says it to everybody; nobody should have to look for it.
-        if (flow.atTerms) {
-            flow.atTerms = false
-            val next = submit(flow, JsonObject(mapOf("soloist_download_consent" to JsonPrimitive(true))))
-            if (next.text("step_id") != SPOTIFY_KEY) return present(flow, next, origin)
+        val form = flow.spotifyForm
+        if (form != null && form in PLAYER_FORMS) {
+            val next = spotifyPlayer(form, values) { submit(flow, it) } ?: return step(userId, id, origin)
+            return present(flow, next, origin)
         }
         val whole = when {
+            // SoundCloud's web player says it to everybody; nobody should have to look for it.
             flow.service == SOUNDCLOUD && values.text(CLIENT_ID) == null -> JsonObject(values + (CLIENT_ID to JsonPrimitive(soundCloudClient())))
             // The name is only there to tell accounts apart, and there is one of a service for each person.
             flow.service == YOUTUBE -> JsonObject(values + mapOf("username" to JsonPrimitive("dulcet-$userId"), "po_token_server_url" to JsonPrimitive(settings.youTubeHelper.orEmpty())))
@@ -519,14 +517,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         ?: throw MusicAssistantFailure(0, "config/flows/submit: no step")
 
     /** A step as the apps show it: a form to fill in, a page to open, something to wait for, or the end. */
-    private suspend fun present(flow: Flow, said: JsonObject, origin: String): JsonObject {
-        var step = said
-        if (flow.service == SPOTIFY && step.text("type") == "form") when (step.text("step_id")) {
-            // Spotify's own player. The other one plays only for accounts that used it before, and asked twice there is none for this machine.
-            "playback_backend" -> return if (!flow.chosen) { flow.chosen = true; present(flow, submit(flow, JsonObject(mapOf("playback_backend" to JsonPrimitive("soloist")))), origin) }
-                else j("id" to flow.id, "service" to flow.service, "type" to "failed", "error" to "Spotify has no player for this server's computer").also { flow.over = it }
-            SPOTIFY_TERMS -> { flow.atTerms = true; step = JsonObject(step + mapOf("step_id" to JsonPrimitive(SPOTIFY_KEY), "entries" to JsonArray(listOf(j("key" to SPOTIFY_KEY, "type" to "secure_string", "required" to true))))) }
-        }
+    private suspend fun present(flow: Flow, step: JsonObject, origin: String): JsonObject {
+        flow.spotifyForm = step.text("step_id").takeIf { flow.service == SPOTIFY && step.text("type") == "form" }
         // Signed in to on the service's own page, whose cookies fill in the form.
         val isSignIn = BROWSER[flow.service]?.let { browser -> step["entries"].objects().any { it.text("key") in browser.cookies } } == true
         fun answer(type: String, vararg more: Pair<String, Any?>) = JsonObject(j("id" to flow.id, "service" to flow.service, "type" to type, "title" to ServiceWords.title(flow.service, step.text("step_id"), step.text("title"), isSignIn), "text" to ServiceWords.text(flow.service, step.text("step_id"), step.text("description"), isSignIn), *more).filterValues { it != JsonNull })
@@ -544,15 +536,19 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 }
                 // Nothing to decide on it: Apple Music's first page only leads to the next one. A sign-in that stopped working is
                 // asked for anew, though Music Assistant would do with the old one.
-                val asks = isSignIn || fields.any { it.text("type") !in NOTES && it.text("advanced") != "true" && (it.text("required") == "true" || it["options"].objects().isNotEmpty()) }
+                val asks = isSignIn || flow.spotifyForm in PLAYER_FORMS || flow.spotifyForm == SPOTIFY_KEY || fields.any { it.text("type") !in NOTES && it.text("advanced") != "true" && (it.text("required") == "true" || it["options"].objects().isNotEmpty()) }
                 if (!asks && errors.isEmpty() && flow.skipped++ < 3) return present(flow, submit(flow, JsonObject(emptyMap())), origin)
                 val url = browser?.page?.takeIf { isSignIn }
                 answer("form", "error" to ServiceWords.error(flow.service, errors.text("base")), "url" to url, "fields" to fields.map { field ->
                     val type = field.text("type")
                     JsonObject(j(
                         "key" to field.text("key"), "type" to if (field["options"].objects().isNotEmpty()) "choice" else when (type) { "secure_string" -> "secret"; "boolean" -> "switch"; in NOTES -> "note"; else -> "text" },
-                        "cookie" to browser?.cookies?.get(field.text("key")), "whole" to (true.takeIf { flow.service == YOUTUBE && isSignIn }), "label" to if (field.text("key") == SPOTIFY_KEY) "API key" else field.text("label"), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Get the Key".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to (field.text("required") == "true" || field.text("key") == browser?.cookies?.keys?.first()), "advanced" to (field.text("advanced") == "true"),
-                        "value" to (field.text("value") ?: field.text("default_value")).takeIf { type != "secure_string" }, "error" to ServiceWords.error(flow.service, field.text("key")?.let(errors::text)),
+                        "cookie" to browser?.cookies?.get(field.text("key")), "whole" to (true.takeIf { flow.service == YOUTUBE && isSignIn }), "label" to ServiceWords.label(field.text("key"), field.text("label")), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Get the Key".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to (field.text("required") == "true" || field.text("key") == browser?.cookies?.keys?.first()), "advanced" to (field.text("advanced") == "true"),
+                        "value" to when {
+                            field.text("key") == CONSENT -> "false"
+                            type == "secure_string" -> null
+                            else -> field.text("value") ?: field.text("default_value")
+                        }, "error" to ServiceWords.error(flow.service, field.text("key")?.let(errors::text)),
                         "options" to field["options"].objects().map { j("value" to it.text("value"), "title" to (it.text("title") ?: it.text("value"))) },
                     ).filterValues { it != JsonNull })
                 })
@@ -661,8 +657,12 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private const val YOUTUBE = "ytmusic"
         /** What a form asks and this server answers. */
         private val OURS = mapOf(SOUNDCLOUD to setOf(CLIENT_ID), YOUTUBE to setOf("username", "po_token_server_url"))
-        private const val SPOTIFY_TERMS = "soloist_terms"
+        private const val PLAYER = "playback_backend"
+        private const val DOWNLOAD = "soloist_download"
+        private const val TERMS = "soloist_terms"
+        private const val CONSENT = "soloist_download_consent"
         private const val SPOTIFY_KEY = "soloist_api_key"
+        private val PLAYER_FORMS = setOf(PLAYER, DOWNLOAD, TERMS)
         private const val SPOTIFY_KEYS = "https://developer.spotify.com/dashboard/soloist"
         private const val CLIENT_ID = "client_id"
         private val SOUNDCLOUD_CLIENT = Regex(""""hydratable":"apiClient","data":\{"id":"(\w+)"""")
@@ -685,6 +685,20 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private const val SIGN_IN = "<!doctype html><title>Apple Music</title>$STYLE<script src=https://js-cdn.music.apple.com/musickit/v3/musickit.js></script><main><p>%NAME% in Dulcet</p><button id=b>Sign In to Apple Music</button></main><script>b.onclick=async()=>{await MusicKit.configure({developerToken:%TOKEN%,app:{name:'Dulcet',build:'1'}});const t=await MusicKit.getInstance().authorize();if(!t)return;const r=await fetch('%CALLBACK%',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({'music-user-token':t,'music-user-token-timestamp':Math.floor(Date.now()/1000)})});if(r.ok)document.body.textContent='Go back to Dulcet'}</script>"
         private const val DONE = "<!doctype html><title>Dulcet</title>$STYLE<p>Go back to Dulcet"
         private const val CONFIRM = "<!doctype html><title>Dulcet</title>$STYLE<form method=post action='?'><p>Connect %SERVICE% to %NAME% in Dulcet?</p>%FIELDS%<button>Connect</button></form>"
+
+        /** Ask before choosing Soloist: with a key already on the server Music Assistant skips its consent form. */
+        internal suspend fun spotifyPlayer(form: String, values: JsonObject, submit: suspend (JsonObject) -> JsonObject): JsonObject? {
+            if (form == PLAYER) return when (values.text(PLAYER)) {
+                "librespot" -> submit(j(PLAYER to "librespot"))
+                "soloist" -> j("type" to "form", "step_id" to DOWNLOAD, "entries" to listOf(j("key" to CONSENT, "type" to "boolean")))
+                else -> null
+            }
+            val consent = (values[CONSENT] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
+            if (form == TERMS) return submit(j(CONSENT to consent))
+            if (form != DOWNLOAD || !consent) return null
+            val next = submit(j(PLAYER to "soloist"))
+            return if (next.text("step_id") == TERMS) submit(j(CONSENT to consent)) else next
+        }
 
         internal fun install(session: Db.Session) = with(session) {
             execute("CREATE TABLE IF NOT EXISTS service_person(user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, server TEXT NOT NULL, assistant_user TEXT NOT NULL, token BLOB NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY(user_id,server))")
