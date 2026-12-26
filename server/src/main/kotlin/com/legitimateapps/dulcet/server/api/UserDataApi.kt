@@ -74,8 +74,11 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             val now = System.currentTimeMillis()
             val client = call.param("c") ?: ""
+            // Two devices of one kind on one line look the same here; a device that changes its line looks like another, and then nothing is concluded.
+            val device = "$client ${ctx.config.clientAddresses.resolve(call.ktor)} ${call.ktor.request.headers["User-Agent"]}"
             db.write {
-                if (submission) ctx.serviceSongs.heard(this, call.user.id, ids, now)
+                if (submission) { ctx.serviceSongs.heard(this, call.user.id, ids, now); ctx.radioSkips.heard(this, call.user.id, ids) }
+                else ids.lastOrNull()?.let { ctx.radioSkips.started(this, call.user.id, device, it, now) }
                 ids.forEachIndexed { index, id ->
                     if(catalog.kindOf(id)!=null && !ctx.access.canReadCatalog(call.user.id,"track",id)) throw SubsonicError.notFound()
                     // An id this server does not hold is accepted and dropped, as other servers do.
@@ -88,14 +91,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                                 WHERE p.id=? AND pt.track_id=? AND ${ctx.access.playlists.readable(call.user.id, "p")} LIMIT 1""",
                                 context, id)
                         }
-                        val isNew = with(ctx.apiUserData) { keepReportedPlay(call.user.id, id, times.getOrNull(index), client, playlist) }
-                        if (isNew) for ((type, itemId) in listOf("song" to id, "album" to track.first, "artist" to track.second)) {
-                            ensureAnnotation(call.user.id, type, itemId)
-                            execute(
-                                "UPDATE annotation SET play_count = play_count + 1, played = MAX(COALESCE(played, 0), ?) WHERE user_id = ? AND item_type = ? AND item_id = ?",
-                                at, call.user.id, type, itemId,
-                            )
-                        }
+                        with(ctx.apiUserData) { keepReportedPlay(call.user.id, id, times.getOrNull(index), client, playlist, track.first, track.second) }
                         // Optional dulcetHome context accompanies an actual submitted play. A
                         // deleted/private playlist or an unrelated queued song drops only this
                         // context, preserving ordinary REST scrobble delivery and its response.
@@ -103,7 +99,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                             ensureAnnotation(call.user.id, "playlist", playlist)
                             // MAX makes ranking stable on durable retries, without claiming a
                             // playlist play count or changing track scrobble deduplication.
-                            execute("UPDATE annotation SET played=MAX(COALESCE(played,0),?) WHERE user_id=? AND item_type='playlist' AND item_id=?",
+                            execute("UPDATE annotation SET played=NULLIF(MAX(COALESCE(played,0),?),0) WHERE user_id=? AND item_type='playlist' AND item_id=?",
                                 at, call.user.id, playlist)
                         }
                     } else {
@@ -232,13 +228,12 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             // to legacy readers even after journal pruning, so equal totals cannot hide a replacement.
             val sinceClause = if (since != null) " AND (li.added > ? OR EXISTS (SELECT 1 FROM api_library_receipt r WHERE r.user_id=li.user_id AND r.item_id=li.item_id AND r.at > ?))" else ""
             val sinceArgs = if(since!=null) listOf(since,since) else emptyList()
-            // Everything on the server this person may see, for the app's sidebar.
-            val everything = ctx.catalogCounts.totals(userId)
-            val publicPlaylists = ctx.catalogCounts.publicPlaylists()
             // One read, so the totals, the clock and the lists are of the same moment.
             db.read {
-                val songs = if (albumSongs) librarySongs(ctx.access, userId) else null
-                val counts = listOf("artist", "album", "song").associateWith { if (it == "song" && songs != null) songs.size else countLibraryRows(ctx.access, userId, it) }
+                val everything = ctx.catalogCounts.totals(userId)
+                val publicPlaylists = ctx.catalogCounts.publicPlaylists()
+                val snapshot = if (albumSongs) ctx.librarySnapshots.of(userId) else null
+                val songs = snapshot?.songs
                 val shows = libraryShows(userId)
                 val changed = string("SELECT value FROM meta WHERE key = ?", "library_changed:$userId")
                 val publishes = ctx.access.publishPlaylists(userId)
@@ -257,9 +252,9 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 }
                 ok {
                     child("dulcetLibrary") {
-                        this["artistCount"] = counts["artist"]
-                        this["albumCount"] = counts["album"]
-                        this["songCount"] = counts["song"]
+                        this["artistCount"] = snapshot?.artists ?: countLibraryRows(ctx.access, userId, "artist")
+                        this["albumCount"] = snapshot?.albums ?: countLibraryRows(ctx.access, userId, "album")
+                        this["songCount"] = songs?.size ?: countLibraryRows(ctx.access, userId, "song")
                         this["shows"] = shows
                         changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
                         if (publishes) this["publishesPlaylists"] = true
@@ -272,17 +267,19 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                             this["playlistCount"] = publicPlaylists
                             this["albumSet"] = everything.albumSet
                         }
-                        if (songs != null) this["songSet"] = songSet(songs.map { it.id })
+                        if (snapshot != null) this["songSet"] = snapshot.set
                         if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).dated("artist").forEach { add(it) }
                         if (type == null || type == "album") catalog.albums(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, al.id", limit = size, offset = offset).dated("album").forEach { add(it) }
                         if (type == null || type == "song") {
                             if (songs == null) catalog.songs(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, t.id", limit = size, offset = offset).forEach { add(it) }
                             else {
                                 val received = if (since == null) emptySet() else query("SELECT item_id FROM api_library_receipt WHERE user_id = ? AND at > ?", userId, since) { it.string("item_id") }.toSet()
-                                val listed = if (since == null) songs else songs.filter {
+                                val page = if (since == null) {
+                                    val start = offset.coerceAtMost(songs.size)
+                                    songs.subList(start, start + minOf(size, songs.size - start))
+                                } else songs.asSequence().filter {
                                     (it.own != null && (it.own > since || it.id in received)) || (it.album != null && (it.album > since || it.albumId in received))
-                                }
-                                val page = listed.drop(offset).take(size)
+                                }.drop(offset).take(size).toList()
                                 catalog.songsById(userId, page.map { it.id }, "song").zip(page).forEach { (node, song) ->
                                     node["dulcetAdded"] = Catalog.iso(song.added)
                                     if (song.own == null) node["dulcetInLibraryByAlbum"] = true
@@ -322,13 +319,13 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             // An age, not a time: the device's clock and this one need not agree.
             val until = call.long("removedAgo")?.let { System.currentTimeMillis() - it.coerceAtLeast(0) } ?: Long.MAX_VALUE
             db.write {
-                letPlaylistsGo(ctx, call)
+                letPlaylistsGo(ctx, call, until)
                 if (onlyPlaylists(call)) return@write
                 items.forEach { (type, id) ->
                     if (albumSongs && type == "song") removeLibrarySong(ctx.access, call.user.id, id, until)
                     else if (albumSongs && type == "album") removeLibraryAlbum(call.user.id, id, until)
-                    else if (type.isEmpty()) execute("DELETE FROM library_item WHERE user_id = ? AND item_id = ?", call.user.id, id)
-                    else execute("DELETE FROM library_item WHERE user_id = ? AND item_type = ? AND item_id = ?", call.user.id, type, id)
+                    else if (type.isEmpty()) execute("DELETE FROM library_item WHERE user_id = ? AND item_id = ? AND added <= ?", call.user.id, id, until)
+                    else execute("DELETE FROM library_item WHERE user_id = ? AND item_type = ? AND item_id = ? AND added <= ?", call.user.id, type, id, until)
                 }
                 markLibraryChanged(call.user.id, System.currentTimeMillis())
             }
@@ -440,8 +437,8 @@ private fun Db.Session.keepPlaylists(ctx: ServerContext, call: Call, now: Long) 
 }
 
 /** Takes no reading right, and says nothing about whether there is such a playlist. */
-private fun Db.Session.letPlaylistsGo(ctx: ServerContext, call: Call) = call.params("playlistId").forEach { id ->
-    if (!ctx.access.playlists.belongs(call.user.id, id)) execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'playlist' AND item_id = ?", call.user.id, id)
+private fun Db.Session.letPlaylistsGo(ctx: ServerContext, call: Call, until: Long) = call.params("playlistId").forEach { id ->
+    if (!ctx.access.playlists.belongs(call.user.id, id)) execute("DELETE FROM library_item WHERE user_id = ? AND item_type = 'playlist' AND item_id = ? AND added <= ?", call.user.id, id, until)
 }
 
 /** The triggers on `library_item` move the library clock for playlists, and only when something changed. */

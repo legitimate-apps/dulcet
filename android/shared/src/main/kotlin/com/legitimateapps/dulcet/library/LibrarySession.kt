@@ -39,6 +39,10 @@ import com.legitimateapps.dulcet.core.AndroidPlaylistOutcomeRegistration
 import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.search.SearchAccount
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -397,7 +401,17 @@ public class LibrarySession internal constructor(
     }
 
     public fun openSongs(sort: String = "title", filter: String = ""): LibrarySurface = openSurface("songs:$sort:$filter") { reader.openWindow(AndroidLibraryQuery.Songs(sort, filter), it) }
-    public fun openShuffleSongs(): LibrarySurface = openSurface("shuffleSongs") { reader.openWindow(AndroidLibraryQuery.ShuffleSongs, it) }
+    // A committed tap owns its windows until it gets an answer, even if the screen closes.
+    internal suspend fun playbackWindow(query: AndroidLibraryQuery, ready: (AndroidLibraryPublication) -> Boolean): AndroidLibraryPublication {
+        val result = CompletableDeferred<AndroidLibraryPublication>()
+        val window = reader.openWindow(query) { if (ready(it)) result.complete(it) }
+        return try { result.await() } finally { window.close() }
+    }
+
+    public suspend fun albumsForPlayback(ids: List<String>): List<AndroidLibraryPublication> = coroutineScope {
+        ids.map { id -> async { playbackWindow(AndroidLibraryQuery.Album(id)) { it.tracksSettled() } } }.awaitAll()
+    }
+
     public fun openDownloaded(): LibrarySurface = openSurface("downloaded") { reader.openWindow(AndroidLibraryQuery.Downloaded, it) }
     public fun openDownloadedAlbums(): LibrarySurface = openSurface("downloadedAlbums") { reader.openWindow(AndroidLibraryQuery.DownloadedAlbums, it) }
     public fun openDownloadedArtists(): LibrarySurface = openSurface("downloadedArtists") { reader.openWindow(AndroidLibraryQuery.DownloadedArtists, it) }

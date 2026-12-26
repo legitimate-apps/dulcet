@@ -8,10 +8,13 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.util.AttributeKey
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import io.ktor.utils.io.*
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Semaphore
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import java.util.Base64
 import kotlinx.serialization.json.*
@@ -69,23 +72,92 @@ internal suspend fun ApplicationCall.reply(answer:CachedResponse) {
 internal suspend fun ApplicationCall.receiveBody() {
     if(receivedKey !in attributes) attributes.put(receivedKey,try { Result.success(bodyText()) } catch(e:ApiProblem) { Result.failure(e) })
 }
+private val largeBodySlots = Semaphore(8)
+private val largeBodyPeers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+private const val SMALL_BODY_BYTES = 65536
+internal sealed interface BodyRead {
+    data class Ok(val text: String) : BodyRead
+    data object TooLarge : BodyRead
+    data object TimedOut : BodyRead
+    data object Busy : BodyRead
+}
 /** A request that names neither a length nor an encoding has no body (RFC 9112, 6.3). Asked for one all the same, the engine waits until the client hangs up. */
 internal fun ApplicationRequest.hasBody() = HttpHeaders.ContentLength in headers || HttpHeaders.TransferEncoding in headers
-private suspend fun ApplicationCall.bodyText(): String {
-    if (!request.hasBody()) return ""
+internal suspend fun <T> ApplicationCall.withBodyLimited(
+    maxBytes: Int,
+    peer: String? = null,
+    timeoutMillis: Long? = null,
+    authenticated: () -> Boolean = { false },
+    use: suspend (BodyRead) -> T,
+): T {
+    if (!request.hasBody()) return use(BodyRead.Ok(""))
     val length = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-    if (length != null && length > 1024 * 1024) throw ApiProblem(413,"invalid-request", "Body exceeds 1 MiB")
-    val channel=receiveChannel()
-    val bytes=ByteArrayOutputStream()
-    val buffer=ByteArray(8192)
-    while(true) {
-        val count=channel.readAvailable(buffer,0,buffer.size)
-        if(count<0) break
-        if(bytes.size()+count>1024*1024) throw ApiProblem(413,"invalid-request","Body exceeds 1 MiB")
-        bytes.write(buffer,0,count)
+    if (length != null && length > maxBytes) return use(BodyRead.TooLarge)
+    val timeoutMs = timeoutMillis ?: if (maxBytes <= SMALL_BODY_BYTES || (length != null && length <= SMALL_BODY_BYTES)) 15_000L else 60_000L
+    val peerKey = peer ?: attributes.getOrNull(contextKey)?.config?.clientAddresses?.bucketKey(this) ?: request.local.remoteAddress
+    var acquired = false
+    var proven: Boolean? = null
+    fun admitLarge(): Boolean {
+        if (acquired) return true
+        if (proven ?: authenticated().also { proven = it }) return true
+        if (!largeBodyPeers.add(peerKey)) return false
+        if (!largeBodySlots.tryAcquire()) { largeBodyPeers.remove(peerKey); return false }
+        acquired = true
+        return true
     }
-    return bytes.toString(Charsets.UTF_8)
+    return try {
+        val read = if (length != null && length > SMALL_BODY_BYTES && !admitLarge()) {
+            BodyRead.Busy
+        } else {
+            try {
+                withTimeout(timeoutMs) {
+                    val channel = receiveChannel()
+                    val bytes = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = channel.readAvailable(buffer, 0, buffer.size)
+                        if (count < 0) break
+                        if (bytes.size() + count > maxBytes) return@withTimeout BodyRead.TooLarge
+                        if (bytes.size() + count > SMALL_BODY_BYTES && !admitLarge()) return@withTimeout BodyRead.Busy
+                        bytes.write(buffer, 0, count)
+                    }
+                    BodyRead.Ok(bytes.toString(Charsets.UTF_8))
+                }
+            } catch (_: TimeoutCancellationException) {
+                BodyRead.TimedOut
+            }
+        }
+        use(read)
+    } finally {
+        if (acquired) {
+            largeBodyPeers.remove(peerKey)
+            largeBodySlots.release()
+        }
+    }
 }
+internal suspend fun ApplicationCall.readBodyLimited(maxBytes: Int, authenticated: () -> Boolean = { false }): BodyRead =
+    withBodyLimited(maxBytes, authenticated = authenticated) { it }
+private fun ApplicationCall.requireBody(read: BodyRead, tooLargeDetail: String): String = when (read) {
+    is BodyRead.Ok -> read.text
+    BodyRead.TooLarge -> throw ApiProblem(413, "invalid-request", tooLargeDetail)
+    BodyRead.TimedOut -> { response.headers.append(HttpHeaders.RetryAfter, "5"); throw ApiProblem(429, "rate-limited", "Request body timed out") }
+    BodyRead.Busy -> { response.headers.append(HttpHeaders.RetryAfter, "5"); throw ApiProblem(429, "rate-limited", "Too many large requests") }
+}
+internal suspend fun ApplicationCall.readFormLimited(maxBytes: Int): Parameters {
+    val text = requireBody(readBodyLimited(maxBytes), "Body exceeds limit")
+    return Parameters.build {
+        for (pair in text.split('&')) {
+            if (pair.isEmpty()) continue
+            val eq = pair.indexOf('=')
+            fun decode(raw: String) = runCatching { java.net.URLDecoder.decode(raw, Charsets.UTF_8) }.getOrDefault(raw)
+            append(decode(if (eq < 0) pair else pair.substring(0, eq)), if (eq < 0) "" else decode(pair.substring(eq + 1)))
+        }
+    }
+}
+private suspend fun ApplicationCall.bodyText(): String =
+    requireBody(readBodyLimited(1024 * 1024) {
+        request.headers[HttpHeaders.Authorization]?.let { attributes.getOrNull(contextKey)?.apiAuth?.authenticate(it) != null } == true
+    }, "Body exceeds 1 MiB")
 suspend fun ApplicationCall.body(): JsonObject {
     attributes.getOrNull(bodyKey)?.let { return it }
     receiveBody()
@@ -184,7 +256,7 @@ class DulcetApi(private val ctx: ServerContext) {
                     if(call.request.headers[HttpHeaders.Authorization]==null) throw ApiProblem(401,"unauthenticated")
                     throw ApiProblem(400,"invalid-request","Credentials require an Authorization header")
                 }
-                if(!isTest) limiter.check("ip:"+ctx.config.clientAddresses.resolve(call))
+                if(!isTest) limiter.check("ip:"+ctx.config.clientAddresses.bucketKey(call))
                 if(!isTest) call.request.headers[HttpHeaders.Authorization]?.let { h -> ctx.apiAuth.authenticate(h)?.let { limiter.check("user:"+it.user.id) } }
                 call.request.headers["Dulcet-Device-Id"]?.let { device -> ctx.apiAuth.authenticate(call.request.headers[HttpHeaders.Authorization])?.let { p -> ctx.apiQueue.seen(p.user.id,device) } }
                 val key = call.request.headers["Idempotency-Key"].takeIf { call.request.httpMethod==HttpMethod.Post }
@@ -224,6 +296,7 @@ class DulcetApi(private val ctx: ServerContext) {
                     val saved = ctx.db.read { ctx.apiAuth.live(p,*scopes);single("SELECT * FROM api_idempotency WHERE user_id=? AND key=? AND at>=?",p.user.id,key,System.currentTimeMillis()-86400000) { Triple(it.string("fingerprint"),it.int("status"),it.string("body") to it.string("headers")) } }
                     if(saved!=null) {
                         if(saved.first!=fingerprint) throw ApiProblem(422,"idempotency-key-reused")
+                        if(operation=="/me/queue/commands") ctx.apiEvents.requireSent(p.user.id,body.getValue("id").jsonPrimitive.content)
                         if(operation=="/me/wishes") {
                             call.reply(call.buffered { ctx.whole(true) {
                                 call.startAnswer()

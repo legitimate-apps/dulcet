@@ -217,7 +217,11 @@ class ApiQueue(private val ctx:ServerContext, private val clock:()->Long=System:
             }
             val fingerprint=hash(JsonObject(body.filterKeys { it in setOf("id","command","positionMs","entryId","volume") }.toSortedMap()).toString())
             val existing=single("SELECT fingerprint,device_id FROM api_queue_command WHERE user_id=? AND id=?",p.user.id,id) { it.string("fingerprint") to it.string("device_id") }
-            if(existing!=null) { if(existing.first!=fingerprint)throw ApiProblem(422,"idempotency-key-reused");return@write j("id" to id,"deviceId" to existing.second) }
+            if(existing!=null) {
+                if(existing.first!=fingerprint)throw ApiProblem(422,"idempotency-key-reused")
+                ctx.apiEvents.requireSent(p.user.id,id)
+                return@write j("id" to id,"deviceId" to existing.second)
+            }
             val active=queue(p)["activeDeviceId"]?.jsonPrimitive?.contentOrNull ?: throw ApiProblem(409,"device-unavailable")
             if(!ctx.apiEvents.online(p.user.id,active))throw ApiProblem(409,"device-unavailable")
             when(name) {

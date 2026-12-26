@@ -4,11 +4,16 @@ import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.playlists.PlaylistMaker
 import io.ktor.http.*
+import io.ktor.http.content.OutgoingContent
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.withTimeout
 import io.ktor.server.application.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import java.util.concurrent.CopyOnWriteArrayList
@@ -62,6 +67,13 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
     fun online(userId: String, deviceId: String): Boolean = connections.any {
         it.principal.user.id == userId && it.device == deviceId && "command" in it.types && ctx.apiAuth.currentPrincipal(it.principal)?.let { live -> "user:read" in live.scopes } == true
     }
+
+    // Committing a command only queues it. Only a stream that flushed it can vouch for a retry.
+    private val sent = java.util.concurrent.ConcurrentHashMap<Pair<String,String>,Long>()
+    internal fun requireSent(user:String,id:String) {
+        if ((sent[user to id] ?: 0L) <= clock()) throw ApiProblem(409,"device-unavailable")
+    }
+
     fun publish(userId: String?, type: String, data: JsonObject, scopes: Set<String>, deviceId: String? = null) {
         ctx.db.write {
             execute("INSERT INTO api_event(instance,user_id,type,payload,scopes,device_id,at) VALUES(?,?,?,?,?,?,?)",ctx.journal.instanceId,userId,type,data.toString(),scopes.sorted().joinToString(" "),deviceId,clock())
@@ -79,16 +91,30 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                 delivered = seq
                 listeners.forEach { listener -> runCatching { listener(e) } }
                 connections.forEach { connection ->
-                    if (visible(connection,e) && !connection.channel.trySend(e).isSuccess) connection.channel.close()
+                    if (visible(connection,e) && !connection.channel.trySend(e).isSuccess) {
+                        connections.remove(connection)
+                        connection.channel.cancel()
+                    }
                 }
-            }
-            // Commands become unsafe to carry out after ten seconds. Other hints retain one day,
-            // with a hard row cap so an unattended listener cannot grow storage without bound.
-            ctx.db.write {
-                execute("DELETE FROM api_event WHERE at<? OR seq<(SELECT COALESCE(MAX(seq),0)-10000 FROM api_event)",clock()-86400000)
             }
         } finally { observing = false }
     }
+
+    private val expired = "at<? OR seq<(SELECT COALESCE(MAX(seq),0)-10000 FROM api_event)"
+
+    internal suspend fun maintenance() {
+        val cutoff = clock() - 86_400_000
+        if (ctx.db.read { long("SELECT EXISTS(SELECT 1 FROM api_event WHERE $expired)", cutoff) } == 0L) return
+        val batch = 10_000
+        while (true) {
+            val removed = ctx.db.write {
+                execute("DELETE FROM api_event WHERE seq IN (SELECT seq FROM api_event WHERE $expired ORDER BY seq LIMIT ?)", cutoff, batch)
+            }
+            if (removed < batch) return
+            delay(25)
+        }
+    }
+
     private fun translateJournal() {
         data class Change(val seq:Long,val type:String,val id:String,val user:String?,val op:String)
         val rows=ctx.db.read { query("SELECT seq,type,id,user_id,op FROM api_journal WHERE seq>? ORDER BY seq",journalHead) { Change(it.long("seq"),it.string("type"),it.string("id"),it.stringOrNull("user_id"),it.string("op")) } }
@@ -147,6 +173,8 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
     }
     internal fun canReadNowPlaying(p:Principal,data:JsonObject):Boolean {
         val owner=(data["userId"] as? JsonPrimitive)?.contentOrNull ?: return false
+        val track=(data["trackId"] as? JsonPrimitive)?.contentOrNull
+        if(track!=null && !ctx.access.canReadCatalog(p.user.id,"track",track)) return false
         if(owner==p.user.id)return true
         return ctx.db.read {
             long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1",p.user.id)>0 || sharesNowPlaying(owner)
@@ -190,9 +218,11 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                 if(resume!=null) {
                     val prefix="ev_${ctx.journal.instanceId}_"
                     val seq=resume.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.toLongOrNull()
-                    val exists=seq!=null && ctx.db.read { long("SELECT COUNT(*) FROM api_event WHERE instance=? AND seq=?",ctx.journal.instanceId,seq) }>0
+                    // A resume must see the same gap even if maintenance has yet to remove the old hints.
+                    val cutoff=clock()-86_400_000
+                    val exists=seq!=null && ctx.db.read { long("SELECT COUNT(*) FROM api_event WHERE instance=? AND seq=? AND NOT ($expired)",ctx.journal.instanceId,seq,cutoff) }>0
                     if(!exists) gap=true else {
-                        ctx.db.read { query("SELECT * FROM api_event WHERE instance=? AND seq>? AND (type!='command' OR at>?) ORDER BY seq",ctx.journal.instanceId,seq,clock()-10000, map=::event) }.filter { visible(connection,it) }.forEach { if(!channel.trySend(it).isSuccess) gap=true }
+                        ctx.db.read { query("SELECT * FROM api_event WHERE instance=? AND seq>? AND at>=? AND (type!='command' OR at>?) ORDER BY seq",ctx.journal.instanceId,seq,cutoff,clock()-10000, map=::event) }.filter { visible(connection,it) }.forEach { if(!channel.trySend(it).isSuccess) gap=true }
                     }
                 }
                 connections.add(connection)
@@ -201,43 +231,60 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
             val p=connection.principal;val requested=connection.types
             call.response.headers.append(HttpHeaders.CacheControl,"no-store")
             call.response.headers.append("X-Accel-Buffering","no")
-            try {
-                call.respondTextWriter(ContentType.Text.EventStream) {
-                    suspend fun emit(e:Event) {
-                        // Whether it may go out and what it says come from one state.
-                        val text=ctx.db.read {
-                            val live=ctx.apiAuth.currentPrincipal(p)
-                            if(e.type!="revoked" && (live==null || e.type !in allowed(live) || !live.scopes.containsAll(e.scopes) || (e.type=="nowPlaying" && !canReadNowPlaying(live,e.data)))) null else data(live ?: p,e).toString()
-                        } ?: return
-                        if(e.id.startsWith("ev_${ctx.journal.instanceId}_")) write("id: ${e.id}\n")
-                        write("event: ${e.type}\ndata: $text\n\n");flush()
-                    }
-                    if(gap) {
-                        if("changes" in requested) emit(Event("ev_gap","", "changes",j(),emptySet()))
-                        if("queue" in requested) {
-                            val q=ctx.apiQueue.getQueue(p)
-                            emit(Event("ev_gap",p.user.id,"queue",j("revision" to q["revision"],"activeDeviceId" to q["activeDeviceId"],"changed" to listOf("entries","current","mode","activeDevice")),emptySet()))
-                        }
-                    }
-                    // Initial heartbeat also flushes the headers, making this device reachable now.
-                    emit(Event("ev_heartbeat",p.user.id,"heartbeat",j(),emptySet()))
-                    var heartbeatAt=clock()
-                    while(true) {
-                        val expired=ctx.db.read { long("SELECT COUNT(*) FROM api_now_playing WHERE expires_at<=?",clock())+long("SELECT COUNT(*) FROM now_playing WHERE at<=?",clock()-120000)>0 }
-                        if(expired) ctx.db.writeIfFree {
-                            execute("DELETE FROM now_playing WHERE EXISTS(SELECT 1 FROM api_now_playing n WHERE n.user_id=now_playing.user_id AND n.device_id=now_playing.client AND n.expires_at<=?)",clock())
-                            execute("DELETE FROM api_now_playing WHERE expires_at<=?",clock())
-                            execute("DELETE FROM now_playing WHERE at<=?",clock()-120000)
-                        }
+            suspend fun stream(output: ByteWriteChannel) {
+                suspend fun emit(e:Event) {
+                    // Whether it may go out and what it says come from one state.
+                    val text=ctx.db.read {
                         val live=ctx.apiAuth.currentPrincipal(p)
-                        if(live==null || live.scopes.none { it in READS }) {
-                            emit(Event("ev_revoked",p.user.id,"revoked",j("reason" to "Token revoked, expired or no longer permitted to read events"),emptySet()));break
+                        if(e.type!="revoked" && (live==null || e.type !in allowed(live) || !live.scopes.containsAll(e.scopes) || (e.type=="nowPlaying" && !canReadNowPlaying(live,e.data)))) null else data(live ?: p,e).toString()
+                    } ?: return
+                    val id=if(e.id.startsWith("ev_${ctx.journal.instanceId}_")) "id: ${e.id}\n" else ""
+                    val bytes="${id}event: ${e.type}\ndata: $text\n\n".toByteArray()
+                    try {
+                        withTimeout(5_000) {
+                            output.writeFully(bytes,0,bytes.size)
+                            output.flush()
                         }
-                        val received=withTimeoutOrNull(1000) { channel.receiveCatching() }
-                        if(received!=null) { if(received.isClosed) break; val e=received.getOrThrow(); if(ctx.apiAuth.isActive(p) && visible(connection,e)) emit(e) }
-                        if(clock()-heartbeatAt>=15000) { emit(Event("ev_heartbeat",p.user.id,"heartbeat",j(),emptySet()));heartbeatAt=clock() }
+                    } catch (error: Exception) {
+                        connections.remove(connection)
+                        throw error
+                    }
+                    if(e.type=="command") {
+                        val now=clock()
+                        sent.entries.removeIf { it.value<=now }
+                        sent[p.user.id to e.data.getValue("id").jsonPrimitive.content]=e.at+10000
                     }
                 }
+                if(gap) {
+                    if("changes" in requested) emit(Event("ev_gap","", "changes",j(),emptySet()))
+                    if("queue" in requested) {
+                        val q=ctx.apiQueue.getQueue(p)
+                        emit(Event("ev_gap",p.user.id,"queue",j("revision" to q["revision"],"activeDeviceId" to q["activeDeviceId"],"changed" to listOf("entries","current","mode","activeDevice")),emptySet()))
+                    }
+                }
+                emit(Event("ev_heartbeat",p.user.id,"heartbeat",j(),emptySet()))
+                var heartbeatAt=clock()
+                while(true) {
+                    val expired=ctx.db.read { long("SELECT COUNT(*) FROM api_now_playing WHERE expires_at<=?",clock())+long("SELECT COUNT(*) FROM now_playing WHERE at<=?",clock()-120000)>0 }
+                    if(expired) ctx.db.writeIfFree {
+                        execute("DELETE FROM now_playing WHERE EXISTS(SELECT 1 FROM api_now_playing n WHERE n.user_id=now_playing.user_id AND n.device_id=now_playing.client AND n.expires_at<=?)",clock())
+                        execute("DELETE FROM api_now_playing WHERE expires_at<=?",clock())
+                        execute("DELETE FROM now_playing WHERE at<=?",clock()-120000)
+                    }
+                    val live=ctx.apiAuth.currentPrincipal(p)
+                    if(live==null || live.scopes.none { it in READS }) {
+                        emit(Event("ev_revoked",p.user.id,"revoked",j("reason" to "Token revoked, expired or no longer permitted to read events"),emptySet()));break
+                    }
+                    val received=withTimeoutOrNull(1000) { channel.receiveCatching() }
+                    if(received!=null) { if(received.isClosed) break; val e=received.getOrThrow(); if(ctx.apiAuth.isActive(p) && visible(connection,e)) emit(e) }
+                    if(clock()-heartbeatAt>=15000) { emit(Event("ev_heartbeat",p.user.id,"heartbeat",j(),emptySet()));heartbeatAt=clock() }
+                }
+            }
+            try {
+                call.respond(object : OutgoingContent.WriteChannelContent() {
+                    override val contentType = ContentType.Text.EventStream
+                    override suspend fun writeTo(channel: ByteWriteChannel) = stream(channel)
+                })
             } finally { connections.remove(connection);channel.close() }
         }
     }

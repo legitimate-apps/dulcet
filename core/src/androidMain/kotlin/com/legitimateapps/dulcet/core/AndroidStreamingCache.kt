@@ -103,7 +103,7 @@ internal class AndroidCachingPlaybackResource(
                 else if (bodyLength != null && readBytes < bodyLength && response.status == 200) abortLocked()
             }
             response.close()
-        }
+        }.also { it.routeTransportFailure = response.routeTransportFailure }
     }
 
     private fun gatherLocked(bytes: ByteArray, offset: Int, count: Int, resourceOffset: Long) {

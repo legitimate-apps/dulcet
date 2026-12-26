@@ -21,12 +21,14 @@ class FakeLrcLib : AutoCloseable {
     @Volatile var entered: java.util.concurrent.CountDownLatch? = null
     @Volatile var release: java.util.concurrent.CountDownLatch? = null
     @Volatile var retryAfter: String? = null
+    @Volatile var location: String? = null
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/api/get") { exchange ->
             entered?.countDown()
             release?.await(5, java.util.concurrent.TimeUnit.SECONDS)
             requests.add(exchange.requestURI.rawQuery to exchange.requestHeaders.getFirst("User-Agent"))
             retryAfter?.let { exchange.responseHeaders.add("Retry-After", it) }
+            location?.let { exchange.responseHeaders.add("Location", it) }
             val bytes = if (status == 200) body.toByteArray() else """{"code":$status}""".toByteArray()
             exchange.sendResponseHeaders(status, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
@@ -124,5 +126,19 @@ class LyricsTest {
         now += 61_000
         assertEquals(1, ctx.lyrics.forTrack(limited)!!.size, "a 429 is not cached as none; after Retry-After it asks again")
         assertEquals(3, fake.requests.size)
+    }
+
+    @Test fun refusesCrossHostRedirectsAndOversizedBodiesFromLrcLib() {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { other ->
+            other.soTimeout = 100
+            fake.status = 302
+            fake.location = "https://127.0.0.1:${other.localPort}/secret"
+            assertTrue(provider.lookup("Band", "Moved", null, 1) is com.legitimateapps.dulcet.server.lyrics.RemoteLyrics.Unavailable)
+            kotlin.test.assertFailsWith<java.net.SocketTimeoutException> { other.accept() }
+        }
+        fake.status = 200
+        fake.location = null
+        fake.body = """{"plainLyrics":"${"a".repeat(262_200)}"}"""
+        assertTrue(provider.lookup("Band", "Huge", null, 1) is com.legitimateapps.dulcet.server.lyrics.RemoteLyrics.Unavailable)
     }
 }

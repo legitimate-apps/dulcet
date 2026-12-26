@@ -147,7 +147,7 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
             val userId = call.user.id
             when (catalog.kindOf(id)) {
                 "artist" -> {
-                    val artist = catalog.artist(userId, id)!!
+                    val artist = catalog.artist(userId, id) ?: throw SubsonicError.notFound("Directory")
                     ok {
                         child("directory") {
                             this["id"] = id
@@ -157,7 +157,7 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
                     }
                 }
                 "album" -> {
-                    val album = catalog.album(userId, id)!!
+                    val album = catalog.album(userId, id) ?: throw SubsonicError.notFound("Directory")
                     ok {
                         child("directory") {
                             this["id"] = id
@@ -297,7 +297,7 @@ private fun albumList(ctx: ServerContext, call: Call, container: String, legacy:
         "newest" -> "al.created DESC, al.sort_name COLLATE NOCASE, al.id"
         "highest" -> { where = "a.rating > 0"; "a.rating DESC, al.sort_name COLLATE NOCASE, al.id" }
         "frequent" -> { where = "a.play_count > 0"; "a.play_count DESC, al.id" }
-        "recent" -> { where = "a.played IS NOT NULL"; "a.played DESC, al.id" }
+        "recent" -> { where = "a.played > 0"; "a.played DESC, al.id" }
         "alphabeticalByName" -> "al.name_order, al.id"
         "alphabeticalByArtist" -> "al.artist_order, al.year, al.name_order, al.id"
         "starred" -> { where = "a.starred IS NOT NULL"; "al.name_order, al.id" }
@@ -310,7 +310,7 @@ private fun albumList(ctx: ServerContext, call: Call, container: String, legacy:
         }
         "byGenre" -> {
             val genre = call.param("genre") ?: throw SubsonicError.missing("genre")
-            where = "al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON g.track_id = t.id WHERE g.genre = ?)"
+            where = "al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON g.track_id = t.id WHERE g.genre = ? AND ${ctx.access.catalogPredicate(call.user.id, "track", "t")})"
             args.add(genre)
             "al.name_order, al.id"
         }
@@ -352,13 +352,13 @@ private fun withListens(ctx: ServerContext, songs: List<Node>) {
 private fun withListens(ctx: ServerContext, items: List<Node>, listeners: Map<String, Long>) =
     items.forEach { item -> listeners[item["id"] as String]?.takeIf { it > 0 }?.let { item["dulcetListens"] = it * LISTENS } }
 
-internal fun albumListeners(ctx: ServerContext, ids: List<String>): Map<String, Long> = listenersOf(ctx, ids) {
-    "SELECT t.album_id AS id,SUM(p.listeners) AS listeners FROM track t JOIN track_popularity p ON p.track_id=t.id WHERE t.album_id IN ($it) GROUP BY t.album_id"
+internal fun albumListeners(ctx: ServerContext, userId: String, ids: List<String>): Map<String, Long> = listenersOf(ctx, ids) {
+    "SELECT t.album_id AS id,SUM(p.listeners) AS listeners FROM track t JOIN track_popularity p ON p.track_id=t.id WHERE t.album_id IN ($it) AND ${ctx.access.catalogPredicate(userId, "track", "t")} GROUP BY t.album_id"
 }
 
 /** By the albums that are the artist's own: a guest on somebody's hit is not known for it. */
-internal fun artistListeners(ctx: ServerContext, ids: List<String>): Map<String, Long> = listenersOf(ctx, ids) {
-    "SELECT aa.artist_id AS id,SUM(p.listeners) AS listeners FROM album_artist aa JOIN track t ON t.album_id=aa.album_id JOIN track_popularity p ON p.track_id=t.id WHERE aa.artist_id IN ($it) GROUP BY aa.artist_id"
+internal fun artistListeners(ctx: ServerContext, userId: String, ids: List<String>): Map<String, Long> = listenersOf(ctx, ids) {
+    "SELECT aa.artist_id AS id,SUM(p.listeners) AS listeners FROM album_artist aa JOIN track t ON t.album_id=aa.album_id JOIN track_popularity p ON p.track_id=t.id WHERE aa.artist_id IN ($it) AND ${ctx.access.catalogPredicate(userId, "track", "t")} GROUP BY aa.artist_id"
 }
 
 private fun listenersOf(ctx: ServerContext, ids: List<String>, select: (places: String) -> String): Map<String, Long> = ids.chunked(500).flatMap { some ->
@@ -396,8 +396,8 @@ private suspend fun search(ctx: ServerContext, call: Call, container: String): R
     }
     withListens(ctx, songs)
     if (words.isNotEmpty()) {
-        withListens(ctx, albums, albumListeners(ctx, albums.map { it["id"] as String }))
-        withListens(ctx, artists, artistListeners(ctx, artists.map { it["id"] as String }))
+        withListens(ctx, albums, albumListeners(ctx, userId, albums.map { it["id"] as String }))
+        withListens(ctx, artists, artistListeners(ctx, userId, artists.map { it["id"] as String }))
     }
     return ok {
         child(container) {

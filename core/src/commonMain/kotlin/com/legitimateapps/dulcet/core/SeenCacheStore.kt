@@ -1272,6 +1272,12 @@ internal class BoundSeenCache internal constructor(
     fun album(rawId: String): CachedAlbum? =
         queries.selectAlbum(serverId, rawId).executeAsOneOrNull()?.toCached(credits("album", rawId))
 
+    internal fun downloadedArtist(song: CacheTrackRecord): CacheCredit? {
+        val credits = song.albumRawId?.let { credits("album", it) }.orEmpty() + song.credits
+        return credits.firstOrNull { it.role == CreditRole.AlbumArtist && it.artistRawId != null }
+            ?: credits.firstOrNull { it.role == CreditRole.Artist && it.artistRawId != null }
+    }
+
     /** The same cover a library album row can show, even before the album's detail was read. */
     internal fun albumArtworkKey(rawId: String): String? {
         val album = queries.selectAlbum(serverId, rawId).executeAsOneOrNull()
@@ -1967,6 +1973,7 @@ internal fun AudioContainer.cacheWireName(): String = when (this) {
     AudioContainer.Flac -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "adts_aac"
+    AudioContainer.Other -> "other"
 }
 
 internal fun audioContainerFromCacheWireName(value: String): AudioContainer? =

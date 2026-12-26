@@ -33,9 +33,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * A track that can be downloaded: the original file of one whose container this device plays
- * directly (spec §14.5 identity `(server, raw id, original)`). A track stored in a format that must
- * be transcoded to play has no download, since its original file would not play offline.
+ * A track that can be downloaded (spec §14.5 identity `(server, raw id, original)`): its original file,
+ * or the FLAC the server makes of one in a format no player knows. A track whose format the server
+ * doesn't name has no download.
  */
 public fun AndroidLibraryItem.Track.downloadItem(): AndroidDownloadItem? =
     if (metadataMissing) null else sourceContainer?.let { AndroidDownloadItem(rawId, it, durationMilliseconds) }

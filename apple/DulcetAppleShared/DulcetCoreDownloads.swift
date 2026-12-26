@@ -1515,10 +1515,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     if let write = self.cacheWrites.removeValue(forKey: token) { self.client?.abortStreamingCache(writeId: write.identifier) }
                     self.cacheWriteTails[token] = nil
                     self.protectedPlayback[token] = nil
+                    // Frees what the cache holds over its budget. This runs while the next song's page is
+                    // still moving, so what My Library follows is planned off the main thread.
                     self.updatePlaybackProtection()
-                    self.reconcileMyLibrary()
+                    self.requestMyLibraryReconcile()
                     self.refreshArtworkBudget()
-                    if let budget = self.client?.offlineLibraryStorage().cacheBudgetBytes { _ = self.client?.setCacheBudgetBytes(bytes: budget) }
                     self.notifyDownloadStateChanged()
                 }
                 self.cacheWriteTails[token] = step
@@ -2002,6 +2003,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             request.cachePolicy = .reloadIgnoringLocalCacheData
             prepared.hostHeader.map { request.setValue($0, forHTTPHeaderField: "Host") }
             prepared.authorization.map { request.setValue($0, forHTTPHeaderField: "Authorization") }
+            prepared.rangeHeader.map { request.setValue($0, forHTTPHeaderField: "Range") }
             startTask(
                 prepared: prepared,
                 itemID: DulcetProviderItemID(
@@ -3044,18 +3046,7 @@ private extension DulcetAudioContainer {
         case .flac: .flac
         case .ogg: .ogg
         case .adtsAAC: .adtsaac
-        }
-    }
-
-    init?(coreName: String) {
-        switch coreName {
-        case "Mp3": self = .mp3
-        case "Mp4": self = .mp4
-        case "Wav": self = .wav
-        case "Flac": self = .flac
-        case "Ogg": self = .ogg
-        case "AdtsAac": self = .adtsAAC
-        default: return nil
+        case .other: .other
         }
     }
 }

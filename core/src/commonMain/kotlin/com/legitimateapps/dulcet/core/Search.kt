@@ -1370,27 +1370,8 @@ private fun JsonObject.searchDuration(): Duration? = when (val seconds = searchI
     else -> searchMalformed()
 }
 
-private fun JsonObject.searchAudioContainer(): AudioContainer? {
-    searchString("suffix")?.lowercase()?.let { suffix ->
-        when (suffix) {
-            "mp3" -> return AudioContainer.Mp3
-            "mp4", "m4a" -> return AudioContainer.Mp4
-            "wav", "wave" -> return AudioContainer.Wav
-            "flac" -> return AudioContainer.Flac
-            "ogg", "oga", "opus" -> return AudioContainer.Ogg
-            "aac", "adts" -> return AudioContainer.AdtsAac
-        }
-    }
-    return when (searchString("contentType")?.substringBefore(';')?.trim()?.lowercase()) {
-        "audio/mpeg", "audio/mp3" -> AudioContainer.Mp3
-        "audio/mp4", "audio/x-m4a", "audio/m4a" -> AudioContainer.Mp4
-        "audio/wav", "audio/wave", "audio/x-wav" -> AudioContainer.Wav
-        "audio/flac", "audio/x-flac" -> AudioContainer.Flac
-        "audio/ogg", "application/ogg" -> AudioContainer.Ogg
-        "audio/aac", "audio/aacp" -> AudioContainer.AdtsAac
-        else -> null
-    }
-}
+private fun JsonObject.searchAudioContainer(): AudioContainer? =
+    audioContainerOf(searchString("suffix"), searchString("contentType"))
 
 private fun JsonObject.searchArrayOrEmpty(name: String): JsonArray = when (val value = get(name)) {
     null -> JsonArray(emptyList())

@@ -44,6 +44,52 @@ class RadioStationsTest {
         assertEquals(all, two.take(96).toSet())
     }
 
+    @Test fun `of the songs somebody plays elsewhere only those in their own library are known by it, and a live take is not the song`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        ctx.db.write { execute("INSERT INTO music_folder(id,name,path) VALUES(2,'Private','/private')") }
+        rock(2)
+        rock(1, folder = 2, from = 9)
+        ready()
+        val titles = ctx.db.read { query("SELECT id,title FROM track") { it.string("id") to it.string("title") } }.toMap()
+        ctx.db.write { execute("INSERT OR REPLACE INTO api_user_access(user_id,source_ids) VALUES(?,'[\"1\"]')", alice.id) }
+        fun played(artist: String, title: String) = com.legitimateapps.dulcet.server.streaming.StreamingServices.Played(artist, title, 2.0)
+        val held = ctx.radio.held(alice.id, listOf(
+            played("a1 feat. Somebody", titles.getValue("R1/3") + " (Deluxe Edition)"), played("A2", titles.getValue("R2/1") + " (Live)"),
+            played("A2", "Never Heard Here"), played("Nobody", titles.getValue("R1/1")), played("A9", titles.getValue("R9/1")),
+        ))
+        assertEquals(mapOf("R1/3" to 2.0), held)
+    }
+
+    @Test fun `a song of a station waved off after some seconds is a skip, and nothing else is`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        val skips = ctx.radioSkips
+        skips.given(alice.id, "you", "one", 0, listOf("a", "b", "c", "d", "e", "f"))
+        skips.given(alice.id, "you", "two", 0, listOf("x", "y"))
+        /** Plays the songs one after another, each beginning so many seconds after the one before, and says what counted as waved off. */
+        fun after(vararg songs: Pair<String, Int>, device: (Int) -> String = { "phone" }, heard: String? = null): Set<String> {
+            var at = 1_000_000L
+            ctx.db.write {
+                execute("DELETE FROM radio_skip"); skips.started(this, alice.id, "phone", "-", 0)
+                songs.forEachIndexed { i, (id, seconds) -> at += seconds * 1000L; if (i > 0 && songs[i - 1].first == heard) skips.heard(this, alice.id, listOf(heard)); skips.started(this, alice.id, device(i), id, at) }
+            }
+            return skips.of(alice.id, Long.MAX_VALUE).keys
+        }
+        assertEquals(setOf("a"), after("a" to 0, "a" to 10, "b" to 5), "an app says every few seconds that it still plays")
+        assertEquals(setOf("c"), after("a" to 0, "b" to 1, "c" to 2, "d" to 9), "looking for one")
+        assertEquals(emptySet(), after("a" to 0, "b" to 100), "paused, no line, or simply heard")
+        assertEquals(emptySet(), after("a" to 0, "b" to 40, heard = "a"), "short, and counted as played")
+        assertEquals(emptySet(), after("a" to 0, "d" to 10), "picked by hand")
+        assertEquals(emptySet(), after("a" to 0, "album" to 10, "b" to 10), "something else")
+        assertEquals(emptySet(), after("a" to 0, "x" to 10), "a new station")
+        assertEquals(emptySet(), after("a" to 0, "b" to 10, device = { if (it == 0) "phone" else "car" }), "another device")
+        // An artist: not for one evening, not while they hear as many, and only for some weeks.
+        val day = 86_400_000L
+        assertEquals(1.0, RadioSkips.artist(listOf(100 * day, 100 * day + 1, 100 * day + 2), 0, 101 * day))
+        assertEquals(0.5, RadioSkips.artist(listOf(100 * day, 103 * day), 0, 104 * day))
+        assertEquals(1.0, RadioSkips.artist(listOf(100 * day, 103 * day), 1, 104 * day))
+        assertEquals(1.0, RadioSkips.artist(listOf(100 * day, 103 * day), 0, 150 * day))
+    }
+
     @Test fun `no two songs side by side are by one artist while others are left`() = world {
         val alice = ctx.users.create("alice", "password", false)
         rock(10)
@@ -102,7 +148,7 @@ class RadioStationsTest {
     }
 
     @Test fun `an artist is at home in the genre it is most of, whatever else its songs are tagged with`() {
-        fun artist(vararg tags: String) = RadioLibrary.Artist("a", "A", null, tags.map { song -> RadioLibrary.Song("a", "a", 1.0, 2010, song.split(", "), false, 1.0) })
+        fun artist(vararg tags: String) = RadioLibrary.Artist("a", "A", null, tags.map { song -> RadioLibrary.Song("a", "a", 1.0, 2010, song.split(", "), false, 1.0, "") })
         fun RadioLibrary.Artist.of(genre: String) = atHome(RadioLibrary.Genre(genre, genre, emptyList()))
         val gaga = artist("pop, dance pop, electropop, synth pop, disco", "pop, dance pop, electronic, disco", "pop, dance pop, electropop, house")
         assertEquals(1.0, gaga.of("dance pop"), "a kind of pop, and no other kind is more hers")
@@ -173,6 +219,7 @@ class RadioStationsTest {
         ready()
         annotate(alice, "song", "R1/1", plays = 1)
         val first = ctx.radio.station(alice.id, "unheard", null, "s", 0, 25, december)!!
+        assertEquals(first.songs, ctx.radio.station(alice.id, "unheard", null, "s", 0, 25, december + 4_000)!!.songs, "the first page asked for again by an app that got no answer")
         val untouched = ctx.radio.station(alice.id, "unheard", null, first.session, 25, 25, december + 60_000)!!.songs
         // The first page is played through: each song's count and time move on, as a scrobble does.
         ctx.db.write { for (id in first.songs) execute("INSERT OR REPLACE INTO annotation(user_id,item_type,item_id,play_count,played) VALUES(?,'song',?,1,?)", alice.id, id, december + 30_000) }

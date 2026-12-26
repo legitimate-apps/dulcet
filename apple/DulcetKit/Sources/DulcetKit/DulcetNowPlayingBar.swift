@@ -23,6 +23,7 @@ struct DulcetNowPlayingBar: View {
 
     @Bindable var store: DulcetPresentationStore
     let onOpen: () -> Void
+    private let openAccount = DulcetAccountOpener()
 
     static let identifier = "dulcet.mini-player"
 
@@ -300,7 +301,9 @@ struct DulcetNowPlayingBar: View {
     private var failureActions: some View {
         let failure = store.snapshot.playbackFailure ?? .undescribed
         return HStack(spacing: DulcetSpacing.xxs) {
-            if failure.canRetry {
+            if store.offersSignOutWhileRefused {
+                transportButton(symbol: "person.crop.circle", label: DulcetStrings.signInAgain, identifier: "sign-in-again", enabled: true) { openAccount(store) }
+            } else if failure.canRetry {
                 transportButton(
                     symbol: "arrow.clockwise",
                     label: DulcetStrings.playbackRetry,
@@ -353,7 +356,7 @@ struct DulcetNowPlayingBar: View {
     }
 
     private var words: DulcetNowPlayingBarWords {
-        .init(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : nil)
+        .init(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : store.playbackFailureReason)
     }
 
 #if os(iOS)
@@ -377,7 +380,7 @@ struct DulcetNowPlayingBar: View {
     private func warmPlayerSizeArtwork(_ reference: DulcetArtworkReference?) {
         playerSizeArtworkLoad?.cancel()
         playerSizeArtworkLoad = nil
-        guard let reference, store.snapshot.accountConnected,
+        guard let reference, store.accountConnected,
               store.cachedArtwork(reference, sizeBucket: .pixels1024, allowingOtherSizes: false) == nil else { return }
         playerSizeArtworkLoad = store.loadArtwork(reference, sizeBucket: .pixels1024) { _ in }
     }
@@ -605,13 +608,16 @@ struct DulcetNowPlayingBarWords {
     private let failure: DulcetFailedPlayback?
     private let failed: Bool
 
-    /// `waitsFor`: why a song goes on waiting for its sound, once that is known.
+    private let reason: String?
+
+    /// `waitsFor`: why a song goes on waiting for its sound, or failed, once that is known.
     init(snapshot: DulcetSnapshot, waitsFor: String? = nil) {
+        reason = waitsFor
         failed = snapshot.playbackFailed
         failure = failed ? snapshot.playbackFailure : nil
         if failed {
             title = failure?.track?.title ?? DulcetStrings.playbackFailedShort
-            subtitle = failure?.track == nil ? nil : failure.map(DulcetNowPlayingBar.failureLine(for:))
+            subtitle = waitsFor ?? (failure?.track == nil ? nil : failure.map(DulcetNowPlayingBar.failureLine(for:)))
         } else {
             title = snapshot.nowPlaying?.current.title ?? DulcetStrings.playbackLoading
             // The artist stays: a late stream is said by the spinner on the cover, and to
@@ -624,7 +630,7 @@ struct DulcetNowPlayingBarWords {
         if failed {
             return DulcetStrings.miniPlayerAccessibility(
                 title: failure.map(DulcetNowPlayingBar.failureAnnouncement(for:)) ?? DulcetStrings.playbackFailedShort,
-                artists: Self.artists(of: failure?.track) ?? ""
+                artists: [reason, Self.artists(of: failure?.track)].compactMap { $0 }.joined(separator: ", ")
             )
         }
         let artists = [subtitle, isBuffering ? DulcetStrings.buffering : nil].compactMap { $0 }.joined(separator: ", ")
@@ -813,6 +819,13 @@ private struct DulcetGlassCapsule: ViewModifier {
         } else {
             content.background(.regularMaterial, in: Capsule())
         }
+    }
+}
+
+extension DulcetPresentationStore {
+    /// "Couldn't play …", for as long as the player stands still because of it.
+    public var playbackFailureWords: String? {
+        snapshot.playbackFailed ? DulcetNowPlayingBar.failureAnnouncement(for: snapshot.playbackFailure ?? .undescribed) : nil
     }
 }
 #endif

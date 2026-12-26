@@ -21,7 +21,7 @@ import kotlin.time.Duration.Companion.seconds
  * restore the signing-out account's queue and send its plays. Call on the main thread.
  */
 public suspend fun releasePlaybackForSignOut(context: Context): Boolean {
-    // Counted before the bind, so a service this bind creates builds no controller (see onCreate).
+    // Counted before the bind, so a service this bind creates builds no controller (see onBind).
     PlaybackService.releaseBindings.incrementAndGet()
     return try {
         bindAndRelease(context)

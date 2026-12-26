@@ -499,7 +499,7 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
         // 3. A security error: plain HTTP to the server with the local-HTTP consent off.
         guard fill(app, serverURL: server.url, username: server.username, password: server.password, allowLocalHTTP: false),
               tap(tryAgain, in: app, name: "Try Again") else { return }
-        let plaintextRefused = app.staticTexts["Local HTTP Is Not Allowed"].firstMatch
+        let plaintextRefused = app.staticTexts["This Address Isn’t Encrypted"].firstMatch
         guard plaintextRefused.waitForExistence(timeout: 15) else {
             XCTFail("Plain HTTP without the consent must show the security error: " + app.debugDescription)
             return
@@ -511,7 +511,7 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
         // 4. A transport error: the system refuses the connection.
         guard fill(app, serverURL: refusedURL, username: server.username, password: server.password),
               tap(tryAgain, in: app, name: "Try Again") else { return }
-        let unreachable = app.staticTexts["The Server Could Not Be Reached"].firstMatch
+        let unreachable = app.staticTexts["Can’t Reach the Server"].firstMatch
         guard unreachable.waitForExistence(timeout: 45), tryAgain.waitForExistence(timeout: 5) else {
             XCTFail("A refused connection must show the transport error: " + app.debugDescription)
             return
@@ -522,7 +522,7 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
         // 5. An authentication error: the server's own answer to a wrong password.
         guard fill(app, serverURL: server.url, username: server.username, password: server.password + "-wrong"),
               tap(tryAgain, in: app, name: "Try Again") else { return }
-        let rejected = app.staticTexts["The Username or Password Was Not Accepted"].firstMatch
+        let rejected = app.staticTexts["Wrong Username or Password"].firstMatch
         guard rejected.waitForExistence(timeout: 45) else {
             XCTFail("A wrong password must show the server's authentication error: " + app.debugDescription)
             return
@@ -535,7 +535,7 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
         // 6. A protocol error: the server's web-player address answers, but not as OpenSubsonic.
         guard fill(app, serverURL: server.url + "/app", username: server.username, password: server.password),
               tap(tryAgain, in: app, name: "Sign In Again") else { return }
-        let notOpenSubsonic = app.staticTexts["This Is Not an OpenSubsonic Endpoint"].firstMatch
+        let notOpenSubsonic = app.staticTexts["This Isn’t a Music Server Dulcet Knows"].firstMatch
         guard notOpenSubsonic.waitForExistence(timeout: 45) else {
             XCTFail("The web-player address must show the protocol error: " + app.debugDescription)
             return
@@ -560,7 +560,7 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
         afterTest.append { _ = proxy.control("POST", "state=off") }
         guard fill(app, serverURL: proxy.url, username: server.username, password: server.password),
               tap(tryAgain, in: app, name: "Try Again") else { return }
-        let serverRejected = app.staticTexts["The Server Rejected Account Setup"].firstMatch
+        let serverRejected = app.staticTexts["The Server Couldn’t Sign You In"].firstMatch
         guard serverRejected.waitForExistence(timeout: 45) else {
             XCTFail("An OpenSubsonic server error must show the server error: " + app.debugDescription)
             return

@@ -350,6 +350,7 @@ public final class DulcetRadioPageModel {
                 session?.noteSurfaceAnswered(.radio)
             case let .failed(kind):
                 failure = .some(kind)
+                if kind?.isRefusedSignIn == true { session?.onSignInRefused?() }
                 guard let session, kind?.isTransportFailure == true else { return }
                 // A window that reopens on Radio reads before its reader is connected. The answer that
                 // connected it may already be here, and no other would bring the page back.

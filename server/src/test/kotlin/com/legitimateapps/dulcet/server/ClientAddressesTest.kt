@@ -50,6 +50,9 @@ class ClientAddressesTest {
         assertEquals("198.51.100.4", policy.resolve("203.0.113.1", forwarded("CF-Connecting-IP", "198.51.100.4")))
         val short = policy.resolve("192.0.2.1", forwarded("CF-Connecting-IP", "2001:db8::1"))
         assertEquals(short, policy.resolve("192.0.2.1", forwarded("CF-Connecting-IP", "2001:0DB8:0:0:0:0:0:1")))
+        assertEquals("198.51.100.4", policy.bucketKey("::ffff:198.51.100.4"))
+        assertEquals(policy.bucketKey("2001:db8::1"), policy.bucketKey("2001:db8:0:0:ffff:1234:5678:9"))
+        assertEquals("2001:db8:0:1:0:0:0:0/64", policy.bucketKey("2001:db8:0:1::1"))
     }
 
     @Test fun `configuration is opt in accepts CLI override and refuses malformed trust networks`() {

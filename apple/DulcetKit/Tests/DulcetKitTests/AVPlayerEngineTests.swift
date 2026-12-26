@@ -89,14 +89,15 @@ struct SoundCheckEngineTests {
         }
         @Sendable func apart() -> Double { abs(both[0].player.currentTime().seconds - both[1].player.currentTime().seconds) }
         @Sendable func plays(_ who: Int) -> Bool { both[who].player.timeControlStatus == .playing }
+        // The second joins a song that plays. Two Plays in the same hundredth of a second can leave one player waiting.
         for (who, one) in both.enumerated() {
             _ = await execute(one.engine, .prepare(commandID: .init("prepare"), plan: song("a#1", who, seconds: 60)))
             _ = await execute(one.engine, .play(commandID: .init("play")))
+            try await waitUntil("listener \(who) never played", engine: one.engine) {
+                one.events.snapshot.contains { if case .playbackProgressBegan = $0 { true } else { false } }
+            }
         }
-        try await waitUntil("both never played", engine: both[1].engine) {
-            both.allSatisfy { $0.events.snapshot.contains { if case .playbackProgressBegan = $0 { true } else { false } } }
-        }
-        #expect(apart() < 0.1)
+        try await waitUntil("the two never met", engine: both[1].engine) { plays(0) && plays(1) && apart() < 0.1 }
 
         _ = await execute(both[0].engine, .pause(commandID: .init("pause")))
         try await waitUntil("the pause never arrived", engine: both[1].engine) {
@@ -3904,8 +3905,7 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
-    /// A start may take as long as its verdict allows, so the file must be longer than that, and
-    /// it must be silent.
+    /// It goes round, but an ordinary start should not even need that, and it must be silent.
     @Test
     func theOpeningSilenceOutlastsTheLongestStart() throws {
         let file = try AVAudioFile(forReading: #require(DulcetOpeningSilence.file))
@@ -3925,6 +3925,7 @@ struct AVPlayerEngineTests {
         silence.begin()
         let player: AVAudioPlayer = try #require(silence.playerForTesting())
         #expect(player.isPlaying)
+        #expect(player.numberOfLoops == -1, "a song can wait for a network longer than any file")
         for _ in 0..<200 where player.currentTime == 0 { try await Task.sleep(for: .milliseconds(50)) }
         #expect(player.currentTime > 0)
         silence.end()

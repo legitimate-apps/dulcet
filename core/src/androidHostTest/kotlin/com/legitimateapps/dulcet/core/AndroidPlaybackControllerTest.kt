@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import android.media.AudioManager
 import android.os.Looper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -404,6 +405,27 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    @Test fun aLateAutoplayPageCannotTakeFocusBackFromAnotherApp() {
+        val page = kotlinx.coroutines.CompletableDeferred<List<AndroidTrack>>()
+        Fixture(candidates = { _, _, _ -> page.await() }).use { f ->
+            val audio = shadowOf(f.controller.playbackContext.getSystemService(AudioManager::class.java)!!)
+            f.controller.setAutoplay(true)
+            f.controller.playSong(OWNER, "a", "A")
+            val focus = assertNotNull(audio.lastAudioFocusRequest)
+            ready(f)
+            f.probe.state = androidx.media3.common.Player.STATE_ENDED
+            f.probe.events()
+            assertTrue(f.controller.state.value.playWhenReady)
+            assertNotSame(focus.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+            focus.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+            page.complete(listOf(AndroidTrack(OWNER, "b", "B", durationMilliseconds = 40_000)))
+            assertEquals(listOf("a", "b"), f.controller.state.value.queue.map { it.track.rawId })
+            assertFalse(f.controller.state.value.playWhenReady)
+            assertSame(focus, audio.lastAudioFocusRequest)
+            assertSame(focus.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+        }
+    }
+
     @Test fun identityRejectionDuringAutoplayCannotAppendReplacementServerIds() {
         val release = kotlinx.coroutines.CompletableDeferred<List<AndroidTrack>>()
         val contact = ChosenContact().also { it.open.value = true }
@@ -777,7 +799,7 @@ class AndroidPlaybackControllerTest {
         }
     }
 
-    @Test fun pauseWhileMetadataLoadsAfterStopOverridesThePreviousPlayIntent() {
+    @Test fun pauseWhileMetadataLoadsAfterStopCancelsTheNewSelection() {
         var pending: Continuation<AuthenticatedEndpointResponse>? = null
         Fixture(loadSong = { id ->
             if (id == "second") suspendCoroutine { pending = it } else song(id)
@@ -789,10 +811,12 @@ class AndroidPlaybackControllerTest {
             val delayed = assertNotNull(pending)
             f.controller.pause()
             delayed.resume(song("second"))
-            assertEquals(listOf("first", "second"), f.prepared.map { it.itemId.rawId })
-            assertFalse(f.probe.requested, "Preparing the second selection must honor Pause")
+            assertEquals(listOf("first"), f.prepared.map { it.itemId.rawId })
+            assertFalse(f.probe.requested)
+            assertEquals("first", f.controller.state.value.queue.single().track.rawId)
             f.controller.play()
             assertTrue(f.probe.requested)
+            assertEquals("first", f.prepared.last().itemId.rawId)
         }
     }
 
@@ -834,6 +858,31 @@ class AndroidPlaybackControllerTest {
                     assertFalse(f.probe.requested)
                 }
             }
+        }
+    }
+
+    @Test fun playAfterStopWaitsForReceptionUntilPauseOrTheOutageLimit() {
+        for (until in listOf("reception", "pause", "timeout")) Fixture().use { f ->
+            val player = f.controller.sessionPlayer
+            f.controller.playSong(OWNER, "a", "A")
+            player.stop()
+            f.controller.setNetworkAvailable(false)
+            assertTrue(f.controller.canStartFromMediaButton())
+            player.play()
+            assertTrue(f.controller.state.value.playWhenReady)
+            assertEquals("Buffering", f.controller.state.value.phase)
+            assertFalse(f.probe.requested)
+            if (until == "pause") player.pause()
+            if (until == "timeout") {
+                val limit = AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(limit))
+                mainScheduler.advanceTimeBy(limit + 1)
+                assertEquals(DomainError.Transport.Unreachable, f.controller.state.value.error)
+            }
+            f.controller.setNetworkAvailable(true)
+            assertEquals(until == "reception", f.probe.requested)
+            assertEquals(until == "reception", f.controller.state.value.playWhenReady)
+            assertEquals(if (until == "reception") 2 else 1, f.prepared.size)
         }
     }
 
@@ -1818,6 +1867,40 @@ class AndroidPlaybackControllerTest {
                 f.controller.play()
                 assertTrue(f.probe.requested, "Explicit Play brings playback back")
             }
+        }
+    }
+
+    @Test fun theNextSongWaitsForTheNewChoiceAndOnlyPlaysIfItFails() {
+        for (accepted in listOf(true, false)) {
+            val answer = kotlinx.coroutines.CompletableDeferred<AuthenticatedEndpointResponse>()
+            val reads = mutableListOf<String>()
+            Fixture(loadSong = { id ->
+                reads += id
+                if (id == "b") answer.await() else song(id)
+            }).use { f ->
+                f.controller.playQueue(album("a", "c"), 0, AndroidQueueSource.Library, "Songs")
+                ready(f)
+                f.controller.playSong(OWNER, "b", "B")
+                f.probe.state = androidx.media3.common.Player.STATE_ENDED
+                f.probe.events()
+                assertEquals(listOf("a", "b"), reads)
+                answer.complete(if (accepted) song("b") else missingSong())
+                assertEquals(listOf("a", if (accepted) "b" else "c"), f.prepared.map { it.itemId.rawId })
+                assertTrue(f.probe.requested)
+            }
+        }
+    }
+
+    @Test fun failedReplacementOfAnUnpreparedSongReleasesFocus() {
+        Fixture(loadSong = { if (it == "b") missingSong() else song(it) },
+            resolve = { kotlinx.coroutines.awaitCancellation() }).use { f ->
+            val audio = shadowOf(f.controller.playbackContext.getSystemService(AudioManager::class.java)!!)
+            f.controller.playSong(OWNER, "a", "A")
+            val focus = assertNotNull(audio.lastAudioFocusRequest).audioFocusRequest
+            f.controller.playSong(OWNER, "b", "B")
+            assertNotNull(f.controller.state.value.error)
+            assertFalse(f.controller.state.value.playWhenReady)
+            assertSame(focus, audio.lastAbandonedAudioFocusRequest)
         }
     }
 

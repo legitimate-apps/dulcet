@@ -171,6 +171,8 @@ struct Snapshot {
     var onAccountEnding: (() -> Void)?
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"
+    var activeAccountIsRefused = false
+    func reopenOffline() {}
     var artworkFetcher: AnyObject?
     var downloadController: (any DulcetDownloadControlling)?
     var credentialStore: Credentials? = Credentials()

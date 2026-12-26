@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.playback.playFromApp
+import com.legitimateapps.dulcet.playback.PlaybackService
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import com.legitimateapps.dulcet.ui.WatchSongRequests
@@ -209,9 +211,11 @@ internal fun MiniPlayer(
  */
 @Composable
 private fun PlayPauseButton(state: AndroidPlaybackState, playback: AndroidPlaybackController?, filled: Boolean, size: Dp) {
-    val playing = state.playWhenReady
+    val opening = playback != null && PlaybackService.opening(playback.providerInstanceId)
+    val playing = opening || state.playWhenReady
     val label = stringResource(if (playing) R.string.action_pause else R.string.action_play)
-    val buffering = playing && (state.phase == "Preparing" || state.phase == "Buffering")
+    val toggle: () -> Unit = { if (playing) playback?.pause() else playback?.playFromApp() }
+    val buffering = state.hasSession && !opening && playing && (state.phase == "Preparing" || state.phase == "Buffering")
     val modifier = Modifier.size(size)
         .semantics { contentDescription = label }
         .testTag(if (filled) "player.playpause" else "player.mini.playpause")
@@ -221,10 +225,10 @@ private fun PlayPauseButton(state: AndroidPlaybackState, playback: AndroidPlayba
     }
     if (filled) {
         val corner by animateFloatAsState(if (playing) 50f else 22f, label = "playpause-shape")
-        FilledIconButton(onClick = { playback?.togglePlayPause() }, shape = RoundedCornerShape(corner.toInt()),
+        FilledIconButton(onClick = toggle, shape = RoundedCornerShape(corner.toInt()),
             modifier = modifier, content = content)
     } else {
-        FilledTonalIconButton(onClick = { playback?.togglePlayPause() }, modifier = modifier, content = content)
+        FilledTonalIconButton(onClick = toggle, modifier = modifier, content = content)
     }
 }
 
@@ -353,8 +357,12 @@ private fun PlayerLayout(
     val artistStyle = MaterialTheme.typography.titleMedium
     val measurer = rememberTextMeasurer()
     val largeText = isLargeText()
-    val displayTitle = state.title.ifBlank {
-        stringResource(if (state.hasSession) R.string.now_playing_loading else R.string.now_playing_nothing)
+    val opening = PlaybackService.openingTitle(playback.providerInstanceId)
+    val displayTitle = when {
+        !state.hasSession && opening != null -> opening.ifBlank { stringResource(R.string.now_playing_loading) }
+        state.title.isNotBlank() -> state.title
+        state.hasSession || state.playWhenReady -> stringResource(R.string.now_playing_loading)
+        else -> stringResource(R.string.now_playing_nothing)
     }
     SubcomposeLayout(modifier) { constraints ->
         val width = constraints.maxWidth
@@ -381,7 +389,7 @@ private fun PlayerLayout(
         // Compact-height windows give the title one full-size line, leaving the failure card
         // and transport reachable. Taller windows allow two lines without reserving a blank line.
         val titleMaxLines = if (short) 1 else 2
-        val info = subcompose(PlayerSlot.Info) { PlayerInfo(state, heart, titleMaxLines) }.single()
+        val info = subcompose(PlayerSlot.Info) { PlayerInfo(state, displayTitle, heart, titleMaxLines) }.single()
         val error = subcompose(PlayerSlot.Error) { PlayerError(state, saved) }.single()
         val scrubber = subcompose(PlayerSlot.Scrubber) { Column(Modifier.fillMaxWidth()) { Scrubber(state, playback) } }.single()
         // Count the same height with or without a timer, and keep short windows on the header alone.
@@ -633,12 +641,10 @@ private fun PlayerCover(account: SearchAccount, state: AndroidPlaybackState, not
 
 /** The title and artist, scrolling in their own region when cut short; the heart trails them. */
 @Composable
-private fun PlayerInfo(state: AndroidPlaybackState, heart: (@Composable () -> Unit)? = null, titleMaxLines: Int = 2) {
+private fun PlayerInfo(state: AndroidPlaybackState, displayTitle: String, heart: (@Composable () -> Unit)? = null, titleMaxLines: Int = 2) {
     Row(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(state.title.ifBlank {
-                    stringResource(if (state.hasSession) R.string.now_playing_loading else R.string.now_playing_nothing)
-                },
+            Text(displayTitle,
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = titleMaxLines,
                 overflow = if (titleMaxLines == 1) TextOverflow.Clip else TextOverflow.Ellipsis,
                 // Marquee keeps the complete full-size title available in a short window;
@@ -660,7 +666,7 @@ private fun PlayerError(state: AndroidPlaybackState, saved: (@Composable () -> U
         if (state.error != null) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                 modifier = Modifier.fillMaxWidth().testTag("player.error")) {
-                Text(stringResource(R.string.now_playing_failed), Modifier.padding(16.dp),
+                Text(stringResource(SharedR.string.now_playing_failed), Modifier.padding(16.dp),
                     color = MaterialTheme.colorScheme.onErrorContainer)
             }
         }
@@ -866,8 +872,11 @@ private class ControllerUpNextActions(
     private val context: android.content.Context,
 ) : UpNextActions {
     override fun jumpTo(queueEntryId: String) {
-        if (!controller.jumpTo(queueEntryId) && controller.state.value.queue.any { it.queueEntryId == queueEntryId }) {
-            android.widget.Toast.makeText(context, SharedR.string.library_plays_on_reconnect, android.widget.Toast.LENGTH_SHORT).show()
+        val track = controller.state.value.queue.firstOrNull { it.queueEntryId == queueEntryId }?.track ?: return
+        controller.playFromApp(track.title) {
+            if (!it.jumpTo(queueEntryId)) {
+                android.widget.Toast.makeText(context, SharedR.string.library_plays_on_reconnect, android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
     override fun moveEntry(queueEntryId: String, toIndex: Int) = controller.moveEntry(queueEntryId, toIndex)

@@ -166,6 +166,12 @@ class ApiIntegrationTest {
         assertContentEquals(Files.readAllBytes(ctx.config.musicFolder.resolve(file)),full.readRawBytes())
         val head=client.head(path);assertEquals(HttpStatusCode.OK,head.status);assertEquals(Files.size(ctx.config.musicFolder.resolve(file)).toString(),head.headers["Content-Length"]);assertTrue(head.readRawBytes().isEmpty())
         val range=client.get(path) { header("Range","bytes=0-15") };assertEquals(HttpStatusCode.PartialContent,range.status);assertEquals(16,range.readRawBytes().size)
+        // A download that was cut off goes on by the song's mark, and starts anew once the file is another one.
+        suspend fun goOn(url:String,mark:String)=client.get(url) { header("Range","bytes=16-31");header("If-Range",mark) }
+        for(url in listOf(path,"/rest/stream?u=media&p=password&v=1.16.1&c=test&f=json&format=raw&id=$track")) {
+            val mark=client.get(url).headers[HttpHeaders.ETag]!!
+            assertEquals(HttpStatusCode.PartialContent,goOn(url,mark).status);assertEquals(HttpStatusCode.OK,goOn(url,"\"another file\"").status)
+        }
         val unsatisfiable=client.get(path) { header("Range","bytes=99999999-") }
         assertEquals(HttpStatusCode.RequestedRangeNotSatisfiable,unsatisfiable.status)
         assertEquals("bytes */${Files.size(ctx.config.musicFolder.resolve(file))}",unsatisfiable.headers[HttpHeaders.ContentRange])
@@ -180,6 +186,12 @@ class ApiIntegrationTest {
         val image=client.get(a1.substringAfter("localhost"));assertTrue(image.headers["Content-Type"]!!.startsWith("image/"));assertTrue(image.headers["Cache-Control"]!!.contains("immutable"))
         val imageRange=client.get(a1.substringAfter("localhost")) { header("Range","bytes=0-7") };assertEquals(HttpStatusCode.PartialContent,imageRange.status);assertEquals(8,imageRange.readRawBytes().size)
         assertEquals(0,ctx.db.read { long("SELECT COALESCE(SUM(play_count),0) FROM annotation WHERE user_id=?",u.id) })
+        // Narrowing the parent grant's scopes stops signed URLs whose scope was removed.
+        ctx.db.write { execute("UPDATE api_grant SET scopes='account catalog:read' WHERE id=?",p.tokenId) }
+        assertEquals(HttpStatusCode.Forbidden,client.get(path).status)
+        assertEquals(HttpStatusCode.OK,client.get(a1.substringAfter("localhost")).status)
+        ctx.db.write { execute("UPDATE api_grant SET scopes='account' WHERE id=?",p.tokenId) }
+        assertEquals(HttpStatusCode.Forbidden,client.get(a1.substringAfter("localhost")).status)
         assertEquals(HttpStatusCode.NoContent,client.delete("/dulcet/v1/me/tokens/${p.tokenId}") { bearerAuth(token) }.status)
         assertEquals(HttpStatusCode.Forbidden,client.get(path).status)
         assertEquals(HttpStatusCode.Forbidden,client.get(a1.substringAfter("localhost")).status)

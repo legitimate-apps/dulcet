@@ -11,6 +11,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     CPInterfaceControllerDelegate, CPTabBarTemplateDelegate, CPNowPlayingTemplateObserver {
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dulcet", category: "CarPlay")
     fileprivate var controller: CPInterfaceController?
+    private var isInFront = false
     /// One per list template, for as long as the template is on the screen's stack.
     private var lists: [ObjectIdentifier: any DulcetCarPlayPage] = [:]
     /// The first tab, and whether it shows both libraries.
@@ -45,10 +46,40 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         playing.isUpNextButtonEnabled = true
         playing.isAlbumArtistButtonEnabled = true
         observePlayer()
+        // A car can connect with another app on its screen.
+        let state = templateApplicationScene.activationState
+        Self.log.notice("car connected state=\(state.rawValue, privacy: .public) front=\(self.isInFront, privacy: .public)")
+        if isInFront || state == .foregroundActive || state == .foregroundInactive { cameToFront() }
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) { cameToFront() }
+    func sceneDidBecomeActive(_ scene: UIScene) { cameToFront() }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        isInFront = false
+        actions.store?.librarySession?.setInFrontInCar(false)
+    }
+
+    /// With the phone locked nothing else says that somebody looks at the app, and the server wouldn't be asked.
+    private func cameToFront() {
+        isInFront = true
+        tellInFront()
+        if let store = actions.store { tellFailure(store.playbackFailureWords) }
+    }
+
+    private func tellInFront() {
+        guard isInFront, controller != nil else { return }
+        guard let session = actions.store?.librarySession else {
+            // The car can open the app before the phone's own scene has made the store.
+            Task { [weak self] in try? await Task.sleep(for: .milliseconds(100)); self?.tellInFront() }
+            return
+        }
+        session.setInFrontInCar(true)
     }
 
     /// Named in full: `didDisconnect` compiles, matches nothing in the protocol and is never called.
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene, didDisconnectInterfaceController interfaceController: CPInterfaceController) {
+        isInFront = false
+        actions.store?.librarySession?.setInFrontInCar(false)
         CPNowPlayingTemplate.shared.remove(self)
         lists.values.forEach { $0.close() }
         lists = [:]
@@ -153,6 +184,8 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     func templateWillAppear(_ template: CPTemplate, animated: Bool) { lists[ObjectIdentifier(template)]?.appeared() }
 
     func templateDidDisappear(_ template: CPTemplate, animated: Bool) {
+        // Up Next was left with Back: every song change would go on drawing it.
+        if template === queue, controller?.templates.contains(where: { $0 === template }) != true { queue = nil; covers.cancel() }
         guard let list = lists[ObjectIdentifier(template)] else { return }
         list.disappeared()
         // A page that was left with Back is gone for good; one under another page stays open.
@@ -164,12 +197,18 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
 
     // MARK: Playing
 
-    /// Starts music, and shows Now Playing if the person is still where they asked for it.
-    fileprivate func startPlaying(_ start: @MainActor (DulcetSystemActions) async throws -> Void) async throws {
+    /// Starts music, and shows Now Playing if the person is still where they asked for it. What was asked for before and is
+    /// still being read gives way: an artist's albums take a while, and would replace what was chosen since.
+    fileprivate func startPlaying(_ start: @escaping @MainActor (DulcetSystemActions) async throws -> Void) async throws {
         let asked = controller?.topTemplate
-        try await start(actions)
+        starting?.cancel()
+        let task = Task { try await start(actions) }
+        starting = task
+        try await task.value
         if controller?.topTemplate === asked { showNowPlaying() }
     }
+
+    private var starting: Task<Void, any Error>?
 
     private func showNowPlaying() {
         guard let controller, controller.topTemplate !== CPNowPlayingTemplate.shared else { return }
@@ -213,9 +252,20 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
             refreshQueue()
             let playing = store.snapshot.nowPlaying
             lists.values.forEach { $0.mark(playing: playing) }
+            tellFailure(store.playbackFailureWords)
         } onChange: { [weak self] in
             Task { @MainActor in self?.observePlayer() }
         }
+    }
+
+    private var toldFailure: String?
+
+    /// The car's own page goes empty and says nothing. What fails behind the map is said when the app is back.
+    private func tellFailure(_ failure: String?) {
+        guard let failure else { return toldFailure = nil }
+        guard failure != toldFailure, isInFront, controller != nil else { return }
+        toldFailure = failure
+        tell(failure)
     }
 
     private func refreshButtons(_ store: DulcetPresentationStore) {
@@ -264,7 +314,10 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
 
     private func push(_ template: CPTemplate) {
         push(template) { [weak self] succeeded, error in
-            if !succeeded { self?.show(error ?? DulcetSystemActions.Failure.unavailable) }
+            guard !succeeded, let self else { return }
+            // Tapped twice: the page that never came on screen would go on reading.
+            self.lists.removeValue(forKey: ObjectIdentifier(template))?.close()
+            self.show(error ?? DulcetSystemActions.Failure.unavailable)
         }
     }
 
@@ -299,6 +352,10 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         case nil, .unavailable: DulcetSystemActions.shared.store?.librarySession?.isOnline == false ? "Can't reach your server" : "That didn't work. Try again."
         case let failure?: failure.errorDescription ?? "That didn't work. Try again."
         }
+        tell(text)
+    }
+
+    private func tell(_ text: String) {
         let alert = CPAlertTemplate(titleVariants: [text], actions: [CPAlertAction(title: "OK", style: .default) { [weak self] _ in
             self?.controller?.dismissTemplate(animated: true) { _, _ in }
         }])
@@ -583,6 +640,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         guard next != shown else { return }
         shown = next
         show(next, of: items, whole: whole, playing: store.snapshot.nowPlaying?.current.id)
+        // The reader reads no further than a page behind what is on screen.
+        if !whole, folder == nil { model.showsRows(first ..< first + page.count) }
     }
 
     private func show(_ page: Shown, of items: [DulcetReaderItem], whole: Bool, playing: DulcetProviderItemID?) {
@@ -627,10 +686,10 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             })
         }
         var sections = top.isEmpty ? [] : [CPListSection(items: top)]
-        // The strip of letters is right only when every row is here.
-        if named, !page.more, page.first == 0 {
-            sections += Dictionary(grouping: zip(page.items, rows), by: { Self.letter(of: $0.0.displayTitle) }).sorted { Self.order($0.key) < Self.order($1.key) }
-                .prefix(CPListTemplate.maximumSectionCount - 1)
+        // The strip of letters is right only when every row is here, and a car takes only so many sections.
+        let letters = named && !page.more && page.first == 0 ? Dictionary(grouping: zip(page.items, rows), by: { Self.letter(of: $0.0.displayTitle) }) : [:]
+        if !letters.isEmpty, letters.count < CPListTemplate.maximumSectionCount {
+            sections += letters.sorted { Self.order($0.key) < Self.order($1.key) }
                 .map { CPListSection(items: $0.value.map(\.1), header: $0.key, sectionIndexTitle: $0.key) }
         } else { sections.append(CPListSection(items: rows)) }
         if page.more {
@@ -643,8 +702,9 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     /// Play and Shuffle for an album, artist or playlist, and Shuffle for a list of songs.
     private func playRows(_ page: Shown, items: [DulcetReaderItem], owner: DulcetCarPlaySceneDelegate) -> [CPListItem] {
         guard let header = page.header, [.album, .artist, .playlist].contains(header.kind) else { return [] }
+        let downloaded = model.query.isDownloaded
         let start: (Bool) -> @MainActor () async throws -> Void = { [weak owner] shuffle in
-            { try await owner?.startPlaying { try await $0.play(header, shuffle: shuffle) } }
+            { try await owner?.startPlaying { try await $0.play(header, shuffle: shuffle, downloaded: downloaded) } }
         }
         guard #available(iOS 26.4, *) else {
             return [owner.action("Play", symbol: "play.fill", perform: start(false)), owner.action("Shuffle", symbol: "shuffle", perform: start(true))]
@@ -702,7 +762,10 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     /// `items` where every row is here; otherwise the server knows where the letter starts.
     private func chooseLetter(among items: [DulcetReaderItem]?) {
         guard let owner else { return }
-        let letters = DulcetCatalogIndex.letters
+        // A car that takes only twelve rows while it moves gets every third letter, and the last.
+        let all = DulcetCatalogIndex.letters, room = max(2, CPListTemplate.maximumItemCount)
+        let step = all.count <= room ? 1 : (all.count + room - 2) / (room - 1)
+        let letters = all.enumerated().filter { $0.offset % step == 0 || $0.offset == all.count - 1 }.map(\.element)
         let template = CPListTemplate(title: "Go to a Letter", sections: [CPListSection(items: letters.map { letter in
             let item = CPListItem(text: letter, detailText: nil)
             item.handler = { [weak self, weak owner] _, completion in
@@ -727,7 +790,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
 @MainActor
 private final class DulcetCarPlayCovers {
     private var task: Task<Void, Never>?
-    private var done: Set<ObjectIdentifier> = []
+    /// Rows that have theirs. Held weakly: a new row can stand where one that is gone stood in memory.
+    private let done = NSHashTable<CPListItem>.weakObjects()
 
     static let placeholder: UIImage = {
         let size = CPListItem.maximumImageSize
@@ -746,7 +810,7 @@ private final class DulcetCarPlayCovers {
 
     func load(_ pictures: [(CPListItem, DulcetArtwork, Bool)], scale: CGFloat?) {
         cancel()
-        let missing = pictures.filter { !done.contains(ObjectIdentifier($0.0)) }
+        let missing = pictures.filter { !done.contains($0.0) }
         guard !missing.isEmpty else { return }
         let size = rowSize(scale: scale)
         task = Task { [weak self] in
@@ -757,7 +821,7 @@ private final class DulcetCarPlayCovers {
                     for (item, artwork, round) in few {
                         Self.picture(artwork, round: round, size: size, finished: { left.oneLess() }) { image in
                             item.setImage(image)
-                            self?.done.insert(ObjectIdentifier(item))
+                            self?.done.add(item)
                         }
                     }
                 }

@@ -20,13 +20,20 @@ import kotlin.concurrent.withLock
  * only read. A [read] sees the last committed state for as long as it runs and never waits for a
  * [write], however long that one takes; a transaction is a [write] block.
  */
-class Db private constructor(private val connection: Connection, val file: Path, private val temporary: Path? = null) : AutoCloseable {
+class Db private constructor(
+    private val connection: Connection,
+    val file: Path,
+    private val temporary: Path? = null,
+    private val readerCacheKib: Int = READER_CACHE_KIB,
+    private val busyTimeoutMillis: Int = DEFAULT_BUSY_TIMEOUT_MILLIS,
+) : AutoCloseable {
     private val lock = ReentrantLock()
 
     /** Connections for [read], opened when needed and reused warmest first. */
     private val readers = java.util.concurrent.ConcurrentLinkedDeque<Connection>()
     private val readerSlots = Semaphore(READERS)
-    @Volatile private var closed = false
+    @Volatile internal var closed = false
+        private set
     @Volatile private var replacing: Thread? = null
 
     /** What this thread's outermost [read] is reading, so that nested ones share its snapshot. */
@@ -219,7 +226,7 @@ class Db private constructor(private val connection: Connection, val file: Path,
 
     private fun openReader(): Connection {
         check(!closed) { "The database is closed" }
-        return connect(file, READER_CACHE_KIB).also { opened ->
+        return connect(file, readerCacheKib, busyTimeoutMillis, immediate = false, create = false).also { opened ->
             opened.createStatement().use { it.execute("PRAGMA query_only=ON") }
         }
     }
@@ -229,9 +236,11 @@ class Db private constructor(private val connection: Connection, val file: Path,
     private fun <T> transaction(notify: Boolean, block: Session.() -> T): T {
         val observer = workObserver
         val started = System.nanoTime()
-        observer?.let { synchronized(it) { it.transaction(notify) } }
-        connection.autoCommit = false
+        var begun = false
         try {
+            connection.autoCommit = false
+            begun = true
+            observer?.let { synchronized(it) { it.transaction(notify) } }
             val session = Session(connection, workObserver)
             val initialChanges = session.long("SELECT total_changes()")
             val result = session.block()
@@ -240,22 +249,25 @@ class Db private constructor(private val connection: Connection, val file: Path,
             // Some read helpers reconcile stored metadata. Those writes must commit through the
             // journal hook too; a pure read must not trigger retention or alter the timeline.
             if (notify || session.long("SELECT total_changes()") != initialChanges) beforeCommit.forEach { it(session) }
-            connection.commit()
-            connection.autoCommit = true
+            // Driver commit()/rollback() immediately start a new transaction, which can fail busy after the commit already succeeded.
+            connection.createStatement().use { it.execute("COMMIT") }
+            runCatching { connection.autoCommit = true }
             caughtUp.forEach { (key, write) -> postponed.remove(key, write) }
             if (notify || session.long("SELECT total_changes()") != initialChanges) afterCommit.forEach { listener -> runCatching { listener(session) } }
             return result
         } catch (error: Throwable) {
-            connection.rollback()
+            if (begun) runCatching { connection.createStatement().use { it.execute("ROLLBACK") } }.onFailure { error.addSuppressed(it) }
             throw error
         } finally {
-            connection.autoCommit = true
-            val nanos = System.nanoTime() - started
-            observer?.let { synchronized(it) { it.transactionFinished(notify, nanos) } }
-            // Every other writer waited this long.
-            val millis = nanos / 1_000_000
-            if (millis >= SLOW_WRITE_MILLIS) log.info("slow database write: {} ms in {}", millis, writer())
-            else if (log.isDebugEnabled) log.debug("database write: {} ms in {}", millis, writer())
+            runCatching { connection.autoCommit = true }
+            if (begun) {
+                val nanos = System.nanoTime() - started
+                observer?.let { synchronized(it) { it.transactionFinished(notify, nanos) } }
+                // Every other writer waited this long.
+                val millis = nanos / 1_000_000
+                if (millis >= SLOW_WRITE_MILLIS) log.info("slow database write: {} ms in {}", millis, writer())
+                else if (log.isDebugEnabled) log.debug("database write: {} ms in {}", millis, writer())
+            }
         }
     }
 
@@ -287,6 +299,8 @@ class Db private constructor(private val connection: Connection, val file: Path,
         /** When set, collects every write that changed a row. */
         private val steps: MutableList<Step>? = null,
     ) {
+        internal val isReader get() = readOnly != null
+
         // Only for top-level writes that change measurements and retry state exclusively.
         internal var measurementHead: Long? = null
             private set
@@ -396,24 +410,51 @@ class Db private constructor(private val connection: Connection, val file: Path,
         private const val PAGE_CACHE_KIB = 64 * 1024
         // Each reader has its own cache, filled only as far as its reads go.
         private const val READER_CACHE_KIB = 32 * 1024
+        private const val COMMAND_CACHE_KIB = 8 * 1024
+        private const val DEFAULT_BUSY_TIMEOUT_MILLIS = 5_000
+        internal const val COMMAND_BUSY_TIMEOUT_MILLIS = 30_000
         private const val READERS = 8
         private const val LIVE = "live"
         private const val SLOW_WRITE_MILLIS = 250L
         private const val WORTH_SHRINKING_PAGES = 1_024L
 
-        private fun connect(file: Path, cacheKib: Int): Connection {
-            val connection = DriverManager.getConnection("jdbc:sqlite:${file.toAbsolutePath()}")
-            connection.createStatement().use { statement ->
-                statement.execute("PRAGMA busy_timeout=5000")
-                statement.execute("PRAGMA foreign_keys=ON")
-                statement.execute("PRAGMA synchronous=NORMAL")
-                // SQLite's own default is 2 MB, which the indexes of one home shelf do not fit in.
-                statement.execute("PRAGMA cache_size=-$cacheKib")
+        private fun connect(
+            file: Path,
+            cacheKib: Int,
+            busyTimeoutMillis: Int = DEFAULT_BUSY_TIMEOUT_MILLIS,
+            immediate: Boolean = true,
+            create: Boolean = true,
+        ): Connection {
+            val config = org.sqlite.SQLiteConfig().apply {
+                setBusyTimeout(busyTimeoutMillis)
+                // Writers take the write lock up front so busy_timeout waits instead of failing with SQLITE_BUSY_SNAPSHOT on a read-then-write.
+                setTransactionMode(if (immediate) org.sqlite.SQLiteConfig.TransactionMode.IMMEDIATE else org.sqlite.SQLiteConfig.TransactionMode.DEFERRED)
+                if (!create) resetOpenMode(org.sqlite.SQLiteOpenMode.CREATE)
+            }
+            val connection = DriverManager.getConnection("jdbc:sqlite:${file.toAbsolutePath()}", config.toProperties())
+            try {
+                connection.createStatement().use { statement ->
+                    statement.execute("PRAGMA busy_timeout=$busyTimeoutMillis")
+                    statement.execute("PRAGMA foreign_keys=ON")
+                    statement.execute("PRAGMA synchronous=NORMAL")
+                    // SQLite's own default is 2 MB, which the indexes of one home shelf do not fit in.
+                    statement.execute("PRAGMA cache_size=-$cacheKib")
+                }
+            } catch (error: Throwable) {
+                runCatching { connection.close() }.onFailure { error.addSuppressed(it) }
+                throw error
             }
             return connection
         }
 
         fun open(file: Path): Db = open(file, null)
+
+        /** Opens an existing database without changing journal mode or running migrations. */
+        fun openExisting(file: Path, busyTimeoutMillis: Int = COMMAND_BUSY_TIMEOUT_MILLIS): Db {
+            val normalized = file.toAbsolutePath().normalize()
+            val connection = connect(normalized, COMMAND_CACHE_KIB, busyTimeoutMillis, immediate = true, create = false)
+            return Db(connection, normalized, temporary = null, readerCacheKib = COMMAND_CACHE_KIB, busyTimeoutMillis = busyTimeoutMillis)
+        }
 
         /** An empty database that goes away when it is closed. */
         fun temporary(): Db = Files.createTempDirectory("dulcet-db-").let { temporaries.add(it); open(it.resolve("dulcet.db"), it) }
@@ -425,11 +466,16 @@ class Db private constructor(private val connection: Connection, val file: Path,
 
         private fun open(file: Path, temporary: Path?): Db {
             file.parent?.let(Files::createDirectories)
-            val connection = connect(file, PAGE_CACHE_KIB)
-            connection.createStatement().use { it.execute("PRAGMA journal_mode=WAL") }
-            val db = Db(connection, file.toAbsolutePath().normalize(), temporary)
-            Schema.migrate(db)
-            return db
+            val connection = connect(file, PAGE_CACHE_KIB, DEFAULT_BUSY_TIMEOUT_MILLIS, immediate = true, create = true)
+            try {
+                connection.createStatement().use { it.execute("PRAGMA journal_mode=WAL") }
+                val db = Db(connection, file.toAbsolutePath().normalize(), temporary)
+                Schema.migrate(db)
+                return db
+            } catch (error: Throwable) {
+                runCatching { connection.close() }.onFailure { error.addSuppressed(it) }
+                throw error
+            }
         }
     }
 }

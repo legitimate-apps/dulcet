@@ -3,9 +3,11 @@
 package com.legitimateapps.dulcet
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaBrowser
 import androidx.media3.session.MediaLibraryService
@@ -65,6 +67,7 @@ class AndroidAutoAndSystemControlsTest {
     ): Pair<PlaybackService, MediaBrowser> {
         AndroidAccountCredentialStore(context).save("Car", server.url, "SECRET_USER", "SECRET_PW", true)
         val service = Robolectric.buildService(PlaybackService::class.java).create().also { serviceController = it }.get()
+        service.ensurePlayback()
         val builder = MediaBrowser.Builder(context, service.sessions.single().token)
         listener?.let(builder::setListener)
         val future = builder.buildAsync()
@@ -75,6 +78,78 @@ class AndroidAutoAndSystemControlsTest {
     /** The app's clock moves by [stepMs] in 10 real ms: no faster than real, or the app gives up on a slow machine's server. */
     private fun await(what: String, timeoutMs: Long = 15_000L, stepMs: Long = 10L, done: () -> Boolean) {
         waitOnMain(what, timeoutMillis = timeoutMs, advanceMainByMillis = stepMs, condition = done)
+    }
+
+    @Test fun pauseCancelsTheCarsPendingPlayAndItsNextSong() {
+        val (service, client) = startCar()
+        val player = assertNotNull(service.playback)
+        val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
+        await("open contact") { warm.isDone }
+        client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        client.prepare()
+        client.play()
+        await("song lookup") { server.songRequested }
+        assertTrue(PlaybackService.opening(player.providerInstanceId))
+        assertFalse(player.additionStartsPlayback)
+        player.addToQueue(listOf(AndroidTrack(player.providerInstanceId, "next", "Next")),
+            AndroidQueueInsertion.PlayNext, AndroidQueueSource.Library, "Songs")
+        client.pause()
+        await("car pause before the server answers", timeoutMs = 2_000) { !PlaybackService.opening(player.providerInstanceId) }
+        assertFalse(player.state.value.playWhenReady)
+        assertEquals(1, player.state.value.droppedAdditions?.trackCount)
+    }
+
+    @Test fun aColdCarChoiceOutlivesTheBrowserUntilPause() {
+        val (service, client) = startCar()
+        val player = assertNotNull(service.playback)
+        val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
+        await("open contact") { warm.isDone }
+        client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        await("song lookup") { server.songRequested }
+        client.release()
+        browser = null
+        val request = assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStartedService)
+        assertEquals(PlaybackService::class.java.name, request.component?.className)
+        service.onStartCommand(request, 0, 7)
+        assertTrue(PlaybackService.opening(player.providerInstanceId))
+        assertNotEquals(7, shadowOf(service).stopSelfResultId)
+        player.pause()
+        await("release the start") { shadowOf(service).stopSelfResultId == 7 }
+    }
+
+    @Test fun aBackgroundCarChoiceMustReachTheForegroundBeforeAskingForFocus() {
+        val (service, client) = startCar()
+        val player = assertNotNull(service.playback)
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java)!!)
+        val before = audio.lastAudioFocusRequest
+        shadowOf(service).setThrowInStartForeground(IllegalStateException())
+        client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        client.prepare()
+        client.play()
+        await("foreground refusal") { player.state.value.error != null }
+        assertSame(before, audio.lastAudioFocusRequest)
+        assertFalse(PlaybackService.opening(player.providerInstanceId))
+        assertFalse(player.state.value.playWhenReady)
+    }
+
+    @Test fun playSentWithARejectedCarChoiceDoesNotResumeThePausedSong() {
+        val (service, client) = startCar()
+        val player = assertNotNull(service.playback)
+        val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
+        await("open contact") { warm.isDone }
+        player.playQueue(listOf(AndroidTrack(player.providerInstanceId, "good-2", "Good")), 0, AndroidQueueSource.Library, "Songs")
+        await("previous song") { player.state.value.playWhenReady && player.sessionPlayer.playWhenReady }
+        player.pause()
+        val before = AndroidPlaybackController.playbackChoice
+        client.setMediaItem(MediaItem.Builder().setMediaId("unknown").build())
+        client.prepare()
+        client.play()
+        await("rejected selection") { AndroidPlaybackController.playbackChoice != before }
+        assertFalse(player.state.value.playWhenReady)
+        assertFalse(player.sessionPlayer.playWhenReady)
+        client.play()
+        await("separate play") { player.sessionPlayer.playWhenReady }
+        assertEquals("good-2", player.state.value.queue.first().track.rawId)
     }
 
     @Test fun silentServerStillReturnsAnErrorToTheCar() {
@@ -208,6 +283,7 @@ class AndroidAutoAndSystemControlsTest {
 private class CarTestServer : AutoCloseable {
     private val socket = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
     val url = "http://127.0.0.1:${socket.localPort}"
+    @Volatile var songRequested = false
     @Volatile var silent = false
     @Volatile var albumCount = 1
     private val hold = CountDownLatch(1)
@@ -254,7 +330,12 @@ private class CarTestServer : AutoCloseable {
         val json = when (endpoint) {
             "getScanStatus" -> """{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":$albumCount,"lastScan":"2026-01-01T00:00:00Z"}}}"""
             "getMusicFolders" -> """{"subsonic-response":{"status":"ok","version":"1.16.1","musicFolders":{"musicFolder":[{"id":1,"name":"Music"}]}}}"""
+            "getRandomSongs" -> """{"subsonic-response":{"status":"ok","version":"1.16.1","randomSongs":{"song":[{"id":"held","title":"Held"}]}}}"""
             "getSong" -> {
+                if (params["id"] == "held") {
+                    songRequested = true
+                    hold.await(30, TimeUnit.SECONDS)
+                }
                 val id = params["id"] ?: "good-2"
                 """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"$id","title":"$id","artist":"Artist","album":"Album","duration":40,"suffix":"wav","contentType":"audio/wav"}}}"""
             }

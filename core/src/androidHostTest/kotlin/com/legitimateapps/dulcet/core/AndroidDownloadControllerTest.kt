@@ -197,6 +197,34 @@ class AndroidDownloadControllerTest {
         }
     }
 
+    /** A WavPack file on the device would be silent, and nothing on screen says so before the song is played offline. */
+    @Test fun aSongInAFormatNoPlayerKnowsIsKeptAsTheFlacTheServerMakesOfIt() = runBlocking {
+        val flac = "fLaC".toByteArray() + ByteArray(8_188) { (it % 251).toByte() }
+        WireServer(lookup = { request ->
+            WireReply(200, """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"${request.query["id"]?.single()}",
+                "title":"$TITLE","duration":3,"suffix":"wv","contentType":"audio/x-wavpack"}}}""".toByteArray(), contentType = "application/json")
+        }) { request ->
+            if (request.path.startsWith("/rest/getOpenSubsonicExtensions")) WireReply(200,
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true,
+                    "openSubsonicExtensions":[{"name":"dulcetMp3Ranges","versions":[1]}]}}""".toByteArray(), contentType = "application/json")
+            else if (request.headers["range"] != null) WireReply(206, flac.copyOf(1), contentType = "audio/flac",
+                headers = mapOf("Content-Range" to "bytes 0-0/${flac.size}"))
+            else WireReply(200, flac, contentType = "audio/flac")
+        }.use { server ->
+            val tasks = RecordingTasks()
+            val controller = controller(server, tasks)
+            controller.download(listOf(AndroidDownloadItem(RAW_ID, AudioContainer.Other, 3_000)))
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(tasks.started.single()))
+
+            val transfers = server.requests.filter { it.path == "/rest/stream.view" }
+            assertEquals(listOf("bytes=0-0", null), transfers.map { it.headers["range"] }, "the server makes the whole song before it is fetched")
+            assertTrue(transfers.all { it.query["format"] == listOf("flac") && "maxBitRate" !in it.query })
+            assertContentEquals(flac, File(root, rows().single().file_relative_path).readBytes())
+            assertTrue(rows().single().file_relative_path.endsWith(".flac"), rows().single().file_relative_path)
+            assertEquals(AudioContainer.Flac, assertNotNull(controller.localPlan(RAW_ID)).container)
+        }
+    }
+
     /**
      * Spec §16.13: a downloaded track keeps its metadata. One asked for by its id alone — never read
      * by the library — is pinned as an identity when the row is written, has its metadata read with
@@ -466,6 +494,29 @@ class AndroidDownloadControllerTest {
             } finally {
                 releaseRead.countDown()
             }
+        }
+    }
+
+    @Test fun aMeteredDownloadWaitsAcrossRelaunchForTheSizeInItsHeaders() = runBlocking {
+        val total = 1024 * 1024 * 1024
+        var free = 900L * 1024 * 1024
+        WireServer { WireReply(200, AUDIO, declaredLength = total) }.use { server ->
+            val tasks = RecordingTasks()
+            fun open() = controller(server, tasks, metered = true, available = { free })
+            val before = open()
+            before.downloadNow(listOf(AndroidDownloadItem(RAW_ID, AudioContainer.Wav, null)))
+            val id = tasks.started.single()
+            assertEquals(AndroidDownloadRunOutcome.WaitingForSpace, before.runTask(id))
+            assertFalse(File(before.temporaryPathForTest(id)).exists())
+            before.close()
+
+            val after = open()
+            after.awaitBackgroundWorkForTest()
+            assertEquals(AndroidDownloadState.WaitingForSpace, after.statuses.value.getValue(RAW_ID).state)
+            assertEquals(listOf(id), tasks.started)
+            free = AndroidDownloadController.DISK_FREE_FLOOR_BYTES + total
+            after.scheduleNext()
+            assertEquals(listOf(id, id), tasks.started)
         }
     }
 
@@ -749,6 +800,29 @@ class AndroidDownloadControllerTest {
             assertEquals(1, tasks.started.size, "when any pass returns, the decided task has been started")
             first.await()
             assertEquals(1, tasks.started.size, "and it is started exactly once")
+        }
+    }
+
+    @Test fun signingBackInRestartsAnAuthenticationHoldFromAnEarlierRun() = runBlocking {
+        var refused = true
+        WireServer { if (refused) WireReply(401, byteArrayOf()) else WireReply(200, AUDIO) }.use { server ->
+            val first = RecordingTasks()
+            val before = controller(server, first)
+            before.download(listOf(AndroidDownloadItem(RAW_ID, AudioContainer.Wav, null)))
+            val id = first.started.single()
+            assertEquals(AndroidDownloadRunOutcome.WillRetry, before.runTask(id))
+            assertTrue(before.statuses.value.getValue(RAW_ID).needsAttention)
+            before.close()
+
+            val tasks = RecordingTasks()
+            val after = controller(server, tasks)
+            after.awaitBackgroundWorkForTest()
+            assertTrue(tasks.started.isEmpty())
+            refused = false
+            after.resumeAfterSignIn()
+            after.awaitBackgroundWorkForTest()
+            assertEquals(listOf(id), tasks.started)
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, after.runTask(id))
         }
     }
 
@@ -1456,6 +1530,8 @@ class AndroidDownloadControllerTest {
         validateIdentityBeforeTransfer: Boolean = false,
         openTransfer: ((RemotePlaybackWirePlan) -> AndroidPlaybackResource)? = null,
         keepCover: (suspend (PlaybackEndpointAccount, String) -> Unit)? = null,
+        metered: Boolean = false,
+        available: () -> Long? = { null },
     ): AndroidDownloadController = AndroidDownloadController(
         account = PlaybackEndpointAccount(serverId, server.url, USER, PASSWORD, allowLocalHttp = true),
         openStore = { openStore() },
@@ -1468,6 +1544,8 @@ class AndroidDownloadControllerTest {
         fileSystem = fileSystem,
         validateIdentityBeforeTransfer = validateIdentityBeforeTransfer,
         keepCover = keepCover,
+        initialNetworkMetered = metered,
+        readAvailableBytes = available,
     ).also { opened += it }
 
     // JDBC's process-wide DriverManager would retain a sandbox-loaded driver that ordinary host

@@ -378,14 +378,10 @@ public struct DulcetSettingsView: View {
 
     public var body: some View {
         TabView(selection: $selectedPane) {
-            DulcetAccountConnectionView(store: store)
-                // Saved servers and connection routes can outgrow the screen. As a native
-                // Settings pane with tall content does, the pane keeps one stable height that fits
-                // the screen it opens on and its grouped form scrolls inside the window. A maximum
-                // alone is not enough, nor a frame alone: elsewhere on the Mac the form fixes
-                // itself at its full content height, so the pane tells it the height to scroll in.
-                .environment(\.dulcetSettingsPaneHeight, Self.accountPaneHeight(on: NSScreen.main))
-                .frame(width: Self.paneWidth, height: Self.accountPaneHeight(on: NSScreen.main))
+            // Saved servers and connection routes can outgrow the screen: then the form scrolls in the window.
+            DulcetSettingsPaneFit(width: Self.paneWidth, least: 0, most: Self.accountPaneHeight(on: NSScreen.main)) {
+                DulcetAccountConnectionView(store: store).environment(\.dulcetIsSettingsPane, true)
+            }
                 .tabItem { Label(DulcetStrings.accountSection, systemImage: "person.crop.circle") }
                 .tag(DulcetSettingsPane.account)
             DulcetPlaybackSettingsPage(store: store)
@@ -434,7 +430,7 @@ public struct DulcetSettingsView: View {
 
     /// Wide enough for a labelled field and its value side by side, as System Settings panes are.
     private static let paneWidth: CGFloat = 560
-    /// The Account pane's height on `screen`: the screen's visible height (below the menu bar,
+    /// The tallest the Account pane gets on `screen`: the screen's visible height (below the menu bar,
     /// above the Dock) less the window's title bar and toolbar tabs and a margin for where the
     /// system places the window, between a floor that still shows a few rows and a ceiling past
     /// which a taller window would only add empty space.

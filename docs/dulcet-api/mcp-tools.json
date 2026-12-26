@@ -2677,13 +2677,13 @@
                   ],
                   "description": "The song that was asked for, when it wasn't the whole album.",
                   "required": [
-                    "musicbrainzRecordingId",
                     "title"
                   ],
                   "properties": {
                     "musicbrainzRecordingId": {
                       "type": "string",
-                      "format": "uuid"
+                      "format": "uuid",
+                      "description": "Absent when MusicBrainz does not know the recording."
                     },
                     "title": {
                       "type": "string"
@@ -2838,13 +2838,13 @@
                     ],
                     "description": "The song that was asked for, when it wasn't the whole album.",
                     "required": [
-                      "musicbrainzRecordingId",
                       "title"
                     ],
                     "properties": {
                       "musicbrainzRecordingId": {
                         "type": "string",
-                        "format": "uuid"
+                        "format": "uuid",
+                        "description": "Absent when MusicBrainz does not know the recording."
                       },
                       "title": {
                         "type": "string"
@@ -2996,13 +2996,13 @@
             ],
             "description": "The song that was asked for, when it wasn't the whole album.",
             "required": [
-              "musicbrainzRecordingId",
               "title"
             ],
             "properties": {
               "musicbrainzRecordingId": {
                 "type": "string",
-                "format": "uuid"
+                "format": "uuid",
+                "description": "Absent when MusicBrainz does not know the recording."
               },
               "title": {
                 "type": "string"

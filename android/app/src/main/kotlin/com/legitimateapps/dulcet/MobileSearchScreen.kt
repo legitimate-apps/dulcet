@@ -4,6 +4,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import com.legitimateapps.dulcet.core.AndroidDownloadState
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
 import com.legitimateapps.dulcet.library.rememberWatchedRating
 import com.legitimateapps.dulcet.library.rememberWatchedFavourite
@@ -547,18 +548,25 @@ private fun SearchResultQueueMenu(
                 val context = LocalContext.current
                 val downloads = remember(context) { AccountDownloadRequests.of(context) }
                 val track = song.downloadable()
-                if (rememberDownloadStatuses(downloads)[song.id.rawId] != null) {
+                val status = rememberDownloadStatuses(downloads)[song.id.rawId]
+                if (track != null && status?.state == AndroidDownloadState.WaitingForWiFi) PhoneMenuItem(
+                    text = { Text(stringResource(SharedR.string.download_now)) },
+                    leadingIcon = { Icon(DulcetIcons.Download, null) },
+                    onClick = { open = false; downloads.downloadNow(listOf(track)) },
+                    modifier = Modifier.testTag("search.queue.$index.downloadNow"))
+                else if (track != null && (status == null || status.needsAttention || status.state == AndroidDownloadState.WaitingForSpace)) PhoneMenuItem(
+                    text = { Text(stringResource(SharedR.string.download_track)) },
+                    leadingIcon = { Icon(DulcetIcons.Download, null) },
+                    onClick = { open = false; downloads.download(listOf(track)) },
+                    modifier = Modifier.testTag("search.queue.$index.download"))
+                if (status != null) {
                     HorizontalDivider()
                     PhoneMenuItem(
                         text = { Text(stringResource(SharedR.string.download_track_remove), color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(DulcetIcons.Delete, null, tint = MaterialTheme.colorScheme.error) },
                         onClick = { open = false; downloads.remove(listOf(song.id.rawId)) },
                         modifier = Modifier.testTag("search.queue.$index.removeDownload"))
-                } else if (track != null) PhoneMenuItem(
-                    text = { Text(stringResource(SharedR.string.download_track)) },
-                    leadingIcon = { Icon(DulcetIcons.Download, null) },
-                    onClick = { open = false; downloads.download(listOf(track)) },
-                    modifier = Modifier.testTag("search.queue.$index.download"))
+                }
             }
         }
     }

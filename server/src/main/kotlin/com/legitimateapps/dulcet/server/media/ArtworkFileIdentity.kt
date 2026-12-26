@@ -8,15 +8,21 @@ import java.security.MessageDigest
 /** A metadata-only identity is not trusted to detect edits when Unix ctime is unavailable.
  * Callers must first validate the path against the music root.
  */
-internal data class FileMetadataIdentity(val stamp: String, val hasChangeTime: Boolean)
+internal data class SourceIdentity(val stamp: String, val hasChangeTime: Boolean, val size: Long, val modified: java.nio.file.attribute.FileTime) {
+    val tag get() = "\"$stamp\""
+
+    companion object {
+        fun read(path: Path) = trackFileIdentity(path)
+    }
+}
 
 /** Track scans never read audio bytes just to establish an unchanged-file identity. */
-internal fun trackFileIdentity(file: Path): FileMetadataIdentity = fileIdentity(file, contentFallback = false)
+internal fun trackFileIdentity(file: Path): SourceIdentity = fileIdentity(file, contentFallback = false)
 
 /** Artwork keeps the content-digest fallback for providers without Unix ctime. */
 internal fun artworkFileIdentity(file: Path): String = fileIdentity(file, contentFallback = true).stamp
 
-private fun fileIdentity(file: Path, contentFallback: Boolean): FileMetadataIdentity {
+private fun fileIdentity(file: Path, contentFallback: Boolean): SourceIdentity {
     val attributes = Files.readAttributes(file, BasicFileAttributes::class.java)
     val changeTime = try { Files.getAttribute(file, "unix:ctime") }
         catch (_: UnsupportedOperationException) { null }
@@ -35,5 +41,5 @@ private fun fileIdentity(file: Path, contentFallback: Boolean): FileMetadataIden
     val digest = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray()))
     // The scanner stores these under versioned names; change those names with this format. A
     // metadata-only baseline is distinguishable so gaining ctime later can adopt it without a mass probe.
-    return FileMetadataIdentity(if (changeTime == null && !contentFallback) "metadata-only:$digest" else digest, changeTime != null)
+    return SourceIdentity(if (changeTime == null && !contentFallback) "metadata-only:$digest" else digest, changeTime != null, attributes.size(), attributes.lastModifiedTime())
 }

@@ -146,7 +146,7 @@ PROD_TARGETS = {
         "keys": BUNDLE_KEYS | {
             "CFBundleIconFile", "CFBundleIconName", "LSApplicationCategoryType",
             "LSMinimumSystemVersion", "NSHumanReadableCopyright",
-            "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes",
+            "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes", "NSBonjourServices",
         },
         "settings": SIGNING_SETTINGS | {
             "PRODUCT_MODULE_NAME", "CODE_SIGN_ENTITLEMENTS", "ENABLE_HARDENED_RUNTIME",
@@ -157,11 +157,12 @@ PROD_TARGETS = {
         "dev": "DulcetiOS",
         "plist": Path("apple/DulcetiOSRelease/Info.plist"),
         "keys": BUNDLE_KEYS | {
-            "NSAppleMusicUsageDescription",
+            "NSAppleMusicUsageDescription", "NSBonjourServices", "NSCameraUsageDescription",
             "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
             "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
             "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
             "SKIncludeConsumableInAppPurchaseHistory", "CFBundleURLTypes",
+            "INIntentsSupported", "INSupportedMediaCategories", "NSSiriUsageDescription",
         },
         "settings": SIGNING_SETTINGS | {"TARGETED_DEVICE_FAMILY", "DULCET_SYSTEM_ENTITLEMENTS_FILE", "CODE_SIGN_ENTITLEMENTS", "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]"},
     },
@@ -229,14 +230,28 @@ CHANNEL_SETTINGS = {
     "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]", "DULCET_SYSTEM_ENTITLEMENTS_FILE",
     "CURRENT_PROJECT_VERSION",
 }
-# The Info.plist keys that may differ: name, icon, the song link's scheme, and the DEV-only server key.
-CHANNEL_PLIST_KEYS = {"CFBundleDisplayName", "CFBundleIconFile", "CFBundleIconName", "CFBundleURLTypes", SERVER_KEY}
+# The Info.plist keys that may differ: name (also the one Siri answers to), icon, the song link's scheme, and
+# the DEV-only server key.
+CHANNEL_PLIST_KEYS = {"CFBundleDisplayName", "INAlternativeAppNames", "CFBundleIconFile", "CFBundleIconName", "CFBundleURLTypes", SERVER_KEY}
 
 
 def song_link_types(scheme: str) -> list[dict]:
     """The one URL type an app may register: opening a sent song, with its channel's own scheme."""
     return [{"CFBundleTypeRole": "Viewer", "CFBundleURLName": "com.legitimateapps.dulcet.song",
              "CFBundleURLSchemes": [scheme]}]
+
+
+# What the iOS app says to Siri, word for word in both channels: playing music and nothing else.
+SIRI_KEYS = {
+    "INIntentsSupported": ["INPlayMediaIntent"],
+    "INSupportedMediaCategories": ["INMediaCategoryMusic"],
+    "NSSiriUsageDescription": "So you can ask Siri to play your music.",
+}
+
+
+def siri_names(channel: str) -> list[dict] | None:
+    """The other names Siri may know an app by: the DEV app also answers to "Dulcet", the PROD app is called that."""
+    return [{"INAlternativeAppName": "Dulcet"}] if channel == "dev" else None
 
 
 # Keys Xcode generates for a target whose plist it generates, which a hand-written PROD plist
@@ -1037,6 +1052,11 @@ def check_twins(errors: list[str], objects: dict, name: str, prod: dict, prod_se
         if document.get("CFBundleURLTypes") != expected:
             errors.append(f"Info.plist CFBundleURLTypes: {side} must register "
                           + (f"{scheme}:// for a sent song and nothing else" if expected else "none"))
+    for side, document, channel in ((dev_name, dev_plist, "dev"), (name, prod_document, "prod")):
+        siri = dict(SIRI_KEYS, INAlternativeAppNames=siri_names(channel)) if name == "DulcetiOSRelease" else {}
+        for key in [*SIRI_KEYS, "INAlternativeAppNames"]:
+            if document.get(key) != siri.get(key):
+                errors.append(f"Info.plist {key}: {side} must declare {siri.get(key)!r}, not {document.get(key)!r}")
 
     dev_id, prod_id = dev_settings.get("PRODUCT_BUNDLE_IDENTIFIER", ""), prod_settings.get("PRODUCT_BUNDLE_IDENTIFIER", "")
 
@@ -1062,9 +1082,10 @@ def check_twins(errors: list[str], objects: dict, name: str, prod: dict, prod_se
                 carplay = plistlib.loads(carplay_path.read_bytes())
                 group = "group.com.legitimateapps.dulcet" + (".dev" if channel == "dev" else "")
                 app = {"com.apple.security.application-groups": [group], "com.apple.developer.group-session": True,
+                       "com.apple.developer.siri": True,
                        "com.apple.developer.associated-domains": ["applinks:getdulcet.com"]}
                 if base != app or carplay != dict(base, **{"com.apple.developer.carplay-audio": True}):
-                    errors.append(f"{carplay_path}: CarPlay entitlements must equal the channel App Group, group-session and getdulcet.com's links plus only carplay-audio=true")
+                    errors.append(f"{carplay_path}: CarPlay entitlements must equal the channel App Group, group-session, Siri and getdulcet.com's links plus only carplay-audio=true")
             except (OSError, plistlib.InvalidFileException) as error:
                 errors.append(f"{carplay_path}: unreadable entitlements: {error}")
 

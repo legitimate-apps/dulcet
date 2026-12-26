@@ -185,7 +185,7 @@ internal fun PhoneDiscoverAlbum(
     mbid: String,
     openLibrary: (DiscoverLibraryRef) -> Unit,
     back: () -> Unit,
-    playLibrary: ((DiscoverLibraryRef, Boolean) -> Unit)? = null,
+    playLibrary: ((DiscoverLibraryRef, String, Boolean) -> Unit)? = null,
     openArtist: ((String) -> Unit)? = null,
     library: PhoneAlbumLibrary? = null,
 ) {
@@ -285,7 +285,7 @@ internal fun PhoneDiscoverAlbum(
                                     entity = ArtworkEntity.Album, loadTag = "discover.album.artwork")
                             },
                             openLibrary = openLibrary,
-                            playLibrary = playLibrary?.let { play -> { ref -> play(ref, downloadedOnly) } },
+                            playLibrary = playLibrary?.let { play -> { ref -> play(ref, header.title, downloadedOnly) } },
                             openArtist = openArtist,
                         )
                     }

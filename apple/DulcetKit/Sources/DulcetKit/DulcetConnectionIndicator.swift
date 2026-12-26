@@ -11,6 +11,9 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         case connectionFailed
         /// Signing in to the saved server, with nothing known about it yet.
         case connecting
+        /// The server doesn't take this account's sign-in any more. Trying again brings nothing, signing in does.
+        case signInRefused
+        case deviceRemoved
     }
 
     public let cause: Cause
@@ -21,17 +24,20 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         case .serverUnreachable: DulcetStrings.readerPageServerUnreachable
         case .connectionFailed: DulcetStrings.connectionFailed
         case .connecting: DulcetStrings.connecting
+        case .signInRefused: DulcetStrings.readerPageSignInRefused
+        case .deviceRemoved: DulcetStrings.readerPageDeviceRemoved
         }
     }
 
     public var symbol: String {
         switch cause {
         case .deviceOffline: "wifi.slash"
-        case .serverUnreachable, .connectionFailed: "exclamationmark.circle"
+        case .serverUnreachable, .connectionFailed, .signInRefused, .deviceRemoved: "exclamationmark.circle"
         case .connecting: "arrow.triangle.2.circlepath"
         }
     }
     public var offersRetry: Bool { cause != .deviceOffline && cause != .connecting }
+    var isRefused: Bool { cause == .signInRefused || cause == .deviceRemoved }
 
     /// The path monitor has its own grace. Wait for unanswered requests too, so a
     /// handoff or a delayed response that clears the failure does not flash a message. An
@@ -41,7 +47,7 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         switch cause {
         case .serverUnreachable: .seconds(3)
         case .connecting: .seconds(5)
-        case .deviceOffline, .connectionFailed: .zero
+        case .deviceOffline, .connectionFailed, .signInRefused, .deviceRemoved: .zero
         }
     }
 
@@ -68,6 +74,17 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
 
 extension DulcetReaderErrorKind {
     var isTransportFailure: Bool { self == .unreachable || self == .timeout }
+    /// The server didn't take the sign-in. The pages, and search and Radio, have their own word for it.
+    var isRefusedSignIn: Bool { self == .invalidCredentials || self == .authentication }
+}
+
+extension DulcetReaderFreshness {
+    var isRefusedSignIn: Bool {
+        switch self {
+        case let .cached(.failed(kind), _), let .unavailable(.failed(kind)): kind.isRefusedSignIn
+        default: false
+        }
+    }
 }
 
 extension DulcetReaderUnavailableReason {

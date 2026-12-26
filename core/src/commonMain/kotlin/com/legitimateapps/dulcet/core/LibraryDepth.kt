@@ -221,6 +221,15 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
     return filtered.map(::Row).sortedWith(comparator.thenBy { it.item.rawId }).map { it.item }
 }
 
+internal fun List<CacheTrackRecord>.albumFromSongs(rawId: String): CacheAlbumRecord? {
+    val title = firstNotNullOfOrNull { it.albumTitle?.takeIf(String::isNotBlank) } ?: return null
+    val credits = map { song ->
+        song.credits.filter { it.role == CreditRole.AlbumArtist }.ifEmpty { song.credits }
+    }.distinct().singleOrNull().orEmpty()
+    return CacheAlbumRecord(rawId, title, credits, genre = mapNotNull { it.genre }.distinct().singleOrNull(),
+        artworkKey = firstNotNullOfOrNull { it.artworkKey })
+}
+
 /** Local collections and optional artist recommendations; never a whole-library mirror. */
 internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, listener: (LibraryPublication) -> Unit) : ReaderHandle(reader, query, listener) {
     private val topSongsHeld = (query as? LibraryQuery.ArtistTopSongs)?.let { reader.topSongsRead[it.rawId] }
@@ -280,10 +289,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                     // The album artist, as the albums are shelved; a song without one by its artist.
                     val byArtist = tracks.mapNotNull { track ->
                         val record = track.record ?: return@mapNotNull null
-                        val credits = record.albumRawId?.let(cache::album)?.record?.credits.orEmpty() + record.credits
-                        val credit = credits.firstOrNull { it.role == CreditRole.AlbumArtist && it.artistRawId != null }
-                            ?: credits.firstOrNull { it.role == CreditRole.Artist && it.artistRawId != null }
-                            ?: return@mapNotNull null
+                        val credit = cache.downloadedArtist(record) ?: return@mapNotNull null
                         credit to record.albumRawId
                     }.groupBy { (credit, _) -> requireNotNull(credit.artistRawId) }
                     byArtist.map { (rawId, songs) ->
@@ -328,15 +334,10 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
             if (query is LibraryQuery.ArtistTopSongs) LibraryCoverage.Open else LibraryCoverage.Complete,
             items.size, null, items, if (awaited) LibraryItemsState.Loading else LibraryItemsState.Present, LibraryItemsOrder.LocalView)
     }
-    /** The albums of these songs. One this device hasn't read yet is named from its first song: its music is here. */
-    private fun List<CacheTrackRecord>.albums(): List<CachedAlbum> = distinctBy { it.albumRawId }.mapNotNull { song ->
-        val rawId = song.albumRawId ?: return@mapNotNull null
-        cache.album(rawId) ?: song.albumTitle?.takeIf(String::isNotBlank)?.let { title ->
-            val albumArtists = song.credits.filter { it.role == CreditRole.AlbumArtist }
-            CachedAlbum(
-                CacheAlbumRecord(rawId, title, albumArtists.ifEmpty { song.credits }, genre = song.genre, artworkKey = song.artworkKey),
-                CacheRowState(null, null, 0, 0, false), detailComplete = false,
-            )
+    private fun List<CacheTrackRecord>.albums(): List<CachedAlbum> = groupBy { it.albumRawId }.mapNotNull { (rawId, songs) ->
+        if (rawId == null) return@mapNotNull null
+        cache.album(rawId) ?: songs.albumFromSongs(rawId)?.let {
+            CachedAlbum(it, CacheRowState(null, null, 0, 0, false), detailComplete = false)
         }
     }
     override fun mentionsAny(rawIds: Set<String>): Boolean = true

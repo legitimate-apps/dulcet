@@ -16,6 +16,10 @@ import java.nio.file.attribute.BasicFileAttributes
 internal class MissingSongs(private val root: Path, private val mixesRoot: Path?, private val device: (Path) -> Any?) {
     private val devices = HashMap<Path, Any?>()
 
+    // Device numbers change on remount. Remember where the drive changed instead.
+    fun mounts(): Set<String> = devices.keys.filter { it != root && devices[it] != devices[it.parent] }
+        .mapTo(HashSet()) { root.relativize(it).toString().replace('\\', '/') }
+
     /** The walk is about to list [directory]. The first walk of a scan says which drive it is on. */
     fun entering(directory: Path) {
         val now = device(directory)

@@ -291,8 +291,13 @@ public class AndroidAccountCredentialStore public constructor(
             throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
         }
         if (confirmed.serverIdentity.isNotEmpty()) com.legitimateapps.dulcet.core.AndroidServerIdentity.accept(
-            applicationContext, confirmed.id, confirmed.serverIdentity)
+            applicationContext, confirmed.id, confirmed.serverIdentity, continuesSavedAccount = true)
         return confirmed
+    }
+
+    internal fun resumeDownloads(id: String) {
+        com.legitimateapps.dulcet.downloads.AndroidDownloads.controller(applicationContext, this)
+            ?.takeIf { it.providerInstanceId == id }?.resumeAfterSignIn()
     }
 
     override fun activeAccountId(): String? = preferences.getString(ACTIVE_ACCOUNT_KEY, null)
@@ -349,9 +354,13 @@ public class AndroidAccountCredentialStore public constructor(
 
     public fun storedEntryCount(): Int = preferences.all.size
 
-    private fun payloadKey(id: String): String = "account.$id"
-
     public companion object {
+        private fun payloadKey(id: String): String = "account.$id"
+
+        // A credential rewrite replaces the encrypted record, even when the account ID stays the same.
+        internal fun recordVersion(context: Context, id: String): String? =
+            context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE).getString(payloadKey(id), null)
+
         const val PREFERENCES_NAME = "dulcet.account"
         private const val ACTIVE_ACCOUNT_KEY = "activeAccountId"
     }
