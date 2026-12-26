@@ -397,7 +397,13 @@ class ArtistImagesTest {
                 val ids = DiscoverIdentity(ctx.db, artistImages = true)
                 val held = ids.register(DiscoverItem(kind = DiscoverKind.Artist, title = "Artist", externalIds = mapOf(DiscoverKind.Artist.registryKey to mbid)))
                 val art = assertNotNull(held.artworkId); assertTrue(art.startsWith("da_"))
-                val tile = ctx.discover.artwork(user.id, art)
+                val tile = kotlinx.coroutines.withTimeout(5_000) {
+                    while (true) {
+                        try { return@withTimeout ctx.discover.artwork(user.id, art) }
+                        catch (e: UpstreamUnavailable) { if (e.retryAfterMillis != 2_000L) throw e; kotlinx.coroutines.delay(50) }
+                    }
+                    error("unreachable")
+                }
                 assertFalse(tile.placeholder); assertEquals("image/jpeg", tile.contentType)
                 val decoded = ImageIO.read(ByteArrayInputStream(tile.bytes)); assertEquals(DiscoverService.ARTIST_TILE_EDGE, maxOf(decoded.width, decoded.height))
                 val missing = assertNotNull(ids.register(DiscoverItem(kind = DiscoverKind.Artist, title = "Nobody", externalIds = mapOf(DiscoverKind.Artist.registryKey to other))).artworkId)

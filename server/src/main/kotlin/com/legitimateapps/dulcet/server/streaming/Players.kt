@@ -5,21 +5,23 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
-import io.ktor.server.request.receiveText
+import com.legitimateapps.dulcet.server.v1.BodyRead
+import com.legitimateapps.dulcet.server.v1.readBodyLimited
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.route
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -45,7 +47,7 @@ internal class Handed(val address: URI)
  * A player reports that it plays for as long as its song is in use here. What the listener's own
  * device does (pause, jump) is between it and this server.
  */
-internal class Players(private val assistant: MusicAssistant, private val settings: MusicAssistantSettings, private val secret: String, count: Int, private val scope: CoroutineScope) {
+internal class Players(private val assistant: MusicAssistant, private val settings: MusicAssistantSettings, private val secret: String, count: Int, private val scope: CoroutineScope, private val port: Int = 4533) {
     inner class Player(val number: Int) {
         val udn = "uuid:" + UUID.nameUUIDFromBytes("$secret $number".toByteArray())
         /** The song it was handed last, from Music Assistant's own stream address. */
@@ -66,6 +68,8 @@ internal class Players(private val assistant: MusicAssistant, private val settin
     }
 
     private val path = "/players/$secret"
+    /** Tells this running server from one on a copy of its data. */
+    private val run = UUID.randomUUID().toString()
     val all = List(count) { Player(it + 1) }
     private val log = LoggerFactory.getLogger("dulcet-streaming")
     private val signing = Mutex()
@@ -123,11 +127,17 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         val provider = dlna() ?: run { assistant.call("config/providers/setup") { put("provider_domain", "dlna") }; dlna() }
             ?: throw MusicAssistantFailure(0, "Music Assistant has no DLNA player provider")
         val held = (assistant.call("config/providers/get_value") { put("instance_id", provider); put("key", ADDRESSES) } as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        val ours = all.map { "${settings.playerUrl}$path/${it.number}/description.xml" }
+        val home = settings.playerUrl ?: withContext(Dispatchers.IO) { ownAddress(settings.url, port) }
+        val ours = all.map { "$home$path/${it.number}/description.xml" }
+        // A server on a copy of this one's data has the same players. Both signing on would take turns at replacing each other.
+        held.filter { "$path/" in it && it !in ours }.distinctBy { it.substringBefore(path) }.forEach { address ->
+            val other = assistant.header(address, RUN)
+            if (other != null && other != run) throw MusicAssistantFailure(0, "another Dulcet Server with a copy of this data answers at ${address.substringBefore(path)} and plays for Music Assistant")
+        }
         val told = held.containsAll(ours)
         if (!told) assistant.call("config/providers/save") {
             put("provider_domain", "dlna"); put("instance_id", provider)
-            putJsonObject("values") { put(ADDRESSES, JsonArray((held.filterNot { "/players/" in it && it.startsWith(settings.playerUrl) } + ours).map(::JsonPrimitive))) }
+            putJsonObject("values") { put(ADDRESSES, JsonArray((held.filterNot { "$path/" in it || "/players/" in it && it.startsWith(home) } + ours).map(::JsonPrimitive))) }
         }
         for (attempt in 0..30) {
             val known = assistant.call("players/all").objects().filter { (it["available"] as? JsonPrimitive)?.contentOrNull == "true" }
@@ -141,7 +151,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
             if (attempt == 0 && told) assistant.call("config/providers/reload") { put("instance_id", provider) }
             delay(1_000)
         }
-        throw MusicAssistantFailure(0, "Music Assistant did not reach this server's players")
+        throw MusicAssistantFailure(0, "Music Assistant did not reach this server's players at $home. Where it needs another address, set integration-music-assistant-player-url")
     }
 
     private suspend fun prepare(player: Player, queue: String) {
@@ -202,14 +212,18 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         streams = listOfNotNull(named, URI(settings.url).host, own?.let { runCatching { URI(it).host }.getOrNull() }).map { it to port }.toSet()
     }
 
-    private suspend fun xml(call: RoutingCall, text: String) = call.respondText("<?xml version=\"1.0\"?>$text", ContentType.Text.Xml)
+    private suspend fun xml(call: RoutingCall, text: String) = call.also { it.response.header(RUN, run) }.respondText("<?xml version=\"1.0\"?>$text", ContentType.Text.Xml)
 
     private suspend fun control(call: RoutingCall, player: Player) {
         val action = call.request.header("SOAPACTION")?.trim('"').orEmpty()
         val name = action.substringAfter('#')
-        val length = call.request.header("Content-Length")?.toLongOrNull()
-        if (length == null || length > 200_000) return call.respondText("", status = HttpStatusCode.PayloadTooLarge)
-        val given = element.findAll(withTimeout(10_000) { call.receiveText() }).associate { it.groupValues[1] to unescape(it.groupValues[2]) }
+        val body = when (val read = call.readBodyLimited(200_000) { true }) {
+            is BodyRead.Ok -> read.text
+            BodyRead.TooLarge -> return call.respondText("", status = HttpStatusCode.PayloadTooLarge)
+            BodyRead.TimedOut -> { call.response.header("Retry-After", "5"); return call.respondText("", status = HttpStatusCode.TooManyRequests) }
+            BodyRead.Busy -> { call.response.header("Retry-After", "5"); return call.respondText("", status = HttpStatusCode.TooManyRequests) }
+        }
+        val given = element.findAll(body).associate { it.groupValues[1] to unescape(it.groupValues[2]) }
         val answer: List<Pair<String, Any>> = when (name) {
             "SetAVTransportURI" -> {
                 val address = given["CurrentURI"].orEmpty()
@@ -266,6 +280,7 @@ internal class Players(private val assistant: MusicAssistant, private val settin
         val FORWARDED = listOf("Forwarded", "X-Forwarded-For", "X-Real-IP", "Via")
         val UNAVAILABLE = Regex("unavailable|not available")
         const val ADDRESSES = "manual_discovery_ip_addresses"
+        const val RUN = "X-Dulcet-Run"
         const val HANDOVER_MILLIS = 20_000L
         /** Longer than Music Assistant itself waits for a song's first sound, which is 30 s. */
         val COMMAND: java.time.Duration = java.time.Duration.ofSeconds(60)

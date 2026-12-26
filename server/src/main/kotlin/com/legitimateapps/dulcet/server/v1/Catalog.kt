@@ -174,11 +174,13 @@ class ApiCatalog(private val ctx: ServerContext) {
             fun add(sql:String,vararg values:Any?) { where+=sql; args.addAll(values) }
             ctx.access.catalogPredicate(p.user.id,type,alias).takeIf { it!="1=1" }?.let { add("($it)") }
             wanted?.let { add("$alias.id IN (SELECT value FROM json_each(?))",json(it.toList()).toString()) }
+            var trackPred:String?=null
+            fun trackAccess()=trackPred ?: ctx.access.catalogPredicate(p.user.id,"track","t").also { trackPred=it }
             when(params["scope"]) {
                 "library" -> when(type) {
                     "track" -> add("t.id IN (SELECT item_id FROM library_item WHERE user_id=? AND item_type='song')",p.user.id)
-                    "album" -> add("al.id IN (SELECT item_id FROM library_item WHERE user_id=? AND item_type='album' UNION SELECT t.album_id FROM library_item li JOIN track t ON t.id=li.item_id WHERE li.user_id=? AND li.item_type='song')",p.user.id,p.user.id)
-                    "artist" -> add("ar.id IN (SELECT item_id FROM library_item WHERE user_id=? AND item_type='artist' UNION SELECT aa.artist_id FROM library_item li JOIN album_artist aa ON aa.album_id=li.item_id WHERE li.user_id=? AND li.item_type='album' UNION SELECT ta.artist_id FROM library_item li JOIN track_artist ta ON ta.track_id=li.item_id WHERE li.user_id=? AND li.item_type='song')",p.user.id,p.user.id,p.user.id)
+                    "album" -> add("al.id IN (SELECT item_id FROM library_item WHERE user_id=? AND item_type='album' UNION SELECT t.album_id FROM library_item li JOIN track t ON t.id=li.item_id WHERE li.user_id=? AND li.item_type='song' AND ${trackAccess()})",p.user.id,p.user.id)
+                    "artist" -> add("ar.id IN (SELECT item_id FROM library_item WHERE user_id=? AND item_type='artist' UNION SELECT aa.artist_id FROM library_item li JOIN album_artist aa ON aa.album_id=li.item_id JOIN track t ON t.album_id=aa.album_id WHERE li.user_id=? AND li.item_type='album' AND ${trackAccess()} UNION SELECT ta.artist_id FROM library_item li JOIN track_artist ta ON ta.track_id=li.item_id JOIN track t ON t.id=ta.track_id WHERE li.user_id=? AND li.item_type='song' AND ${trackAccess()})",p.user.id,p.user.id,p.user.id)
                 }
                 "favorites" -> add("$alias.id IN (SELECT item_id FROM annotation WHERE user_id=? AND item_type=? AND starred IS NOT NULL)",p.user.id,legacy)
             }
@@ -190,17 +192,17 @@ class ApiCatalog(private val ctx: ServerContext) {
                     params["sourceId"]?.let { add("CAST(t.folder_id AS TEXT)=?",it) }
                     params["genreId"]?.let { add("t.id IN (SELECT track_id FROM track_genre WHERE genre=?)",genreName(it) ?: return@read empty()) }
                 }
-                "album" -> if(params["artistId"]!=null && params["role"]!=null && params["role"]!="albumArtist") {
-                    add("al.id IN (SELECT t.album_id FROM track t JOIN track_artist ta ON t.id=ta.track_id WHERE ta.artist_id=? AND ta.role=?)",params["artistId"]!!,params["role"]!!)
-                } else {
-                    params["artistId"]?.let { add("al.id IN (SELECT album_id FROM album_artist WHERE artist_id=?)",it) }
-                    params["sourceId"]?.let { add("EXISTS(SELECT 1 FROM track t WHERE t.album_id=al.id AND CAST(t.folder_id AS TEXT)=?)",it) }
-                    params["genreId"]?.let { add("al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON t.id=g.track_id WHERE g.genre=?)",genreName(it) ?: return@read empty()) }
+                "album" -> {
+                    if(params["artistId"]!=null && params["role"]!=null && params["role"]!="albumArtist") {
+                        add("al.id IN (SELECT t.album_id FROM track t JOIN track_artist ta ON t.id=ta.track_id WHERE ta.artist_id=? AND ta.role=? AND ${trackAccess()})",params["artistId"]!!,params["role"]!!)
+                    } else params["artistId"]?.let { add("al.id IN (SELECT album_id FROM album_artist WHERE artist_id=?)",it) }
+                    params["sourceId"]?.let { add("EXISTS(SELECT 1 FROM track t WHERE t.album_id=al.id AND CAST(t.folder_id AS TEXT)=? AND ${trackAccess()})",it) }
+                    params["genreId"]?.let { add("al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON t.id=g.track_id WHERE g.genre=? AND ${trackAccess()})",genreName(it) ?: return@read empty()) }
                 }
                 "artist" -> {
                     val dbRole=(params["role"] ?: "albumArtist").let { if(it=="albumArtist") "albumartist" else it }
                     val source=params["sourceId"]
-                    add("EXISTS(SELECT 1 FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=ar.id AND ta.role=?${if(source!=null) " AND CAST(t.folder_id AS TEXT)=?" else ""})",*listOfNotNull(dbRole,source).toTypedArray())
+                    add("EXISTS(SELECT 1 FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=ar.id AND ta.role=?${if(source!=null) " AND CAST(t.folder_id AS TEXT)=?" else ""} AND ${trackAccess()})",*listOfNotNull(dbRole,source).toTypedArray())
                 }
             }
             if(yearRange!=null) when(type) {
@@ -213,12 +215,10 @@ class ApiCatalog(private val ctx: ServerContext) {
                 "-libraryAddedAt" -> "LEFT JOIN library_item li ON li.user_id=? AND li.item_type=? AND li.item_id=$alias.id" to listOf<Any?>(p.user.id,legacy)
                 else -> "" to emptyList()
             }
-            var trackPred:String?=null
-            fun trackAccess()=trackPred ?: ctx.access.catalogPredicate(p.user.id,"track","t").also { trackPred=it }
             val fullEdition=type=="album" && sort in setOf("releaseDate","-releaseDate")
             val editionCol=if(type!="album" || (yearRange==null && !fullEdition)) "" else "(SELECT MAX(t.release_date) FROM track t WHERE t.album_id=al.id AND ${trackAccess()})".let { sub -> if(fullEdition) ",$sub AS edition" else ",CASE WHEN al.year IS NULL OR al.year<1000 OR al.year>=10000 THEN $sub ELSE NULL END AS edition" }
             val metricCol=when(sort) {
-                "-addedAt" -> when(type) { "track" -> ",t.created AS m"; "album" -> ",al.created AS m"; else -> ",COALESCE((SELECT MIN(t.created) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=ar.id),0) AS m" }
+                "-addedAt" -> when(type) { "track" -> ",t.created AS m"; "album" -> ",al.created AS m"; else -> ",COALESCE((SELECT MIN(t.created) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=ar.id AND ${trackAccess()}),0) AS m" }
                 "-playCount" -> ",COALESCE(a.play_count,0) AS m"; "-lastPlayedAt" -> ",COALESCE(a.played,0) AS m"; "-favoritedAt" -> ",COALESCE(a.starred,0) AS m"; "-libraryAddedAt" -> ",COALESCE(li.added,0) AS m"; else -> ""
             }
             val baseCols=when(type) {
@@ -291,15 +291,17 @@ class ApiCatalog(private val ctx: ServerContext) {
             if(params["scope"]=="library" && !inLibrary(type,id,p)) return@mapNotNull null
             if(params["scope"]=="favorites" && itemState(id,p)["favoritedAt"]==JsonNull) return@mapNotNull null
             val matches=ctx.db.read {
+                val trackPred=ctx.access.catalogPredicate(p.user.id,"track","t")
                 when(type) {
                     "track" -> long("""SELECT COUNT(*) FROM track t WHERE id=? AND (? IS NULL OR album_id=?) AND (? IS NULL OR t.id IN (SELECT track_id FROM track_artist WHERE artist_id=?)) AND (? IS NULL OR CAST(folder_id AS TEXT)=?) AND (? IS NULL OR t.id IN (SELECT track_id FROM track_genre WHERE genre=(SELECT key FROM api_group_identity WHERE type='genre' AND id=?)))""",id,params["albumId"],params["albumId"],params["artistId"],params["artistId"],params["sourceId"],params["sourceId"],params["genreId"],params["genreId"])>0
-                    "album" -> if(params["artistId"]!=null && params["role"]!=null && params["role"]!="albumArtist") {
-                        long("SELECT COUNT(*) FROM track t JOIN track_artist ta ON t.id=ta.track_id WHERE t.album_id=? AND ta.artist_id=? AND ta.role=?",id,params["artistId"],params["role"])>0
-                    } else long("""SELECT COUNT(*) FROM album a WHERE id=? AND (? IS NULL OR a.id IN (SELECT album_id FROM album_artist WHERE artist_id=?)) AND (? IS NULL OR a.id IN (SELECT album_id FROM track WHERE CAST(folder_id AS TEXT)=?)) AND (? IS NULL OR a.id IN (SELECT album_id FROM track t JOIN track_genre g ON t.id=g.track_id WHERE g.genre=(SELECT key FROM api_group_identity WHERE type='genre' AND id=?)))""",id,params["artistId"],params["artistId"],params["sourceId"],params["sourceId"],params["genreId"],params["genreId"])>0
+                    "album" -> (if(params["artistId"]!=null && params["role"]!=null && params["role"]!="albumArtist") {
+                        long("SELECT COUNT(*) FROM track t JOIN track_artist ta ON t.id=ta.track_id WHERE t.album_id=? AND ta.artist_id=? AND ta.role=? AND $trackPred",id,params["artistId"],params["role"])>0
+                    } else params["artistId"]==null || long("SELECT COUNT(*) FROM album_artist WHERE album_id=? AND artist_id=?",id,params["artistId"])>0) &&
+                        long("""SELECT COUNT(*) FROM album a WHERE id=? AND (? IS NULL OR a.id IN (SELECT t.album_id FROM track t WHERE CAST(t.folder_id AS TEXT)=? AND $trackPred)) AND (? IS NULL OR a.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON t.id=g.track_id WHERE g.genre=(SELECT key FROM api_group_identity WHERE type='genre' AND id=?) AND $trackPred))""",id,params["sourceId"],params["sourceId"],params["genreId"],params["genreId"])>0
                     "artist" -> {
                         val role=params["role"] ?: "albumArtist"
                         val dbRole=if(role=="albumArtist") "albumartist" else role
-                        long("SELECT COUNT(*) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=? AND ta.role=? AND (? IS NULL OR CAST(t.folder_id AS TEXT)=?)",id,dbRole,params["sourceId"],params["sourceId"])>0
+                        long("SELECT COUNT(*) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=? AND ta.role=? AND (? IS NULL OR CAST(t.folder_id AS TEXT)=?) AND $trackPred",id,dbRole,params["sourceId"],params["sourceId"])>0
                     }
                     else -> true
                 }
@@ -315,7 +317,7 @@ class ApiCatalog(private val ctx: ServerContext) {
             fun time(field:String)=state[field]?.jsonPrimitive?.contentOrNull?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrDefault(0) } ?: 0
             fun rawText(field:String)=value[field]?.jsonPrimitive?.contentOrNull.orEmpty()
             val metric=when(sort) {
-                "-addedAt" -> value["addedAt"]?.jsonPrimitive?.contentOrNull?.let { java.time.Instant.parse(it).toEpochMilli() } ?: ctx.db.read { long("SELECT MIN(created) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=?",id) }
+                "-addedAt" -> value["addedAt"]?.jsonPrimitive?.contentOrNull?.let { java.time.Instant.parse(it).toEpochMilli() } ?: ctx.db.read { long("SELECT MIN(created) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=? AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}",id) }
                 "-playCount" -> state["playCount"]?.jsonPrimitive?.longOrNull ?: 0L; "-lastPlayedAt" -> time("lastPlayedAt"); "-libraryAddedAt" -> time("libraryAddedAt"); "-favoritedAt" -> time("favoritedAt"); else -> 0L
             }
             val album=value["album"] as? JsonObject
@@ -326,10 +328,11 @@ class ApiCatalog(private val ctx: ServerContext) {
     }
     private fun inLibrary(type:String,id:String,p:Principal):Boolean=ctx.db.read {
         val dbType=if(type=="track") "song" else type
+        val trackPred=ctx.access.catalogPredicate(p.user.id,"track","t")
         long("SELECT COUNT(*) FROM library_item WHERE user_id=? AND item_type=? AND item_id=?",p.user.id,dbType,id)>0 || when(type) {
-            "album" -> long("SELECT COUNT(*) FROM library_item li JOIN track t ON t.id=li.item_id WHERE li.user_id=? AND li.item_type='song' AND t.album_id=?",p.user.id,id)>0
+            "album" -> long("SELECT COUNT(*) FROM library_item li JOIN track t ON t.id=li.item_id WHERE li.user_id=? AND li.item_type='song' AND t.album_id=? AND $trackPred",p.user.id,id)>0
             "playlist" -> long("SELECT COUNT(*) FROM playlist p WHERE p.id=? AND ${ctx.access.playlists.collected(p.user.id,"p")}",id)>0
-            "artist" -> long("SELECT COUNT(*) FROM library_item li JOIN album_artist aa ON aa.album_id=li.item_id WHERE li.user_id=? AND li.item_type='album' AND aa.artist_id=?",p.user.id,id)>0 || long("SELECT COUNT(*) FROM library_item li JOIN track_artist ta ON ta.track_id=li.item_id WHERE li.user_id=? AND li.item_type='song' AND ta.artist_id=?",p.user.id,id)>0
+            "artist" -> long("SELECT COUNT(*) FROM library_item li JOIN album_artist aa ON aa.album_id=li.item_id JOIN track t ON t.album_id=aa.album_id WHERE li.user_id=? AND li.item_type='album' AND aa.artist_id=? AND $trackPred",p.user.id,id)>0 || long("SELECT COUNT(*) FROM library_item li JOIN track_artist ta ON ta.track_id=li.item_id JOIN track t ON t.id=ta.track_id WHERE li.user_id=? AND li.item_type='song' AND ta.artist_id=? AND $trackPred",p.user.id,id)>0
             else -> false
         }
     }

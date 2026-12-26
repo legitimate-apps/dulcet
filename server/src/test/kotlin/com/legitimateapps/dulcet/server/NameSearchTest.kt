@@ -6,6 +6,18 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 
 class NameSearchTest {
+    @Test fun renamedAndDeletedSongsLeaveNoWordsBehind() = HomeStorefrontTest().world {
+        artist("A", "00000000-0000-4000-8000-000000000001")
+        album("Record", "A", songs = 1, titles = { "Waterfall" })
+        fun matches(word: String) = ctx.knownWords.near("track", listOf(word), 10)
+        assertEquals(listOf("Record/1"), matches("waterfall"))
+        ctx.db.write { execute("UPDATE track SET title='Moonlight' WHERE id='Record/1'") }
+        assertTrue(matches("waterfall").isEmpty())
+        assertEquals(listOf("Record/1"), matches("moonlight"))
+        ctx.db.write { execute("DELETE FROM track WHERE id='Record/1'") }
+        assertTrue(matches("moonlight").isEmpty())
+    }
+
     @Test fun spellingVariantsAcrossKinds() = testApplication {
         val ctx = Fixtures.context(createTempDirectory("name-search"))
         ctx.users.create("listener", "listener-password", false)

@@ -1227,14 +1227,14 @@ decision, and a server without a worker is a complete server.
 | POST `/playlist-jobs/claim`, `/playlist-jobs/{jobId}/alive`, `/finish` | playlist:make |
 | POST `/playlist-jobs/{jobId}/mcp` | the token of that job |
 
-**Requests.** A `PlaylistRecipe` is an *outline* while nobody has made it: a title and a sentence the
-listener can read, change and make. Outlines come from three places. A maker suggests a few, at most
-once a day and only for someone who has listened since the last ones; that is one short call without
-tools, and the songs each idea names are its `seeds`, so that a client can show their covers. Every
-artist with at least ten songs has one of their own, `artist:{artistId}`, which needs no model. And
-the listener writes their own, if they like after the maker asked back (`/questions`). A made playlist
-is an ordinary playlist, also over `/rest`; its request stays with it, private to its owner, and goes
-when it goes.
+**Requests.** A `PlaylistRecipe` is an *outline* while nobody has made it: a title and a sentence
+the listener can read, change and make. Outlines come from three places. A maker suggests a few, at
+most once a day and only for someone who has listened since the last ones, which stay until then.
+That is one short call without tools, and the songs each idea names are its `seeds`, so that a
+client can show their covers. Every artist with at least ten songs has one of their own,
+`artist:{artistId}`, which needs no model. And the listener writes their own, if they like after the
+maker asked back (`/questions`). A made playlist is an ordinary playlist, also over `/rest`; its
+request stays with it, private to its owner, and goes when it goes.
 
 **What goes in.** `/ingredients` returns, in the words the model gets them, the instructions, what the
 listener says about themselves, what they play, the artists on the server and what the request points
@@ -1280,7 +1280,8 @@ programs stay separate: they know this contract, and nothing in it is about one 
 | GET, PUT, DELETE `/admin/connections/lidarr`, POST `/admin/connections/lidarr/test` | admin |
 
 **A job is an album.** Two people who ask for the same album make one job, and a wish for a song becomes a
-job for its album with the song named in it. A wish for an artist never becomes a job: it would mean
+job for its album with the song named in it (`song.musicbrainzRecordingId` may be absent when MusicBrainz does
+not know the recording). A wish for an artist never becomes a job: it would mean
 everything they ever made. A job says what is wanted, never by whom.
 
 **From a wish to the music.** `waiting` until a program takes the job, `working` while it has it, then

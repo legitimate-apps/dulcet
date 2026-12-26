@@ -53,9 +53,34 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         var users = 0
         val pending = mutableMapOf<Long, CompletableDeferred<ByteArray>>()
     }
-    private companion object {
-        val entries = mutableMapOf<Path, Entry>()
+
+    internal data class Usage(val total: Long, val flac: Long)
+
+    internal companion object {
+        const val DEFAULT_LIMIT = 16L * 1024 * 1024 * 1024
+        private const val PART_STALE_MILLIS = 60L * 60 * 1000
+        private val entries = mutableMapOf<Path, Entry>()
     }
+
+    internal fun usage(root: Path): Usage {
+        if (!Files.isDirectory(root)) return Usage(0, 0)
+        var total = 0L
+        var flac = 0L
+        Files.walk(root, 2).use { paths ->
+            for (path in paths) {
+                val name = path.fileName.toString()
+                if (name.startsWith(".") || name.endsWith(".part")) continue
+                val attrs = try {
+                    Files.readAttributes(path, BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                } catch (_: IOException) { continue }
+                if (!attrs.isRegularFile) continue
+                total += attrs.size()
+                if (name.endsWith(".flac")) flac += attrs.size()
+            }
+        }
+        return Usage(total, flac)
+    }
+
     // Bound outstanding responses that can need another encode after sending headers.
     // Reserve two admissions for concurrent foreground listeners.
     private var streaming = 0
@@ -63,16 +88,23 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
     override fun close() = synchronized(entries) { closed = true }
 
     // Directory traversal and ordering are maintenance work only. Temporary outputs
-    // are still being encoded and become eligible only after their atomic rename.
-    fun sweep(root: Path, limit: Long = 16L * 1024 * 1024 * 1024) {
+    // are still being encoded and become eligible only after their atomic rename,
+    // except stale ones left behind by an interrupted process.
+    fun sweep(root: Path, limit: Long = DEFAULT_LIMIT) {
         if (!Files.isDirectory(root)) return
+        val cutoff = System.currentTimeMillis() - PART_STALE_MILLIS
         val files = Files.walk(root, 2).use { paths ->
-            paths.iterator().asSequence().filter { it.fileName.toString() != ".owner" && !it.fileName.toString().endsWith(".part") }
+            paths.iterator().asSequence().filter { !it.fileName.toString().startsWith(".") }
                 .mapNotNull { path ->
                     val attrs = try {
                         Files.readAttributes(path, BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
                     } catch (_: IOException) { return@mapNotNull null }
-                    if (attrs.isRegularFile) path to attrs else null
+                    if (!attrs.isRegularFile) return@mapNotNull null
+                    if (path.fileName.toString().endsWith(".part")) {
+                        if (attrs.lastModifiedTime().toMillis() < cutoff) runCatching { Files.deleteIfExists(path) }
+                        return@mapNotNull null
+                    }
+                    path to attrs
                 }.sortedBy { it.second.lastAccessTime() }.toList()
         }
         var bytes = files.sumOf { it.second.size() }
@@ -126,6 +158,7 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
     inner class File(
         val source: Path, val path: Path, val layout: Mp3Layout,
         private val identity: SourceIdentity = SourceIdentity.read(source),
+        private val beforeEncode: () -> Unit = {},
     ) : AutoCloseable {
         private val entry = acquire(path)
 
@@ -202,13 +235,18 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
                 }
             }
             try {
+                beforeEncode()
                 val bytes = encode(number, size, foreground)
                 verifySource()
                 synchronized(entry) {
-                    entry.file.seek(base)
-                    entry.file.write(bytes)
-                    entry.file.seek(mark)
-                    entry.file.write(1)
+                    try {
+                        entry.file.seek(base)
+                        entry.file.write(bytes)
+                        entry.file.seek(mark)
+                        entry.file.write(1)
+                    } catch (_: IOException) {
+                        // Keep serving the encoded block even when the cache cannot be written.
+                    }
                     entry.pending.remove(number)
                 }
                 mine.complete(bytes)

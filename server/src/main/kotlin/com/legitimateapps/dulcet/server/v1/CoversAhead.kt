@@ -1,11 +1,11 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.media.Ahead
 import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.musicFile
 import com.legitimateapps.dulcet.server.scan.Scanner
 import kotlinx.serialization.json.*
-import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -14,52 +14,13 @@ import java.nio.file.Path
  * picture is known by its file's identity from the last scan, so a file is touched only to read it, and
  * a pass that was cut short goes on where it stopped. One file at a time, and none while [busy].
  */
-internal class CoversAhead(private val ctx: ServerContext, private val busy: () -> Boolean) : AutoCloseable {
-    private val log = LoggerFactory.getLogger(javaClass)
-    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-    private val wake = Object()
-    @Volatile private var closed = false
-    @Volatile private var requested = false
-    private var running = false
-    /** Those that could not be read, and when each is tried again. Only [pass] and the thread that calls it. */
-    private val skipped = HashMap<String, Long>()
-    private var stopped = false
-
-    /** After a start and after each scan. */
-    fun request(): Unit = synchronized(wake) {
-        if (closed) return
-        requested = true
-        wake.notifyAll()
-        if (!running) {
-            running = true
-            Thread(::drain, "covers-ahead").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
-        }
-    }
-
-    override fun close() = synchronized(wake) { closed = true; wake.notifyAll() }
-
-    private fun drain() {
-        while (true) {
-            synchronized(wake) { requested = false }
-            val finished = runCatching { pass() }.onFailure { if (!closed) log.warn("covers could not be read ahead: {}", it.toString()) }.getOrDefault(false)
-            synchronized(wake) {
-                if (!finished && !requested && !closed) {
-                    // Those left over have a time of their own; a drive or disk that has none for us is asked sooner.
-                    val left = skipped.values.minOrNull()?.let { (it - System.nanoTime()) / 1_000_000 + 1 }
-                    wake.wait(if (stopped || left == null) RETRY_MILLIS else left.coerceIn(RETRY_MILLIS, SKIP_NANOS / 1_000_000))
-                    requested = true
-                }
-                if (closed || !requested) { running = false; return }
-            }
-        }
-    }
-
+internal class CoversAhead(private val ctx: ServerContext, busy: () -> Boolean) : Ahead("covers-ahead", busy) {
     /** [cover] is the one its album shows, and with it the album's songs. */
     private class Picture(val key: String, val file: Path, val embedded: Boolean, val album: String, val cover: Boolean)
 
     /** False when pictures are left to be read later. */
-    internal fun pass(): Boolean {
-        while (!closed && busy()) Thread.sleep(PAUSE_MILLIS)
+    override fun pass(): Boolean {
+        waitWhileBusy()
         stopped = true
         ctx.songPictures.refresh()
         ctx.apiMedia.forgetMissing()
@@ -82,7 +43,7 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
             for (picture in pictures) {
                 // A scan has news, and the newest album goes first.
                 if (closed || requested) return true
-                while (!closed && busy()) Thread.sleep(PAUSE_MILLIS)
+                waitWhileBusy()
                 if (closed) return true
                 if (ctx.apiMedia.freeSpace() < SPARE_BYTES) {
                     log.warn("covers are not read ahead: the disk for them is nearly full")
@@ -105,7 +66,7 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
                 val now = System.nanoTime()
                 if (read.size + none.size >= 20 || now - saved > 5_000_000_000L) save()
                 // As long again for everybody else.
-                Thread.sleep(((now - before) / 1_000_000).coerceIn(PAUSE_MILLIS, 2_000))
+                pause(((now - before) / 1_000_000).coerceIn(PAUSE_MILLIS, 2_000))
             }
             stopped = false
             return skipped.isEmpty()
@@ -149,11 +110,6 @@ internal class CoversAhead(private val ctx: ServerContext, private val busy: () 
     }
 
     private companion object {
-        const val PAUSE_MILLIS = 50L
-        const val RETRY_MILLIS = 600_000L
-        const val STOP_AFTER = 5
-        const val SKIP_NANOS = 3_600_000_000_000L
-        const val SPARE_BYTES = 2_000_000_000L
         const val MOST = 80_000L
     }
 }

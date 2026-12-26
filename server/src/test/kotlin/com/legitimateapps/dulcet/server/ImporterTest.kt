@@ -1,7 +1,6 @@
 package com.legitimateapps.dulcet.server
 
-import com.legitimateapps.dulcet.server.importer.ImportOptions
-import com.legitimateapps.dulcet.server.importer.NavidromeImporter
+import com.legitimateapps.dulcet.server.importer.*
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import kotlinx.coroutines.runBlocking
@@ -25,6 +24,40 @@ class ImporterTest {
     private val mbzSong = mapOf("title" to "By MBZ", "artist" to "Ada", "album" to "First", "track" to "2", "MUSICBRAINZ_TRACKID" to "11111111-2222-3333-4444-555555555555")
     private val tagSong = mapOf("title" to "By Tags", "artist" to "Ada", "album" to "First", "track" to "3")
     private val missingSong = mapOf("title" to "Only There", "artist" to "Bo", "album" to "Elsewhere", "track" to "1")
+
+    @Test fun aCommonPathEndingCannotTakeAnotherRecordingsPlays() {
+        val root = createTempDirectory("dulcet-import")
+        val ctx = Fixtures.context(root)
+        try {
+            val other = "aaaaaaaa-2222-3333-4444-555555555555"
+            library(ctx.config.musicFolder, mapOf(
+                "New/song.mp3" to mbzSong,
+                "Old/Set/Hits/01.mp3" to (pathSong + ("MUSICBRAINZ_TRACKID" to other)),
+                "Set/Hits/02.mp3" to tagSong,
+            ))
+            ctx.scanner.scan()
+            val user = ctx.users.create("reader", "pw", false)
+            val source = object : ImportSource {
+                override val name = "test"
+                override fun albums() = emptyList<RemoteItem>()
+                override fun artists() = emptyList<RemoteItem>()
+                override fun playlists() = emptyList<RemotePlaylist>()
+                override fun songs(): List<RemoteSong> {
+                    val song = RemoteSong("1", "Old/Set/Hits/01.mp3", mbzSong.getValue("MUSICBRAINZ_TRACKID"),
+                        "By Path", null, null, null, null, null, null, 0, 7, null, null, null)
+                    return listOf(song,
+                        song.copy(id = "2", mbzRecordingId = "bbbbbbbb-2222-3333-4444-555555555555"),
+                        song.copy(id = "3", path = "Set/Hits/02.mp3", mbzRecordingId = null, title = "Elsewhere"),
+                        song.copy(id = "4", path = "Hits/02.mp3", mbzRecordingId = null, title = "Elsewhere"))
+                }
+            }
+            val report = Importer(ctx).run(source, ImportOptions("", "", "", user.id))
+            assertEquals(3, report.unmatched)
+            assertEquals(listOf("New/song.mp3"), ctx.db.read {
+                query("SELECT path FROM track JOIN annotation ON item_id=track.id WHERE play_count=7") { it.string("path") }
+            })
+        } finally { ctx.close(); ctx.db.close(); root.toFile().deleteRecursively() }
+    }
 
     @Test
     fun importsStarsRatingsPlaysAndPlaylistsThroughEachMatchingRoute() {
@@ -61,6 +94,7 @@ class ImporterTest {
                 check("\"status\":\"ok\"" in body) { "$method failed: $body" }
             }
             remote("star", "id" to ids.getValue("By Path"), "id" to ids.getValue("Only There"), "albumId" to albumId)
+            source.db.write { execute("UPDATE annotation SET play_count = 2, played = NULL WHERE item_id = ?", ids.getValue("By Path")) }
             remote("setRating", "id" to ids.getValue("By MBZ"), "rating" to "4")
             repeat(3) { remote("scrobble", "id" to ids.getValue("By Tags")) }
             remote("createPlaylist", "name" to "Mix", "songId" to ids.getValue("By Tags"), "songId" to ids.getValue("Only There"), "songId" to ids.getValue("By Path"))
@@ -84,6 +118,7 @@ class ImporterTest {
                 single("SELECT $column AS v FROM annotation WHERE user_id = ? AND item_id = ?", localUser.id, id) { it.stringOrNull("v") }
             }
             assertTrue(annotation(local.getValue("By Path"), "starred") != null, "the path-matched song is starred")
+            assertEquals("2" to null, annotation(local.getValue("By Path"), "play_count") to annotation(local.getValue("By Path"), "played"), "play count without a date never invents epoch 0")
             assertEquals("4", annotation(local.getValue("By MBZ"), "rating"))
             assertEquals("3", annotation(local.getValue("By Tags"), "play_count"))
             val localAlbum = target.db.read { string("SELECT id FROM album WHERE name = 'First'") }!!

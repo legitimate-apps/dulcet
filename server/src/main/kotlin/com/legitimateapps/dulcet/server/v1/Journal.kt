@@ -53,7 +53,8 @@ class Journal(private val db: Db, dataFolder: Path) {
                 "${saved[2]}\n${saved[3]}".let { it == position(this) || it == string("SELECT value FROM meta WHERE key='$OPENED'") }
             (if (continuous) saved[0] else UUID.randomUUID().toString()).also { saveMarker(this, it) }
         }
-        db.write { execute("DELETE FROM meta WHERE key='$OPENED'") }
+        // The first commit below, prune()'s, takes the remembered position away together with writing the
+        // file: taken away earlier, a hard stop in between would look like another database.
         // Persist the next committed head before committing SQLite. A crash between these two steps
         // leaves an unprovable timeline and therefore rotates the instance rather than accepting it.
         db.beforeCommit {
@@ -61,6 +62,7 @@ class Journal(private val db: Db, dataFolder: Path) {
             if (retentionMillis != DEFAULT_RETENTION) prune(it, System.currentTimeMillis())
             // After pruning, so that a row past the retention time still moves the floor.
             if (previousHead != null) dropSuperseded(it, previousHead)
+            it.execute("DELETE FROM meta WHERE key='$OPENED'")
             saveMarker(it, instanceId)
         }
         prune()
@@ -320,6 +322,16 @@ class Journal(private val db: Db, dataFolder: Path) {
         internal fun rememberOpened(s: Db.Session) = with(s) {
             if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('api_journal','meta')") == 2L)
                 execute("INSERT OR IGNORE INTO meta(key,value) VALUES('$OPENED',?)", position(this))
+        }
+
+        /** Records the pre-write position inside the transaction when `api-timeline` matches it, without touching the file. */
+        internal fun rememberExternalWrite(s: Db.Session, dataFolder: Path) = with(s) {
+            val marker = dataFolder.resolve("api-timeline")
+            if (!Files.exists(marker) || long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('api_journal','meta')") != 2L) return@with
+            val saved = runCatching { Files.readString(marker).split('\n') }.getOrNull() ?: return@with
+            val current = position(this)
+            if (saved.size >= 4 && "${saved[2]}\n${saved[3]}" == current)
+                execute("INSERT OR REPLACE INTO meta(key,value) VALUES('$OPENED',?)", current)
         }
 
         private fun position(s: Db.Session) = "${head(s)}\n${stamp(s)}"

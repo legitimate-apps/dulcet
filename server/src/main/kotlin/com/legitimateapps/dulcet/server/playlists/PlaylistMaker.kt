@@ -77,11 +77,12 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
 
     // ---- what the app reads ------------------------------------------------------------------------------------
 
-    /** Outlines that suit now, newest first, and every request with a playlist or a job. */
+    /** Outlines that suit now, newest first, and every request with a playlist or a job. The last ideas stay until there are new ones. */
     fun list(user: User): List<JsonObject> = db.read {
         val all = query("SELECT * FROM api_playlist_recipe WHERE user_id=? AND passed IS NULL ORDER BY created DESC,id", user.id, map = ::recipe).map { it to latest(user.id, it.id) }
         val (outlines, rest) = all.partition { (recipe, job) -> recipe.origin == SUGGESTED && recipe.playlist == null && job?.state !in ACTIVE }
-        (outlines.filter { (recipe) -> (recipe.expires ?: Long.MAX_VALUE) > clock() }.take(MOST_OUTLINES) + rest).map { (recipe, job) -> json(user, recipe, job) }
+        val last = outlines.firstOrNull()?.first?.created ?: 0
+        (outlines.filter { (recipe) -> (recipe.expires ?: Long.MAX_VALUE) > clock() || recipe.created > last - MINUTE }.take(MOST_OUTLINES) + rest).map { (recipe, job) -> json(user, recipe, job) }
     }
     fun get(user: User, id: String): JsonObject = db.read {
         val recipe = recipe(user.id, id) ?: outline(user, id) ?: throw ApiProblem(404, "not-found")
@@ -95,7 +96,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         return j("id" to recipe.id, "type" to "playlistRecipe", "origin" to recipe.origin, "title" to (recipe.playlist?.let { string("SELECT name FROM playlist WHERE id=?", it) } ?: recipe.title), "request" to recipe.request, "seeds" to recipe.seeds.map { j("type" to it.type, "id" to it.id) }, "because" to recipe.because, "maker" to recipe.maker, "state" to state,
             "kind" to job?.kind.takeIf { state in ACTIVE }, "progress" to if (state == "working") progress(going, job!!) else null, "problem" to job?.problem?.takeIf { state !in ACTIVE }, "questions" to recipe.questions?.let(Json::parseToJsonElement),
             "playlistId" to recipe.playlist, "madeAt" to recipe.made?.let { iso(it.at) }, "newSongs" to recipe.newSongs, "canUndo" to (recipe.previous != null && recipe.playlist != null && ctx.apiUserData.lines(recipe.playlist).map { it.second } == recipe.made?.songs?.map { it.track }),
-            "createdAt" to iso(recipe.created), "expiresAt" to if (state == "open") recipe.expires?.let(::iso) else null)
+            "createdAt" to iso(recipe.created), "expiresAt" to if (state == "open") recipe.expires?.takeIf { it > clock() }?.let(::iso) else null)
     }
     /** What a request can be pictured with, as `coverArt` ids: the albums of its playlist or, while that is being made, of the songs looked at last, and before that what it starts from. */
     fun covers(recipe: JsonObject): List<String> = db.read {

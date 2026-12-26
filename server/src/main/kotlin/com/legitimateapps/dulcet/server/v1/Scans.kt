@@ -18,6 +18,20 @@ class ApiScans(private val ctx:ServerContext) {
             .forEach { (id,value) -> execute("UPDATE api_scan SET payload=? WHERE id=?",JsonObject(value+j("state" to "failed","finishedAt" to iso(System.currentTimeMillis()),"error" to "Scan interrupted by server restart; request a new scan")).toString(),id) }
     } }
     private val observed=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val pending=java.util.concurrent.ConcurrentHashMap<String,JsonObject>()
+
+    private fun save(id:String,completed:JsonObject,delay:Long=1) {
+        if(ctx.db.closed) return
+        try {
+            ctx.db.write { execute("UPDATE api_scan SET payload=? WHERE id=?",completed.toString(),id) }
+            pending.remove(id)
+            observed.remove(id)
+        } catch(_:Exception) {
+            java.util.concurrent.CompletableFuture.delayedExecutor(delay,java.util.concurrent.TimeUnit.SECONDS)
+                .execute { save(id,completed,minOf(60L,delay*2)) }
+        }
+    }
+
     private fun observe(run:com.legitimateapps.dulcet.server.scan.Scanner.Run,value:JsonObject) {
         if(!observed.add(run.id)) return
         run.completion.whenComplete { result,error ->
@@ -29,16 +43,20 @@ class ApiScans(private val ctx:ServerContext) {
                     if(result.refused!=null) j("error" to result.refused) else j()
             }
             val completed=JsonObject(value+outcome+j("finishedAt" to iso(System.currentTimeMillis())))
-            try { ctx.db.write { execute("UPDATE api_scan SET payload=? WHERE id=?",completed.toString(),run.id) } }
-            finally { observed.remove(run.id) }
+            pending[run.id]=completed
+            // Joining a scan that just finished can run this callback inside the request transaction.
+            if(ctx.db.heldByCurrentThread()) com.legitimateapps.dulcet.server.api.launchBackground { save(run.id,completed) }
+            else save(run.id,completed)
         }
     }
-    private fun find(id:String):JsonObject?=ctx.db.read { string("SELECT payload FROM api_scan WHERE id=?",id)?.let { Json.parseToJsonElement(it).jsonObject } }
+    private fun find(id:String):JsonObject?=pending[id] ?: ctx.db.read { string("SELECT payload FROM api_scan WHERE id=?",id)?.let { Json.parseToJsonElement(it).jsonObject } }
     fun install(plain:Route) {
         val route=plain.whole(ctx)
         route.get("/admin/scans") {
             call.principal(ctx,"admin")
-            call.send(j("items" to ctx.db.read { query("SELECT payload FROM api_scan ORDER BY created DESC,id DESC LIMIT 100") { Json.parseToJsonElement(it.string("payload")) } }))
+            call.send(j("items" to ctx.db.read { query("SELECT id,payload FROM api_scan ORDER BY created DESC,id DESC LIMIT 100") {
+                pending[it.string("id")] ?: Json.parseToJsonElement(it.string("payload"))
+            } }))
         }
         route.get("/admin/scans/{scanId}") {
             call.principal(ctx,"admin");call.send(find(call.parameters["scanId"]!!) ?: throw ApiProblem(404,"not-found"))

@@ -82,6 +82,7 @@ class LyricsSafetyTest {
     @Test fun oversizedSidecarIsRejected() {
         seed("giant wave ".repeat(30000))
         assertEquals(0L, ctx.db.read { long("SELECT count(*) FROM lyric_index") })
+        assertTrue(ctx.lyrics.forTrack(ctx.db.read { string("SELECT id FROM track LIMIT 1")!! })!!.isEmpty())
     }
 
     private fun observe(action: (String) -> Unit) {

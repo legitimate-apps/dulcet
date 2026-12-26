@@ -7,6 +7,9 @@ import com.legitimateapps.dulcet.server.media.OutputFormat
 import com.legitimateapps.dulcet.server.media.SourceIdentity
 import com.legitimateapps.dulcet.server.media.Mp3Cache
 import com.legitimateapps.dulcet.server.media.Mp3Layout
+import com.legitimateapps.dulcet.server.media.transcodeFile
+import com.legitimateapps.dulcet.server.media.transcodeKey
+import com.legitimateapps.dulcet.server.media.transcodeStamp
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
@@ -33,6 +36,9 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
 private data class Media(val id: String, val path: Path, val suffix: String, val contentType: String, val bitrate: Int, val codec: String?, val channels: Int?, val sampleRate: Int?, val bitDepth: Int?, val duration: Double = 0.0)
+
+/** A long song in studio quality fits. */
+private const val FLAC_ROOM = 512L * 1024 * 1024
 
 /** stream, download, getCoverArt, getTranscodeDecision, getTranscodeStream, getLyrics, getLyricsBySongId. */
 fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
@@ -68,7 +74,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         return (if (call.param("rendition") == "atmos") atmos(id, call) else media(id, call)) ?: throw SubsonicError.notFound("Song")
     }
 
-    val cacheRoot = ctx.config.dataFolder.resolve("cache").resolve("transcode")
+    val cacheRoot = ctx.transcodeCache
 
     /**
      * Legacy CBR MP3 uses a sparse, range-addressable cache. Other zero-offset transcodes
@@ -77,53 +83,59 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
      * whole transcode, one conversion for all who ask meanwhile; one without a range streams live while the cache
      * file is written beside it.
      */
-    suspend fun transcode(call: Call, media: Media, format: OutputFormat, bitrate: Int, channels: Int?, offset: Int, legacy: Boolean = false) {
+    suspend fun transcode(call: Call, media: Media, format: OutputFormat, bitrate: Int, channels: Int?, offset: Int, legacy: Boolean = false): Unit = ctx.wholeSongs.Conversion(media.path).use { conversion ->
         val type = ContentType.parse(format.contentType)
         val prefetch = listOf("Purpose", "Sec-Purpose").any {
             call.ktor.request.headers[it]?.contains("prefetch", ignoreCase = true) == true
         }
         if (offset > 0) {
-            val process = withContext(Dispatchers.IO) { ctx.transcoder.start(media.path, format, bitrate, channels, offset, prefetch) }
+            val process = withContext(Dispatchers.IO) {
+                conversion.start()
+                ctx.transcoder.start(media.path, format, bitrate, channels, offset, prefetch)
+            }
             call.ktor.respond(ProcessContent(call, process, type, null, null))
-            return
+            return@use
         }
         val identity = withContext(Dispatchers.IO) { SourceIdentity.read(media.path) }
-        // The mark leaves behind the FLACs kept before their header named the song's length.
-        val made = if (format == OutputFormat.FLAC) "flac-2" else format.name
-        val stamp = "${media.path}|$identity|$made|$bitrate|${channels ?: 0}"
-        fun digest(value: String) = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
-            .take(16).joinToString("") { "%02x".format(it) }
+        val stamp = transcodeStamp(media.path, identity, format, bitrate, channels)
         if (legacy && format == OutputFormat.MP3 && channels == null && bitrate in Mp3Layout.rates &&
             media.duration > 0 && media.duration <= Int.MAX_VALUE) {
-            withContext(Dispatchers.IO) {
+            val served = withContext(Dispatchers.IO) {
                 val layout = Mp3Layout(bitrate, media.duration)
                 val encoder = ctx.transcoder.mp3Version(prefetch)
-                val key = digest("$stamp|$encoder")
+                val key = transcodeKey("$stamp|$encoder")
                 val tag = "cbr2-$key-${layout.length}"
                 val path = cacheRoot.resolve(key.take(2)).resolve("$tag.blocks")
-                Files.createDirectories(path.parent)
-                ctx.mp3Cache.File(media.path, path, layout, identity).use { serveMp3(call, it, "\"$tag\"", prefetch) }
+                val blocks = try {
+                    Files.createDirectories(path.parent)
+                    ctx.mp3Cache.File(media.path, path, layout, identity, conversion::start)
+                } catch (_: java.io.IOException) { return@withContext false }
+                blocks.use { serveMp3(call, it, "\"$tag\"", prefetch) }
+                true
             }
-            return
+            if (served) return@use
         }
-        val key = digest(stamp)
-        val cached = cacheRoot.resolve(key.take(2)).resolve("$key.${format.suffix}")
+        val (key, cached) = transcodeFile(cacheRoot, media.path, identity, format, bitrate, channels)
         withContext(Dispatchers.IO) {
-            suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, ctx.openSongs, cached, type, cached = it) }
+            suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, ctx.wholeSongs, cached, type, cached = it) }
             if (serveReady()) return@withContext
-            Files.createDirectories(cached.parent)
-            if (call.ktor.request.headers[HttpHeaders.Range] != null) {
-                ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch)
+            val readyDir = runCatching { Files.createDirectories(cached.parent) }.isSuccess
+            if (readyDir && call.ktor.request.headers[HttpHeaders.Range] != null) {
+                try { ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch, beforeEncode = conversion::start) }
+                catch (_: java.io.IOException) {}
                 if (serveReady()) return@withContext
-            }
-            val temporary = Files.createTempFile(cached.parent, key, ".part")
-            // Only ffmpeg can write a FLAC's length into the header of the file it keeps.
+            } else if (ctx.transcoder.awaitMaking(cached) && serveReady()) return@withContext
+            // Only ffmpeg can write a FLAC's length into the header of the file it keeps, and it stops altogether when that file has no room left.
             val alone = format == OutputFormat.FLAC
+            // Some drives say 0 when they can't tell.
+            val room = !alone || runCatching { Files.getFileStore(cached.parent).usableSpace }.getOrDefault(0L) !in 1 until FLAC_ROOM
+            val temporary = if (!readyDir || !room) null else try { Files.createTempFile(cached.parent, key, ".part") } catch (_: java.io.IOException) { null }
             val process = try {
+                conversion.start()
                 ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch, file = temporary.takeIf { alone })
-            } catch (error: Exception) { Files.deleteIfExists(temporary); throw error }
+            } catch (error: Exception) { temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
             try { call.ktor.respond(ProcessContent(call, process, type, temporary, cached, copies = !alone)) }
-            catch (error: Exception) { process.destroyForcibly(); Files.deleteIfExists(temporary); throw error }
+            catch (error: Exception) { process.destroyForcibly(); temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
         }
     }
 
@@ -135,7 +147,6 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             val media = requested(call)
             ctx.serviceSongs.ahead(call.user.id, media.id)
-            ctx.wholeSongs.read(media.path)
             val format = call.param("format")?.takeIf(String::isNotEmpty)
             val maxBitRate = call.int("maxBitRate", 0)
             val offset = call.int("timeOffset", 0)
@@ -148,7 +159,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 else -> null
             }
             if (target == null || (target.suffix.equals(media.suffix, true) && maxBitRate == 0 && offset == 0)) {
-                serveFile(call, ctx.openSongs, media.path, ContentType.parse(media.contentType))
+                serveFile(call, ctx.wholeSongs, media.path, ContentType.parse(media.contentType))
             } else {
                 val bitrate = if (maxBitRate > 0) maxBitRate else defaultBitrate(target)
                 transcode(call, media, target, bitrate, null, offset, legacy = true)
@@ -157,13 +168,13 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         },
         "download" to { call ->
             val media = requested(call)
-            serveFile(call, ctx.openSongs, media.path, ContentType.parse(media.contentType), attachment = true)
+            serveFile(call, ctx.wholeSongs, media.path, ContentType.parse(media.contentType), attachment = true)
             Reply.Handled
         },
         "getCoverArt" to { call ->
             val id = call.required("id")
             val image = withContext(Dispatchers.IO) {
-                if (ctx.serviceSongs.isId(id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
+                com.legitimateapps.dulcet.server.streaming.ServiceKind.symbol(id)?.let { com.legitimateapps.dulcet.server.media.Image(it, "image/png") } ?: if (ctx.serviceSongs.isId(id) || ctx.serviceSongs.isShown(call.user.id, id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
             } ?: throw SubsonicError.notFound("Artwork")
             // An artist's stand-in for a photo the Connections layer may still supply is kept briefly, not for years.
             call.ktor.response.headers.append(HttpHeaders.CacheControl, "private, max-age=${image.cacheSeconds ?: 315360000}")
@@ -200,7 +211,6 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 return@stream Reply.Handled
             }
             ctx.serviceSongs.ahead(call.user.id, media.id)
-            ctx.wholeSongs.read(media.path)
             transcode(call, media, decoded.format, decoded.bitrateKbps, decoded.channels, call.int("offset", 0))
             Reply.Handled
         },
@@ -401,7 +411,7 @@ private class Lease(private val call: Call) {
  * Serves a file with single-range support: 200 with the whole file, 206 for a range, 416 when unsatisfiable.
  * By its mark a download that was cut off goes on where it stopped, and starts anew when the file has changed since.
  */
-private suspend fun serveFile(call: Call, songs: com.legitimateapps.dulcet.server.media.OpenSongs, path: Path, type: ContentType, attachment: Boolean = false, cached: FileChannel? = null) {
+private suspend fun serveFile(call: Call, songs: com.legitimateapps.dulcet.server.media.WholeSongs, path: Path, type: ContentType, attachment: Boolean = false, cached: FileChannel? = null) {
     val identity = if (cached == null) withContext(Dispatchers.IO) { SourceIdentity.read(path) } else null
     val length = identity?.size ?: cached!!.size()
     // What is kept has its source and its making in its name.
@@ -413,14 +423,14 @@ private suspend fun serveFile(call: Call, songs: com.legitimateapps.dulcet.serve
     extra.add(HttpHeaders.AcceptRanges to "bytes")
     if (attachment) extra.add(HttpHeaders.ContentDisposition to "attachment; filename=\"${path.fileName.toString().replace("\"", "")}\"")
     when {
-        range == null -> call.ktor.respond(FileContent(call, songs, path, 0, length, type, HttpStatusCode.OK, extra, cached))
+        range == null -> call.ktor.respond(FileContent(call, songs, path, 0, length, type, HttpStatusCode.OK, extra, cached, !attachment))
         range.first < 0 -> {
             call.ktor.response.headers.append(HttpHeaders.ContentRange, "bytes */$length")
             call.ktor.respond(HttpStatusCode.RequestedRangeNotSatisfiable, "")
         }
         else -> {
             extra.add(HttpHeaders.ContentRange to "bytes ${range.first}-${range.last}/$length")
-            call.ktor.respond(FileContent(call, songs, path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra, cached))
+            call.ktor.respond(FileContent(call, songs, path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra, cached, !attachment))
         }
     }
 }
@@ -448,7 +458,7 @@ internal fun parseRange(header: String, length: Long): LongRange? {
 
 private class FileContent(
     private val call: Call,
-    private val songs: com.legitimateapps.dulcet.server.media.OpenSongs,
+    private val songs: com.legitimateapps.dulcet.server.media.WholeSongs,
     private val path: Path,
     private val start: Long,
     private val length: Long,
@@ -456,6 +466,7 @@ private class FileContent(
     override val status: HttpStatusCode,
     extra: List<Pair<String, String>>,
     private val cached: FileChannel?,
+    private val ahead: Boolean,
 ) : OutgoingContent.WriteChannelContent() {
     override val contentLength: Long = length
     override val headers: Headers = headersOf(*extra.map { it.first to listOf(it.second) }.toTypedArray())
@@ -475,7 +486,7 @@ private class FileContent(
                     remaining -= read
                 }
             }
-            if (cached != null) copy(cached::read) else songs.open(path).use { copy(it::read) }
+            if (cached != null) copy(cached::read) else songs.open(path, ahead).use { copy(it::read) }
         }
     }
 }
@@ -493,7 +504,9 @@ private class ProcessContent(
     override val status: HttpStatusCode = HttpStatusCode.OK
     override suspend fun writeTo(channel: ByteWriteChannel) {
         var complete = false
-        val copy = temporary?.takeIf { copies }?.let { Files.newOutputStream(it) }
+        var copy = temporary?.takeIf { copies }?.let { path ->
+            runCatching { Files.newOutputStream(path) }.onFailure { runCatching { Files.deleteIfExists(path) } }.getOrNull()
+        }
         try {
             withContext(Dispatchers.IO) {
                 val input = process.inputStream
@@ -503,7 +516,14 @@ private class ProcessContent(
                     lease.check()
                     val read = input.read(buffer)
                     if (read < 0) break
-                    copy?.write(buffer, 0, read)
+                    val out = copy
+                    if (out != null) {
+                        try { out.write(buffer, 0, read) } catch (_: java.io.IOException) {
+                            runCatching { out.close() }
+                            copy = null
+                            temporary?.let { runCatching { Files.deleteIfExists(it) } }
+                        }
+                    }
                     channel.writeFully(buffer, 0, read)
                     channel.flush()
                 }
@@ -511,10 +531,12 @@ private class ProcessContent(
             }
         } finally {
             process.destroy()
-            copy?.close()
+            val out = copy
+            val kept = out != null || !copies
+            if (out != null && runCatching { out.close() }.isFailure) complete = false
             if (temporary != null) {
-                if (complete && cached != null) runCatching { Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
-                Files.deleteIfExists(temporary)
+                if (complete && kept && cached != null) runCatching { Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
+                runCatching { Files.deleteIfExists(temporary) }
             }
         }
     }

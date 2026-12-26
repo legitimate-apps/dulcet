@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.api.Catalog
+import com.legitimateapps.dulcet.server.api.DEFAULT_LIBRARY_SHOWS
 import com.legitimateapps.dulcet.server.api.Handler
 import com.legitimateapps.dulcet.server.api.LIBRARY_SHOWS_VALUES
 import com.legitimateapps.dulcet.server.api.libraryShows
@@ -11,8 +12,10 @@ import com.legitimateapps.dulcet.server.api.launchBackground
 import com.legitimateapps.dulcet.server.api.mediaHandlers
 import com.legitimateapps.dulcet.server.api.userDataHandlers
 import com.legitimateapps.dulcet.server.auth.PasswordVault
+import com.legitimateapps.dulcet.server.auth.SlowHash
 import com.legitimateapps.dulcet.server.auth.Users
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.db.Schema
 import com.legitimateapps.dulcet.server.importer.ImportOptions
 import com.legitimateapps.dulcet.server.importer.NavidromeImporter
 import com.legitimateapps.dulcet.server.lyrics.LrcLibProvider
@@ -22,6 +25,8 @@ import com.legitimateapps.dulcet.server.media.TranscodeParams
 import com.legitimateapps.dulcet.server.media.Transcoder
 import com.legitimateapps.dulcet.server.scan.Probe
 import com.legitimateapps.dulcet.server.scan.Scanner
+import com.legitimateapps.dulcet.server.v1.ApiAuth
+import com.legitimateapps.dulcet.server.v1.Journal
 import io.ktor.http.ContentType
 import io.ktor.server.application.Application
 import io.ktor.server.application.call
@@ -38,9 +43,18 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import org.slf4j.LoggerFactory
+import java.io.IOException
+import java.io.PrintStream
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
+import java.nio.file.AccessDeniedException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.StandardOpenOption
+import java.sql.SQLException
 import java.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -73,6 +87,8 @@ data class Config(
     val loudnessWorkers: Int = 1,
     /** Read covers before anybody opens the page that shows them. */
     val coversAhead: Boolean = true,
+    /** Convert rare-format songs to FLAC ahead of time. */
+    val flacsAhead: Boolean = true,
     /** How many playlists one account may ask for in a day: each costs the owner of the maker a run of a model. */
     val playlistsPerDay: Int = 30,
     val atmosFolder: Path? = null,
@@ -99,6 +115,7 @@ data class Config(
                 port = value("port", "4533")!!.toInt(),
                 bind = value("bind", "0.0.0.0")!!,
                 coversAhead = value("covers-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
+                flacsAhead = value("flacs-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
                 playlistsPerDay = value("playlists-per-day", "30")!!.toInt().also { require(it >= 0) },
                 loudnessWorkers = value("loudness-workers", "1")!!.toInt().also { require(it in 0..4) },
                 ffmpeg = value("ffmpeg", "ffmpeg")!!,
@@ -141,6 +158,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     // Before the journal, which may forget rows in the same commit.
     internal val knownWords = com.legitimateapps.dulcet.server.api.NameSearch(db).words
     val users = Users(db, PasswordVault(key))
+    val accountGuesses = com.legitimateapps.dulcet.server.auth.AccountGuesses()
     val journal = com.legitimateapps.dulcet.server.v1.Journal(db, config.dataFolder)
     val connections = Connections(this)
     val testing = com.legitimateapps.dulcet.server.v1.TestMode(this)
@@ -163,6 +181,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     internal val playlistPictures = com.legitimateapps.dulcet.server.media.PlaylistPictures(db, access, songPictures)
     val catalog = Catalog(db, access).also { it.ownPictures = songPictures::albums }
     internal val songOrders = com.legitimateapps.dulcet.server.api.SongOrders(db, access)
+    internal val librarySnapshots = com.legitimateapps.dulcet.server.api.LibrarySnapshots(db, access)
     internal val catalogCounts = com.legitimateapps.dulcet.server.api.CatalogCounts(db, access, catalog)
     val home = HomeRecommendations(this)
     val radioSkips = RadioSkips(db)
@@ -203,11 +222,12 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val playlistMaker = com.legitimateapps.dulcet.server.playlists.PlaylistMaker(this)
     val playlistFolders = com.legitimateapps.dulcet.server.playlists.PlaylistFolders(this)
     val smartPlaylists = com.legitimateapps.dulcet.server.playlists.SmartPlaylists(this)
-    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
-    override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
-    val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder).also { it.kept = apiMedia::picture }
+    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request(); flacsAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
+    override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); flacsAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder, scanner).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
-    internal val openSongs = com.legitimateapps.dulcet.server.media.OpenSongs()
+    internal val transcodeCache: Path = config.dataFolder.resolve("cache").resolve("transcode")
+    private val openSongs = com.legitimateapps.dulcet.server.media.OpenSongs()
     internal val wholeSongs = com.legitimateapps.dulcet.server.media.WholeSongs(openSongs)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
     private var loudness: com.legitimateapps.dulcet.server.media.Loudness? = null
@@ -227,6 +247,12 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         if (!config.coversAhead) return
         coversAhead = com.legitimateapps.dulcet.server.v1.CoversAhead(this) { scanner.isScanning || transcoder.active || waiting.any() }
         coversAhead?.request()
+    }
+    private var flacsAhead: com.legitimateapps.dulcet.server.media.FlacsAhead? = null
+    fun startFlacsAhead() {
+        if (!config.flacsAhead) return
+        flacsAhead = com.legitimateapps.dulcet.server.media.FlacsAhead(this) { scanner.isScanning || transcoder.active || waiting.any() }
+        flacsAhead?.request()
     }
     /** Songs from streaming services, played through Music Assistant where one is configured. */
     internal val streamingSecret: String = java.security.MessageDigest.getInstance("SHA-256").digest(key + "streamingPlayers".toByteArray()).take(16).joinToString("") { "%02x".format(it) }
@@ -263,7 +289,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         { call -> com.legitimateapps.dulcet.server.api.authorizeRest(this, call); handler(call) }
     }
 
-    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), db = db, clientAddresses = config.clientAddresses, auth = apiAuth)
+    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), db = db, clientAddresses = config.clientAddresses, auth = apiAuth, accountGuesses = accountGuesses)
 }
 
 fun Application.dulcetModule(ctx: ServerContext) {
@@ -284,6 +310,7 @@ fun Application.dulcetModule(ctx: ServerContext) {
             delay(60_000)
             // A pass that fails must not end the ones after it; one that the closing server cuts short is no failure.
             runCatching { ctx.apiAuth.maintenance() }.onFailure { if (isActive) log.warn("sign-in maintenance failed", it) }
+            runCatching { ctx.apiEvents.maintenance() }.onFailure { if (isActive) log.warn("event maintenance failed", it) }
             runCatching { ctx.journal.prune() }.onFailure { if (isActive) log.warn("change journal maintenance failed", it) }
         }
     }
@@ -304,7 +331,8 @@ fun Application.dulcetModule(ctx: ServerContext) {
         }
     }
     routing {
-        get("/") { call.respondText("Dulcet Server $SERVER_VERSION\n", ContentType.Text.Plain) }
+        // Where somebody looks first who has just started it: the address that worked here is the one the app wants.
+        get("/") { call.respondText("Dulcet Server $SERVER_VERSION\n\nIt is running. In the Dulcet app, enter the address of this page as the server address.\n", ContentType.Text.Plain) }
         val prefixes = if (ctx.config.routes.isEmpty()) listOf("") else (ctx.config.routes.map { it.prefix } + ctx.config.legacyOwnershipAnchors.map { java.net.URI(it).rawPath.orEmpty().trimEnd('/') }).distinct()
         prefixes.forEach { prefix ->
             // Separate subtrees prevent Ktor from merging root/nested path nodes and
@@ -331,54 +359,187 @@ fun Application.dulcetModule(ctx: ServerContext) {
 
 private val log = LoggerFactory.getLogger("dulcet-server")
 
+/** Why the server doesn't start: a password that stands in our own examples is known to everybody. */
+internal fun refusal(env: Map<String, String>): String? =
+    if (env["DULCET_ADMIN_PASSWORD"]?.trim()?.lowercase()?.replace('-', ' ') != "change me") null
+    else "Dulcet Server doesn't start with the example's password: write your own in the line DULCET_ADMIN_PASSWORD (in compose.yml, or wherever you set it), and start it again."
+
+private class CliException(val code: Int, override val message: String) : RuntimeException(message)
+
+private val heldLocks = java.util.concurrent.ConcurrentHashMap.newKeySet<Path>()
+
+/** Process-level exclusive lock on `server.lock`. The file stays on disk so another process never locks a new inode. */
+internal fun tryServerLock(dataFolder: Path): AutoCloseable? {
+    Files.createDirectories(dataFolder)
+    val file = dataFolder.toAbsolutePath().normalize().resolve("server.lock")
+    // POSIX fcntl releases every lock a process holds on an inode when any descriptor to it closes.
+    if (!heldLocks.add(file)) return null
+    val channel = try { FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE) }
+        catch (error: Throwable) { heldLocks.remove(file); throw error }
+    val lock = try { channel.tryLock() } catch (_: OverlappingFileLockException) { null }
+        catch (error: Throwable) { runCatching { channel.close() }; heldLocks.remove(file); throw error }
+    if (lock == null) { runCatching { channel.close() }; heldLocks.remove(file); return null }
+    return AutoCloseable { try { runCatching { lock.release() }; runCatching { channel.close() } } finally { heldLocks.remove(file) } }
+}
+
+/** A lock file error never stops `serve`; a held lock is waited out briefly for a stopping server. */
+internal fun acquireServeLock(dataFolder: Path, err: PrintStream, waitMillis: Long = 60_000L): AutoCloseable {
+    fun attempt(): AutoCloseable? = try { tryServerLock(dataFolder) } catch (error: IOException) {
+        log.warn("could not lock {}/server.lock ({}); continuing anyway", dataFolder, describeIo(error))
+        AutoCloseable {}
+    }
+    attempt()?.let { return it }
+    err.println("Waiting for another dulcet-server on $dataFolder to stop...")
+    val deadline = System.nanoTime() + waitMillis * 1_000_000L
+    while (System.nanoTime() < deadline) {
+        Thread.sleep(minOf(250L, ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)))
+        attempt()?.let { return it }
+    }
+    throw CliException(1, "Another dulcet-server is still running on $dataFolder; stop it before starting a new one.")
+}
+
+private fun describeIo(error: IOException): String = when (error) {
+    is AccessDeniedException -> "Permission denied: ${error.file}${error.reason?.let { " ($it)" } ?: ""}"
+    is NoSuchFileException -> "File not found: ${error.file}"
+    is FileSystemException -> listOfNotNull(error.reason, error.file).joinToString(": ").ifEmpty { error.toString() }
+    else -> error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
+}
+
+private val TOP_USAGE = """
+    usage: dulcet-server [serve|scan|user|import] [--music=DIR --data=DIR --port=N]
+      serve   start the server
+      scan    scan the music folder
+      user    manage accounts (run `dulcet-server user` for help)
+      import  import user data from another server
+""".trimIndent()
+
+private val USER_USAGE = """
+    usage:
+      dulcet-server user add <name> [--admin]
+      dulcet-server user list
+      dulcet-server user token <name> [--scopes=scope,scope]
+      dulcet-server user library <name> [everything|added]
+
+    Password for `user add`: set DULCET_USER_PASSWORD or enter it at the prompt
+    (a password argument after <name> is accepted too, though visible to other local users).
+""".trimIndent()
+
 fun main(argv: Array<String>) {
+    val code = runCli(argv)
+    if (code != 0) exitProcess(code)
+}
+
+internal fun runCli(
+    argv: Array<String>,
+    env: Map<String, String> = System.getenv(),
+    out: PrintStream = System.out,
+    err: PrintStream = System.err,
+    promptPassword: (() -> String?)? = System.console()?.let { console -> { console.readPassword("Password: ")?.concatToString() } },
+    busyTimeoutMillis: Int = Db.COMMAND_BUSY_TIMEOUT_MILLIS,
+    serveLockWaitMillis: Long = 60_000L,
+): Int {
     val positional = argv.filterNot { it.startsWith("--") }
     val options = argv.filter { it.startsWith("--") }.associate { option ->
         val body = option.removePrefix("--")
         if ('=' in body) body.substringBefore('=') to body.substringAfter('=') else body to "true"
     }
-    val config = Config.load(options)
-    Files.createDirectories(config.dataFolder)
-    val db = Db.open(config.dataFolder.resolve("dulcet.db"))
-    val ctx = ServerContext(config, db)
-    try { when (positional.firstOrNull() ?: "serve") {
-        "serve" -> serve(ctx)
-        "scan" -> {
-            val result = ctx.scanner.scan()
-            kotlinx.coroutines.runBlocking { ctx.wishFulfilment.drain() }
-            ctx.lyricsSearch.awaitIdle()
-            println("scan: $result")
+    return try {
+        when (positional.firstOrNull() ?: "serve") {
+            "serve" -> {
+                refusal(env)?.let { throw CliException(2, it) }
+                val config = Config.load(options, env)
+                acquireServeLock(config.dataFolder, err, serveLockWaitMillis).use {
+                    Db.open(config.dataFolder.resolve("dulcet.db")).use { db ->
+                        ServerContext(config, db).use { ctx -> serve(ctx, env) }
+                    }
+                }
+            }
+            "scan" -> {
+                val config = Config.load(options, env)
+                val lock = tryServerLock(config.dataFolder)
+                    ?: throw CliException(1, "Dulcet Server is running on ${config.dataFolder}; it looks for new music by itself, or at once after POST /dulcet/v1/admin/scans or /rest/startScan. To scan from here, stop it first.")
+                lock.use {
+                    Db.open(config.dataFolder.resolve("dulcet.db")).use { db ->
+                        ServerContext(config, db).use { ctx ->
+                            val result = ctx.scanner.scan()
+                            kotlinx.coroutines.runBlocking { ctx.wishFulfilment.drain() }
+                            ctx.lyricsSearch.awaitIdle()
+                            out.println("scan: $result")
+                        }
+                    }
+                }
+            }
+            "user" -> userCommand(dataFolder(options, env), positional.drop(1), options, env, out, promptPassword, busyTimeoutMillis)
+            "import" -> importCommand(positional.drop(1), options, env, out)
+            else -> throw CliException(2, TOP_USAGE)
         }
-        "user" -> userCommand(ctx, positional.drop(1), options)
-        "import" -> importCommand(ctx, positional.drop(1), options)
-        else -> {
-            System.err.println("usage: dulcet-server [serve|scan|user add <name> <password> [--admin]|import navidrome --url=.. --user=.. --password=.. --into=<user> [--dry-run]] [--music=DIR --data=DIR --port=N]")
-            exitProcess(2)
-        }
+        0
+    } catch (error: CliException) {
+        err.println(error.message)
+        error.code
+    } catch (error: IllegalArgumentException) {
+        err.println(error.message ?: "Invalid argument.")
+        2
+    } catch (error: SQLException) {
+        val busy = error is org.sqlite.SQLiteException && (error.resultCode.code and 0xff) in setOf(5, 6)
+        err.println(if (busy) "Database is busy after waiting ${busyTimeoutMillis / 1000} seconds; try again once the current server operation finishes." else "Database error: ${error.message}")
+        1
+    } catch (error: IOException) {
+        err.println(describeIo(error))
+        1
+    } catch (error: UnsupportedOperationException) {
+        err.println(error.message ?: "Unsupported operation.")
+        1
     }
-    } finally { ctx.close();db.close() }
 }
 
-private fun serve(ctx: ServerContext) {
-    val env = System.getenv()
+private fun dataFolder(options: Map<String, String>, env: Map<String, String>): Path =
+    Paths.get(options["data"] ?: env["DULCET_DATA"] ?: "./data").toAbsolutePath().normalize()
+
+private fun openExisting(dataFolder: Path, busyTimeoutMillis: Int, vararg tables: String): Db {
+    val file = dataFolder.resolve("dulcet.db")
+    if (!Files.isRegularFile(file)) throw CliException(1, "No database found in $dataFolder; start dulcet-server serve first, or pass --data=DIR.")
+    val db = Db.openExisting(file, busyTimeoutMillis)
+    try {
+        db.read {
+            val version = long("PRAGMA user_version").toInt()
+            if (version < Schema.VERSION) throw CliException(1, "Database in $dataFolder uses schema version $version (expected ${Schema.VERSION}); start dulcet-server serve once to upgrade it.")
+            if (version > Schema.VERSION) throw CliException(1, "Database in $dataFolder uses newer schema version $version (expected ${Schema.VERSION}); use the matching version of dulcet-server.")
+            val missing = tables.any { long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", it) == 0L } ||
+                ("user" in tables && (query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" } || long("SELECT EXISTS(SELECT 1 FROM user WHERE password_hash IS NULL)") != 0L))
+            if (missing) throw CliException(1, "Database in $dataFolder is not ready for this command; start dulcet-server serve once first.")
+        }
+        return db
+    } catch (error: Throwable) {
+        runCatching { db.close() }.onFailure { error.addSuppressed(it) }
+        throw error
+    }
+}
+
+private fun serve(ctx: ServerContext, env: Map<String, String>) {
     val adminUser = env["DULCET_ADMIN_USER"]
     val adminPassword = env["DULCET_ADMIN_PASSWORD"]
     if (adminUser != null && adminPassword != null && ctx.users.find(adminUser) == null) {
         ctx.users.create(adminUser, adminPassword, isAdmin = true)
         log.info("created admin user from DULCET_ADMIN_USER")
     }
-    if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> <password> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
-    fun sweepTranscodes() {
-        runCatching { ctx.mp3Cache.sweep(ctx.config.dataFolder.resolve("cache/transcode")) }
-            .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
-    }
-    sweepTranscodes()
+    if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
+    val transcodeSweep = Thread({
+        try {
+            while (!Thread.currentThread().isInterrupted) {
+                runCatching { ctx.mp3Cache.sweep(ctx.transcodeCache) }
+                    .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
+                Thread.sleep(5 * 60_000L)
+            }
+        } catch (_: InterruptedException) {}
+    }, "transcode-sweep").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     // Reserve the scan synchronously before any measurement can be admitted.
     if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
     ctx.lyricsSearch.request()
     ctx.startLoudness()
     ctx.startFirstYears()
     ctx.startCoversAhead()
+    ctx.startFlacsAhead()
     ctx.playlistMaker.start()
     ctx.smartPlaylists.start()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
@@ -390,7 +551,6 @@ private fun serve(ctx: ServerContext) {
             while (true) {
                 Thread.sleep(ctx.config.watchSeconds * 1000)
                 runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.toString()) }
-                sweepTranscodes()
             }
         }, "rescan").apply { isDaemon = true }.start()
     }
@@ -405,47 +565,136 @@ private fun serve(ctx: ServerContext) {
     }, "artwork-sweep").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     log.info("Dulcet Server {} on {}:{}, music {}", SERVER_VERSION, ctx.config.bind, ctx.config.port, ctx.config.musicFolder.fileName)
     try { embeddedServer(CIO, port = ctx.config.port, host = ctx.config.bind) { dulcetModule(ctx) }.start(wait = true) }
-    finally { artworkSweep.interrupt() }
+    finally { transcodeSweep.interrupt(); artworkSweep.interrupt() }
 }
 
-private fun userCommand(ctx: ServerContext, args: List<String>, options: Map<String, String>) {
+private fun userCommand(
+    dataFolder: Path,
+    args: List<String>,
+    options: Map<String, String>,
+    env: Map<String, String>,
+    out: PrintStream,
+    promptPassword: (() -> String?)?,
+    busyTimeoutMillis: Int,
+) {
     when (args.firstOrNull()) {
         "add" -> {
-            val name = args.getOrNull(1) ?: error("user add <name> <password>")
-            val password = args.getOrNull(2) ?: System.getenv("DULCET_USER_PASSWORD") ?: System.console()?.readPassword("Password: ")?.concatToString() ?: error("Set DULCET_USER_PASSWORD or supply the password interactively")
-            if (ctx.users.find(name) != null) ctx.users.setPassword(name, password) else ctx.users.create(name, password, options["admin"] == "true")
-            println("user $name ready")
+            if (args.size !in 2..3) throw CliException(2, "usage: dulcet-server user add <name> [--admin]")
+            val name = args[1]
+            if (name.isBlank()) throw CliException(2, "User name cannot be empty.")
+            val adminOption = options["admin"]
+            if (adminOption != null && adminOption !in setOf("true", "false")) throw CliException(2, "Expected --admin or --admin=true|false.")
+            val isAdmin = adminOption == "true"
+            val password = when {
+                args.size >= 3 -> args[2]
+                "DULCET_USER_PASSWORD" in env -> env.getValue("DULCET_USER_PASSWORD")
+                promptPassword != null -> promptPassword() ?: throw CliException(2, "No password entered.")
+                else -> throw CliException(2, "No terminal for a password prompt; set DULCET_USER_PASSWORD or run with an interactive terminal.")
+            }
+            if (password.isEmpty()) throw CliException(2, "Password cannot be empty.")
+            val dbFile = dataFolder.resolve("dulcet.db")
+            if (!Files.exists(dbFile)) {
+                tryServerLock(dataFolder)?.use {
+                    if (!Files.exists(dbFile)) {
+                        val vault = PasswordVault.fromDataFolder(dataFolder)
+                        Db.open(dbFile).use { db ->
+                            db.write { ApiAuth.install(this) }
+                            Users(db, vault).create(name, password, isAdmin)
+                        }
+                        out.println("user $name ready")
+                        return
+                    }
+                }
+            }
+            openExisting(dataFolder, busyTimeoutMillis, "user").use { db ->
+                val vault = PasswordVault.fromDataFolder(dataFolder)
+                val users = Users(db, vault)
+                val sealed = vault.seal(password)
+                val hash = SlowHash.hash(password)
+                db.write {
+                    Journal.rememberExternalWrite(this, dataFolder)
+                    if (Users.find(this, name) != null) users.setPasswordSealed(this, name, sealed, hash)
+                    else users.createSealed(this, name, sealed, hash, isAdmin)
+                }
+            }
+            out.println("user $name ready")
         }
-        "list" -> ctx.users.all().forEach { println("${it.name}${if (it.isAdmin) " (admin)" else ""}") }
+        "list" -> {
+            if (args.size != 1) throw CliException(2, "usage: dulcet-server user list")
+            openExisting(dataFolder, busyTimeoutMillis, "user").use { db ->
+                db.read { Users.all(this) }.forEach { out.println("${it.name}${if (it.isAdmin) " (admin)" else ""}") }
+            }
+        }
         "token" -> {
-            val user = ctx.users.find(args.getOrNull(1) ?: error("user token <name> [--scopes=scope,scope]")) ?: error("Unknown user")
-            val scopes = options["scopes"]?.split(',')?.toSet() ?: com.legitimateapps.dulcet.server.v1.API_SCOPES.filter { it !in com.legitimateapps.dulcet.server.v1.ApiAuth.ADMIN_SCOPES || user.isAdmin }.toSet()
-            println(ctx.apiAuth.bootstrapPersonal(user, scopes))
+            if (args.size != 2) throw CliException(2, "usage: dulcet-server user token <name> [--scopes=scope,scope]")
+            val name = args[1]
+            val requested = options["scopes"]?.let { raw ->
+                val parts = raw.split(',').map(String::trim)
+                if (parts.isEmpty() || parts.any(String::isEmpty)) throw CliException(2, "Scopes list cannot be empty.")
+                val unknown = parts.filter { it !in ApiAuth.SCOPES }
+                if (unknown.isNotEmpty()) throw CliException(2, "Unknown scope: ${unknown.joinToString(", ")}.")
+                parts.toSet()
+            }
+            openExisting(dataFolder, busyTimeoutMillis, "user", "api_grant", "api_credential").use { db ->
+                val user = db.read { Users.find(this, name) } ?: throw CliException(1, "Unknown user: $name")
+                val scopes = requested ?: ApiAuth.SCOPES.filter { it !in ApiAuth.ADMIN_SCOPES || user.isAdmin }.toSet()
+                val forbidden = scopes.filter { it in ApiAuth.ADMIN_SCOPES && !user.isAdmin }
+                if (forbidden.isNotEmpty()) throw CliException(1, "User ${user.name} is not an administrator and cannot hold scope: ${forbidden.joinToString(", ")}.")
+                out.println(ApiAuth.createPersonalToken(db, user, scopes))
+            }
         }
         // The owner's way to set a person's Library, as the person does in the app.
         "library" -> {
-            val user = ctx.users.find(args.getOrNull(1) ?: error("user library <name> [everything|added]")) ?: error("Unknown user")
-            args.getOrNull(2)?.let { shows ->
-                require(shows in LIBRARY_SHOWS_VALUES) { "user library <name> [everything|added]" }
-                ctx.db.write { setLibraryShows(user.id, shows, System.currentTimeMillis()) }
+            if (args.size !in 2..3) throw CliException(2, "usage: dulcet-server user library <name> [everything|added]")
+            val name = args[1]
+            val target = args.getOrNull(2)?.also { shows ->
+                if (shows !in LIBRARY_SHOWS_VALUES) throw CliException(2, "Expected `everything` or `added`, got: $shows.")
             }
-            println("${user.name}: ${ctx.db.read { libraryShows(user.id) }}")
+            val tables = if (target != null) arrayOf("user", "api_profile") else arrayOf("user")
+            openExisting(dataFolder, busyTimeoutMillis, *tables).use { db ->
+                val user = db.read { Users.find(this, name) } ?: throw CliException(1, "Unknown user: $name")
+                val shows = if (target != null) {
+                    db.write {
+                        Journal.rememberExternalWrite(this, dataFolder)
+                        setLibraryShows(user.id, target, System.currentTimeMillis())
+                    }
+                    target
+                } else {
+                    db.read {
+                        if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_profile'") > 0L) libraryShows(user.id)
+                        else DEFAULT_LIBRARY_SHOWS
+                    }
+                }
+                out.println("${user.name}: $shows")
+            }
         }
-        else -> error("user add <name> <password> [--admin] | user list | user library <name> [everything|added]")
+        else -> throw CliException(2, USER_USAGE)
     }
 }
 
-private fun importCommand(ctx: ServerContext, args: List<String>, options: Map<String, String>) {
-    require(args.firstOrNull() == "navidrome") { "only `import navidrome` exists so far" }
-    val into = ctx.users.find(options["into"] ?: error("--into=<dulcet user>")) ?: error("no such Dulcet user")
-    val report = NavidromeImporter(ctx).run(
-        ImportOptions(
-            url = options["url"] ?: error("--url"),
-            username = options["user"] ?: error("--user"),
-            password = options["password"] ?: System.getenv("DULCET_IMPORT_PASSWORD") ?: error("--password or DULCET_IMPORT_PASSWORD"),
-            intoUserId = into.id,
-            dryRun = options["dry-run"] == "true",
-        ),
-    )
-    println(report.summary())
+private fun importCommand(args: List<String>, options: Map<String, String>, env: Map<String, String>, out: PrintStream) {
+    if (args.firstOrNull() != "navidrome") throw CliException(2, "usage: dulcet-server import navidrome --url=URL --user=NAME --into=LOCAL_USER [--password=PW] [--dry-run]")
+    val intoName = options["into"]?.takeIf(String::isNotBlank) ?: throw CliException(2, "Missing --into=<dulcet user>.")
+    val url = options["url"]?.takeIf(String::isNotBlank) ?: throw CliException(2, "Missing --url=<server url>.")
+    val username = options["user"]?.takeIf(String::isNotBlank) ?: throw CliException(2, "Missing --user=<remote user>.")
+    val password = options["password"] ?: env["DULCET_IMPORT_PASSWORD"]
+        ?: throw CliException(2, "Set DULCET_IMPORT_PASSWORD or pass --password=<remote password>.")
+    val config = Config.load(options, env)
+    val lock = tryServerLock(config.dataFolder)
+        ?: throw CliException(1, "Dulcet Server is running on ${config.dataFolder}; stop it before running import, then start it again.")
+    lock.use {
+        Db.open(config.dataFolder.resolve("dulcet.db")).use { db ->
+            ServerContext(config, db).use { ctx ->
+                val into = ctx.users.find(intoName) ?: throw CliException(1, "Unknown Dulcet user: $intoName")
+                val report = try {
+                    NavidromeImporter(ctx).run(
+                        ImportOptions(url = url, username = username, password = password, intoUserId = into.id, dryRun = options["dry-run"] == "true"),
+                    )
+                } catch (error: IllegalStateException) {
+                    throw CliException(1, error.message ?: "Import failed.")
+                }
+                out.println(report.summary())
+            }
+        }
+    }
 }

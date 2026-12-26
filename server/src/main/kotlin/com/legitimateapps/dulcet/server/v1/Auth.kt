@@ -42,7 +42,6 @@ sealed interface DeviceKey {
 
 class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = System::currentTimeMillis) {
     private val db = ctx.db
-    private val random = SecureRandom()
     private val vault = PasswordVault.fromDataFolder(ctx.config.dataFolder)
     private val identities = ClientIdentities { ctx.testing.trustedClient(it) }
     private val cursorCodec by lazy { CursorCodec(ctx) }
@@ -50,32 +49,38 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     /** Each is good for one try. */
     private val challenges = LinkedHashMap<String, Long>()
     private val verifiedBearers = ConcurrentHashMap<String, Pair<String, Long>>()
-    init {
-        db.write {
-            execute("""CREATE TABLE IF NOT EXISTS api_grant(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,kind TEXT NOT NULL,name TEXT NOT NULL,client_id TEXT,verified INTEGER NOT NULL,scopes TEXT NOT NULL,parent_id TEXT REFERENCES api_grant(id),created INTEGER NOT NULL,last_used INTEGER,expires INTEGER,revoked INTEGER NOT NULL DEFAULT 0,password_stamp TEXT NOT NULL,auth_time INTEGER NOT NULL,hint TEXT NOT NULL DEFAULT '')""")
-            execute("""CREATE TABLE IF NOT EXISTS api_credential(id TEXT PRIMARY KEY,grant_id TEXT NOT NULL REFERENCES api_grant(id) ON DELETE CASCADE,kind TEXT NOT NULL,secret_hash TEXT NOT NULL,expires INTEGER NOT NULL,used_at INTEGER,retry_pair BLOB)""")
-            execute("""CREATE TABLE IF NOT EXISTS api_authorization(id TEXT PRIMARY KEY,secret_hash TEXT,client_id TEXT NOT NULL,client_name TEXT NOT NULL,verified INTEGER NOT NULL,redirect_uri TEXT,state TEXT,challenge TEXT,scopes TEXT NOT NULL,user_id TEXT REFERENCES user(id) ON DELETE CASCADE,expires INTEGER NOT NULL,browser_hash TEXT,user_code TEXT UNIQUE,attempts INTEGER NOT NULL DEFAULT 0,poll_at INTEGER NOT NULL DEFAULT 0,interval_sec INTEGER NOT NULL DEFAULT 5,used INTEGER NOT NULL DEFAULT 0)""")
-            if (query("PRAGMA table_info(api_grant)") { it.string("name") }.none { it == "issuance_origin" }) execute("ALTER TABLE api_grant ADD COLUMN issuance_origin TEXT")
-            if (query("PRAGMA table_info(api_authorization)") { it.string("name") }.none { it == "issuer" }) execute("ALTER TABLE api_authorization ADD COLUMN issuer TEXT")
-            // Added to tables that are there, so the server before this one still runs on the same data.
-            for ((table, columns) in listOf("api_grant" to listOf("ended", "device_kind", "let_in_by"), "api_authorization" to listOf("device_kind", "let_in_by", "grant_id"))) {
-                val present = query("PRAGMA table_info($table)") { it.string("name") }
-                (columns - present.toSet()).forEach { execute("ALTER TABLE $table ADD COLUMN $it TEXT") }
+    private val seenGrants = ConcurrentHashMap<String, Long>()
+    /** Caps concurrent unauthenticated slow hash checks so a flood cannot saturate CPU. */
+    private val passwordChecks = kotlinx.coroutines.sync.Semaphore(2)
+    private suspend fun <T> withSlowPermit(call: ApplicationCall, work: () -> T): T {
+        var acquired = false
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                passwordChecks.acquire()
+                acquired = true
             }
-            execute("""CREATE TABLE IF NOT EXISTS api_profile(user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,display_name TEXT,settings TEXT NOT NULL DEFAULT '{}')""")
-            for((action,ref,op) in listOf(Triple("INSERT","NEW","upsert"),Triple("UPDATE","NEW","upsert"),Triple("DELETE","OLD","delete"))) {
-                execute("CREATE TRIGGER IF NOT EXISTS api_profile_${action.lowercase()} AFTER $action ON api_profile BEGIN INSERT INTO api_journal(type,id,user_id,op,at) VALUES('user',$ref.user_id,$ref.user_id,'$op',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END")
+            if (!acquired) {
+                call.response.headers.append(HttpHeaders.RetryAfter, "1")
+                throw ApiProblem(429, "rate-limited")
             }
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { work() }
+        } finally {
+            if (acquired) passwordChecks.release()
         }
+    }
+    private suspend fun checkPassword(call: ApplicationCall, username: String, password: String): AuthOutcome =
+        withSlowPermit(call) { ctx.users.authenticateDulcet(username, password) }
+    private suspend fun verifySecret(call: ApplicationCall, secret: String, stored: String): Boolean =
+        if (stored.startsWith(FAST)) matches(secret, stored) else withSlowPermit(call) { SlowHash.verify(secret, stored) }
+    init {
+        db.write { install(this) }
         maintenance()
     }
-    /** Called by server maintenance; also run on all authentication traffic and startup. */
+    /** Called by server maintenance and on startup. */
     fun maintenance() { db.write {
         execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at<=? AND retry_pair IS NOT NULL",clock()-60_000)
         execute("DELETE FROM api_authorization WHERE expires<=?",clock())
     } }
-    private fun id() = UUID.randomUUID().toString()
-    private fun entropy(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
     private fun sha(value: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(value.toByteArray()))
     private fun ts(value: Long?) = value?.let(::iso)
     private fun scopes(value: String) = value.split(' ').filter { it.isNotBlank() }.toSet()
@@ -83,7 +88,6 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private fun clientScopes(client:ClientIdentity,value:String):Set<String> = parseScopes(value).let { requested ->
         (if(client.verified) requested else requested-setOf("account","devices")-ADMIN_SCOPES).also { if(it.isEmpty()) throw OAuthFailure("invalid_scope") }
     }
-    private fun allowed(user: User, requested: Set<String>) = requested.all { it !in ADMIN_SCOPES || user.isAdmin }
     private fun grant(session: Db.Session, id: String): Grant? = session.single("SELECT * FROM api_grant WHERE id=?", id) {
         Grant(it.string("id"),it.string("user_id"),it.string("kind"),it.string("name"),it.stringOrNull("client_id"),it.bool("verified"),scopes(it.string("scopes")),it.stringOrNull("parent_id"),it.long("created"),it.longOrNull("last_used"),it.longOrNull("expires"),it.bool("revoked"),it.string("password_stamp"),it.long("auth_time"),it.string("hint"),it.stringOrNull("ended"),it.stringOrNull("device_kind"),it.stringOrNull("let_in_by"))
     }
@@ -95,6 +99,19 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         if (g.kind == "oauth" && "offline_access" in g.scopes && (g.lastUsed ?: g.created) + REFRESH_TTL <= clock()) return false
         if (g.kind == "device" && (g.lastUsed ?: g.created) + DEVICE_UNUSED <= clock()) return false
         return g.parent?.let { parent -> grant(s,parent)?.let { it.scopes.containsAll(g.scopes) && active(s,it,seen) } ?: false } ?: true
+    }
+    private fun effectiveDeadline(s: Db.Session, g: Grant): Long? {
+        var best: Long? = null; val seen = mutableSetOf<String>(); var cur: Grant? = g
+        while (cur != null && seen.add(cur.id)) {
+            val end = listOfNotNull(
+                cur.expires,
+                if (cur.kind == "oauth" && "offline_access" in cur.scopes) (cur.lastUsed ?: cur.created) + REFRESH_TTL else null,
+                if (cur.kind == "device") (cur.lastUsed ?: cur.created) + DEVICE_UNUSED else null,
+            ).minOrNull()
+            if (end != null) best = if (best == null) end else minOf(best, end)
+            cur = cur.parent?.let { grant(s, it) }
+        }
+        return best
     }
     fun isActive(tokenId: String): Boolean = db.read { grant(this,tokenId)?.let { active(this,it) } ?: false }
     /** An open stream must obey the presented credential's expiry as well as grant revocation. */
@@ -150,6 +167,10 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         val due=forgetPairs.get()
         if(due<=now && forgetPairs.compareAndSet(due,Long.MAX_VALUE)) db.later("retry-pairs") {
             execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at < ? AND retry_pair IS NOT NULL",clock()-60_000)
+        }
+        if(before==null) {
+            if(seenGrants.size>=1024) seenGrants.entries.removeIf { it.value+DEVICE_REQUEST_TTL<=now }
+            seenGrants[gid]=now
         }
         if(before==null || before+3_600_000<=now) db.later("used:$gid") { execute("UPDATE api_grant SET last_used=? WHERE id=?",clock(),gid) }
     }
@@ -215,21 +236,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             } finally { verifiedBearers.clear() }
         }
     }
-    fun bootstrapPersonal(user: User, scopes: Set<String> = SCOPES): String {
-        require(SCOPES.containsAll(scopes) && allowed(user,scopes))
-        return db.write { createPersonal(this,user,scopes,"Local administrator token",clock()+365L*DAY,null).second }
-    }
-    private fun createGrant(s:Db.Session,user:User,scope:Set<String>,kind:String,name:String,clientId:String?,verified:Boolean,parent:String?,expires:Long?):String {
-        val id = id()
-        s.execute("INSERT INTO api_grant(id,user_id,kind,name,client_id,verified,scopes,parent_id,created,expires,password_stamp,auth_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",id,user.id,kind,name,clientId,verified,scope.sorted().joinToString(" "),parent,clock(),expires,s.string("SELECT password_hash FROM user WHERE id=?",user.id)!!,clock())
-        return id
-    }
-    private fun credential(s:Db.Session,gid:String,kind:String,prefix:String,expires:Long):String {
-        val cid=id(); val secret="dulcet_${prefix}_${cid}.${entropy()}"
-        s.execute("INSERT INTO api_credential(id,grant_id,kind,secret_hash,expires) VALUES(?,?,?,?,?)",cid,gid,kind,SlowHash.hash(secret),expires)
-        s.execute("UPDATE api_grant SET hint=? WHERE id=?",secret.take(14),gid)
-        return secret
-    }
+    fun bootstrapPersonal(user: User, scopes: Set<String> = SCOPES): String =
+        createPersonalToken(db, user, scopes, clock)
+    private fun createGrant(s:Db.Session,user:User,scope:Set<String>,kind:String,name:String,clientId:String?,verified:Boolean,parent:String?,expires:Long?):String =
+        createGrant(s,user,scope,kind,name,clientId,verified,parent,expires,clock())
+    private fun credential(s:Db.Session,gid:String,kind:String,prefix:String,expires:Long):String =
+        credential(s,gid,kind,prefix,expires,id(),null,null)
     private fun matches(secret:String,stored:String)=if(stored.startsWith(FAST)) MessageDigest.isEqual((FAST+sha(secret)).toByteArray(),stored.toByteArray()) else SlowHash.verify(secret,stored)
     /** No child of the device that let it in: taking out an old phone must not sign the TV out. */
     private fun createDevice(s:Db.Session,user:User,name:String,kind:String,letInBy:String?):Pair<String,String> {
@@ -297,7 +309,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         // Over a line that isn't encrypted an app proves instead that it has it (docs/dulcet-api, "Without sending it").
         route.post("/session/challenge") {
             call.response.headers.append(HttpHeaders.CacheControl,"no-store")
-            checkBuckets(call,listOf("ip:${ctx.config.clientAddresses.resolve(call)}"))
+            checkBuckets(call,listOf("ip:${caller(call)}"))
             if(call.configuredRoute()?.authAlias==false) throw ApiProblem(404,"not-found")
             val now=clock();val value=entropy()
             synchronized(challenges) {
@@ -309,7 +321,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         }
         route.post("/session") {
             call.response.headers.append(HttpHeaders.CacheControl,"no-store")
-            checkBuckets(call,listOf("ip:${ctx.config.clientAddresses.resolve(call)}"))
+            checkBuckets(call,listOf("ip:${caller(call)}"))
             if(call.configuredRoute()?.authAlias==false) throw ApiProblem(404,"not-found")
             val b=call.body()
             fun text(name:String,max:Int)=(b[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length<=max } ?: throw ApiProblem(400,"invalid-request")
@@ -319,11 +331,17 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(requested.isEmpty() || !SCOPES.containsAll(requested)) throw ApiProblem(422,"invalid-request")
             // What somebody who reads along could take over is no more than a device's own key may do. This session ends within the hour; a device let in with it stays until somebody removes it.
             if(proof!=null && !DEVICE_SCOPES.containsAll(requested)) throw ApiProblem(403,"permission-denied")
-            limitedUser(call,username.lowercase())
+            checkAccountAttempt(call,username)
             val fresh=proof!=null && synchronized(challenges) { challenges.remove(proof.first) }?.let { it>clock() } ?: false
-            val proven=(if(proof==null) ctx.users.authenticateDulcet(username,password) else if(fresh) ctx.users.authenticateProof(username,proof.first,proof.second) else null) as? AuthOutcome.Ok ?: throw ApiProblem(401,"unauthenticated")
+            val proven=(if(proof==null) checkPassword(call,username,password) else if(fresh) ctx.users.authenticateProof(username,proof.first,proof.second) else null) as? AuthOutcome.Ok ?: run {
+                recordAccountFailure(call,username)
+                throw ApiProblem(401,"unauthenticated")
+            }
             val result=db.write {
-                val user=ctx.users.stillProven(proven)?.takeIf { call.configuredRoute()?.visible(it)!=false } ?: throw ApiProblem(401,"unauthenticated")
+                val user=ctx.users.stillProven(proven)?.takeIf { call.configuredRoute()?.visible(it)!=false } ?: run {
+                    recordAccountFailure(call,username)
+                    throw ApiProblem(401,"unauthenticated")
+                }
                 if(!allowed(user,requested)) throw ApiProblem(403,"permission-denied")
                 val gid=createGrant(this,user,requested,"oauth",name,client,false,null,if(proof==null) null else clock()+3_600_000)
                 execute("UPDATE api_grant SET issuance_origin=? WHERE id=?",issuer(call),gid)
@@ -344,8 +362,20 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             db.write {
                 live(p,"account")
                 if(ctx.users.stillProven(proven)?.id!=p.user.id) refused()
+                val kept=if(!keep) emptyList() else query("SELECT id FROM api_grant WHERE user_id=? AND kind='personal' AND revoked=0",p.user.id) { grant(this,it.string("id"))!! }
+                    .mapNotNull { g ->
+                        if(!active(this,g)) { execute("UPDATE api_grant SET revoked=1 WHERE id=?",g.id); null }
+                        else g.id to effectiveDeadline(this,g)
+                    }
                 execute("UPDATE user SET password_enc=?,password_hash=? WHERE id=?",vault.seal(next),stamp,p.user.id)
                 execute("UPDATE api_grant SET revoked=1 WHERE user_id=? AND NOT(id=? AND kind='oauth') AND NOT(kind IN ('personal','device') AND ?)",p.user.id,p.tokenId,keep)
+                for((gid,deadline) in kept) {
+                    val parent=string("SELECT parent_id FROM api_grant WHERE id=?",gid)
+                    if(parent!=null && long("SELECT revoked FROM api_grant WHERE id=?",parent)!=0L) {
+                        execute("UPDATE api_grant SET parent_id=NULL,expires=CASE WHEN ? IS NULL THEN expires WHEN expires IS NULL THEN ? ELSE MIN(expires,?) END WHERE id=?",deadline,deadline,deadline,gid)
+                        if(deadline!=null) execute("UPDATE api_credential SET expires=MIN(expires,?) WHERE grant_id=?",deadline,gid)
+                    }
+                }
                 execute("UPDATE api_grant SET password_stamp=? WHERE user_id=? AND revoked=0",stamp,p.user.id)
                 execute("UPDATE api_grant SET auth_time=? WHERE id=? AND revoked=0",clock(),p.tokenId)
                 execute("DELETE FROM api_authorization WHERE user_id=?",p.user.id)
@@ -424,7 +454,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private fun installDevices(route:Route) {
         route.post("/device-requests") {
             call.response.headers.append(HttpHeaders.CacheControl,"no-store")
-            checkBuckets(call,listOf("ip:${ctx.config.clientAddresses.resolve(call)}"))
+            checkBuckets(call,listOf("ip:${caller(call)}"))
             if(call.configuredRoute()?.authAlias==false) throw ApiProblem(404,"not-found")
             val b=call.body()
             val name=b.text("name",60).filterNot(Char::isISOControl).trim().ifEmpty { throw ApiProblem(400,"invalid-request") }
@@ -435,8 +465,14 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         }
         route.post("/device-requests/claim") {
             call.response.headers.append(HttpHeaders.CacheControl,"no-store")
-            checkBuckets(call,listOf("ip:${ctx.config.clientAddresses.resolve(call)}"))
+            checkBuckets(call,listOf("ip:${caller(call)}"))
             val secret=call.body().text("secret",200)
+            db.read {
+                val r=deviceRequest(this,"id",secret.substringBefore('.'))?.takeIf { matches(secret,it.hash) } ?: throw ApiProblem(404,"not-found")
+                if(r.refused) throw ApiProblem(403,"permission-denied","The request was refused.")
+                val user=r.userId?.let(ctx.users::byId) ?: throw ApiProblem(409,"conflict","Nobody has said yes yet.")
+                if(call.configuredRoute()?.visible(user)==false) throw ApiProblem(404,"not-found")
+            }
             val result=db.write {
                 val r=deviceRequest(this,"id",secret.substringBefore('.'))?.takeIf { matches(secret,it.hash) } ?: throw ApiProblem(404,"not-found")
                 if(r.refused) throw ApiProblem(403,"permission-denied","The request was refused.")
@@ -444,8 +480,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 if(call.configuredRoute()?.visible(user)==false) throw ApiProblem(404,"not-found")
                 // Whoever said yes may have been taken out since, because it was lost, say: then its yes is worth nothing.
                 if(r.letInBy?.let { grant(this,it) }?.let { active(this,it) }!=true) throw ApiProblem(403,"permission-denied","The request was refused.")
-                // Asked again because the answer got lost on the way: the key nobody received ends.
-                r.grantId?.let { revoke(this,it) }
+                // Asked again because the answer got lost on the way: allowed only while the first key was never used or removed.
+                r.grantId?.let { previous ->
+                    val existing=grant(this,previous)
+                    if(existing==null || existing.revoked || existing.lastUsed!=null || seenGrants.containsKey(previous)) throw ApiProblem(403,"permission-denied","The request was refused.")
+                    revoke(this,previous)
+                }
                 val (gid,key)=createDevice(this,user,r.name,r.kind,r.letInBy)
                 execute("UPDATE api_authorization SET used=1,grant_id=? WHERE id=?",gid,r.id)
                 j("key" to key,"id" to gid,"user" to j("id" to user.id,"username" to user.name))
@@ -481,8 +521,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.response.headers.append("Access-Control-Expose-Headers","Retry-After")
         }
         try {
-            checkBuckets(call,listOf("ip:${ctx.config.clientAddresses.resolve(call)}"))
-            maintenance()
+            checkBuckets(call,listOf("ip:${caller(call)}"))
             if(call.request.queryParameters.names().any { it.lowercase() in setOf("token","access_token","refresh_token","authorization","password","p","t","s","api_key","apikey") }) throw OAuthFailure("invalid_request")
             action()
         }
@@ -491,29 +530,58 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             else call.send(j("error" to e.error),400)
         }
         catch(e:ApiProblem) {
-            if(e.status==429) call.send(j("error" to "slow_down"),429) else call.problem(e)
+            if(e.status==429) {
+                if(call.response.headers[HttpHeaders.RetryAfter]==null) call.response.headers.append(HttpHeaders.RetryAfter,"5")
+                call.send(j("error" to "slow_down"),429)
+            } else call.problem(e)
         }
     }
+    private fun caller(call:ApplicationCall):String = ctx.config.clientAddresses.bucketKey(call)
     private fun limited(call:ApplicationCall,client:String) {
         if(client.length>2048) throw OAuthFailure("invalid_client")
-        checkBuckets(call,listOf("client:$client"))
+        checkBuckets(call,listOf("client:${caller(call)}:${sha(client)}"))
+    }
+    private fun bump(key:String):Int {
+        val now=clock()
+        val value=rate.compute(key) { _,old -> if(old==null || old.first+60_000<=now) now to 1 else old.first to old.second+1 }!!
+        if(rate.size>4096) rate.entries.removeIf { it.value.first+60_000<now }
+        return value.second
+    }
+    private fun currentCount(key:String):Int {
+        val now=clock()
+        return rate[key]?.takeIf { it.first+60_000>now }?.second ?: 0
     }
     private fun checkBuckets(call:ApplicationCall,keys:List<String>) {
-        val now=clock()
         keys.forEach { key ->
-            val value=rate.compute(key) { _,old -> if(old==null || old.first+60_000<=now) now to 1 else old.first to old.second+1 }!!
-            if(value.second>30) {
+            if(bump(key)>30) {
                 call.response.headers.append(HttpHeaders.RetryAfter,"60")
                 throw ApiProblem(429,"rate-limited")
             }
         }
-        if(rate.size>4096) rate.entries.removeIf { it.value.first+60_000<now }
     }
     private fun limitedUser(call:ApplicationCall,user:String) {
-        val now=clock()
-        val key="user:"+sha(user)
-        val value=rate.compute(key) { _,old -> if(old==null || old.first+60_000<=now) now to 1 else old.first to old.second+1 }!!
-        if(value.second>30) { call.response.headers.append(HttpHeaders.RetryAfter,"60");throw ApiProblem(429,"rate-limited") }
+        checkBuckets(call,listOf("user:${caller(call)}:${sha(user)}"))
+    }
+    // Count only failed guesses per account: 30/min per caller network, 300/min across all callers and APIs.
+    private fun checkAccountAttempt(call:ApplicationCall,user:String) {
+        val who=caller(call); val u=sha(user.lowercase())
+        if(currentCount("fail-ip-user:$who:$u")>=30) {
+            call.response.headers.append(HttpHeaders.RetryAfter,"60")
+            throw ApiProblem(429,"rate-limited")
+        }
+        ctx.accountGuesses.retryAfterSeconds(user)?.let { retry ->
+            call.response.headers.append(HttpHeaders.RetryAfter,retry.toString())
+            throw ApiProblem(429,"rate-limited")
+        }
+    }
+    private fun recordAccountFailure(call:ApplicationCall,user:String) {
+        val who=caller(call); val u=sha(user.lowercase())
+        val ipFails=bump("fail-ip-user:$who:$u")
+        val retry=ctx.accountGuesses.recordFailure(user)
+        if(ipFails>=30 || retry!=null) {
+            call.response.headers.append(HttpHeaders.RetryAfter,(retry ?: 60L).toString())
+            throw ApiProblem(429,"rate-limited")
+        }
     }
     private fun issuer(call:ApplicationCall):String {
         call.configuredRoute()?.let { return it.base }
@@ -550,7 +618,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.respond(HttpStatusCode.NoContent)
         }
         get("/oauth/authorize") { oauth(call) {
-            val q=call.request.queryParameters;val clientId=q["client_id"] ?: throw OAuthFailure("invalid_request");limited(call,clientId);val client=identities.get(clientId)
+            val q=call.request.queryParameters;val clientId=q["client_id"] ?: throw OAuthFailure("invalid_request");limited(call,clientId);val client=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { identities.get(clientId,caller(call)) }
             val redirect=q["redirect_uri"] ?: throw OAuthFailure("invalid_request");identities.validateRedirect(client,redirect)
             val scope=clientScopes(client,q["scope"] ?: "")
             if(q["response_type"]!="code" || q["code_challenge_method"]!="S256" || q["code_challenge"]?.matches(Regex("[A-Za-z0-9_-]{43}"))!=true || q["state"].isNullOrBlank()) throw OAuthFailure("invalid_request")
@@ -570,15 +638,19 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.respondText(form(client,scope,mapOf("request" to request,"redirect" to redirect)),ContentType.Text.Html)
         } }
         post("/oauth/authorize") { oauth(call) {
-            val f=call.receiveParameters(); val rid=f["request"] ?: throw OAuthFailure("invalid_request")
+            val f=call.readFormLimited(65536); val rid=f["request"] ?: throw OAuthFailure("invalid_request")
             val pending=db.read { authorization(this,rid) } ?: throw OAuthFailure("invalid_request")
             requireIssuer(pending.id, call)
             limited(call,pending.clientId)
             if(pending.expires<=clock() || pending.used || !validConsentCookie(call,pending.browserHash)) throw OAuthFailure("invalid_request")
             val suffix="state=${encode(pending.state!!)}&iss=${encode(issuer(call))}"
             if(f["approve"]!="yes") { db.write { execute("DELETE FROM api_authorization WHERE id=?",rid) };call.respondRedirect("${pending.redirect}${if(pending.redirect!!.contains('?')) "&" else "?"}error=access_denied&$suffix");return@oauth }
-            limitedUser(call,(f["username"] ?: "").lowercase())
-            val proven=ctx.users.authenticateDulcet(f["username"] ?: "",f["password"] ?: "") as? AuthOutcome.Ok ?: throw OAuthFailure("access_denied")
+            val username=f["username"] ?: ""
+            checkAccountAttempt(call,username)
+            val proven=checkPassword(call,username,f["password"] ?: "") as? AuthOutcome.Ok ?: run {
+                recordAccountFailure(call,username)
+                throw OAuthFailure("access_denied")
+            }
             val cid=id();val code="${cid}.${entropy()}"
             db.write {
                 val user=ctx.users.stillProven(proven) ?: throw OAuthFailure("access_denied")
@@ -590,8 +662,31 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         } }
         post("/oauth/token") { oauth(call) {
             if (call.configuredRoute()?.authAlias == false) throw OAuthFailure("invalid_target")
-            val f=call.receiveParameters();val client=f["client_id"] ?: throw OAuthFailure("invalid_client");if(client.length>2048) throw OAuthFailure("invalid_client")
+            val f=call.readFormLimited(65536);val client=f["client_id"] ?: throw OAuthFailure("invalid_client");if(client.length>2048) throw OAuthFailure("invalid_client")
             if(f["resource"]!=null && f["resource"]!=issuer(call)+"/dulcet/v1") throw OAuthFailure("invalid_target")
+            // Checked before the write lock, which a slow hash would hold; inside, the stored hash has to be the same.
+            val provenHash=when(f["grant_type"]) {
+                "authorization_code" -> {
+                    val code=f["code"] ?: throw OAuthFailure("invalid_grant")
+                    val a=db.read { authorization(this,code.substringBefore('.')) } ?: throw OAuthFailure("invalid_grant")
+                    if(a.userId==null || a.userCode!=null || a.used || a.expires<=clock() || a.clientId!=client || a.redirect!=f["redirect_uri"] || a.hash==null || !verifySecret(call,code,a.hash)) throw OAuthFailure("invalid_grant")
+                    a.hash
+                }
+                "refresh_token" -> {
+                    val token=f["refresh_token"] ?: throw OAuthFailure("invalid_grant")
+                    val cid=token.substringBefore('.').substringAfterLast('_')
+                    val hash=db.read { string("SELECT secret_hash FROM api_credential WHERE id=? AND kind='refresh'",cid) } ?: throw OAuthFailure("invalid_grant")
+                    if(!verifySecret(call,token,hash)) throw OAuthFailure("invalid_grant")
+                    hash
+                }
+                "urn:ietf:params:oauth:grant-type:device_code" -> {
+                    val device=f["device_code"] ?: throw OAuthFailure("invalid_grant")
+                    val a=db.read { authorization(this,device.substringBefore('.')) } ?: throw OAuthFailure("invalid_grant")
+                    if(a.userCode==null || a.clientId!=client || a.hash==null || !verifySecret(call,device,a.hash)) throw OAuthFailure("invalid_grant")
+                    a.hash
+                }
+                else -> throw OAuthFailure("unsupported_grant_type")
+            }
             val result=db.write {
                 val userId=when(f["grant_type"]) {
                     "authorization_code" -> authorization(this,(f["code"] ?: "").substringBefore('.'))?.userId
@@ -605,7 +700,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                         val code=f["code"] ?: throw OAuthFailure("invalid_grant")
                         val a=authorization(this,code.substringBefore('.')) ?: throw OAuthFailure("invalid_grant")
                         requireIssuer(a.id,call)
-                        if(a.userId==null || a.userCode!=null || a.used || a.expires<=clock() || a.clientId!=client || a.redirect!=f["redirect_uri"] || a.hash==null || !SlowHash.verify(code,a.hash)) throw OAuthFailure("invalid_grant")
+                        if(a.userId==null || a.userCode!=null || a.used || a.expires<=clock() || a.clientId!=client || a.redirect!=f["redirect_uri"] || a.hash!=provenHash) throw OAuthFailure("invalid_grant")
                         val verifier=f["code_verifier"] ?: throw OAuthFailure("invalid_grant")
                         if(!verifier.matches(Regex("[A-Za-z0-9._~-]{43,128}")) || !MessageDigest.isEqual(sha(verifier).toByteArray(),a.challenge!!.toByteArray())) throw OAuthFailure("invalid_grant")
                         execute("UPDATE api_authorization SET used=1 WHERE id=?",a.id)
@@ -614,27 +709,28 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                         execute("UPDATE api_grant SET issuance_origin=? WHERE id=?",issuer(call),gid)
                         pair(this,grant(this,gid)!!)
                     }
-                    "refresh_token" -> refresh(this,f["refresh_token"] ?: "",client,f["scope"])
-                    "urn:ietf:params:oauth:grant-type:device_code" -> { requireIssuer((f["device_code"] ?: "").substringBefore('.'),call);deviceToken(this,f["device_code"] ?: "",client) }
+                    "refresh_token" -> refresh(this,f["refresh_token"] ?: "",client,f["scope"],provenHash)
+                    "urn:ietf:params:oauth:grant-type:device_code" -> { requireIssuer((f["device_code"] ?: "").substringBefore('.'),call);deviceToken(this,f["device_code"] ?: "",client,provenHash) }
                     else -> throw OAuthFailure("unsupported_grant_type")
                 }
             }
             if(result["error"]!=null) call.send(result,400) else call.send(result)
         } }
         post("/oauth/revoke") { oauth(call) {
-            val f=call.receiveParameters()
+            val f=call.readFormLimited(65536)
             val token=f["token"] ?: throw OAuthFailure("invalid_request")
-            db.write {
-                val cid=token.substringBefore('.').substringAfterLast('_')
+            val cid=token.substringBefore('.').substringAfterLast('_')
+            val found=db.read { single("SELECT grant_id,secret_hash FROM api_credential WHERE id=?",cid) { it.string("grant_id") to it.string("secret_hash") } }
+            if(found!=null && verifySecret(call,token,found.second)) db.write {
                 single("SELECT grant_id,secret_hash FROM api_credential WHERE id=?",cid) { it.string("grant_id") to it.string("secret_hash") }?.let { (gid,hash) ->
                     val g=grant(this,gid)!!
-                    if(matches(token,hash) && (g.clientId==null || g.clientId==f["client_id"])) revoke(this,gid)
+                    if((hash==found.second || hash.startsWith(FAST) && matches(token,hash)) && (g.clientId==null || g.clientId==f["client_id"])) revoke(this,gid)
                 }
             }
             call.send(JsonNull)
         } }
         post("/oauth/device_authorization") { oauth(call) {
-            val f=call.receiveParameters();val clientId=f["client_id"] ?: throw OAuthFailure("invalid_client");limited(call,clientId);val client=identities.get(clientId)
+            val f=call.readFormLimited(65536);val clientId=f["client_id"] ?: throw OAuthFailure("invalid_client");limited(call,clientId);val client=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { identities.get(clientId,caller(call)) }
             val scope=clientScopes(client,f["scope"] ?: "")
             val autoUser=ctx.testing.autoUser(client.id)
             if(autoUser!=null) {
@@ -642,10 +738,10 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                 limitedUser(call,autoUser.name.lowercase())
             }
             val cid=id();val device="$cid.${entropy()}";val userCode=userCode()
-            db.write { execute("INSERT INTO api_authorization(id,secret_hash,client_id,client_name,verified,scopes,expires,user_code,user_id) VALUES(?,?,?,?,?,?,?,?,?)",cid,SlowHash.hash(device),client.id,client.name,client.verified,scope.sorted().joinToString(" "),clock()+900_000,userCode,autoUser?.id);execute("UPDATE api_authorization SET issuer=? WHERE id=?",issuer(call),cid) }
+            db.write { execute("INSERT INTO api_authorization(id,secret_hash,client_id,client_name,verified,scopes,expires,user_code,user_id) VALUES(?,?,?,?,?,?,?,?,?)",cid,FAST+sha(device),client.id,client.name,client.verified,scope.sorted().joinToString(" "),clock()+900_000,userCode,autoUser?.id);execute("UPDATE api_authorization SET issuer=? WHERE id=?",issuer(call),cid) }
             call.send(j("device_code" to device,"user_code" to userCode,"verification_uri" to "${issuer(call)}/device","verification_uri_complete" to "${issuer(call)}/device?user_code=$userCode","expires_in" to 900,"interval" to 5))
         } }
-        get("/device") {
+        get("/device") { oauth(call) {
             val browser=entropy();setCookie(call,browser)
             val code=call.request.queryParameters["user_code"]
             val pending=code?.let { db.read { single("SELECT id FROM api_authorization WHERE user_code=? AND scopes<>'$DEVICE_REQUEST'",it) { authorization(this,it.string("id"))!! } } }
@@ -653,18 +749,23 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(pending!=null && pending.expires>clock() && pending.attempts<5 && !pending.used) {
                 db.write { execute("UPDATE api_authorization SET browser_hash=? WHERE id=?",sha(browser),pending.id) }
                 call.respondText(form(ClientIdentity(pending.clientId,pending.clientName,pending.verified),pending.scopes,mapOf("user_code" to code!!),true),ContentType.Text.Html)
-            } else call.respondText("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dulcet device approval</title><form method=\"get\" action=\"/device\"><label>Device code <input name=\"user_code\" required></label><button>Review app</button></form></html>",ContentType.Text.Html)
-        }
+            } else call.respondText("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dulcet device approval</title><form method=\"get\" action=\"device\"><label>Device code <input name=\"user_code\" required></label><button>Review app</button></form></html>",ContentType.Text.Html)
+        } }
         post("/device") { oauth(call) {
-            val f=call.receiveParameters();limited(call,"device-approval")
+            val f=call.readFormLimited(65536);limited(call,"device-approval")
             val code=f["user_code"] ?: throw OAuthFailure("invalid_request")
             val a=db.read { single("SELECT id FROM api_authorization WHERE user_code=? AND scopes<>'$DEVICE_REQUEST'",code) { authorization(this,it.string("id"))!! } } ?: throw OAuthFailure("access_denied")
             requireIssuer(a.id,call)
             if(a.expires<=clock() || a.attempts>=5 || a.used || !validConsentCookie(call,a.browserHash)) throw OAuthFailure("access_denied")
-            limitedUser(call,(f["username"] ?: "").lowercase())
-            val proven=ctx.users.authenticateDulcet(f["username"] ?: "",f["password"] ?: "") as? AuthOutcome.Ok
             if(f["approve"]!="yes") { db.write { execute("UPDATE api_authorization SET attempts=5 WHERE id=?",a.id) };throw OAuthFailure("access_denied") }
-            if(proven==null) { db.write { execute("UPDATE api_authorization SET attempts=attempts+1 WHERE id=?",a.id) };throw OAuthFailure("access_denied") }
+            val username=f["username"] ?: ""
+            checkAccountAttempt(call,username)
+            val proven=checkPassword(call,username,f["password"] ?: "") as? AuthOutcome.Ok
+            if(proven==null) {
+                db.write { execute("UPDATE api_authorization SET attempts=attempts+1 WHERE id=?",a.id) }
+                recordAccountFailure(call,username)
+                throw OAuthFailure("access_denied")
+            }
             db.write {
                 val user=ctx.users.stillProven(proven) ?: throw OAuthFailure("access_denied")
                 if(!allowed(user,a.scopes)) throw OAuthFailure("invalid_scope")
@@ -677,11 +778,11 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private fun authorization(s:Db.Session,id:String):Authorization?=s.single("SELECT * FROM api_authorization WHERE id=? AND scopes<>'$DEVICE_REQUEST'",id) {
         Authorization(it.string("id"),it.stringOrNull("secret_hash"),it.string("client_id"),it.string("client_name"),it.bool("verified"),it.stringOrNull("redirect_uri"),it.stringOrNull("state"),it.stringOrNull("challenge"),scopes(it.string("scopes")),it.stringOrNull("user_id"),it.long("expires"),it.stringOrNull("browser_hash"),it.stringOrNull("user_code"),it.int("attempts"),it.long("poll_at"),it.int("interval_sec"),it.bool("used"))
     }
-    private fun refresh(s:Db.Session,token:String,client:String,scope:String?):JsonObject {
+    private fun refresh(s:Db.Session,token:String,client:String,scope:String?,provenHash:String):JsonObject {
         val cid=token.substringBefore('.').substringAfterLast('_')
         val c=s.single("SELECT * FROM api_credential WHERE id=? AND kind='refresh'",cid) { listOf(it.string("grant_id"),it.string("secret_hash"),it.long("expires"),it.longOrNull("used_at"),it.bytes("retry_pair")) } ?: throw OAuthFailure("invalid_grant")
         val g=grant(s,c[0] as String) ?: throw OAuthFailure("invalid_grant")
-        if(g.clientId!=client || !SlowHash.verify(token,c[1] as String) || !active(s,g) || (c[2] as Long)<=clock()) throw OAuthFailure("invalid_grant")
+        if(g.clientId!=client || c[1]!=provenHash || !active(s,g) || (c[2] as Long)<=clock()) throw OAuthFailure("invalid_grant")
         val used=c[3] as Long?
         if(used!=null) {
             if(used+60_000>clock() && c[4]!=null) return Json.parseToJsonElement(vault.open(c[4] as ByteArray)).jsonObject
@@ -695,9 +796,9 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         forgetPairs.set(clock()+60_001)
         return result
     }
-    private fun deviceToken(s:Db.Session,device:String,client:String):JsonObject {
+    private fun deviceToken(s:Db.Session,device:String,client:String,verifiedHash:String?):JsonObject {
         val a=authorization(s,device.substringBefore('.')) ?: throw OAuthFailure("invalid_grant")
-        if(a.userCode==null || a.clientId!=client || a.hash==null || !SlowHash.verify(device,a.hash)) throw OAuthFailure("invalid_grant")
+        if(a.userCode==null || a.clientId!=client || a.hash==null || (verifiedHash==null || a.hash!=verifiedHash) && !(a.hash.startsWith(FAST) && matches(device,a.hash))) throw OAuthFailure("invalid_grant")
         if(a.expires<=clock()) throw OAuthFailure("expired_token")
         if(a.attempts>=5) throw OAuthFailure("access_denied")
         if(a.used) throw OAuthFailure("invalid_grant")
@@ -732,5 +833,43 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         private const val DEVICE_UNUSED=365L*DAY
         private const val CHALLENGE_TTL=60_000L
         private const val REFRESH_TTL=90L*DAY
+        private val random = SecureRandom()
+        private fun id() = UUID.randomUUID().toString()
+        private fun entropy(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
+        private fun allowed(user: User, requested: Set<String>) = requested.all { it !in ADMIN_SCOPES || user.isAdmin }
+        private fun createGrant(s:Db.Session,user:User,scope:Set<String>,kind:String,name:String,clientId:String?,verified:Boolean,parent:String?,expires:Long?,now:Long):String =
+            id().also { gid -> s.execute("INSERT INTO api_grant(id,user_id,kind,name,client_id,verified,scopes,parent_id,created,expires,password_stamp,auth_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",gid,user.id,kind,name,clientId,verified,scope.sorted().joinToString(" "),parent,now,expires,s.string("SELECT password_hash FROM user WHERE id=?",user.id)!!,now) }
+        private fun credential(s:Db.Session,gid:String,kind:String,prefix:String,expires:Long,cid:String,preSecret:String?,preHash:String?):String {
+            val secret = preSecret ?: "dulcet_${prefix}_${cid}.${entropy()}"
+            s.execute("INSERT INTO api_credential(id,grant_id,kind,secret_hash,expires) VALUES(?,?,?,?,?)",cid,gid,kind,preHash ?: SlowHash.hash(secret),expires)
+            s.execute("UPDATE api_grant SET hint=? WHERE id=?",secret.take(14),gid)
+            return secret
+        }
+        /** The tables for signing in. Also made by the first `user add`, so that a key can be made before the first start. */
+        internal fun install(session: Db.Session) = with(session) {
+            execute("""CREATE TABLE IF NOT EXISTS api_grant(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,kind TEXT NOT NULL,name TEXT NOT NULL,client_id TEXT,verified INTEGER NOT NULL,scopes TEXT NOT NULL,parent_id TEXT REFERENCES api_grant(id),created INTEGER NOT NULL,last_used INTEGER,expires INTEGER,revoked INTEGER NOT NULL DEFAULT 0,password_stamp TEXT NOT NULL,auth_time INTEGER NOT NULL,hint TEXT NOT NULL DEFAULT '')""")
+            execute("""CREATE TABLE IF NOT EXISTS api_credential(id TEXT PRIMARY KEY,grant_id TEXT NOT NULL REFERENCES api_grant(id) ON DELETE CASCADE,kind TEXT NOT NULL,secret_hash TEXT NOT NULL,expires INTEGER NOT NULL,used_at INTEGER,retry_pair BLOB)""")
+            execute("""CREATE TABLE IF NOT EXISTS api_authorization(id TEXT PRIMARY KEY,secret_hash TEXT,client_id TEXT NOT NULL,client_name TEXT NOT NULL,verified INTEGER NOT NULL,redirect_uri TEXT,state TEXT,challenge TEXT,scopes TEXT NOT NULL,user_id TEXT REFERENCES user(id) ON DELETE CASCADE,expires INTEGER NOT NULL,browser_hash TEXT,user_code TEXT UNIQUE,attempts INTEGER NOT NULL DEFAULT 0,poll_at INTEGER NOT NULL DEFAULT 0,interval_sec INTEGER NOT NULL DEFAULT 5,used INTEGER NOT NULL DEFAULT 0)""")
+            if (query("PRAGMA table_info(api_grant)") { it.string("name") }.none { it == "issuance_origin" }) execute("ALTER TABLE api_grant ADD COLUMN issuance_origin TEXT")
+            if (query("PRAGMA table_info(api_authorization)") { it.string("name") }.none { it == "issuer" }) execute("ALTER TABLE api_authorization ADD COLUMN issuer TEXT")
+            // Added to tables that are there, so the server before this one still runs on the same data.
+            for ((table, columns) in listOf("api_grant" to listOf("ended", "device_kind", "let_in_by"), "api_authorization" to listOf("device_kind", "let_in_by", "grant_id"))) {
+                val present = query("PRAGMA table_info($table)") { it.string("name") }
+                (columns - present.toSet()).forEach { execute("ALTER TABLE $table ADD COLUMN $it TEXT") }
+            }
+            execute("""CREATE TABLE IF NOT EXISTS api_profile(user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,display_name TEXT,settings TEXT NOT NULL DEFAULT '{}')""")
+            for((action,ref,op) in listOf(Triple("INSERT","NEW","upsert"),Triple("UPDATE","NEW","upsert"),Triple("DELETE","OLD","delete"))) {
+                execute("CREATE TRIGGER IF NOT EXISTS api_profile_${action.lowercase()} AFTER $action ON api_profile BEGIN INSERT INTO api_journal(type,id,user_id,op,at) VALUES('user',$ref.user_id,$ref.user_id,'$op',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)); END")
+            }
+        }
+        internal fun createPersonalToken(db: Db, user: User, scopes: Set<String>, clock: () -> Long = System::currentTimeMillis): String {
+            require(scopes.isNotEmpty() && SCOPES.containsAll(scopes) && allowed(user, scopes))
+            val cid = id(); val secret = "dulcet_pat_${cid}.${entropy()}"; val hash = SlowHash.hash(secret)
+            val now = clock(); val expires = now + 365L * DAY
+            return db.write {
+                val gid = createGrant(this, user, scopes, "personal", "Local administrator token", null, true, null, expires, now)
+                credential(this, gid, "personal", "pat", expires, cid, secret, hash)
+            }
+        }
     }
 }
