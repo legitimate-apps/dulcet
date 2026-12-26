@@ -439,11 +439,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     /// Puts the player under a session's coordinator, which from then on carries every play, pause and
     /// seek to the others and theirs to this player. `connect` is asked again for a new player.
-    /// `currentName` is the shared name of the song that is open already. False when that song has to be
-    /// opened again, because its player was in an earlier session.
+    /// The already open song takes its shared name without replacing the item.
     @discardableResult
     public func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
-        var joined = true
         performOnQueueSynchronously { [self] in
             guard !released else { return }
             cancelScheduledStart()
@@ -454,14 +452,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             group?.stepBackIn()
             let group = ListenGroup(connect: connect)
             self.group = group
-            if playerWasInGroup {
-                // The next song's opening brings the new player, and that one joins.
-                joined = current == nil
-            } else {
-                group.join(player, currentName: currentName)
-            }
+            playerWasInGroup = false
+            group.join(player, currentName: currentName)
         }
-        return joined
+        return true
     }
 
     /// The caller has already left the session.

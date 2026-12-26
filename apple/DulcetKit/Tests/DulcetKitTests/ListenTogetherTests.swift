@@ -334,22 +334,23 @@ import Testing
         func listenRemove(_ ids: [String]) { listenRows?.rows.removeAll { ids.contains($0.id) } }
         func listenArrange(_ ids: [String]) {}
         func listenJump(to id: String, plays: Bool) {
+            if own?.rows.contains(where: { $0.id == id }) == true { own?.current = id }
             listenRows?.current = id
             listenRows?.plays = plays
         }
         func listenStepOut() { listenRows?.plays = false }
         func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
-            hosts || listenSetAside()
-        }
-        func listenSetAside() -> Bool {
             own = listenRows
-            listenRows = nil
+            if !hosts { listenRows = nil }
             return true
         }
-        func listenEnd(keepingQueue: Bool) {
-            guard !keepingQueue else { return }
+        func listenEnd() {
+            let current = listenRows?.current
+            let matches = own?.rows.contains { $0.id == current } == true
+            let plays = matches && listenRows?.plays == true
             listenRows = own
-            listenRows?.plays = false
+            if matches { listenRows?.current = current }
+            listenRows?.plays = plays
         }
         func listenCandidates(for text: String) async -> [DulcetTrack]? { [] }
     }

@@ -2296,57 +2296,43 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
-        guard beginSharing(hosts: hosts) else { return false }
-        listenWaitsForPlay = false
-        listenLink = link
-        let session = queueClient.snapshot().snapshot?.currentSession
-        let name = session.flatMap { link.audioName(of: $0.queueEntryId, next: false) }
-        let joined = engine.joinGroup(currentName: name, connect)
-        applyListeningPreference()
-        if !joined, name != nil {
-            let again = queueClient.reopenForSharing()
-            guard again.errorKind == nil, let directive = again.startDirective else { return false }
-            restoredStart = (directive.attemptId, directive.resumePositionMilliseconds)
-            startShared(again, plays: routePlaybackWanted)
-        }
-        return true
-    }
-
-    func listenSetAside() -> Bool { beginSharing(hosts: false) }
-
-    private func beginSharing(hosts: Bool) -> Bool {
         let started = queueClient.beginSharing(hosts: hosts)
         guard started.errorKind == nil else { return false }
         queueGeneration += 1
         handleDiscardedPreload(started.discardedPreloadAttemptId)
         cancelAutoplay(clearRetry: true)
+        listenWaitsForPlay = false
+        listenLink = link
         if !hosts {
             retireStart()
             engine.stopForAccountChange()
             routePlaybackWanted = false
         }
+        let name = started.snapshot?.currentSession.flatMap { link.audioName(of: $0.queueEntryId, next: false) }
+        engine.joinGroup(currentName: name, connect)
+        applyListeningPreference()
         return true
     }
 
-    func listenEnd(keepingQueue: Bool) {
+    func listenEnd() {
         guard listenLink != nil else { return }
         listenLink = nil
         listenWaitsForPlay = false
         engine.leaveGroup()
         queueGeneration += 1
-        if !keepingQueue {
+        cancelAutoplay(clearRetry: true)
+        let own = queueClient.endSharing()
+        guard own.errorKind == nil else { return publishFailure() }
+        if own.snapshot?.currentSession == nil {
             retireStart()
-            abandonPreload(reason: "listening-ended")
             engine.stopForAccountChange()
             routePlaybackWanted = false
         }
-        let own = queueClient.endSharing()
-        guard own.errorKind == nil else { return publishFailure() }
         handleDiscardedPreload(own.discardedPreloadAttemptId)
         // An account switch would immediately stop the restored attempt before it could seek.
         if endingListenAccount { return emitPresentation(.unavailable) }
         applyListeningPreference()
-        if keepingQueue { return }
+        if own.snapshot?.currentSession != nil { return }
         let restored = queueClient.restoreCurrentPaused()
         if let directive = restored.startDirective {
             start(directive)

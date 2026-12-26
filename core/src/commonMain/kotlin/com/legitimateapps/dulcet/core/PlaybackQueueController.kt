@@ -203,46 +203,36 @@ internal class PlaybackQueueController(
 ) {
     private val ownQueues = queues
     private var queues = queues
-    private var sharing = false
+    private val sharing get() = queues !== ownQueues
+    private var invitation: QueueState? = null
+    private var lastOwn: Pair<QueueEntry, Duration?>? = null
 
-    /** The inviter keeps using the saved queue until another listener replaces it. */
-    fun beginSharing(temporary: PersistentQueueStore? = null): PlaybackQueueTransition {
-        check(queues === ownQueues && (!sharing || temporary != null))
-        if (temporary != null) queues.activeServerId()?.let { temporary.activate(it) }
+    fun beginSharing(temporary: PersistentQueueStore, hosts: Boolean = false): PlaybackQueueTransition {
+        check(!sharing && temporary !== ownQueues)
+        val own = ownQueues.loadActive()
+        if (hosts && own != null) {
+            temporary.replaceQueue(own, activate = true)
+        } else if (own != null) temporary.activate(own.serverId)
         saveCurrentPosition()
-        val wasSharing = sharing
-        sharing = true
-        queues = temporary ?: ownQueues
+        invitation = own.takeIf { hosts }
+        queues = temporary
         return try {
-            changeQueueStore(keepPlaying = temporary == null)
+            changeQueueStore(keepPlaying = hosts)
         } catch (failure: Throwable) {
             queues = ownQueues
-            sharing = wasSharing
+            invitation = null
             throw failure
         }
     }
 
-    /** A player used by an earlier group needs a new stream for the same listen. */
-    fun reopenForSharing(): PlaybackQueueTransition {
-        check(sharing && queues === ownQueues)
-        val session = checkNotNull(playback.currentSession)
-        val attempt = AttemptId(identities.next("attempt"))
-        val position = playback.pendingStart ?: session.currentAttempt.position
-        check(playback.planRefresh(attempt) is PlaybackTransitionResult.Applied)
-        playback.pendingStart = position
-        return PlaybackQueueTransition(
-            snapshot(),
-            PlaybackQueueStartDirective(
-                queueEntryId = session.queueEntryId,
-                playbackSessionId = session.playbackSessionId,
-                attemptId = attempt,
-                itemId = session.itemId,
-                duration = session.currentAttempt.duration,
-                resumePosition = position,
-                shouldAutoPlay = true,
-            ),
-            emptyList(),
-        )
+    private fun rememberOwnEntry() {
+        val own = invitation ?: return
+        val session = playback.currentSession ?: return
+        val entry = own.order.positions[session.queueEntryId]?.let(own.entries::get) ?: return
+        if (entry.providerItemId != session.itemId) return
+        val attempt = session.currentAttempt
+        val ended = session.terminalOutcomes.lastOrNull() == PlaybackTerminalOutcome.EndedNaturally(attempt.attemptId)
+        lastOwn = entry to if (ended) null else playback.pendingStart ?: attempt.position
     }
 
     private fun saveCurrentPosition() {
@@ -256,12 +246,19 @@ internal class PlaybackQueueController(
 
     fun endSharing(): PlaybackQueueTransition {
         check(sharing)
-        sharing = false
-        if (queues === ownQueues) {
-            saveCurrentPosition()
-            return editedTransition()
-        }
+        rememberOwnEntry()
+        val own = invitation
+        val last = lastOwn
+        invitation = null
+        lastOwn = null
         queues = ownQueues
+        if (own != null && last != null) {
+            val (entry, position) = last
+            ownQueues.setCurrentEntry(own.serverId, entry.queueEntryId)
+            if (position == null) resumePositions.clear(entry.providerItemId)
+            else resumePositions.save(entry.providerItemId, position)
+            return changeQueueStore(keepPlaying = playback.currentSession?.queueEntryId == entry.queueEntryId)
+        }
         return changeQueueStore(keepPlaying = false)
     }
 
@@ -1246,6 +1243,7 @@ internal class PlaybackQueueController(
 
     fun recordPlaybackEvent(event: PlaybackEngineEvent, awaitingRouteRecovery: Boolean = false): PlaybackQueueTransition {
         val wasCurrentAttempt = playback.currentSession?.currentAttempt?.attemptId == event.attemptId
+        if (event is PlaybackEngineEvent.AdvancedToPreloaded) rememberOwnEntry()
         val reduction = playback.recordPlaybackEvent(event)
         val accepted = reduction.disposition == PlaybackEventDisposition.AcceptedCurrentAttempt
         if (wasCurrentAttempt && accepted && event is PlaybackEngineEvent.EngineTornDown) {
@@ -1497,6 +1495,7 @@ internal class PlaybackQueueController(
             session.terminalOutcomes.lastOrNull() != PlaybackTerminalOutcome.EndedNaturally(attemptId)
         ) return emptyTransition()
         skippedPastFailures.clear()
+        rememberOwnEntry()
         val finished = finishQueue(emptyList())
         if (stopPoint != null) {
             stopPoint = null
@@ -1718,6 +1717,7 @@ internal class PlaybackQueueController(
         allowUnavailableCurrent: Boolean = false,
     ): PlaybackQueueTransition {
         if (!allowUnavailableCurrent && !canPlayItem(entry.providerItemId)) return emptyTransition()
+        rememberOwnEntry()
         // Anything but Previous reaches the entry going forward, and so does an automatic skip
         // that did not start from a Previous (§12.12).
         this.travel = travel

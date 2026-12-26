@@ -41,8 +41,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     func listenRefreshPreload()
     /// Puts the player under the session's coordinator.
     func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool
-    func listenSetAside() -> Bool
-    func listenEnd(keepingQueue: Bool)
+    func listenEnd()
     /// The songs on this account's server that could be the one another listener plays; nil when the
     /// server didn't answer.
     func listenCandidates(for text: String) async -> [DulcetTrack]?
@@ -90,8 +89,6 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
     var onWait: ((DulcetListenWait?) -> Void)?
     var onAccountEnd: (() -> Void)?
-    var onSetAside: (() -> Void)?
-    private var keepsQueue = false
     var onSend: ((DulcetListenState) -> Void)?
     var onMissing: ((Missing?) -> Void)?
 
@@ -136,7 +133,6 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     func begin(hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
         guard active, let player else { return false }
-        keepsQueue = hosts
         if hosts { startWithOwnQueue() }
         return player.listenBegin(self, hosts: hosts, connect: connect)
     }
@@ -149,7 +145,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         search?.cancel()
         let current = active ? player : nil
         player = nil
-        current?.listenEnd(keepingQueue: keepsQueue)
+        current?.listenEnd()
         onSend = nil
     }
 
@@ -397,12 +393,6 @@ public enum DulcetListenWait: Equatable, Sendable {
         let before = queue.state
         let reply = queue.receive(state)
         if queue.state.replaces(before) { suppliesQueue = false }
-        if keepsQueue, queue.state.replaces(before) {
-            guard player?.listenSetAside() == true else { return accountEnding() }
-            keepsQueue = false
-            last = nil
-            onSetAside?()
-        }
         let revision = queue.state.revision
         show()
         // The owner of a long list may be following someone else's skip.
@@ -451,7 +441,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         missing = nil
         waiting = nil
         change {
-            if last == nil || (!keepsQueue && (shownList != state.list || local(current) == nil)) {
+            if last == nil || shownList != state.list || local(current) == nil {
                 sharedID = [:]
                 localID = [:]
                 let index = here.firstIndex { $0.id == current } ?? 0

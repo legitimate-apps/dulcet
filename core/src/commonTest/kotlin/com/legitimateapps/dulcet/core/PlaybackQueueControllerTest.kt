@@ -14,13 +14,14 @@ import kotlin.time.Duration.Companion.seconds
 
 class PlaybackQueueControllerTest {
     @Test
-    fun theInviterKeepsThePlayingAttemptAndTheStationsNewPlace() {
+    fun theInviterKeepsThePlayingAttemptWithoutWritingTheSharedSelectionToDisk() {
         val fixture = fixture()
+        val temporary = createTestDriver()
         try {
             val controller = fixture.controller
             val station = QueueStation(StationSource.Genre, "jazz", "Jazz", "order", 37)
             val start = assertNotNull(controller.replaceAndStart(request(listOf("a", "b", "c")).copy(station = station)).startDirective)
-            controller.beginSharing()
+            controller.beginSharing(PersistentQueueStore(DulcetDatabaseStore.open(temporary).database), hosts = true)
             assertNull(controller.takeAutoplayRequest())
             val sharedNext = controller.snapshot().entries.last().queueEntryId
             val next = assertNotNull(controller.preloadNext(start.playbackSessionId, sharedNext).preloadDirective)
@@ -29,13 +30,15 @@ class PlaybackQueueControllerTest {
             controller.recordPlaybackEvent(PlaybackEngineEvent.Ready(next.attemptId, 180.seconds, PlaybackSeekability.Seekable))
             controller.recordPlaybackEvent(PlaybackEngineEvent.PositionChanged(next.attemptId, 42.seconds, PlaybackMonotonicTime(42.seconds)))
             val disk = DulcetDatabaseStore.open(fixture.driver).database
-            assertEquals(2, PersistentQueueStore(disk).load(SERVER).currentIndex)
+            assertEquals(0, PersistentQueueStore(disk).load(SERVER).currentIndex)
             val kept = controller.endSharing()
+            assertEquals(2, PersistentQueueStore(disk).load(SERVER).currentIndex)
             assertNull(kept.startDirective)
             assertEquals(next.attemptId, kept.snapshot.currentSession?.currentAttempt?.attemptId)
             assertEquals(42.seconds, PersistentResumePositionStore(disk).restore(next.itemId))
             assertEquals(station, controller.takeAutoplayRequest()?.station)
         } finally {
+            temporary.close()
             fixture.driver.close()
         }
     }
@@ -57,7 +60,6 @@ class PlaybackQueueControllerTest {
                 controller.recordPlaybackEvent(PlaybackEngineEvent.Ready(start.attemptId, 180.seconds, PlaybackSeekability.Seekable))
                 controller.recordPlaybackEvent(PlaybackEngineEvent.PositionChanged(start.attemptId, 42.seconds, PlaybackMonotonicTime(42.seconds)))
                 val own = queues.load(SERVER)
-                controller.beginSharing()
                 controller.beginSharing(PersistentQueueStore(DulcetDatabaseStore.open(temporary).database))
                 controller.replaceAndStart(request(listOf("group")))
                 assertEquals(own, PersistentQueueStore(disk).load(SERVER))

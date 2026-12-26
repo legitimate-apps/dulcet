@@ -148,8 +148,7 @@ struct DulcetListenQuestion: Codable, Sendable {}
         self.link = link
         let hosts = session.activity.host == player.listenAccount && hosted.insert(session.id).inserted
         isOn = true
-        onParticipation?(true, hosts)
-        link.onSetAside = { [weak self] in self?.onParticipation?(true, false) }
+        onParticipation?(true, false)
         link.onAccountEnd = { [weak self, weak link] in
             guard let self, let link, self.link === link else { return }
             self.leave()
