@@ -45,6 +45,7 @@
     <string name="streaming_sign_in">Sign in</string>
     <string name="streaming_hint_title">Hear new songs</string>
     <string name="streaming_hint_with">with %1$s</string>
+    <string name="streaming_more_options">More Options</string>
     <string name="streaming_more">More</string>
     <string name="streaming_untested">Untested</string>
     <string name="streaming_help">Help</string>

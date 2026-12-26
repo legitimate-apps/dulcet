@@ -202,6 +202,10 @@ struct DulcetStreamingServiceIcon: View {
     }
 }
 
+private extension DulcetStreamingStep.Field {
+    var isExtra: Bool { isAdvanced && !isRequired && error == nil }
+}
+
 /// What a service asks before it is connected: a form, its page, or a moment's wait.
 private struct DulcetStreamingStepSheet: View {
     @Bindable var services: DulcetStreamingServices
@@ -299,19 +303,28 @@ private struct DulcetStreamingStepSheet: View {
     }
 
     private var form: some View {
-        Form {
+        let fields = services.step?.fields ?? []
+        let options = fields.filter(\.isExtra)
+        return Form {
             if asksNothing, let text = services.step?.text {
                 Section { Text(text) } header: { if let title = services.step?.title { Text(title).textCase(nil) } }
             }
             Section {
-                // What only a specialist needs stays out unless something is wrong with it.
-                ForEach((services.step?.fields ?? []).filter { !$0.isAdvanced || $0.error != nil }) { field($0) }
+                ForEach(fields.filter { !$0.isExtra }) { field($0) }
             } header: {
                 if !asksNothing, let title = services.step?.title { Text(title).textCase(nil) }
             } footer: {
                 VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
                     if let error = services.step?.error { Text(error).dulcetForeground(.dangerIconOnWindow) }
                     if !asksNothing, let text = services.step?.text { Text(text) }
+                }
+            }
+            if !options.isEmpty {
+                Section {
+                    DisclosureGroup(DulcetStrings.streamingMoreOptions) {
+                        ForEach(options) { field($0) }
+                    }
+                    .id(fields)
                 }
             }
         }

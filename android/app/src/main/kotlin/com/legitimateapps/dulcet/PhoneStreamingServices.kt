@@ -279,41 +279,52 @@ private fun openTab(context: Context, url: String) {
 
 @Composable
 private fun StreamingForm(step: StreamingStep, value: (StreamingField) -> String?, type: (StreamingField, String) -> Unit) {
-    val context = LocalContext.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(DulcetSpacing.pageGutter), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l)) {
         step.title?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
-        // What only a specialist needs stays out unless something is wrong with it.
-        step.fields.filter { !it.advanced || it.error != null }.forEach { field ->
-            val label = field.label ?: field.key
-            val tag = Modifier.testTag("streaming.field.${field.key}")
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                when (field.type) {
-                    "note" -> Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    "switch" -> Row(tag.fillMaxWidth().toggleable(value(field) == "true", role = Role.Switch) { type(field, it.toString()) }, verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, Modifier.weight(1f)); Switch(value(field) == "true", null)
-                    }
-                    "choice" -> {
-                        Text(label, style = MaterialTheme.typography.labelLarge)
-                        field.options.forEach { option ->
-                            Row(Modifier.fillMaxWidth().selectable(value(field) == option.text, role = Role.RadioButton) { type(field, option.text) }.padding(vertical = DulcetSpacing.m),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.m)) {
-                                RadioButton(value(field) == option.text, null); Text(option.title ?: option.text)
-                            }
-                        }
-                    }
-                    else -> OutlinedTextField(value(field).orEmpty(), { type(field, it) }, tag.fillMaxWidth(), label = { Text(label) }, singleLine = true, isError = field.error != null,
-                        visualTransformation = if (field.type == "secret") PasswordVisualTransformation() else VisualTransformation.None,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
-                            keyboardType = if (field.type == "secret") KeyboardType.Password else KeyboardType.Text))
-                }
-                field.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                field.link?.let { link -> TextButton({ openTab(context, link) }) { Text(field.linkTitle ?: stringResource(R.string.streaming_help)) } }
-            }
-        }
+        val (options, questions) = step.fields.partition { it.advanced && !it.required && it.error == null }
+        questions.forEach { StreamingQuestion(it, value(it), type) }
         step.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         step.text?.let {
             if (step.fields.all { field -> field.type == "note" }) Text(it)
             else Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
+        if (options.isNotEmpty()) {
+            var expanded by remember(step.fields) { mutableStateOf(false) }
+            TextButton({ expanded = !expanded }) {
+                Text(stringResource(R.string.streaming_more_options))
+                Icon(if (expanded) DulcetIcons.ExpandMore else DulcetIcons.ChevronRight, null)
+            }
+            if (expanded) options.forEach { StreamingQuestion(it, value(it), type) }
+        }
+    }
+}
+
+@Composable
+private fun StreamingQuestion(field: StreamingField, value: String?, type: (StreamingField, String) -> Unit) {
+    val context = LocalContext.current
+    val label = field.label ?: field.key
+    val tag = Modifier.testTag("streaming.field.${field.key}")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
+        when (field.type) {
+            "note" -> Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            "switch" -> Row(tag.fillMaxWidth().toggleable(value == "true", role = Role.Switch) { type(field, it.toString()) }, verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f)); Switch(value == "true", null)
+            }
+            "choice" -> {
+                Text(label, style = MaterialTheme.typography.labelLarge)
+                field.options.forEach { option ->
+                    Row(Modifier.fillMaxWidth().selectable(value == option.text, role = Role.RadioButton) { type(field, option.text) }.padding(vertical = DulcetSpacing.m),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.m)) {
+                        RadioButton(value == option.text, null); Text(option.title ?: option.text)
+                    }
+                }
+            }
+            else -> OutlinedTextField(value.orEmpty(), { type(field, it) }, tag.fillMaxWidth(), label = { Text(label) }, singleLine = true, isError = field.error != null,
+                visualTransformation = if (field.type == "secret") PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+                    keyboardType = if (field.type == "secret") KeyboardType.Password else KeyboardType.Text))
+        }
+        field.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        field.link?.let { link -> TextButton({ openTab(context, link) }) { Text(field.linkTitle ?: stringResource(R.string.streaming_help)) } }
     }
 }
