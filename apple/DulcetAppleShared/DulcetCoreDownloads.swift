@@ -1637,18 +1637,26 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         protectedPlayback[token] = track.id.rawID
         updatePlaybackProtection()
         let cachesRemote = cacheRemoteResponses && track.streamed == nil && streamingCacheBudgetBytes > 0
-        return DulcetCachingPlaybackResource(source: resource, cachesRemoteResponses: cachesRemote, observe: { [weak self] request, data, information in
+        let copy = DulcetPlaybackCacheWrite { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, cacheRemoteResponses, generation == reconciliationGeneration else { return }
+                guard let self, let write = cacheWrites.removeValue(forKey: token) else { return }
+                client?.abortStreamingCache(writeId: write.identifier)
+                refreshArtworkBudget()
+            }
+        }
+        return DulcetCachingPlaybackResource(source: resource, cacheWrite: cachesRemote ? copy : nil, observe: { [weak self] request, data, information in
+            guard copy.active else { return }
+            Task { @MainActor [weak self] in
+                guard let self, copy.active, cacheRemoteResponses, generation == reconciliationGeneration else { return }
                 let previous = self.cacheWriteTails[token]
                 let step = Task { @MainActor [weak self] in
                     await previous?.value
-                    guard let self, cacheRemoteResponses, generation == reconciliationGeneration else { return }
+                    guard let self, copy.active, cacheRemoteResponses, generation == reconciliationGeneration else { return }
                     if self.cacheWrites[token] == nil {
                         await self.reconcileArtworkCache?(track.id.providerInstanceID, .reconcile(reservationBytes: information.contentLength, budgetBytesOverride: nil))
                     }
                     guard generation == reconciliationGeneration else { return }
-                    await self.cacheValidatedBytes(token: token, track: track, expectedContainer: expectedContainer,
+                    await self.cacheValidatedBytes(copy: copy, token: token, track: track, expectedContainer: expectedContainer,
                                              qualityWireName: qualityWireName,
                                              request: request, data: data, information: information)
                 }
@@ -1687,17 +1695,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         actual == expected ? requested : StreamingQuality.original.wireName
     }
 
-    private func cacheValidatedBytes(token: UUID, track: DulcetTrack, expectedContainer: DulcetAudioContainer,
+    private func cacheValidatedBytes(copy: DulcetPlaybackCacheWrite, token: UUID, track: DulcetTrack, expectedContainer: DulcetAudioContainer,
                                      qualityWireName: String,
                                      request: DulcetPlaybackResourceLoadRequest, data: Data,
                                      information: DulcetPlaybackContentInformation) async {
-        guard reconciled, track.streamed == nil, protectedPlayback[token] == track.id.rawID,
+        guard copy.active, reconciled, track.streamed == nil, protectedPlayback[token] == track.id.rawID,
               track.id.providerInstanceID == account?.providerInstanceID, let client else { return }
         let container = information.container ?? expectedContainer
         let generation = reconciliationGeneration
         func reconcileCoverRelease(reservingAdditionalBytes bytes: Int64) async -> Bool {
             await reconcileArtworkCache?(track.id.providerInstanceID, .reconcile(reservationBytes: bytes, budgetBytesOverride: nil))
-            return self.client === client && self.reconciled && generation == self.reconciliationGeneration &&
+            return copy.active && self.client === client && self.reconciled && generation == self.reconciliationGeneration &&
                 self.protectedPlayback[token] == track.id.rawID
         }
         while cacheWrites[token] == nil {

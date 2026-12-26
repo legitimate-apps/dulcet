@@ -270,6 +270,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
 
     private func fetch(_ start: Int, _ count: Int) async throws -> (Data, DulcetPlaybackContentInformation) {
         try Task.checkCancellation()
+        abandonSkippedMetadataIfNeeded()
         let range = DulcetPlaybackByteRange(start: Int64(start), endInclusive: Int64(start + count - 1))
         let result = await FLACProbe().read(source, range)
         guard case let .loaded(data, info) = result else { throw Failure(result) }
@@ -371,8 +372,16 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         return result
     }
 
+    private func abandonSkippedMetadataIfNeeded() {
+        if !skipped.isEmpty, DulcetLowDataMode.isOn {
+            (source as? DulcetCachingPlaybackResource)?.cacheWrite?.abandon()
+            skipped.removeAll()
+        }
+    }
+
     private var mayRefillMetadata: Bool {
-        !DulcetLowDataMode.isOn && (source as? DulcetCachingPlaybackResource)?.cachesRemoteResponses == true
+        abandonSkippedMetadataIfNeeded()
+        return (source as? DulcetCachingPlaybackResource)?.cachesRemoteResponses == true
     }
 
     private func startMetadataRefillIfReady() {
@@ -386,7 +395,11 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         Task(priority: .utility) {
             for gap in gaps {
                 var at = gap.lowerBound
-                while at < gap.upperBound, !Task.isCancelled, !DulcetLowDataMode.isOn {
+                while at < gap.upperBound, !Task.isCancelled {
+                    if DulcetLowDataMode.isOn {
+                        (source as? DulcetCachingPlaybackResource)?.cacheWrite?.abandon()
+                        return
+                    }
                     let range = DulcetPlaybackByteRange(start: Int64(at),
                         endInclusive: Int64(min(gap.upperBound, at + 262144)-1))
                     guard case let .loaded(data, _) = await FLACProbe().read(source, range),
@@ -484,6 +497,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
               idx.frames == 1 || idx.find(first, offset: idx.audio)?.frame == 0 else {
             return nil
         }
+        abandonSkippedMetadataIfNeeded()
         offsets[0] = idx.audio
         head = nil
         return idx
