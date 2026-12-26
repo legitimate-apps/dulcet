@@ -1075,8 +1075,10 @@ internal class PlaylistEditor(
                         // reshapes them is verified against the list they were sent onto.
                         val sentAdded = existing?.sentAdded
                         val attempted = existing?.attempted ?: false
-                        val prior = existing?.order?.takeUnless { existing.appended > 0 }
-                            ?: List(view.size) { if (it < base.size) it else base.size - it - 1 }
+                        val prior = when {
+                            existing == null || existing.appendOnly -> List(view.size) { if (it < base.size) it else base.size - it - 1 }
+                            else -> existing.order ?: originalPositions(base, view) ?: return@transactionWithResult PlaylistEditRecord.StaleView
+                        }
                         val new = prior.newPlaces(inserted.size)
                         val order = indices.map { if (it < 0) new[-1 - it] else prior[it] }
                         val places = existing?.places ?: cache.cachedPlaces(target.id)
@@ -1654,8 +1656,11 @@ internal class PlaylistEditor(
             // The stale-index hazard, prevented: the list moved since the edit was made.
             return EntriesEnd.Finish(row, PlaylistEditOutcome.ChangedElsewhere(row.playlistId, server))
         }
-        val removed = if (order == null) removedPositions(base, target!!) else removedPositions(base.indices.toList(), order)
-        val verified = row.copy(base = base, order = order, places = read.playlist.places)
+        val positions = order ?: originalPositions(base, target!!) ?: return EntriesEnd.Finish(
+            row, PlaylistEditOutcome.ChangedElsewhere(row.playlistId, server),
+        )
+        val removed = removedPositions(base.size, positions)
+        val verified = row.copy(base = base, order = positions, places = read.playlist.places)
         return if (removed != null) sendRemoval(verified, base, removed, send) else sendWholeList(verified, read, target!!, send)
     }
 
@@ -2508,12 +2513,26 @@ private fun List<Int>.newPlaces(count: Int): List<Int> {
     return List(count) { start - it - 1 }
 }
 
-/** Older pending edits only have song ids. New edits compare the positions themselves. */
-private fun <T> removedPositions(base: List<T>, target: List<T>): List<Int>? {
+/** An older outbox kept only songs. Never guess which duplicate was removed. */
+private fun originalPositions(base: List<String>, target: List<String>): List<Int>? {
+    val places = base.indices.groupBy { base[it] }
+    val used = mutableMapOf<String, Int>()
+    val positions = target.mapIndexed { at, song ->
+        val next = used[song] ?: 0
+        used[song] = next + 1
+        places[song]?.getOrNull(next) ?: -1 - at
+    }
+    if (used.any { (song, count) -> count < (places[song]?.size ?: 0) }) return null
+    return positions
+}
+
+private fun removedPositions(size: Int, order: List<Int>): List<Int>? {
     val removed = mutableListOf<Int>()
     var next = 0
-    base.forEachIndexed { index, id -> if (next < target.size && target[next] == id) next += 1 else removed += index }
-    return if (next == target.size) removed else null
+    for (index in 0 until size) {
+        if (order.getOrNull(next) == index) next++ else removed += index
+    }
+    return removed.takeIf { next == order.size }
 }
 
 /** The bytes [parameters] take in a query string, percent-encoded as UTF-8, with their separators. */

@@ -75,8 +75,11 @@ class PlaylistEditingTest {
     @Test
     fun equalSongsKeepTheirContributorsAndTheRemovalNamesTheEntry() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1", "song-1"))
+        env.server.beforeWrite = { request ->
+            if (request.one("dulcetEntryIdToRemove") == "place-0") p.entries.removeAt(0)
+        }
         env.server.detail = { body ->
-            var at = 0
+            var at = 2 - p.entries.size
             body.replace("\"entry\"", "\"dulcetPeople\":2,\"entry\"")
                 .replace(Regex("\"title\"")) { "\"dulcetAddedBy\":\"$at\",\"dulcetEntryId\":\"place-${at++}\",\"title\"" }
         }
@@ -91,6 +94,8 @@ class PlaylistEditingTest {
         assertEquals(listOf("1"), people())
         advanceUntilIdle()
         assertEquals("place-0", env.server.writes().single().one("dulcetEntryIdToRemove"))
+        assertEquals(listOf("1"), people())
+        assertEquals(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries), env.outcomes.last())
     }
 
     @Test
