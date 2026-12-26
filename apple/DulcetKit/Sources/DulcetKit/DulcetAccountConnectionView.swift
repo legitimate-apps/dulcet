@@ -1049,7 +1049,7 @@ struct DulcetAccountConnectionView: View {
                         Label(DulcetStrings.playbackSettings, systemImage: "play.circle")
                     }.accessibilityIdentifier("dulcet.account.playback")
                     .dulcetAccessibilityNavigationRowInsets()
-                    if store.offlineLibraryStorage != nil {
+                    if store.offersOfflineStorage {
                         NavigationLink { DulcetDownloadsStoragePage(store: store) } label: {
                             Label(DulcetStrings.downloadsStorage, systemImage: "arrow.down.circle")
                         }.accessibilityIdentifier("dulcet.account.downloadsStorage")

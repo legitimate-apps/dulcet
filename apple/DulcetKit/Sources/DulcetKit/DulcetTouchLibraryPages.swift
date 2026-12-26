@@ -86,7 +86,7 @@ struct DulcetArtistPlainHeader: View {
 /// device, then its albums, as Music's Downloaded is laid out.
 struct DulcetDownloadedRoot: View {
     @Environment(DulcetPresentationStore.self) private var store
-    private var lacksSpace: Bool { store.offlineLibraryStorage?.lacksSpace == true }
+    private var lacksSpace: Bool { store.downloadsLackSpace }
 
     var body: some View {
         DulcetReaderScreen(query: .downloadedAlbumsRecent) { albums in

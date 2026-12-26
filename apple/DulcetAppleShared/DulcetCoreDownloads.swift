@@ -1121,6 +1121,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         waiters.forEach { $0() }
     }
 
+    private var streamingCacheBudgetBytes: Int64 {
+        if reconciled, let settings = client?.offlineLibrarySettings() { return settings.cacheBudgetBytes }
+        return DulcetOfflineLibraryStorage().cacheBudgetBytes
+    }
+
+    var downloadsLackSpace: Bool { reconciled && hold == .deviceFull }
+    var downloadsLibraryAdditions: Bool {
+        reconciled && hold != .accountLimit && client?.offlineLibrarySettings()?.automaticDownloadsEnabled == true
+    }
+
     var offlineLibraryStorage: DulcetOfflineLibraryStorage {
         guard reconciled,
               let value = client?.offlineLibraryStorage(allowAutomaticDownloads: allowAutomaticDownloadsOnCurrentNetwork),
@@ -1304,7 +1314,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // Keep the latest intent after a persistence/binding failure. A later same-binding
         // reconciliation or setting action retries it without starting automatic work first.
         #if DEBUG
-        NSLog("Dulcet offline setting flush=\(enabled) outcome=\(outcome.errorKind ?? "none") persisted=\(client.offlineLibraryStorage().automaticDownloadsEnabled)")
+        NSLog("Dulcet offline setting flush=\(enabled) outcome=\(outcome.errorKind ?? "none") persisted=\(client.offlineLibrarySettings()?.automaticDownloadsEnabled == true)")
         #endif
         guard outcome.errorKind == nil else { return false }
         pendingAutomaticDownloadsEnabled = nil
@@ -1580,7 +1590,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let generation = reconciliationGeneration
         protectedPlayback[token] = track.id.rawID
         updatePlaybackProtection()
-        let cachesRemote = cacheRemoteResponses && track.streamed == nil && offlineLibraryStorage.cacheBudgetBytes > 0
+        let cachesRemote = cacheRemoteResponses && track.streamed == nil && streamingCacheBudgetBytes > 0
         return DulcetCachingPlaybackResource(source: resource, cachesRemoteResponses: cachesRemote, observe: { [weak self] request, data, information in
             Task { @MainActor [weak self] in
                 guard let self, cacheRemoteResponses, generation == reconciliationGeneration else { return }

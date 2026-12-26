@@ -4642,6 +4642,12 @@ extension DulcetAccountConnectRequest {
 
 
 extension DulcetAccountDataSource: DulcetOfflineLibraryControlling {
+    public var downloadsLackSpace: Bool {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true
+    }
+    public var downloadsLibraryAdditions: Bool {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.downloadsLibraryAdditions == true
+    }
     public var offlineLibraryStorage: DulcetOfflineLibraryStorage {
         (downloadController as? any DulcetOfflineLibraryControlling)?.offlineLibraryStorage ?? .init()
     }

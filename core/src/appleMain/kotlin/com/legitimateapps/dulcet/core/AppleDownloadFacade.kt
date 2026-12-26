@@ -1364,6 +1364,11 @@ public class AppleDownloadClient(
             policy.missingAutomaticDownloadPlaylistIds(account.providerInstanceId))
     } catch (_: Throwable) { AppleOfflineLibraryHydrationDto(false, emptyList(), emptyList(), emptyList()) }
 
+    public fun offlineLibrarySettings(): OfflineLibrarySettings? = try {
+        requireReconciled()
+        requireNotNull(offline).settings(account.providerInstanceId)
+    } catch (_: Throwable) { null }
+
     public fun offlineLibraryStorage(): AppleOfflineLibraryStorageDto =
         offlineLibraryStorage(allowAutomaticDownloads = true)
 

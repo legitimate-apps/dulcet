@@ -49,6 +49,8 @@ public enum DulcetArtworkCacheIntent: Sendable, Equatable {
 @MainActor
 public protocol DulcetOfflineLibraryControlling: AnyObject {
     var offlineLibraryStorage: DulcetOfflineLibraryStorage { get }
+    var downloadsLackSpace: Bool { get }
+    var downloadsLibraryAdditions: Bool { get }
     func setAutomaticDownloadsEnabled(_ enabled: Bool)
     func setDownloadAtmos(_ enabled: Bool)
     func setAutomaticDownloadsOnCellular(_ enabled: Bool)
@@ -57,6 +59,8 @@ public protocol DulcetOfflineLibraryControlling: AnyObject {
 }
 
 public extension DulcetOfflineLibraryControlling {
+    var downloadsLackSpace: Bool { offlineLibraryStorage.lacksSpace }
+    var downloadsLibraryAdditions: Bool { offlineLibraryStorage.bringsMore }
     func setDownloadAtmos(_ enabled: Bool) {}
     func setAutomaticDownloadsOnCellular(_ enabled: Bool) {}
 }
@@ -205,7 +209,7 @@ struct DulcetOfflineLibrarySection: View {
     @State private var confirmsAutomaticOff = false
     private var storage: DulcetOfflineLibraryStorage { store.offlineLibraryStorage ?? .init() }
     var body: some View {
-        if store.offlineLibraryStorage != nil {
+        if store.offersOfflineStorage {
             // Three groups, as the system's storage pages have: what is kept offline, what it
             // occupies, and the streaming cache with its own action. A Form gives each control
             // its own row; one shared row would let a picker's hit area take a neighbour's tap.
