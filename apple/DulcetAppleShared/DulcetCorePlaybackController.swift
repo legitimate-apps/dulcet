@@ -2128,7 +2128,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return applyEdit(queueClient.clearUpcoming())
         case let .jump(entryID):
             let transition = queueClient.jumpTo(queueEntryId: entryID.rawValue, allowUnavailable: permitsRemoteProbe)
-            guard transition.errorKind == nil else { return false }
+            // Without a network, a song that isn't here starts nothing: what plays goes on, and the list says why.
+            guard transition.errorKind == nil, transition.startDirective != nil else { return false }
             if let directive = transition.startDirective, directive.shouldAutoPlay {
                 artworkFetchGate?.beginOpening(id: directive.attemptId)
             }
