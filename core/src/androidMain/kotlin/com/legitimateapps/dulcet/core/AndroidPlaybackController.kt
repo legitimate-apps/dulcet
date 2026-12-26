@@ -1454,7 +1454,8 @@ public class AndroidPlaybackController internal constructor(
     /** Moves to the next entry. At the end of the queue without repeat-all it does nothing. */
     public fun next() {
         if (!live() || refuseForeignQueue() || !queueHasNext()) return
-        choosePlayback()
+        // A skip cancels an outstanding selection but keeps the installed queue's Pause intent valid.
+        if (queueLoading()) choosePlayback()
         val canTakeOver = wantsPlay && preloadAttempt != null && engine.holdsGaplessPreload(preloadAttempt!!)
         val result = queue.next(shouldAutoPlay = wantsPlay, takesOverPreloaded = canTakeOver)
         val takeOver = result.takeOverAttemptId
@@ -1489,7 +1490,7 @@ public class AndroidPlaybackController internal constructor(
 
     private fun previous(restartIfPlayed: Boolean) {
         if (!live() || refuseForeignQueue()) return
-        choosePlayback()
+        if (queueLoading()) choosePlayback()
         routeRecoveryRestarts = null
         if (restartIfPlayed && activePlan != null && exo.currentPosition > RESTART_THRESHOLD_MILLISECONDS &&
             engine.seekability == PlaybackSeekability.Seekable) seek(0)
