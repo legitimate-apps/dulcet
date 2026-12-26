@@ -6289,6 +6289,36 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
     }
 
+    func testPasswordRefreshReopensAnUnresolvedSongWithTheLastPlayChoice() async throws {
+        for play in [false, true] {
+            let fixture = makeFixture(tracks: ["a"])
+            var replies: [() -> Void] = []
+            fixture.controller.resolvePlayback = { client, request, completion in
+                client.startResolve(request: request) { outcome in
+                    Task { @MainActor in replies.append { completion(outcome) } }
+                }
+            }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            await fixture.waitFor { replies.count == 1 }
+            fixture.controller.send(.pause)
+            if play { fixture.controller.send(.play) }
+            let original = account(provider)
+            fixture.controller.configure(account: .init(providerInstanceID: provider,
+                normalizedServerURL: original.normalizedServerURL, username: original.username,
+                password: "refreshed-password", allowLocalHTTP: true))
+            await fixture.waitFor { replies.count == 2 }
+            try XCTUnwrap(replies.first)()
+            await Task.yield()
+            XCTAssertEqual(fixture.engine.count("prepare"), 0)
+            try XCTUnwrap(replies.dropFirst().first)()
+            let attempt = try await fixture.waitForPrepare(rawID: "a")
+            XCTAssertEqual(fixture.engine.handOvers, play ? [true] : [])
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Ready" }
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, play)
+        }
+    }
+
     func testPasswordRefreshKeepsInstalledCurrentAndPreloadedLocalPlans() async throws {
         let downloads = try CacheBackedLocalDownloads(account: account(provider))
         defer { downloads.close() }

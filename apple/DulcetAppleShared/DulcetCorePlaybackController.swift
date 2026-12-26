@@ -243,7 +243,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var serverAvailable = true
     private var identityRejected = false
     private var networkAvailable = true
-    private var resolveOperation: (any ApplePlaybackWireOperation)?
+    private var resolving: (directive: ApplePlaybackStartDirectiveDto, operation: any ApplePlaybackWireOperation)?
     /// A restored queue can have entries chosen by a previous process whose metadata was never read.
     var lookupQueuedTrack: ((DulcetProviderItemID, @escaping @MainActor (DulcetTrack?) -> Void)
         -> (any DulcetLibraryReaderCancellable)?)?
@@ -1215,8 +1215,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if account != nil, !sameBinding {
             invalidatePlaybackForMediaBindingChange()
         }
-        resolveOperation?.cancel()
-        resolveOperation = nil
+        let reopening = sameBinding ? resolving?.directive : nil
+        resolving?.operation.cancel()
+        resolving = nil
         if !sameBinding {
             cancelQueueMetadataLookups()
             cancelQueueMetadataFill()
@@ -1237,9 +1238,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             restoredPausedSessions = []
             pendingStarts = [:]
             currentRemoteAttemptID = nil
+            activeDirectiveIdentity = nil
         }
-        // A song waiting for this very sign-in is still the one to start, at the end of this call.
-        if startingTrackLookup == nil, startAwaitingConnection == nil { activeDirectiveIdentity = nil }
         // A notice names a track of the account's queue, so reaching another server withdraws it
         // (§12.12 rule 5). Configuring the same server again keeps it.
         if self.presentationAccount?.providerInstanceID != presentationAccount.providerInstanceID {
@@ -1296,6 +1296,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             restorePersistedQueue(with: [], catalogCoverage: .partial)
         } else if openedWire {
             restoreUnreadSelection()
+        }
+        if let reopening, isCurrentStart(reopening.attemptId) {
+            start(reopening, allowsUnavailableServerProbe: allowsServerAccess,
+                preservingRouteRecovery: true, presentsPausedSelection: !routePlaybackWanted,
+                continuingAtBoundary: boundaryTransportRecoveryAttempt == reopening.attemptId, plays: routePlaybackWanted)
         }
         startWhatAwaitedConnection()
     }
@@ -1478,14 +1483,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         wireAccessEnabled = false
         // Keep submitted plays durable, but retire a sender suspended in capability discovery.
         _ = configureOfflineDelivery()
-        if resolveOperation != nil || startingTrackLookup != nil, let activeDirectiveIdentity {
+        if resolving != nil || startingTrackLookup != nil, let activeDirectiveIdentity {
             pendingStarts[activeDirectiveIdentity] = nil
             engine.withdrawPausedSelection(for: .init(activeDirectiveIdentity))
         }
         if let activeDirectiveIdentity { engine.withdrawPausedSelection(for: .init(activeDirectiveIdentity)) }
         activeDirectiveIdentity = nil
-        resolveOperation?.cancel()
-        resolveOperation = nil
+        resolving?.operation.cancel()
+        resolving = nil
         cancelQueueMetadataLookups()
         cancelQueueMetadataFill()
         if let preload, preload.resolve != nil || preload.corePlan != nil {
@@ -2365,8 +2370,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         boundaryTransportRecoveryAttempt = nil
         if let activeDirectiveIdentity { pendingStarts[activeDirectiveIdentity] = nil }
         activeDirectiveIdentity = nil
-        resolveOperation?.cancel()
-        resolveOperation = nil
+        resolving?.operation.cancel()
+        resolving = nil
         cancelQueueMetadataLookups()
         if releasingArtworkGate {
             artworkFetchGate?.endAll()
@@ -2756,12 +2761,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return resolvePlayback(wireClient, request, completion)
         }
         Self.startLog.notice("start stage resolve")
-        resolveOperation = resolve(request) { [weak self] outcome in
+        let operation = resolve(request) { [weak self] outcome in
             Task { @MainActor [weak self] in
                 guard let self,
-                      !self.identityRejected, identityAccess?.authorized != false,
+                      // A refreshed sign-in reopens the same attempt with a new authority.
+                      self.accountIdentityAccess === identityAccess, self.hasIdentityAuthority,
                       self.isCurrentStart(directive.attemptId) else { return }
-                self.resolveOperation = nil
+                self.resolving = nil
                 guard let corePlan = outcome.plan else {
                     // A withdrawn request is not a failure: it is neither presented nor skipped
                     // past (spec §12.12). Every withdrawal here also retires this directive, so
@@ -2833,6 +2839,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 }
             }
         }
+        resolving = (directive, operation)
     }
 
     /// The same listen goes on with the version that was read ahead: its bytes are here or on their way.
