@@ -34,6 +34,8 @@ final class DulcetHelping {
     private(set) var username = ""
     /// How it ended, when the page is gone by then.
     @ObservationIgnored var tell: (String) -> Void = { _ in }
+    /// This one is in, with a yes given here.
+    @ObservationIgnored var isIn: (String) -> Void = { _ in }
 
     @ObservationIgnored private let serving: any DulcetJoinServing
     @ObservationIgnored private var addresses: [String] = []
@@ -219,6 +221,13 @@ final class DulcetHelping {
             } catch { fail(error, session) }
         }
     }
+    /// From a link: the phone's own camera read it. Whoever is being let in right now comes first.
+    func read(_ code: String) {
+        guard isFree else { return }
+        start()
+        back()
+        if let ticket = JoinTicket(code) { scan(ticket) } else { unreadable() }
+    }
     /// One of ours, but not one this version can read.
     func unreadable() {
         guard current == nil, step == .looking else { return }
@@ -278,6 +287,7 @@ final class DulcetHelping {
             if shown === session { sendAway() } else { back() }
             return
         }
+        if outcome == .signedIn { isIn(name) }
         end(session, words(outcome))
     }
     /// Whether the server gives out keys has to be known by now. A server that is off or out of reach is waited for only a moment, and

@@ -7,6 +7,10 @@ public final class DulcetJoinModel {
     @ObservationIgnored let serving: any DulcetJoinServing
     /// This device wants in.
     let joining: DulcetJoining
+#if !os(tvOS)
+    /// Others that were let in elsewhere as the person signed in here.
+    let newDevices: DulcetNewDevices
+#endif
     /// The server keeps a list of the devices that were let in.
     private(set) var listsDevices = false
     /// How letting one in ended, when its page was gone by then.
@@ -16,20 +20,45 @@ public final class DulcetJoinModel {
     enum Page: String, Identifiable { case join, add, devices; var id: String { rawValue } }
     /// The page that is open: "Sign In with Another Device", and on a Mac all three.
     var page: Page?
+    /// What a link brought, until the page that wants it is there.
+    var linkedCode: String?
+    var linkedServer: String?
+    /// Another device said yes, and the sign-in with what it gave is on its way.
+    var wasLetIn = false
+    /// A server to sign in to with a password, if the person says that it is theirs.
+    var offered: DulcetJoinedAccount?
 
-    public init(serving: any DulcetJoinServing) { self.serving = serving; joining = DulcetJoining(serving: serving) }
+    public init(serving: any DulcetJoinServing) { 
+        self.serving = serving; joining = DulcetJoining(serving: serving)
+#if !os(tvOS)
+        newDevices = DulcetNewDevices(serving: serving)
+#endif
+    }
 
     /// "iPhone", "iPad", "Mac", "Apple TV".
     public static var thisDevice: String { JoinDevice.this.name }
 
     /// The Account sheet is gone, with whatever page was open in it.
-    func accountClosed() { page = nil; joining.stop() }
+    func accountClosed() { page = nil; joining.stop(); linkedCode = nil; linkedServer = nil; offered = nil }
+
+    /// Whether the account page has to open for it.
+    func open(_ link: DulcetJoinLink) -> Bool {
+        switch link {
+        case .server(let address): linkedServer = address
+        case .newDevice(let code):
+            guard serving.hasAccount else { notice = DulcetStrings.joinSignInFirst(JoinDevice.this.title); return false }
+            linkedCode = code
+            page = .add
+        }
+        return true
+    }
 
     /// A device key that nobody holds any more: it would stand in the list of devices, and work, all the same.
     public func end(_ request: DulcetAccountConnectRequest) { serving.end(request) }
 
     /// Somebody is signed in at `address` now.
     func signedIn(at address: String) {
+        wasLetIn = false
         guard let staysAt else { return }
         self.staysAt = nil
 #if !os(tvOS)
@@ -92,7 +121,7 @@ struct DulcetDevicesPage: View {
         .dulcetNavigationTitle(DulcetStrings.devices, keepsTVNavigationBar: false)
         .accessibilityIdentifier("dulcet.devices")
         .task { await load() }
-        .confirmationDialog(DulcetStrings.removeDeviceQuestion(removing.map(name)), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+        .confirmationDialog(DulcetStrings.removeDeviceQuestion(removing.map(Self.name)), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { device in
             Button(DulcetStrings.removeDevice, role: .destructive) { if device.isThisOne { signOut() } else { Task { await remove(device) } } }
             Button(DulcetStrings.cancel, role: .cancel) {}
@@ -100,7 +129,7 @@ struct DulcetDevicesPage: View {
         .alert(DulcetStrings.removeDeviceFailed, isPresented: $couldNotRemove) {}
     }
 
-    private func name(_ device: DulcetOwnDevice) -> String { device.name.isEmpty ? device.kind?.title ?? DulcetStrings.joinKindComputer : device.name }
+    static func name(_ device: DulcetOwnDevice) -> String { device.name.isEmpty ? device.kind?.title ?? DulcetStrings.joinKindComputer : device.name }
 
     private func row(_ device: DulcetOwnDevice) -> some View {
         let row = typeSize.isAccessibilitySize
@@ -108,7 +137,7 @@ struct DulcetDevicesPage: View {
         return row {
             Label {
                 VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                    Text(name(device))
+                    Text(Self.name(device))
                     ForEach(lines(device), id: \.self) { Text($0).font(.footnote).dulcetForeground(.secondaryTextOnControl) }
                 }
             } icon: { Image(systemName: device.kind?.symbol ?? "music.note.house") }
@@ -118,7 +147,7 @@ struct DulcetDevicesPage: View {
 #if !os(tvOS)
                 .buttonStyle(.borderless)
 #endif
-                .accessibilityLabel(DulcetStrings.removeDeviceSpoken(name(device)))
+                .accessibilityLabel(DulcetStrings.removeDeviceSpoken(Self.name(device)))
         }
         .accessibilityIdentifier("dulcet.devices.row")
     }

@@ -1007,7 +1007,7 @@ public final class DulcetLibrarySession {
                     "reachable again after \(Self.milliseconds(since: held.since)) ms unreachable; the reader stayed online")
             }
             let recovers = regained || (pathChanged && lastReachable == true)
-                || (returningFromBlip && (surfaceFailedDuringHeldLoss || recoveryRetry != nil
+                || (returningFromBlip && (surfaceFailedDuringHeldLoss || recoveryRetry != nil || serverIdentityRejected
                     || connectionFailure?.isTransportFailure == true))
             guard lastReachable != true || recovers else { return }
             lastReachable = true
@@ -1037,6 +1037,8 @@ public final class DulcetLibrarySession {
                     reconnect()
                 } else {
                     reader.setOnline(true)
+                    // Without encryption another network can have another server at the address, and this one the person's own again.
+                    if recovers, account?.normalizedServerURL.lowercased().hasPrefix("http://") == true { onServerIdentityChanged?() }
                 }
             }
             return

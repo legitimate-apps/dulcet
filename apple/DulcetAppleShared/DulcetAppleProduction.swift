@@ -1014,13 +1014,30 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
         _ request: DulcetAccountConnectRequest,
         completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
     ) -> any DulcetAccountConnectOperation {
+        connect(request, savedIdentity: "", typed: true, completion: completion)
+    }
+
+    func connectAgain(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
+        connect(request, savedIdentity: savedIdentity, typed: false, completion: completion)
+    }
+
+    private func connect(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        typed: Bool,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
         let coreRequest = AccountConnectionRequest(
             serverUrl: request.serverURL,
             username: request.username,
             password: request.password,
             allowLocalHttp: request.allowLocalHTTP
         )
-        let operation = client.startConnect(request: coreRequest) { outcome in
+        let operation = client.startConnect(request: coreRequest, savedIdentity: savedIdentity, typed: typed) { outcome in
             if let account = outcome.account {
                 completion(.connected(DulcetConnectedAccountSummary(
                     serverName: DulcetServerDisplayName.name(
@@ -1078,7 +1095,8 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
             title: presentation.title, message: presentation.message,
             recovery: presentation.recovery, targetHost: presentation.targetHost,
             automaticRetryFloor: outcome.automaticRetryFloorMilliseconds >= 0
-                ? .milliseconds(outcome.automaticRetryFloorMilliseconds) : nil
+                ? .milliseconds(outcome.automaticRetryFloorMilliseconds) : nil,
+            plainHTTPAddress: outcome.plainHttpAddress
         )
     }
 }

@@ -185,8 +185,11 @@ public enum DulcetAccountErrorPresenter {
                 "Enter the server’s own https address."
             )
         case .serverIdentityChanged:
-            ("The Server at This Address Has Changed", "Reconnect to review this server before using saved data.",
-             "Open Account and connect again. Dulcet asks before removing any downloads.")
+            (
+                "A Different Server Answered",
+                "This address leads to another server now, so Dulcet didn’t sign in.",
+                "On another network, go back to yours. If you changed servers, type your password again to connect to the new one."
+            )
         case .malformedEnvelope:
             (
                 "Dulcet Couldn’t Read the Server’s Answer",
@@ -351,6 +354,21 @@ public protocol DulcetAccountConnecting: AnyObject {
         _ request: DulcetAccountConnectRequest,
         completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
     ) -> any DulcetAccountConnectOperation
+
+    /// With what is saved, not typed: an address without encryption first says that it is still the server of `savedIdentity`.
+    func connectAgain(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation
+}
+
+extension DulcetAccountConnecting {
+    public func connectAgain(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation { connect(request, completion: completion) }
 }
 
 public struct DulcetLibraryBrowseRequest: Sendable,
@@ -721,6 +739,9 @@ public protocol DulcetSavedServerManaging: AnyObject {
     func confirmServerReplacement()
     func sendChangesThenConfirmReplacement()
     func cancelServerReplacement()
+    /// The home address that answers only without encryption, while somebody is being asked whether to go on.
+    var plainHTTPOffer: String? { get }
+    func answerPlainHTTPOffer(connect: Bool)
 }
 
 public extension DulcetSavedServerManaging {
@@ -807,6 +828,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var questionedServerID: String?
     private var preSubmissionSnapshot: DulcetSnapshot?
     public private(set) var pendingDownloadRemovalCount: Int?
+    public private(set) var plainHTTPOffer: String?
     public private(set) var pendingReplacementChanges: DulcetSignOutOffer?
     private var replacementOfferSequence = 0
     private var replacementPendingCountSeen: Int64? = 0
@@ -1232,7 +1254,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               currentSnapshot.accountConnection != .connecting else { return }
         cancelReconnectRetry()
         guard !activeAccountIsRefused else { looksAgainAfterRefusal(); return }
-        submit(currentSnapshot.accountForm, inPlace: true, automatic: true, quiet: quietly)
+        submit(savedSignIn(for: currentSnapshot.accountForm) ?? currentSnapshot.accountForm, inPlace: true, automatic: true, quiet: quietly)
     }
 
     /// A refusal may be over: a password can be good again, a proxy may have been in the way, and on an open network anybody can make a
@@ -1423,7 +1445,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             accountFormEdited(form)
         case let .submitAccountConnection(request):
             guard pendingConnection == nil else { return }
-            let request = savedSignIn(for: request) ?? request
+            let again = savedSignIn(for: request)
+            // Typed and deleted again, it's the saved one that goes.
+            let typed = again == nil && passwordTyped
+            let request = again ?? request
             if currentSnapshot.accountConnection == .connecting, request == currentSnapshot.accountForm,
                !reconnectRetryRunsQuietly {
                 return // A manual reconnect joins the negotiation already running.
@@ -1436,7 +1461,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             // Reconnect pressed on a library or search screen the reader is already drawing
             // connects where the person is: the screens keep their rows and go live in place.
             let destination = currentSnapshot.selectedDestination
-            submit(request, inPlace: readerOwnsLibrary && (destination == .library || destination == .search))
+            submit(request, inPlace: readerOwnsLibrary && (destination == .library || destination == .search), typed: typed)
         case .cancelAccountConnection:
             cancelActiveSubmission()
         case .removeAccount:
@@ -1467,6 +1492,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             : .init(serverURL: form.serverURL, username: form.username, password: "", allowLocalHTTP: form.allowLocalHTTP))
         endDroppedKeys()
     }
+
+    /// Somebody typed in the password field since the last sign-in, maybe the very same password.
+    private var passwordTyped = false
 
     private struct SavedAuthentication {
         let request: DulcetAccountConnectRequest
@@ -1587,17 +1615,23 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     /// A saved password that was refused doesn't stay in its field: whoever comes to sign in again only has to type the new one.
     private func openForPassword(_ form: DulcetAccountConnectRequest, after failure: DulcetAccountFailurePresentation) -> DulcetAccountConnectRequest {
-        guard failure.kind == .invalidCredentials, let saved = try? credentialStore?.load(), saved == form else { return form }
+        guard failure.kind == .invalidCredentials || failure.kind == .serverIdentityChanged, let saved = try? credentialStore?.load(), saved == form else { return form }
         return .init(serverURL: form.serverURL, username: form.username, password: "", allowLocalHTTP: form.allowLocalHTTP)
     }
 
     /// Sign In Again with nothing typed tries what is saved once more: the refusal may have been a proxy's, or a machine's in between.
     private func savedSignIn(for form: DulcetAccountConnectRequest) -> DulcetAccountConnectRequest? {
-        guard form.password.isEmpty, activeAccountIsRefused, let saved = try? credentialStore?.load(),
+        guard form.password.isEmpty, activeAccountIsRefused || savedAddressHasAnotherServer, let saved = try? credentialStore?.load(),
               saved.serverURL == form.serverURL, saved.username == form.username else { return nil }
         return saved
     }
     public func canTrySavedSignIn(_ form: DulcetAccountConnectRequest) -> Bool { savedSignIn(for: form) != nil }
+
+    /// The password field is empty then as well: who changed servers types it, everybody else goes home or tries again.
+    private var savedAddressHasAnotherServer: Bool {
+        guard case let .failed(failure) = currentSnapshot.accountConnection else { return false }
+        return failure.kind == .serverIdentityChanged
+    }
 
     /// Not when the refusal was about another server, on the way to it.
     private var activeAccountIsRefused: Bool {
@@ -1687,7 +1721,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// What an account's sign-in gets as it is, without a change here. The connector sends a device's own key only to the server that gave it.
     private func answer(to request: DulcetAccountConnectRequest) async -> SignInAnswer {
         let answer = JoinAnswer<SignInAnswer>()
-        let operation = connector.connect(request) { outcome in
+        let operation = connects(request) { outcome in
             switch outcome {
             case .connected: answer.give(.success(.isIn))
             // Busy, not a gateway that can't reach it: that road leads nowhere.
@@ -1699,6 +1733,18 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         return (try? await answer.wait()) ?? .no
     }
     public func willTry(_ joined: DulcetAccountConnectRequest) { remember(joined) }
+
+    /// A saved password goes to the server it was saved for, or to none, whatever else was changed in the form; one somebody just typed
+    /// goes where they say.
+    private func connects(_ request: DulcetAccountConnectRequest, typed: Bool = false,
+                          completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void) -> any DulcetAccountConnectOperation {
+        guard !typed, let id = switchingToServerID ?? providerInstanceID,
+              let store = credentialStore as? any DulcetSavedServerCredentialStoring,
+              (try? store.load(providerInstanceID: id))?.password == request.password else { return connector.connect(request, completion: completion) }
+        let known = readServerIdentity(id) ?? ""
+        return connector.connectAgain(request, savedIdentity: known.isEmpty ? (try? store.serverIdentity(providerInstanceID: id)) ?? "" : known,
+                                      completion: completion)
+    }
 
     /// Leaves the saved account's own form for a new one beside it.
     private func leaveSavedAccountForm() {
@@ -1816,6 +1862,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         continuation?()
     }
 
+    public func answerPlainHTTPOffer(connect: Bool) {
+        guard let address = plainHTTPOffer else { return }
+        plainHTTPOffer = nil
+        let form = currentSnapshot.accountForm
+        guard connect else { publishInPlace(status: currentSnapshot.accountConnection, form: form); return }
+        submit(.init(serverURL: address, username: form.username, password: form.password, allowLocalHTTP: true), inPlace: false, typed: true)
+    }
+
     public func sendChangesThenConfirmReplacement() {
         guard pendingConnection != nil,
               let offer = pendingReplacementChanges,
@@ -1877,6 +1931,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         request: DulcetAccountConnectRequest, proof: SavedAuthentication?, libraryChecked: Bool = false,
         failed: @escaping @MainActor (DulcetAccountFailurePresentation) -> Void,
         completion: @escaping @MainActor (DulcetAccountConnectRequest) -> Void) {
+        passwordTyped = false
         let saved = request.savingConnectedAccount(account)
         let multi = credentialStore as? any DulcetSavedServerCredentialStoring
         let originalID = providerInstanceID
@@ -2069,7 +2124,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         _ request: DulcetAccountConnectRequest,
         inPlace: Bool = false,
         automatic: Bool = false,
-        quiet: Bool = false
+        quiet: Bool = false,
+        typed: Bool = false
     ) {
         // Capture before publishing the submitted form or invoking a synchronous connector.
         // Only these exact saved credentials can establish continuity with their media owner.
@@ -2100,7 +2156,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         }
 
         var answered = false
-        let operation = connector.connect(request) { [weak self] outcome in
+        let operation = connects(request, typed: typed) { [weak self] outcome in
             answered = true
             guard let self, self.generation == submissionGeneration else { return }
             self.activeOperation = nil
@@ -2134,6 +2190,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                         } else { self.openLibrary(reason: .connected) }
                     }
                 }
+            case let .failed(failure) where failure.plainHTTPAddress != nil:
+                self.plainHTTPOffer = failure.plainHTTPAddress
+                self.publishSavedAccountOrIdle(form: request)
             case let .failed(failure) where self.switchingToServerID != nil &&
                 (failure.kind == .transportUnreachable || failure.kind == .transportTimeout):
                 if !self.activateSavedServerOffline(after: failure) {
@@ -2377,6 +2436,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         // Navigation and unrelated source updates publish this snapshot again. Keep the
         // draft there even when an ordinary keystroke needs no publication of its own.
         defer { currentSnapshot.accountForm = form }
+        if form.password != currentSnapshot.accountForm.password { passwordTyped = true }
         if savedReconnectEnabled, !currentSnapshot.accountConnection.isConnected,
            form != currentSnapshot.accountForm {
             // Editing a saved account starts a draft. No automatic completion may overwrite it.
@@ -2387,8 +2447,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             let operation = activeOperation
             activeOperation = nil
             operation?.cancel()
-            // A refused sign-in stays refused until the server has been asked again.
-            publishInPlace(status: activeAccountIsRefused ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
+            // A refused sign-in stays refused until the server has been asked again, and another server stays another one.
+            publishInPlace(status: activeAccountIsRefused || savedAddressHasAnotherServer ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
             return
         }
         guard let refused = localNetworkRefusedRequest, form != refused else { return }
@@ -3597,6 +3657,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         guard !handlingIdentityRejection else { return }
         quarantineServerIdentity()
         guard pendingConnection == nil, currentSnapshot.accountConnection != .connecting,
+              // Somebody is typing the password for a new server.
+              !savedAddressHasAnotherServer || currentSnapshot.accountForm.password.isEmpty,
               let saved = try? credentialStore?.load() else { return }
         submit(saved, inPlace: true)
     }
@@ -4440,7 +4502,8 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     }
 
     private func publishSavedAccountOrIdle(form: DulcetAccountConnectRequest) {
-        if let savedServerName {
+        // The form for a second server stays one: the account that is saved beside it isn't what stopped.
+        if let savedServerName, !addingServer {
             publish(
                 state: .accountSavedDisconnected,
                 destination: .settings,

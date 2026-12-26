@@ -721,6 +721,28 @@ func reconnectingTheSameAccountKeepsItsReaderAndItsScreens() throws {
     #expect(reader.events.last == "setOnline(false)")
 }
 
+/// A stranger's server at the saved address, met on some other network: at home the saved sign-in is tried again by itself.
+@Test @MainActor
+func afterAnotherServerAnsweredTheNextNetworkIsAskedAgainWithoutEncryptionOnly() {
+    for (address, asked) in [("http://192.0.2.7:4533", 1), ("https://music.example.invalid", 0)] {
+        let reachability = ManualReachability()
+        let session = DulcetLibrarySession(factory: RecordingReaderFactory(), reachability: reachability)
+        var count = 0
+        session.onServerIdentityChanged = { count += 1 }
+        session.open(account: .init(providerInstanceID: "here", normalizedServerURL: address, username: "sam", password: "fixture",
+            allowLocalHTTP: true), mode: .connected)
+        reachability.report(reachable: true)
+        session.rejectServerIdentity()
+        reachability.report(reachable: true)
+        #expect(count == 0)
+        reachability.report(reachable: true, pathChanged: true)
+        #expect(count == asked)
+        reachability.report(reachable: false)
+        reachability.report(reachable: true)
+        #expect(count == asked * 2, "a short gap between two networks")
+    }
+}
+
 /// A connected session over a reader whose connect succeeded, with reachability and virtual time
 /// in the test's hands. `events` is what the reader is told from then on, constraint reports aside.
 @MainActor
@@ -4462,7 +4484,7 @@ func theIndicatorSeparatesADeviceWithNoNetworkFromAServerThatDoesNotAnswer() {
     #expect(choose(.connected, failure: .timeout) == unreachable)
     #expect(choose(.connected, serverReadFailed: true) == unreachable)
     #expect(choose(.connected, offline: true, serverReadFailed: true) == offline)
-    #expect(choose(.connected, offline: true, failure: .serverIdentityChanged)?.cause == .connectionFailed)
+    #expect(choose(.connected, offline: true, failure: .serverIdentityChanged)?.cause == .differentServer)
     #expect(DulcetReaderSearchScope.deviceOffline(nil).isConnectionFailure)
     #expect(DulcetReaderSearchScope.deviceServerFailed(.timeout, nil).isConnectionFailure)
     #expect(!DulcetReaderSearchScope.deviceWhileServerPending.isConnectionFailure)
@@ -4955,7 +4977,7 @@ func aSatisfiedPathHandoffMutesFailuresForFiveSecondsAndKeepsIdentityErrorsVisib
     #expect(!discover.showsRefreshStatus(isSettlingConnection: session.isSettlingConnection))
     #expect(discover.showsRefreshStatus(isSettlingConnection: false))
     session.rejectServerIdentity()
-    #expect(session.connectionIndicator()?.cause == .connectionFailed)
+    #expect(session.connectionIndicator()?.cause == .differentServer)
     delays.advance(by: .milliseconds(1))
     #expect(!session.isSettlingConnection)
 }

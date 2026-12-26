@@ -15,9 +15,18 @@ struct DulcetAccountJoining: ViewModifier {
     let store: DulcetPresentationStore
     /// Nobody is signed in here and nothing is on its way.
     let isSignedOut: Bool
-    let askForPassword: @MainActor () -> Void
+    /// The cursor goes to what is still missing.
+    let askForRest: @MainActor () -> Void
     @Environment(\.scenePhase) private var scenePhase
-    @State private var offered: DulcetJoinedAccount?
+#if os(macOS)
+    @Environment(\.dulcetIsSettingsPane) private var isSettingsPane
+    private var isHere: Bool { store.accountInSettings == isSettingsPane }
+#else
+    private let isHere = true
+#endif
+#if os(iOS)
+    @Environment(\.dulcetCloseAccount) private var closeAccount
+#endif
 
     private var account: String? {
         if case let .connected(account) = store.snapshot.accountConnection { account.normalizedServerURL + "\n" + (account.canonicalUsername ?? "") } else { nil }
@@ -31,7 +40,13 @@ struct DulcetAccountJoining: ViewModifier {
         @Bindable var model = model
         return pages(content, model)
             .task(id: account) {
-                if case let .connected(account) = store.snapshot.accountConnection { model.signedIn(at: account.normalizedServerURL) }
+                if case let .connected(account) = store.snapshot.accountConnection {
+#if os(iOS)
+                    // Let in by another device: nothing is left to do here, the music is behind this sheet.
+                    if model.wasLetIn { closeAccount?() }
+#endif
+                    model.signedIn(at: account.normalizedServerURL)
+                }
                 await model.look()
             }
             .onAppear {
@@ -47,19 +62,32 @@ struct DulcetAccountJoining: ViewModifier {
                         // Somebody just said yes to this device; whatever else is being tried here comes second.
                         store.cancelAccountConnection()
                         model.staysAt = account.staysAt
+                        model.wasLetIn = true
                         store.signIn(account)
-                    case .password(let account): if !isIn { offered = account }
+                    case .password(let account): if !isIn { model.offered = account }
                     }
                 }
             }
-            .alert(DulcetStrings.joinYourServer, isPresented: Binding(get: { offered != nil }, set: { if !$0 { offered = nil } }), presenting: offered) { account in
-                Button(DulcetStrings.joinYourServerYes) { if account.isAnother { store.addServer() }; store.fillIn(account.request); askForPassword() }
+            .alert(DulcetStrings.joinYourServer, isPresented: Binding(get: { isHere && model.offered != nil }, set: { if !$0 { model.offered = nil } }), presenting: model.offered) { account in
+                Button(DulcetStrings.joinYourServerYes) { if account.isAnother { store.addServer() }; store.fillIn(account.request); askForRest() }
                 Button(DulcetStrings.joinNo, role: .cancel) {}
             } message: { Text($0.request.serverURL) }
+            .onChange(of: model.linkedServer, initial: true) { _, address in
+                guard let address, isHere else { return }
+                model.linkedServer = nil
+                take(address, model)
+            }
 #if os(iOS)
             // Everywhere else the window says it: here that lies under this sheet.
             .modifier(DulcetJoinNotice(model: model))
 #endif
+    }
+
+    /// From a server's own page. Nobody is asked about an address that only leads home: it stands in the form, and nothing is sent yet.
+    private func take(_ address: String, _ model: DulcetJoinModel) {
+        if case let .connected(account) = store.snapshot.accountConnection, DulcetJoinLink.isSame(address, account.normalizedServerURL) { return }
+        let account = DulcetJoinedAccount(.init(serverURL: address, username: "", password: "", allowLocalHTTP: false), isAnother: model.serving.hasAccount)
+        if account.isAnother || !DulcetJoinLink.isAtHome(address) { model.offered = account } else { store.fillIn(account.request); askForRest() }
     }
 
     @ViewBuilder private func pages(_ content: Content, _ model: DulcetJoinModel) -> some View {
@@ -70,12 +98,12 @@ struct DulcetAccountJoining: ViewModifier {
             .onChange(of: isSignedOut && scenePhase == .active, initial: true) { _, shows in if shows { model.joining.start() } else { model.joining.stop() } }
             .onDisappear { model.joining.stop() }
 #elseif os(macOS)
-        content.sheet(item: $model.page) { page in
+        content.sheet(item: Binding(get: { isHere ? model.page : nil }, set: { model.page = $0 })) { page in
             NavigationStack {
                 Group {
                     switch page {
                     case .join: DulcetJoinPage(joining: model.joining)
-                    case .add: DulcetAddDevicePage(serving: model.serving) { model.notice = $0 }
+                    case .add: DulcetAddDevicePage(model: model)
                     case .devices: DulcetDevicesPage(model: model) { model.page = nil; store.removeAccount() }
                     }
                 }
@@ -91,7 +119,7 @@ struct DulcetAccountJoining: ViewModifier {
         // Not when the page disappears: it does that too when the code's own page is opened from it.
         .onChange(of: model.page) { _, page in if page != .join { model.joining.stop() } }
         .navigationDestination(isPresented: Binding(get: { model.page == .add }, set: { if !$0 { model.page = nil } })) {
-            DulcetAddDevicePage(serving: model.serving) { model.notice = $0 }.modifier(DulcetAccountSheetClose(pushed: true))
+            DulcetAddDevicePage(model: model).modifier(DulcetAccountSheetClose(pushed: true))
         }
 #endif
     }
@@ -110,15 +138,21 @@ struct DulcetJoinNotice: ViewModifier {
 /// Above the fields of a signed-out page: nothing to type but a code.
 struct DulcetJoinRow: View {
     let store: DulcetPresentationStore
+#if os(macOS)
+    @Environment(\.dulcetIsSettingsPane) private var isSettingsPane
+#endif
     var body: some View {
         if let model = store.joining {
             Section {
-                Button { model.page = .join } label: {
-                    Label(DulcetStrings.joinTitle, systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }
-#if os(iOS)
-                .dulcetForeground(.accentTextOnWindow)
+                Button {
+#if os(macOS)
+                    store.accountInSettings = isSettingsPane
 #endif
+                    model.page = .join
+                } label: {
+                    Label(DulcetStrings.joinTitle, systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        .dulcetForeground(.accentTextOnWindow)
+                }
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("dulcet.account.join")
             } footer: { Text(DulcetStrings.joinNote) }
@@ -130,12 +164,16 @@ struct DulcetJoinRow: View {
 /// On a signed-in page: Add a Device, and the list of them where the server keeps one.
 struct DulcetDeviceRows: View {
     let store: DulcetPresentationStore
+#if os(macOS)
+    @Environment(\.dulcetIsSettingsPane) private var isSettingsPane
+    private func open(_ page: DulcetJoinModel.Page) { store.accountInSettings = isSettingsPane; store.joining?.page = page }
+#endif
     var body: some View {
         if let model = store.joining {
             Section {
 #if os(macOS)
-                Button(DulcetStrings.addDeviceMenu) { model.page = .add }.accessibilityIdentifier("dulcet.account.addDevice")
-                if model.listsDevices { Button(DulcetStrings.devicesMenu) { model.page = .devices }.accessibilityIdentifier("dulcet.account.devices") }
+                Button(DulcetStrings.addDeviceMenu) { open(.add) }.accessibilityIdentifier("dulcet.account.addDevice")
+                if model.listsDevices { Button(DulcetStrings.devicesMenu) { open(.devices) }.accessibilityIdentifier("dulcet.account.devices") }
 #else
 #if os(iOS)
                 Button { model.page = .add } label: {
@@ -146,7 +184,7 @@ struct DulcetDeviceRows: View {
                 .accessibilityIdentifier("dulcet.account.addDevice")
                 .dulcetAccessibilityNavigationRowInsets()
 #else
-                NavigationLink { DulcetAddDevicePage(serving: model.serving) { model.notice = $0 } } label: { Label(DulcetStrings.addDevice, systemImage: "plus.circle") }
+                NavigationLink { DulcetAddDevicePage(model: model) } label: { Label(DulcetStrings.addDevice, systemImage: "plus.circle") }
                     .accessibilityIdentifier("dulcet.account.addDevice")
                     .dulcetAccessibilityNavigationRowInsets()
 #endif

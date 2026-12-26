@@ -50,7 +50,7 @@ struct DulcetJoinQR: View {
 }
 
 /// What a new television or Mac shows: whoever is signed in elsewhere scans the square or types the code there. Nothing until somebody
-/// could come in with it, and nothing the remote stops on.
+/// could come in with it, and nothing the remote stops on but a new code after too many wrong tries.
 struct DulcetJoinPanel: View {
     let joining: DulcetJoining
 #if os(tvOS)
@@ -69,7 +69,9 @@ struct DulcetJoinPanel: View {
             } else if let ticket = joining.ticket {
                 if case .ended(let how) = joining.step { words(DulcetStrings.joinPanelTitle, how) } else { words(DulcetStrings.joinPanelTitle, DulcetStrings.joinPanelBody) }
                 DulcetJoinQR(text: ticket, side: DulcetMetrics.joinSquareSize)
-                if let digits = joining.digits { DulcetJoinDigits(digits: digits, size: DulcetMetrics.joinDigitsSize) }
+                if let digits = joining.digits { DulcetJoinDigits(digits: digits, size: DulcetMetrics.joinDigitsSize) } else {
+                    Button(DulcetStrings.joinNewCode) { joining.newCode() }.accessibilityIdentifier("dulcet.join.newCode")
+                }
             } else if case .ended(let how) = joining.step {
                 words(DulcetStrings.joinPanelTitle, how)
             } else if joining.isAway {
@@ -360,11 +362,11 @@ struct DulcetAddDevicePage: View {
     /// Nothing was found for a while.
     @State private var long = false
     @State private var digits = ""
-    private let tell: (String) -> Void
+    private let model: DulcetJoinModel
 
-    init(serving: any DulcetJoinServing, tell: @escaping (String) -> Void) {
-        _helping = State(initialValue: DulcetHelping(serving: serving))
-        self.tell = tell
+    init(model: DulcetJoinModel) {
+        _helping = State(initialValue: DulcetHelping(serving: model.serving))
+        self.model = model
     }
 
     var body: some View {
@@ -374,8 +376,16 @@ struct DulcetAddDevicePage: View {
             // Back would look like stopping it, and after the yes nothing does.
             .navigationBarBackButtonHidden(helping.handingOver)
             .onAppear {
-                helping.tell = tell
+                helping.tell = { model.notice = $0 }
+#if !os(tvOS)
+                helping.isIn = model.newDevices.letIn
+#endif
                 helping.start()
+            }
+            .onChange(of: model.linkedCode, initial: true) { _, code in
+                guard let code else { return }
+                model.linkedCode = nil
+                helping.read(code)
             }
             .onDisappear { helping.stop() }
             // The system closes every door of an app that isn't on screen; the new device hears of it at once.

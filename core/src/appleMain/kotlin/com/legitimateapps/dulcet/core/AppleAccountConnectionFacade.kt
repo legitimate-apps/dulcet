@@ -19,6 +19,8 @@ public class AppleAccountConnectOutcome internal constructor(
     public val error: DomainError?,
     public val errorKind: AppleAccountErrorKind?,
     public val errorPresentation: AppleAccountErrorPresentation?,
+    /** As in [AccountConnectionResult.Failed]. */
+    public val plainHttpAddress: String? = null,
 ) {
     /** Same transient classification and capped Retry-After as the reader reconnect. */
     public val automaticRetryFloorMilliseconds: Long = error?.automaticRetryFloorMillis() ?: -1
@@ -70,11 +72,15 @@ public class AppleAccountConnectionClient internal constructor(
 
     private val scope: CoroutineScope = MainScope()
 
+    /** [savedIdentity]: with what is saved, not typed; an address without encryption first says that it's still that server. Otherwise empty.
+     * [typed]: a person just entered this address and may be asked about a home without encryption. */
     public fun startConnect(
         request: AccountConnectionRequest,
+        savedIdentity: String,
+        typed: Boolean,
         completion: (AppleAccountConnectOutcome) -> Unit,
     ): AppleAccountConnectOperation {
-        val operation = AppleAccountConnectOperationImpl(scope, { connector.connect(request).toAppleOutcome() }, completion)
+        val operation = AppleAccountConnectOperationImpl(scope, { connector.connect(request, savedIdentity, typed).toAppleOutcome() }, completion)
         operation.start()
         return operation
     }
@@ -175,6 +181,7 @@ private fun AccountConnectionResult.toAppleOutcome(): AppleAccountConnectOutcome
         error = error,
         errorKind = error.toAppleErrorKind(),
         errorPresentation = error.toAppleErrorPresentation(),
+        plainHttpAddress = plainHttpAddress,
     )
 }
 
