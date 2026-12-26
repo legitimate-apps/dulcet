@@ -355,9 +355,12 @@ class AndroidConnectionOwnershipDeviceTest {
             val confirmedBeforeCut = withContext(Dispatchers.Main) { assertNotNull(made.confirmedMediaPositionMilliseconds) }
             assertEquals("home", ConnectionRouteRegistry.leaseFor(anchor.normalizedBaseUrl, anchor.username)?.routeId)
             fixture.control("cut?routeId=home&endpoint=stream&bytes=131072", "POST")
+            // An original either starts again over the other address or its own request goes on there at the byte
+            // it stopped. The second is only proven by music past the 131,072 bytes (64 kbit/s) before the cut.
+            val pastTheCut = 131_072L * 8 / 64 + 1_000
             val recovered = withTimeout(60_000) { made.state.first {
-                it.attemptId != null && it.attemptId != before.attemptId &&
-                    it.phase == "Progressing" && it.validatedBytesConsumed > 0
+                it.attemptId != null && it.phase == "Progressing" && it.validatedBytesConsumed > 0 &&
+                    (it.attemptId != before.attemptId || !transcoded && it.positionMilliseconds > pastTheCut)
             } }
             if (!transcoded) assertTrue(recovered.positionMilliseconds >= before.positionMilliseconds,
                 "The replacement original decoder must begin at its recovered media position, never at zero")
@@ -368,7 +371,7 @@ class AndroidConnectionOwnershipDeviceTest {
             } }
             assertEquals(before.queueEntryId, after.queueEntryId)
             assertEquals(before.playbackSessionId, after.playbackSessionId)
-            assertNotEquals(before.attemptId, after.attemptId)
+            if (transcoded) assertNotEquals(before.attemptId, after.attemptId)
             assertEquals(0, after.currentIndex)
             assertTrue(after.playWhenReady)
             if (transcoded) assertFalse(after.seekable, "Cold transcodes recover through server offset, never a byte seek")
@@ -386,7 +389,7 @@ class AndroidConnectionOwnershipDeviceTest {
                 it["endpoint"]?.jsonPrimitive?.content == "stream" && it.getValue("responseBytes").jsonPrimitive.int > 0
             }.mapNotNull { (it["requestOrigin"] as? JsonPrimitive)?.contentOrNull }.toSet()
             assertTrue(cutOrigins.isNotEmpty() && recoveryOrigins.isNotEmpty(), "Explicit fixture receipt injection must execute")
-            assertTrue(cutOrigins.intersect(recoveryOrigins).isEmpty(), "A transport replay cannot masquerade as a new engine attempt")
+            if (after.attemptId != before.attemptId) assertTrue(cutOrigins.intersect(recoveryOrigins).isEmpty(), "A transport replay cannot masquerade as a new engine attempt")
             println("CONNECTIONS MP04 origins=" + receipts.filter { it["endpoint"]?.jsonPrimitive?.content == "stream" }.map {
                 "${it["routeId"]}:${it["requestOrigin"]}:range=${it["rangeStart"]}:offset=${it["timeOffsetSeconds"]}"
             })
