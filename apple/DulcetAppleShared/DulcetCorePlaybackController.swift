@@ -113,6 +113,8 @@ private struct DulcetPreloadInFlight {
     /// The current item has ended naturally and the core holds that end for this preload: the
     /// engine is handing over to it, and `AdvancedToPreloaded` is on its way.
     var endHeld = false
+    /// Pause was pressed since, so the song that follows opens paused, also when it isn't this one.
+    var isPausedAtEnd = false
     /// The current song ran dry while this partial preload was held; check quality once buffering ends.
     var recheckAfterBuffering = false
 }
@@ -1869,6 +1871,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // `handleRemoteCommand` -- so none of them can do less than Try Again does.
             setPlaybackPaused(false)
             routePlaybackWanted = true
+            preload?.isPausedAtEnd = false
             if session.phase == Self.failedPhase { return retryCurrentEntry() }
             pausedRouteAttempt = nil
             // The core hears the person's Play as they press it (§12.12 rule 4): before the engine
@@ -1922,6 +1925,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 requiresSeekable: false
             ) else { return }
             routePlaybackWanted = false
+            if preload?.endHeld == true { preload?.isPausedAtEnd = true }
             execute(.pause(commandID: commandID("pause")))
             _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
             publishBeforeFirstProgress(session)
@@ -2242,14 +2246,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     @discardableResult
     private func applyEdit(_ transition: ApplePlaybackQueueTransitionDto) -> Bool {
         guard transition.errorKind == nil else { return false }
-        let endWasHeld = preload?.endHeld == true
+        let held = preload.flatMap { $0.endHeld ? $0 : nil }
         handleDiscardedPreload(transition.discardedPreloadAttemptId)
         publish(transition)
         if let directive = transition.startDirective {
             // The edit discarded a preload the core had held a natural end for: the next entry
             // starts now, or nothing ever would.
-            if endWasHeld { takesAnySong = directive.playbackSessionId }
-            start(directive, continuingAtBoundary: true)
+            if let held { startAfterHeldEnd(directive, of: held) } else { start(directive, continuingAtBoundary: true) }
             return true
         }
         requestPreloadIfNeeded()
@@ -4087,6 +4090,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         preload.resolve?.cancel()
         // Also what it still waits for: nothing ends a read that is held back for a song that is gone.
         preload.resource?.cancelPlayback()
+        let held = self.preload.flatMap { $0.attemptID == preload.attemptID ? $0 : nil } ?? preload
         if self.preload?.attemptID == preload.attemptID { self.preload = nil }
         let transition = queueClient.discardPreload(attemptId: preload.attemptID)
         cancelArtwork(sessionID: preload.sessionID)
@@ -4099,9 +4103,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if startsHeldEnd, let directive = transition.startDirective {
             // The end was already held for this preload; nothing else will advance the queue.
             preloadLog.append("resumed-held-end")
-            takesAnySong = directive.playbackSessionId
-            start(directive, continuingAtBoundary: true)
+            startAfterHeldEnd(directive, of: held)
         }
+    }
+
+    /// The song that follows one whose end was held for a prepared song that isn't coming. Nobody chose it, and a Pause
+    /// pressed meanwhile holds for it.
+    private func startAfterHeldEnd(_ directive: ApplePlaybackStartDirectiveDto, of preload: DulcetPreloadInFlight) {
+        takesAnySong = directive.playbackSessionId
+        if preload.isPausedAtEnd {
+            localMediaPlaybackIntent = (directive.attemptId, false)
+            _ = queueClient.recordStartPauseRequested(playbackSessionId: directive.playbackSessionId, attemptId: directive.attemptId)
+        }
+        start(directive, presentsPausedSelection: preload.isPausedAtEnd, continuingAtBoundary: true)
     }
 
     /// The core already discarded it (a queue edit changed what plays next): remove it from the
