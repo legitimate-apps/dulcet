@@ -669,6 +669,7 @@ public class AndroidPlaybackController internal constructor(
             queue.setAutoplay(preferences.getBoolean("autoplay", true))
             queue.setCrossfade(crossfadeSeconds.seconds)
         }
+        storage?.commit()
         engine.setEventListener { event ->
             if (closed) return@setEventListener
             val currentAttempt = queue.snapshot().currentSession?.currentAttempt?.attemptId
@@ -778,7 +779,10 @@ public class AndroidPlaybackController internal constructor(
                     // Saved and not connected (§13.1): a downloaded song playing is not announced,
                     // and a finished play waits in the outbox, where capture() already put it.
                     is RecordedPlaybackEvent.NowPlaying -> if (contactOpen()) sender.send(ScrobbleEndpointRequest(event))
-                    is RecordedPlaybackEvent.SubmittedPlay -> if (contactOpen()) drain()
+                    is RecordedPlaybackEvent.SubmittedPlay -> {
+                        storage?.awaitCommit()
+                        if (contactOpen()) drain()
+                    }
                 }
             }
         }
@@ -1772,8 +1776,8 @@ public class AndroidPlaybackController internal constructor(
     private inline fun edit(change: () -> PlaybackQueueTransition): Boolean {
         val result = try { change() } catch (_: IllegalArgumentException) { return false }
         if (result.startDirective != null) { transition(result); return true }
-        result.discardedPreloadAttemptId?.let { preloadTriedBoundary = null; discardPreload(it) }
         capture(result.effects)
+        result.discardedPreloadAttemptId?.let { preloadTriedBoundary = null; discardPreload(it) }
         publish()
         fillQueueMetadata()
         return true
@@ -1792,8 +1796,8 @@ public class AndroidPlaybackController internal constructor(
             wantsPlay = false
             clearSleepTimer()
         }
-        result.discardedPreloadAttemptId?.let { preloadTriedBoundary = null; discardPreload(it) }
         capture(result.effects)
+        result.discardedPreloadAttemptId?.let { preloadTriedBoundary = null; discardPreload(it) }
         result.startDirective?.let(::start)
     }
 
@@ -1999,8 +2003,8 @@ public class AndroidPlaybackController internal constructor(
         // A move within the queue the core holds abandons a new queue still loading, and with it
         // what was held for that queue.
         dropHeldAdditions()
-        command(PlaybackCommand.Stop(id()))
         capture(transition.effects)
+        command(PlaybackCommand.Stop(id()))
         transition.startDirective?.let { start(it) }
         publish()
         fillQueueMetadata()
@@ -2256,6 +2260,7 @@ public class AndroidPlaybackController internal constructor(
         val cpuHold = if (wantsPlay && !waitingGuard.holdsWakeLock) startWakeLock.hold() else null
         startJob?.cancel()
         startJob = scope.launch {
+            storage?.awaitCommit()
             suspend fun authorized(): Boolean {
                 if (authorizesRemoteReply(authorization)) {
                     // An authorized start ends the explanation, even if a new selection already
@@ -2597,14 +2602,17 @@ public class AndroidPlaybackController internal constructor(
             is PlaybackCoreEffect.RecordPlaybackEvent -> {
                 if (effect.event is RecordedPlaybackEvent.SubmittedPlay) {
                     if (storage == null) outbox.persistSynchronously(effect.event)
-                    else AndroidPlaybackStorage.submit { outbox.persistSynchronously(effect.event) }
+                    else storage.record { outbox.persistSynchronously(effect.event) }
                 }
-                if (boundaries?.enqueueDelivery != null) boundaries.enqueueDelivery.invoke(effect.event)
-                else check(deliveries.trySend(DeliveryWork.Event(effect.event)).isSuccess)
             }
             is PlaybackCoreEffect.PersistResumePosition -> resumes.save(effect.itemId, effect.position)
             is PlaybackCoreEffect.ClearResumePosition -> resumes.clear(effect.itemId)
             is PlaybackCoreEffect.AccumulatorDiagnostic -> Unit
+        }
+        storage?.commit()
+        for (effect in effects) if (effect is PlaybackCoreEffect.RecordPlaybackEvent) {
+            if (boundaries?.enqueueDelivery != null) boundaries.enqueueDelivery.invoke(effect.event)
+            else check(deliveries.trySend(DeliveryWork.Event(effect.event)).isSuccess)
         }
     }
 

@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.core
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineDispatcher
@@ -21,7 +22,9 @@ public class AndroidPlaybackStorage private constructor(
     private val serverId = ServerId(account.providerInstanceId)
     internal val artwork = AndroidArtworkRepository(context, account)
     internal val prefetchDir = java.io.File(context.cacheDir, "dulcet-prefetch")
-    internal val queues = PersistentQueueStore(store.database).apply { prepare(serverId, ::submit) }
+    private var changes = mutableListOf<() -> Unit>()
+    private var committed: CompletableDeferred<Unit>? = null
+    internal val queues = PersistentQueueStore(store.database).apply { prepare(serverId) { changes.add(it) } }
     internal val currentTrack = queues.loadActive()?.let { state ->
         val rawId = state.currentIndex?.let { state.entries[it].providerItemId.rawId } ?: return@let null
         val row = store.database.seenCacheQueries.selectTrack(serverId.value, rawId).executeAsOneOrNull()
@@ -38,11 +41,11 @@ public class AndroidPlaybackStorage private constructor(
         override fun restore(itemId: ProviderItemId) = positions[itemId.rawId]
         override fun save(itemId: ProviderItemId, position: Duration) {
             positions[itemId.rawId] = position
-            submit { saved.save(itemId, position) }
+            changes.add { saved.save(itemId, position) }
         }
         override fun clear(itemId: ProviderItemId) {
             positions.remove(itemId.rawId)
-            submit { saved.clear(itemId) }
+            changes.add { saved.clear(itemId) }
         }
     }
 
@@ -51,7 +54,26 @@ public class AndroidPlaybackStorage private constructor(
         queues.activate(serverId)
     }
 
-    override fun close() = submit { store.close() }
+    internal fun record(write: () -> Unit) { changes.add(write) }
+
+    internal fun commit() {
+        if (changes.isEmpty()) return
+        val batch = changes
+        changes = mutableListOf()
+        val done = CompletableDeferred<Unit>()
+        committed = done
+        submit {
+            store.database.transaction { batch.forEach { it() } }
+            done.complete(Unit)
+        }
+    }
+
+    internal suspend fun awaitCommit() { committed?.await() }
+
+    override fun close() {
+        commit()
+        submit { store.close() }
+    }
 
     public companion object {
         public val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
