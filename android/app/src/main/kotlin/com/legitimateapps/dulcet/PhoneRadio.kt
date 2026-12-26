@@ -1,5 +1,14 @@
 package com.legitimateapps.dulcet
 
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.legitimateapps.dulcet.playback.playFromApp
 import android.content.Context
 import android.widget.Toast
@@ -26,7 +35,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -77,11 +85,13 @@ import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.library.libraryResources
 import com.legitimateapps.dulcet.ui.StationLook
-import com.legitimateapps.dulcet.ui.rememberArtwork
+import com.legitimateapps.dulcet.ui.listedGenres
+import com.legitimateapps.dulcet.ui.rememberStationPicture
 import com.legitimateapps.dulcet.ui.stationNameStyle
 
-/** The section drawn as rows below the shelves. */
+/** The section drawn as rows below the shelves, and how many of them there are before Show All. */
 private const val MORE_GENRES = "moreGenres"
+private const val FIRST_GENRES = 12
 
 /** What a station's tile and row show and do. */
 private class StationActions(val playing: Boolean?, val starting: Boolean, val tap: () -> Unit)
@@ -131,6 +141,8 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
         val services by session.streamingServices.state.collectAsState()
         val sections = page.sections?.let { withDiscovery(it, services) }
         val resources = libraryResources()
+        var allGenres by rememberSaveable { mutableStateOf(false) }
+        val genreColumns = if (isLargeText()) 1 else 2
         PullToRefreshBox(isRefreshing = pulled, onRefresh = {
             if (offline) session.retry() else { pulled = true; radio.refresh(online = true) }
         }, modifier = Modifier.padding(padding)) {
@@ -157,8 +169,21 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
                     else -> sections.forEach { section ->
                         if (section.id == MORE_GENRES) {
                             item(section.id) { DulcetSectionHeader(section.title, Modifier.testTag("radio.${section.id}")) }
-                            itemsIndexed(section.stations, key = { _, station -> "${section.id}:${station.id}" }) { index, station ->
-                                StationRow(station, actions(station), Modifier.testTag("radio.${section.id}.$index"))
+                            val genres = listedGenres(section.stations, FIRST_GENRES, allGenres)
+                            itemsIndexed(genres.chunked(genreColumns), key = { _, row -> "${section.id}:${row.first().id}" }) { line, row ->
+                                Row(Modifier.padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.xs).height(IntrinsicSize.Max),
+                                    horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.s)) {
+                                    row.forEachIndexed { column, station ->
+                                        GenreRow(account, station, actions(station),
+                                            Modifier.weight(1f).fillMaxHeight().testTag("radio.${section.id}.${line * genreColumns + column}"))
+                                    }
+                                    repeat(genreColumns - row.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
+                            if (genres.size < section.stations.size) item("${section.id}.all") {
+                                TextButton({ allGenres = true }, Modifier.padding(horizontal = DulcetSpacing.s).testTag("radio.${section.id}.all")) {
+                                    Text(stringResource(SharedR.string.radio_show_all))
+                                }
                             }
                         } else item(section.id) { StationShelf(account, section, services.connections.isNotEmpty(), ::actions) }
                     }
@@ -200,13 +225,14 @@ private fun Modifier.stationTap(station: AndroidRadioStation, actions: StationAc
 /** A station's square: an artist's photo, or the name set large on the station's own color. */
 @Composable
 private fun StationTile(account: SearchAccount, station: AndroidRadioStation, actions: StationActions, modifier: Modifier) {
-    val photo = rememberArtwork(account, station.artworkKey.takeIf { station.kind == "artist" }, TILE_PIXELS)
+    val photo = rememberStationPicture(account, station, TILE_PIXELS)
+    val tinted = StationLook.hasPicture(station)
     Column(modifier.clip(MaterialTheme.shapes.medium).stationTap(station, actions)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium).background(StationLook.brush(station))) {
             if (photo != null) {
                 Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                Box(Modifier.fillMaxSize().background(StationLook.photoShade))
-            } else {
+                Box(Modifier.fillMaxSize().background(if (tinted) StationLook.pictureShade(station) else StationLook.photoShade))
+            } else if (!tinted) {
                 Icon(StationLook.glyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m), tint = Color.White.copy(alpha = .9f))
             }
             StationName(station.title, Modifier.align(Alignment.BottomStart).padding(DulcetSpacing.m))
@@ -257,19 +283,21 @@ private fun StationPlayingMark(playing: Boolean, tint: Color) {
     if (playing) NowPlayingIndicator(true, tint) else Icon(DulcetIcons.Pause, null, Modifier.size(DulcetSizes.progressIndicator), tint = tint)
 }
 
+/** A genre at the foot of the page: its picture small, its name beside it on two lines at most. */
 @Composable
-private fun StationRow(station: AndroidRadioStation, actions: StationActions, modifier: Modifier) {
-    ListItem(
-        headlineContent = { Text(station.title) },
-        trailingContent = {
-            when {
-                actions.starting -> CircularProgressIndicator(Modifier.size(DulcetSizes.progressIndicator), strokeWidth = DulcetPlayerSizes.miniProgressThickness)
-                actions.playing != null -> StationPlayingMark(actions.playing, MaterialTheme.colorScheme.primary)
-                else -> Icon(DulcetIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
-        modifier = modifier.stationTap(station, actions),
-    )
+private fun GenreRow(account: SearchAccount, station: AndroidRadioStation, actions: StationActions, modifier: Modifier) {
+    val photo = rememberStationPicture(account, station, ROW_PIXELS)
+    Row(modifier.clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHigh).stationTap(station, actions),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(DulcetSizes.genreRow).heightIn(min = DulcetSizes.genreRow).fillMaxHeight().background(StationLook.brush(station)),
+            contentAlignment = Alignment.Center) {
+            if (photo != null) Image(photo, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            StationBadge(actions, Modifier)
+        }
+        Text(station.title, Modifier.weight(1f).padding(horizontal = DulcetSpacing.s).clearAndSetSemantics {},
+            style = MaterialTheme.typography.titleSmall, maxLines = if (isLargeText()) 4 else 2, overflow = TextOverflow.Ellipsis)
+    }
 }
 
+private const val ROW_PIXELS = 192
 private const val TILE_PIXELS = 512

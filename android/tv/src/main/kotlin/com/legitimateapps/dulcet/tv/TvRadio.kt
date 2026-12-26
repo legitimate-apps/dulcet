@@ -1,5 +1,10 @@
 package com.legitimateapps.dulcet.tv
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.tv.material3.Button
 import com.legitimateapps.dulcet.playback.playFromApp
 import android.content.Context
 import android.widget.Toast
@@ -77,7 +82,8 @@ import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.PlayingBars
 import com.legitimateapps.dulcet.ui.StationLook
-import com.legitimateapps.dulcet.ui.rememberArtwork
+import com.legitimateapps.dulcet.ui.listedGenres
+import com.legitimateapps.dulcet.ui.rememberStationPicture
 import com.legitimateapps.dulcet.ui.stationNameStyle
 import com.legitimateapps.dulcet.shared.R as SharedR
 
@@ -139,6 +145,8 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
         val sections = page.sections?.let { withDiscovery(it, streaming) }
         val tile = tvShelfTile(session, account, readFailed = false)
         val list = rememberLazyListState()
+        var allGenres by rememberSaveable { mutableStateOf(false) }
+        var opened by remember { mutableStateOf(false) }
         val pending = LocalTvRouteFocus.current?.pending
         val section = sections?.indexOfFirst { pending?.startsWith("radio.${it.id}.") == true } ?: -1
         if (!offline && sections != null && section >= 0) {
@@ -170,12 +178,20 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
                     if (section.id != MORE_GENRES) item(section.id) { TvStationShelf(account, section, tile, first = place == 0, ::actions) }
                     else {
                         item(section.id) { Text(section.title, Modifier.tvInkColumn().padding(bottom = TvSpacing.s), style = MaterialTheme.typography.headlineSmall) }
-                        itemsIndexed(section.stations.chunked(TV_STATION_COLUMNS), key = { _, row -> "${section.id}:${row.first().id}" }) { line, row ->
+                        val genres = listedGenres(section.stations, FIRST_GENRES, allGenres)
+                        itemsIndexed(genres.chunked(TV_STATION_COLUMNS), key = { _, row -> "${section.id}:${row.first().id}" }) { line, row ->
                             Row(Modifier.fillMaxWidth().padding(bottom = TvSpacing.xs), horizontalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
                                 row.forEachIndexed { column, station ->
-                                    TvStationRow(station, actions(station), "radio.${section.id}.${line * TV_STATION_COLUMNS + column}", Modifier.weight(1f))
+                                    val place = line * TV_STATION_COLUMNS + column
+                                    TvStationRow(account, station, actions(station), "radio.${section.id}.$place", Modifier.weight(1f),
+                                        takesFocus = opened && place == FIRST_GENRES) { opened = false }
                                 }
                                 repeat(TV_STATION_COLUMNS - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                        if (genres.size < section.stations.size) item("${section.id}.all") {
+                            Button({ allGenres = true; opened = true }, Modifier.tvFocus("radio.${section.id}.all")) {
+                                Text(stringResource(SharedR.string.radio_show_all))
                             }
                         }
                     }
@@ -215,7 +231,8 @@ private fun Modifier.stationWords(station: AndroidRadioStation, actions: TvStati
 /** A station's square: an artist's photo, or the name set large on the station's own color. */
 @Composable
 private fun TvStationTile(account: SearchAccount, station: AndroidRadioStation, actions: TvStationActions, width: Int, tag: String, entry: Boolean) {
-    val photo = rememberArtwork(account, station.artworkKey.takeIf { station.kind == "artist" }, STATION_PHOTO_PIXELS)
+    val photo = rememberStationPicture(account, station, STATION_PHOTO_PIXELS)
+    val tinted = StationLook.hasPicture(station)
     val shape = RoundedCornerShape(TV_CARD_RADIUS)
     val press by rememberUpdatedState(actions.press)
     StandardCardContainer(
@@ -229,8 +246,8 @@ private fun TvStationTile(account: SearchAccount, station: AndroidRadioStation, 
                 else Box(Modifier.fillMaxSize().background(StationLook.brush(station))) {
                     if (photo != null) {
                         Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        Box(Modifier.fillMaxSize().background(StationLook.photoShade))
-                    } else {
+                        Box(Modifier.fillMaxSize().background(if (tinted) StationLook.pictureShade(station) else StationLook.photoShade))
+                    } else if (!tinted) {
                         Icon(StationLook.glyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(TvSpacing.m), tint = Color.White.copy(alpha = .9f))
                     }
                     BoxWithConstraints(Modifier.align(Alignment.BottomStart).padding(TvSpacing.m).clearAndSetSemantics {}) {
@@ -285,12 +302,22 @@ private fun TvStationMark(actions: TvStationActions, tint: Color) {
 }
 
 @Composable
-private fun TvStationRow(station: AndroidRadioStation, actions: TvStationActions, tag: String, modifier: Modifier) {
+private fun TvStationRow(account: SearchAccount, station: AndroidRadioStation, actions: TvStationActions, tag: String, modifier: Modifier,
+                         takesFocus: Boolean, tookFocus: () -> Unit) {
+    val photo = rememberStationPicture(account, station, ROW_PHOTO_PIXELS)
+    val requester = remember { FocusRequester() }
+    // Show All goes away as it is pressed, so the first genre it brings takes the remote.
+    if (takesFocus) LaunchedEffect(Unit) { requester.requestFocus(); tookFocus() }
     ListItem(
         scale = TvRowScale,
         selected = false,
         onClick = actions.press,
-        modifier = modifier.tvFocus(tag).stationWords(station, actions),
+        modifier = modifier.focusRequester(requester).tvFocus(tag).stationWords(station, actions),
+        leadingContent = {
+            Box(Modifier.size(TV_GENRE_PICTURE).clip(RoundedCornerShape(TvSpacing.xs)).background(StationLook.brush(station))) {
+                if (photo != null) Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
+        },
         headlineContent = { Text(station.title, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         trailingContent = if (actions.starting || actions.playing != null) { { TvStationMark(actions, MaterialTheme.colorScheme.primary) } } else null,
     )
@@ -298,4 +325,6 @@ private fun TvStationRow(station: AndroidRadioStation, actions: TvStationActions
 
 /** Three genres beside each other fill the page's width. */
 private const val TV_STATION_COLUMNS = 3
+private const val FIRST_GENRES = 12
 private const val STATION_PHOTO_PIXELS = 512
+private const val ROW_PHOTO_PIXELS = 192

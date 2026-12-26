@@ -132,6 +132,7 @@ internal val TV_ALBUM_HEADER_WIDTH = 384.dp
 
 /** Common grid and form control shapes. */
 internal val TV_CARD_RADIUS = 12.dp
+internal val TV_GENRE_PICTURE = 44.dp
 
 /** The two-column genre grid and the vertical breathing room around a genre name. */
 internal val TV_GENRE_TILE_WIDTH = 320.dp

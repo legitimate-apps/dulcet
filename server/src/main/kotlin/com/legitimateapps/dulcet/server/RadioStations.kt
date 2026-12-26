@@ -687,7 +687,8 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
      * choose first, so they are to be asked for in the page's order.
      */
     private inner class Faces(private val library: RadioLibrary, private val listener: Listener, shown: List<String>) {
-        private val taken = shown.toHashSet()
+        /** Artists, albums and photos: a library may hold one band as two artists. */
+        private val taken = shown.flatMapTo(HashSet()) { id -> listOfNotNull(id, library.artists[id]?.let(::photo)) }
         private val most = listener.artists.values.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
 
         fun tile(genre: RadioLibrary.Genre): Tile {
@@ -707,13 +708,17 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         private fun tile(id: String, title: String, kind: String, songs: List<Song>, own: Map<RadioLibrary.Artist, Double>): Tile {
             val face = own.entries.map { (artist, weight) -> artist to weight * (1 + 4 * plays(artist)) }
                 .sortedWith(compareByDescending<Pair<RadioLibrary.Artist, Double>> { it.second }.thenBy { it.first.id }).map { it.first }
-                .firstOrNull { it.id !in taken && ctx.catalog.hasArtistPhoto(it.id, it.mbid) }
-            if (face != null) return Tile(id, title, kind, cover(face), face.id).also { taken.add(face.id) }
+                .firstOrNull { artist -> artist.id !in taken && photo(artist)?.let { it !in taken } == true }
+            if (face != null) return Tile(id, title, kind, cover(face), face.id).also { taken.addAll(listOfNotNull(face.id, photo(face))) }
             val named = own.keys.mapTo(HashSet()) { it.id }
             val album = songs.sortedWith(compareByDescending<Song> { it.artistId in named }.thenByDescending { it.listeners }.thenBy { it.pick.id })
                 .map { it.pick.albumId }.distinct().firstOrNull { it !in taken }
             return Tile(id, title, kind, album?.also(taken::add)?.let { "al-$it" })
         }
+
+        /** What names the artist's photo, or null where only a cover stands in for one. */
+        private fun photo(artist: RadioLibrary.Artist): String? =
+            if (ctx.catalog.hasArtistPhoto(artist.id, artist.mbid)) cover(artist).substringAfterLast('_') else null
 
         /** A song heard once makes nobody's artist. */
         private fun plays(artist: RadioLibrary.Artist) = (listener.artists[artist.id] ?: 0.0).takeIf { it >= FACE_PLAYS }?.let { sqrt(it / most) } ?: 0.0

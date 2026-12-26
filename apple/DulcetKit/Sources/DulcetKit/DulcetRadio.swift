@@ -49,9 +49,20 @@ public struct DulcetRadioStation: Sendable, Hashable, Identifiable {
 
     public var key: DulcetStationKey { DulcetStationKey(source: source, id: id) }
 
-    /// An artist's photo. Every other station is drawn, from `hue` and `symbolName`.
+    /// An artist's photo. Every other station is drawn, from `hue`, `backing` and `symbolName`.
     public func artwork(on server: String) -> DulcetArtwork? {
-        guard kind == "artist", let artworkKey else { return nil }
+        kind == "artist" ? picture(on: server) : nil
+    }
+
+    /// What a genre or decade shows in its own colour: one of its artists, or a cover. Older servers name none.
+    func backing(on server: String) -> DulcetArtwork? {
+        hasBacking ? picture(on: server) : nil
+    }
+
+    var hasBacking: Bool { ["genre", "decade"].contains(kind) && artworkKey != nil }
+
+    private func picture(on server: String) -> DulcetArtwork? {
+        guard let artworkKey else { return nil }
         return DulcetArtwork(seed: id, palette: DulcetArtworkPalette.allCases[Int(hue * 360) % DulcetArtworkPalette.allCases.count],
             remoteReference: DulcetArtworkReference(serverID: server, artworkKey: artworkKey, artistID: artistID))
     }
@@ -65,7 +76,8 @@ public struct DulcetRadioStation: Sendable, Hashable, Identifiable {
         }
     }
 
-    /// A hue from the name, steady across launches (Swift's own hash is not).
+    /// A hue from the name, steady across launches (Swift's own hash is not): from teal over blue, violet and red
+    /// to orange. Yellow and green are left out, which make a face look ill.
     public var hue: Double {
         switch kind {
         case "you": return 0.97
@@ -75,7 +87,7 @@ public struct DulcetRadioStation: Sendable, Hashable, Identifiable {
         default:
             var value: UInt32 = 2_166_136_261
             for byte in title.lowercased().utf8 { value = (value ^ UInt32(byte)) &* 16_777_619 }
-            return Double(value % 360) / 360
+            return (0.47 + 0.6 * Double(value % 360) / 360).truncatingRemainder(dividingBy: 1)
         }
     }
 }
@@ -192,16 +204,19 @@ enum DulcetRadioMetrics {
 #else
     static let badgeSize: CGFloat = 30
 #endif
-    /// The genres listed at the foot, two across where there is room.
+    /// The genres listed at the foot, two across on a phone, and how many rows of them there are before Show All.
 #if os(tvOS)
-    static let listColumnMinimum: CGFloat = 480
-    static let listRowHeight: CGFloat = 72
+    static let listColumnMinimum: CGFloat = 400
+    static let listRowHeight: CGFloat = 100
+    static let listRows = 4
 #elseif os(macOS)
     static let listColumnMinimum = DulcetMetrics.macPlaceMinimumWidth
     static let listRowHeight = DulcetMetrics.macPlaceHeight
+    static let listRows = 4
 #else
-    static let listColumnMinimum: CGFloat = 300
-    static let listRowHeight: CGFloat = 48
+    static let listColumnMinimum: CGFloat = 160
+    static let listRowHeight: CGFloat = 56
+    static let listRows = 6
 #endif
     /// A tile's name at the default text size: Title 2, bold.
 #if os(macOS)
@@ -213,21 +228,20 @@ enum DulcetRadioMetrics {
 #endif
     /// The smallest a tile's name gets when its longest word would not fit across the tile.
     static let nameMinimumSize: CGFloat = 12
-    /// A genre row's name at the default text size: Body.
+    /// A genre row's name at the default text size: Subheadline, two lines beside the picture.
 #if os(macOS)
     static let rowNameSize: CGFloat = 13
 #elseif os(tvOS)
     static let rowNameSize: CGFloat = 29
 #else
-    static let rowNameSize: CGFloat = 17
+    static let rowNameSize: CGFloat = 15
 #endif
-    /// Room a row keeps beside its name: its two side insets, the gap and the chevron.
-    static let rowChrome: CGFloat = 2 * DulcetSpacing.md + DulcetSpacing.xs + 20
+    /// Room a row keeps beside its name: the picture and the name's two side insets.
+    static let rowChrome: CGFloat = listRowHeight + 2 * DulcetSpacing.xs
 
-    /// How wide one of the list's columns is in a page `width` wide, as the adaptive grid lays it out.
-    static func listColumnWidth(_ width: CGFloat) -> CGFloat {
-        let columns = max(1, ((width + DulcetSpacing.sm) / (listColumnMinimum + DulcetSpacing.sm)).rounded(.down))
-        return (width - (columns - 1) * DulcetSpacing.sm) / columns
+    /// How many columns the list has in a page `width` wide; a name set large gets the whole width.
+    static func listColumns(_ width: CGFloat, largeText: Bool) -> Int {
+        largeText ? 1 : max(1, Int((width + DulcetSpacing.sm) / (listColumnMinimum + DulcetSpacing.sm)))
     }
 
     /// The size a tile's name is drawn at: its text-size size, made smaller until its longest word
@@ -574,7 +588,7 @@ private struct DulcetRadioTile: View {
                 }
                 .overlay(alignment: .bottomLeading) { name.padding(DulcetSpacing.sm) }
         } else {
-            DulcetRadioArt(station: station)
+            DulcetRadioArt(station: station, width: width)
                 .overlay(alignment: .bottomLeading) { name.padding(DulcetSpacing.sm) }
         }
     }
@@ -609,90 +623,133 @@ private struct DulcetRadioTile: View {
     }
 }
 
-/// The drawn art of a station that is not an artist's: its own colour, deepening to one corner,
-/// with the radio mark small at the top. Each name keeps its colour on every device.
+/// The drawn art of a station that is not an artist's: its own colour, deepening to one corner, with one of its
+/// artists in that colour, or the radio mark small at the top. Each name keeps its colour on every device.
 struct DulcetRadioArt: View {
+    @Environment(DulcetPresentationStore.self) private var store
     let station: DulcetRadioStation
+    let width: CGFloat
 
     var body: some View {
         let hue = station.hue
+        let deep = Color(hue: (hue + 0.04).truncatingRemainder(dividingBy: 1), saturation: 0.95, brightness: 0.17)
         LinearGradient(
             colors: [Color(hue: hue, saturation: 0.62, brightness: 0.86),
                      Color(hue: (hue + 0.06).truncatingRemainder(dividingBy: 1), saturation: 0.78, brightness: 0.52)],
             startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay {
+                if let server = store.librarySession?.account?.providerInstanceID, let backing = station.backing(on: server) {
+                    DulcetArtworkView(artwork: backing, size: width, role: .photo, roundsCorners: false)
+                        .grayscale(1)
+                        .contrast(1.08)
+                        .blendMode(.luminosity)
+                    // Shadows in the colour too, instead of black.
+                    deep.opacity(0.8).blendMode(.screen)
+                    // Where the name is, whatever the picture has there.
+                    LinearGradient(colors: [.clear, deep.opacity(0.8)], startPoint: .center, endPoint: .bottom)
+                }
+            }
+            .compositingGroup()
             .overlay(alignment: .topTrailing) {
-                Image(systemName: station.symbolName)
-                    .font(.body.weight(.semibold))
-                    .dulcetForeground(.secondaryTextOnArtworkTint)
-                    .padding(DulcetSpacing.sm)
-                    .accessibilityHidden(true)
+                if !station.hasBacking {
+                    Image(systemName: station.symbolName)
+                        .font(.body.weight(.semibold))
+                        .dulcetForeground(.secondaryTextOnArtworkTint)
+                        .padding(DulcetSpacing.sm)
+                        .accessibilityHidden(true)
+                }
             }
     }
 }
 
-/// Every other genre, A to Z, as rows at the foot of the page.
+/// The other genres at the foot of the page: those the library has most of, and behind Show All the rest below them, A to Z.
 private struct DulcetRadioList: View {
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var starter = DulcetStationStarter.shared
-    @ScaledMetric(relativeTo: .body) private var rowNameSize = DulcetRadioMetrics.rowNameSize
+    @State private var showsAll = false
+    @ScaledMetric(relativeTo: .subheadline) private var rowNameSize = DulcetRadioMetrics.rowNameSize
     let section: DulcetRadioSection
     let width: CGFloat
 
     var body: some View {
+        let columns = DulcetRadioMetrics.listColumns(width, largeText: textSize.isAccessibilitySize)
+        let columnWidth = (width - CGFloat(columns - 1) * DulcetSpacing.sm) / CGFloat(columns)
+        let first = columns * DulcetRadioMetrics.listRows
+        // A last row or two is not worth a button.
+        let cuts = !showsAll && section.stations.count > first + 2 * columns
+        let stations = section.stations.count <= first + 2 * columns ? section.stations
+            : section.stations.prefix(first) + (cuts ? [] : section.stations.dropFirst(first)
+                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             Text(section.title)
                 .font(.title2.bold())
                 .dulcetForeground(.primaryTextOnWindow)
                 .accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: DulcetRadioMetrics.listColumnMinimum), spacing: DulcetSpacing.sm)],
-                      spacing: DulcetSpacing.sm) {
-                ForEach(Array(section.stations.enumerated()), id: \.element.id) { index, station in
-                    Button { starter.tap(station, store: store) } label: {
-                        HStack {
-                            // Wraps between words: "Contemporary" never breaks at the largest sizes.
-                            Text(station.title)
-                                .font(.system(size: DulcetRadioMetrics.nameSize(
-                                    station.title, preferred: rowNameSize,
-                                    width: DulcetRadioMetrics.listColumnWidth(width) - DulcetRadioMetrics.rowChrome, bold: false)))
-#if os(macOS)
-                                .dulcetForeground(.accentTextOnWindow)
-#else
-                                .dulcetForeground(.primaryTextOnWindow)
-#endif
-                            Spacer(minLength: DulcetSpacing.xs)
-                            if starter.startingID == station.key {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                let playing = store.snapshot.nowPlaying.flatMap { $0.stationID == station.key ? $0 : nil }
-                                // Apple's rows end in a chevron; a playing station shows it plays.
-                                Image(systemName: playing?.isPlaying == true ? "waveform" : "chevron.forward")
-                                    .font(.footnote.weight(.semibold))
-                                    .dulcetForeground(playing == nil ? .secondaryTextOnControl : .accentIconOnWindow)
-                                    .symbolEffect(.variableColor.iterative, isActive: playing?.isPlaying == true)
-                            }
-                        }
-                        .padding(.horizontal, DulcetSpacing.md)
-                        .frame(minHeight: DulcetRadioMetrics.listRowHeight)
-#if os(macOS)
-                        .modifier(DulcetMacPlacePlate())
-#elseif !os(tvOS)
-                        .background(Color.dulcetControl, in: RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
-#endif
-                        .contentShape(Rectangle())
-                    }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: DulcetSpacing.sm), count: columns), spacing: DulcetSpacing.sm) {
+                ForEach(Array(stations.enumerated()), id: \.element.id) { index, station in
+                    Button { starter.tap(station, store: store) } label: { row(station, width: columnWidth) }
 #if os(tvOS)
-                    .buttonStyle(DulcetTVFocusedRowButtonStyle())
-                    .modifier(DulcetTVPlayKey(target: nil) { starter.tap(station, store: store) })
+                        .buttonStyle(DulcetTVFocusedRowButtonStyle())
+                        .modifier(DulcetTVPlayKey(target: nil) { starter.tap(station, store: store) })
 #else
-                    .buttonStyle(.plain)
+                        .buttonStyle(.plain)
 #endif
-                    .accessibilityLabel(station.queueTitle)
-                    .accessibilityIdentifier("dulcet.radio.\(section.id).\(index)")
+                        .accessibilityLabel(station.queueTitle)
+                        .accessibilityIdentifier("dulcet.radio.\(section.id).\(index)")
                 }
+            }
+            if cuts {
+                Button(DulcetStrings.filterShowAll) { showsAll = true }
+#if !os(tvOS)
+                    .buttonStyle(.plain)
+                    .dulcetForeground(.accentTextOnWindow)
+                    .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+                    .contentShape(Rectangle())
+#endif
+                    .accessibilityIdentifier("dulcet.radio.\(section.id).all")
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.radio.\(section.id)")
         .padding(.bottom, DulcetSpacing.lg)
+    }
+
+    private func row(_ station: DulcetRadioStation, width: CGFloat) -> some View {
+        let height = DulcetRadioMetrics.listRowHeight
+        let playing = store.snapshot.nowPlaying.flatMap { $0.stationID == station.key ? $0 : nil }
+        return HStack(spacing: 0) {
+            DulcetRadioArt(station: station, width: height)
+                .frame(width: height)
+                .clipped()
+                .overlay {
+                    if starter.startingID == station.key {
+                        ProgressView().tint(.white)
+                    } else if let playing {
+                        Image(systemName: playing.isPlaying ? "waveform" : "pause.fill")
+                            .font(.footnote.weight(.bold))
+                            .dulcetForeground(.labelOnAccentFill)
+                            .symbolEffect(.variableColor.iterative, isActive: playing.isPlaying)
+                            .frame(width: DulcetRadioMetrics.badgeSize, height: DulcetRadioMetrics.badgeSize)
+                            .background(Color.dulcetAccent, in: Circle())
+                    }
+                }
+            // Wraps between words: "Contemporary" never breaks.
+            Text(station.title)
+                .font(.system(size: DulcetRadioMetrics.nameSize(station.title, preferred: rowNameSize,
+                                                                width: width - DulcetRadioMetrics.rowChrome), weight: .semibold))
+                .dulcetForeground(.primaryTextOnWindow)
+                .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, DulcetSpacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minHeight: height)
+#if !os(tvOS)
+        .background(Color.dulcetControl)
+#endif
+        .clipShape(RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
+        .contentShape(Rectangle())
     }
 }

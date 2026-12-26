@@ -171,8 +171,10 @@ class RadioStationsTest {
         }
         assertNull(rock().artistId)
         assertTrue(rock().coverArt!!.startsWith("al-"), "no photo of anybody")
-        ctx.catalog.artistImageVersion = { id, _ -> "p".takeIf { id != "ar-A4" } }
-        assertEquals("ar-${rock().artistId}_p", rock().coverArt)
+        ctx.catalog.artistImageVersion = { id, _ -> "p$id" }
+        assertTrue(rock().coverArt!!.startsWith("ar-${rock().artistId}_p"))
+        ctx.catalog.artistImageVersion = { _, _ -> "same" }
+        assertNull(rock().artistId, "the one photo is on an artist's station already")
     }
 
     @Test fun `a hidden folder is in no station or tile for an account without it`() = world {

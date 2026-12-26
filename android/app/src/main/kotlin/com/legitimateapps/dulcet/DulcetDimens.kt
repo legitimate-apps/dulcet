@@ -103,6 +103,7 @@ internal object DulcetSizes {
     val songColumnMax = 420.dp
     /** The round mark on the tile of the station that starts or plays. */
     val stationBadge = 28.dp
+    val genreRow = 56.dp
     val dialogMinWidth = 280.dp
     val dialogMaxWidth = 560.dp
     /** An empty state's block never grows past this, so its lines stay readable on a tablet. */

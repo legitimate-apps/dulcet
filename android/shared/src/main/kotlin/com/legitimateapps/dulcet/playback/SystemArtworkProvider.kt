@@ -10,6 +10,7 @@ import android.util.LruCache
 import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.SavedAccountConnection
+import com.legitimateapps.dulcet.ui.StationLook
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -31,7 +32,8 @@ public class SystemArtworkProvider : ContentProvider() {
         val account = activeAccount(ctx, entry.accountId) ?: throw FileNotFoundException("Account unavailable")
         val file = when (entry) {
             is Entry.Cover -> loadCover(ctx, account, entry.artworkKey, entry.cachedOnly)
-            is Entry.Station -> entry.station.artworkKey?.takeIf(String::isNotBlank)
+            // A genre's or decade's picture has its color only in the app: a car shows the drawn square.
+            is Entry.Station -> entry.station.artworkKey?.takeIf { it.isNotBlank() && !StationLook.hasPicture(entry.station) }
                 ?.let { loadCover(ctx, account, it) } ?: stationTile(ctx, entry.station)
         } ?: throw FileNotFoundException("Artwork unavailable")
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -55,7 +57,7 @@ public class SystemArtworkProvider : ContentProvider() {
 
     private fun stationTile(context: Context, station: AndroidRadioStation): File? {
         val dir = File(context.cacheDir, "car-stations")
-        val name = digest("${station.kind}\u0000${station.title}") + ".png"
+        val name = digest("2\u0000${station.kind}\u0000${station.title}") + ".png"
         val file = File(dir, name)
         if (file.isFile) return file
         return runCatching {
@@ -182,7 +184,7 @@ public class SystemArtworkProvider : ContentProvider() {
             val size = STATION_PIXELS
             val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            val hue = com.legitimateapps.dulcet.ui.StationLook.hue(station.kind, station.title)
+            val hue = StationLook.hue(station.kind, station.title)
             val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(0f, 0f, size.toFloat(), size.toFloat(),
                     Color.HSVToColor(floatArrayOf(hue * 360f, 0.62f, 0.86f)),
