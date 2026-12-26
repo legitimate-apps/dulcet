@@ -1303,6 +1303,7 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityLabel(DulcetStrings.serverAddress)
                     .accessibilityIdentifier("dulcet.account-connect.server-address")
                     .focused($focusedControl, equals: .serverAddress)
+                    .submitLabel(.next)
             }
             if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .invalidServerURL {
                 fieldError(failure).id(Self.failureRowID)
@@ -1314,6 +1315,7 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityLabel(DulcetStrings.username)
                     .accessibilityIdentifier("dulcet.account-connect.username")
                     .focused($focusedControl, equals: .username)
+                    .submitLabel(.next)
             }
             credentialRow(DulcetStrings.password) {
                 SecureField(DulcetStrings.password, text: $store.accountPassword)
@@ -1322,6 +1324,7 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityLabel(DulcetStrings.password)
                     .accessibilityIdentifier("dulcet.account-connect.password")
                     .focused($focusedControl, equals: .password)
+                    .submitLabel(.go)
             }
 #if !os(macOS)
             refusedCredentials
@@ -1334,8 +1337,21 @@ struct DulcetAccountConnectionView: View {
             }
         }
         .disabled(isConnecting)
-        .onSubmit { if canSubmit && !isConnecting { performAccountPrimaryAction() } }
+        .onSubmit {
+#if os(iOS)
+            guard canSubmit else { moveFocus(to: firstEmptyField); return }
+#endif
+            if canSubmit && !isConnecting { performAccountPrimaryAction() }
+        }
     }
+
+#if os(iOS)
+    /// Where the keyboard's Return goes on while something is missing.
+    private var firstEmptyField: DulcetAccountConnectionFocus {
+        func isEmpty(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return isEmpty(store.accountServerURL) ? .serverAddress : isEmpty(store.accountUsername) ? .username : .password
+    }
+#endif
 
     private func credentialRow<Control: View>(
         _ title: String, @ViewBuilder control: () -> Control
