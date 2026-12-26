@@ -343,12 +343,9 @@ class ReaderReconnectRetryTest {
         val times = answering(env) { answer }
         assertIs<ReaderConnectionOutcome.Failed>(session.reader.reconnect())
         answer = null
-        advanceTimeBy(60_000)
-        session.reader.setForeground(false)
-        session.reader.setForeground(true)
-        advanceTimeBy(60_000)
+        advanceTimeBy(119_000)
         assertEquals(1, times.size)
-        runCurrent()
+        advanceTimeBy(2_000)
         assertEquals(2, times.size)
         assertTrue(recovered)
         session.reader.setForeground(false)
