@@ -36,11 +36,14 @@ final class DulcetQueueFeeder {
 
         @MainActor
         init(passed: [String] = [], offset: Int = 0, of query: DulcetLibraryQuery? = nil, in session: DulcetLibrarySession? = nil) {
-            if let session, let category = query?.category {
-                sort = session.libraryDepth.sorts[category] ?? "title"
-                filter = session.libraryDepth.filters[category] ?? "all"
-            }
+            if let session, let category = query?.category { remember(category, in: session) }
             move(past: passed, to: offset)
+        }
+
+        @MainActor
+        mutating func remember(_ category: String, in session: DulcetLibrarySession) {
+            sort = session.libraryDepth.sorts[category] ?? "title"
+            filter = session.libraryDepth.filters[category] ?? "all"
         }
 
         mutating func move(past rows: [String], to offset: Int) {
@@ -87,11 +90,14 @@ final class DulcetQueueFeeder {
         var drawn: [String] = []
         /// My Library as its page showed it: every page of it sorts and filters the same songs anew.
         var order: [String] = []
+        var orderFile: UUID?
+        var partialOrder = false
         /// The list has nothing more.
         var ended = false
+        var restored = false
     }
 
-    typealias GoOn = @MainActor ([DulcetTrack], _ sourceName: String) -> Void
+    typealias GoOn = @MainActor ([DulcetTrack], _ sourceName: String) -> Bool
 
     private var feed: Feed? { didSet { if feed != oldValue { save() } } }
     private var queue = Queue(songs: [], playing: 0)
@@ -103,6 +109,9 @@ final class DulcetQueueFeeder {
 
     var isFeeding: Bool { feed.map { !$0.ended } ?? false }
     var isFed: Bool { feed != nil }
+    var provider: String? { feed?.provider }
+
+    func pause() { endRead() }
 
     /// Called after the queue was handed `tracks`, which end at `place` in their list.
     func begin(_ source: Source, named name: String, queued tracks: [DulcetTrack], endingAt place: Place = Place(),
@@ -110,8 +119,17 @@ final class DulcetQueueFeeder {
         stop()
         guard !tracks.isEmpty, let account = session.account else { return }
         let ids = tracks.map(\.id.rawID)
-        feed = Feed(source: source, name: name, provider: account.providerInstanceID, username: account.username,
-                    place: place, lastBatch: Set(ids), drawn: source.remembersDraws ? ids : [], order: order)
+        var feed = Feed(source: source, name: name, provider: account.providerInstanceID, username: account.username,
+                        place: place, lastBatch: Set(ids), drawn: source.remembersDraws ? ids : [], order: order)
+        if source == .myLibrary {
+            feed.place.remember("myLibrary.songs", in: session)
+            if defaults != nil, order.count > Self.storedDraws {
+                let id = UUID()
+                if let file = Self.orderFile(id), let data = try? JSONEncoder().encode(order),
+                   (try? data.write(to: file, options: .atomic)) != nil { feed.orderFile = id }
+            }
+        }
+        self.feed = feed
     }
 
     /// Another queue was started, this one was cleared, or its account is being removed.
@@ -205,12 +223,9 @@ final class DulcetQueueFeeder {
     }
 
     private func readMyLibrary(_ order: [String], from place: Place, in session: DulcetLibrarySession, turn mine: Int, goOn: @escaping GoOn) {
-        var all = session.myLibrary.songs
-        if !order.isEmpty {
-            let songs = Dictionary(session.myLibrary.unfilteredSongs.map { ($0.id.rawID, $0) }, uniquingKeysWith: { first, _ in first })
-            // One taken out since keeps no place, so where the queue is comes from the songs still here.
-            all = order.compactMap { songs[$0] }
-        }
+        let songsByID = Dictionary(session.myLibrary.unfilteredSongs.map { ($0.id.rawID, $0) }, uniquingKeysWith: { first, _ in first })
+        // Only the saved selection tells us which songs belong, even if the page has since changed.
+        let all = order.compactMap { songsByID[$0] }
         let places = Dictionary(all.enumerated().map { ($1.id.rawID, $0) }, uniquingKeysWith: { first, _ in first })
         // A library still being read has none of them yet.
         guard !all.isEmpty, let from = place.passed.isEmpty ? 0 : place.passed.reversed().lazy.compactMap({ places[$0] }).first.map({ $0 + 1 })
@@ -249,13 +264,22 @@ final class DulcetQueueFeeder {
         // The ones before stay, because these are in the queue only once it has taken them.
         feed.lastBatch = feed.lastBatch.intersection(queue.songs.map(\.rawID)).union(tracks.map(\.id.rawID))
         feed.ended = false
-        self.feed = feed
         endRead()
+        // The player may have saved the append just before the app stopped, one write ahead of the list.
+        let alreadyQueued = feed.restored && queue.songs.suffix(tracks.count).elementsEqual(tracks.map(\.id))
+        feed.restored = false
+        if alreadyQueued { self.feed = feed; return }
         readingSince = .now
-        landing = tracks.last?.id.rawID
         let asked = turn
-        // Not in the middle of taking a snapshot: the edit publishes one of its own.
-        Task { @MainActor [weak self] in if self?.turn == asked { goOn(tracks, feed.name) } }
+        Task { @MainActor [weak self] in
+            guard let self, self.turn == asked else { return }
+            let accepted = goOn(tracks, feed.name)
+            // The player can publish a new queue synchronously during the edit.
+            guard self.turn == asked else { return }
+            guard accepted else { return self.endRead() }
+            self.feed = feed
+            self.landing = tracks.last?.id.rawID
+        }
     }
 
     /// Nothing comes after the queue's last song. Repeat plays the list again from its top, which the
@@ -263,11 +287,12 @@ final class DulcetQueueFeeder {
     private func end(in session: DulcetLibrarySession, goOn: @escaping GoOn) {
         guard var feed else { return }
         endRead()
-        guard queue.repeatsAll, !(feed.place.passed.isEmpty && feed.drawn.isEmpty) else {
+        guard queue.repeatsAll, !feed.partialOrder, !(feed.place.passed.isEmpty && feed.drawn.isEmpty) else {
             feed.ended = true
             self.feed = feed
             return
         }
+        feed.restored = false
         feed.place.returnToTop()
         feed.drawn = []
         self.feed = feed
@@ -312,31 +337,67 @@ extension DulcetQueueFeeder {
         var lastBatch: [String]
         var drawn: [String]
         var order: [String]?
+        var orderFile: UUID?
+        var partialOrder: Bool?
         var ended: Bool
+    }
+
+    /// The order is immutable. Keep it once outside the size-limited settings, with the slice
+    /// around the cursor still in settings in case the system reclaims the file.
+    private static func orderFile(_ id: UUID) -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("dulcet-queue-\(id.uuidString).json")
+    }
+
+    private static func clear(_ defaults: UserDefaults) {
+        if let data = defaults.data(forKey: key), let stored = try? JSONDecoder().decode(Stored.self, from: data),
+           let id = stored.orderFile, let file = orderFile(id) { try? FileManager.default.removeItem(at: file) }
+        defaults.removeObject(forKey: key)
+    }
+
+    static func forget(_ provider: String, in defaults: UserDefaults) {
+        guard let data = defaults.data(forKey: key),
+              let stored = try? JSONDecoder().decode(Stored.self, from: data), stored.provider == provider else { return }
+        clear(defaults)
     }
 
     /// Goes on with the queue the app had when it was last open, and keeps later ones in `defaults`.
     func remember(in defaults: UserDefaults) {
         self.defaults = defaults
-        guard feed == nil, let data = defaults.data(forKey: Self.key),
+        // A stop while the phone was locked supersedes even a feed we couldn't read yet.
+        guard feed == nil, turn == 0, let data = defaults.data(forKey: Self.key),
               let stored = try? JSONDecoder().decode(Stored.self, from: data),
               let source = Self.source(stored) else { return }
-        feed = Feed(source: source, name: stored.name, provider: stored.provider, username: stored.username, place: stored.place,
-                    lastBatch: Set(stored.lastBatch), drawn: stored.drawn, order: stored.order ?? [], ended: stored.ended)
+        var restored = Feed(source: source, name: stored.name, provider: stored.provider, username: stored.username, place: stored.place,
+                            lastBatch: Set(stored.lastBatch), drawn: stored.drawn, order: stored.order ?? [],
+                            partialOrder: stored.partialOrder ?? false, ended: stored.ended, restored: true)
+        if let id = stored.orderFile, let file = Self.orderFile(id), let data = try? Data(contentsOf: file),
+           let order = try? JSONDecoder().decode([String].self, from: data) {
+            restored.order = order
+            restored.orderFile = id
+            restored.partialOrder = false
+        }
+        feed = restored
     }
 
     private func save() {
         guard let defaults else { return }
-        guard let feed else { return defaults.removeObject(forKey: Self.key) }
+        guard let feed else { return Self.clear(defaults) }
         var stored = Stored(kind: "shuffle", name: feed.name, provider: feed.provider, username: feed.username, place: feed.place,
                             lastBatch: feed.lastBatch.sorted(), drawn: feed.drawn.suffix(Self.storedDraws), ended: feed.ended)
         switch feed.source {
         case .shuffle: break
         case .myLibrary:
             stored.kind = "myLibrary"
+            stored.orderFile = feed.orderFile
             // From a little before where the queue is: a whole library doesn't fit an Apple TV's settings.
-            let here = feed.place.passed.last.flatMap { feed.order.firstIndex(of: $0) } ?? 0
-            stored.order = Array(feed.order.dropFirst(max(0, here - Self.songBatch)).prefix(Self.storedDraws))
+            stored.partialOrder = feed.partialOrder || feed.order.count > Self.storedDraws
+            if feed.order.count > Self.storedDraws {
+                let here = feed.place.passed.last.flatMap { feed.order.firstIndex(of: $0) } ?? 0
+                stored.order = Array(feed.order.dropFirst(max(0, here - Self.songBatch)).prefix(Self.storedDraws))
+            } else {
+                stored.order = feed.order
+            }
         case let .songs(query):
             stored.kind = "songs"
             stored.list = query.request.kind
@@ -348,7 +409,7 @@ extension DulcetQueueFeeder {
         }
         // A list that can't be named again is fed until the app closes.
         guard Self.source(stored) == feed.source, let data = try? JSONEncoder().encode(stored) else {
-            return defaults.removeObject(forKey: Self.key)
+            return Self.clear(defaults)
         }
         defaults.set(data, forKey: Self.key)
     }

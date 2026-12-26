@@ -243,10 +243,20 @@ public object AppleMediaBindingClient {
         } finally { opened.close() }
     } catch (_: Throwable) { -1L }
 
+    public fun retiringDownloads(databaseName: String, providerInstanceId: String): List<String>? = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try { opened.database.downloadsQueries.retiringDownloads(providerInstanceId).executeAsList() }
+        finally { opened.close() }
+    } catch (_: Throwable) { null }
+
+    public fun deleteRetiredFiles(downloadRootPath: String, names: List<String>): Boolean = try {
+        DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM).deleteRetiredFiles(names)
+    } catch (_: Throwable) { false }
+
     /** The caller retires playback and every writer before invoking this account-scoped removal. */
     public fun removeAccountData(databaseName: String, downloadRootPath: String, providerInstanceId: String,
-        timeoutMillis: Long): Boolean = withPolicy(databaseName, downloadRootPath) { policy ->
-        policy.removeAccountData(providerInstanceId, timeoutMillis.milliseconds)
+        timeoutMillis: Long, deferFiles: Boolean): Boolean = withPolicy(databaseName, downloadRootPath) { policy ->
+        policy.removeAccountData(providerInstanceId, timeoutMillis.milliseconds, deferFiles)
         true
     }
 
@@ -267,6 +277,17 @@ public object AppleMediaBindingClient {
         }
         finally { opened.close() }
     } catch (_: Throwable) { false }
+
+    public fun accountRowCount(databaseName: String, providerInstanceId: String): Long = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try {
+            val count = opened.database.serverDataQueries.countRowsForServer(providerInstanceId).executeAsOne().sum ?: -1L
+            // Older staged replacements left this entry on cancellation.
+            if (count > 0) opened.database.libraryDepthQueries.deleteEntry(providerInstanceId, SERVER_IDENTITY_CATEGORY, "replacement")
+            count
+        }
+        finally { opened.close() }
+    } catch (_: Throwable) { -1L }
 
     public fun acceptedServerIdentity(databaseName: String, providerInstanceId: String): String? = try {
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
@@ -336,7 +357,10 @@ public object AppleMediaBindingClient {
         try {
             action(DownloadPolicyEngine(opened.database, DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM),
                 keepsResumeDataInFiles = true))
-        } finally { opened.close() }
+        } finally {
+            // A close error cannot undo a committed account removal.
+            runCatching { opened.close() }
+        }
     } catch (_: Throwable) { false }
 }
 
@@ -1723,12 +1747,12 @@ public class AppleDownloadClient(
         try { offline?.abortCacheWrite(writeId) } catch (_: Throwable) { }
     }
 
-    public fun removeAccountData(): AppleDownloadAccountRemovalOutcomeDto = removeAccountDataWithin(Long.MAX_VALUE)
+    public fun removeAccountData(): AppleDownloadAccountRemovalOutcomeDto = removeAccountDataWithin(Long.MAX_VALUE, false)
 
-    public fun removeAccountDataWithin(timeoutMillis: Long): AppleDownloadAccountRemovalOutcomeDto = try {
+    public fun removeAccountDataWithin(timeoutMillis: Long, deferFiles: Boolean): AppleDownloadAccountRemovalOutcomeDto = try {
         openPolicy()
         offline?.close()
-        requireNotNull(engine).removeAccountData(account.providerInstanceId, timeoutMillis.milliseconds)
+        requireNotNull(engine).removeAccountData(account.providerInstanceId, timeoutMillis.milliseconds, deferFiles)
         AppleDownloadAccountRemovalOutcomeDto(null)
     } catch (_: Throwable) {
         AppleDownloadAccountRemovalOutcomeDto("persistence")

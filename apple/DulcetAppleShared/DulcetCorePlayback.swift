@@ -247,6 +247,7 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
     }
 
     var receivedPlaybackBytes: UInt64 { sessionResource.receivedPlaybackBytes }
+    var waitingForServerCapacity: Bool { sessionResource.waitingForServerCapacity }
     func beginPlaybackSeek() { sessionResource.beginPlaybackSeek() }
     func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
         sessionResource.observeTransfers(observer)
@@ -536,6 +537,7 @@ extension DulcetPlaybackFailure {
 final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     static let defaultsKey = "dulcet.streamingQuality"
 
+    private var chosePreference = false
     private let policy = StreamingQualityPolicy(
         preference: StreamingQualityPreference(unmetered: .automatic, metered: .automatic)
     )
@@ -543,19 +545,25 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     /// Sendable, so the nonisolated deinit may cancel it.
     private nonisolated let monitor: NWPathMonitor?
     private var previousRoute: DulcetRouteKey?
+    private var lastUsableRoute: DulcetRouteKey?
     /// Called when the quality the next resolve would use has changed.
     var onQualityChange: (@MainActor () -> Void)?
-    /// A network can change without changing cost class. Forget the old throughput in either case.
+    /// Another network, whatever it costs: what the one before carried says nothing any more.
     var onPathChange: (@MainActor () -> Void)?
 
     init(defaults: UserDefaults = .standard, monitorsNetwork: Bool = true) {
         self.defaults = defaults
         monitor = monitorsNetwork ? NWPathMonitor() : nil
+        restorePreference()
+        startMonitoring()
+    }
+
+    func restorePreference() {
+        guard !chosePreference else { return }
         // A saved Original is explicit, including when only the other field was changed.
         if let stored = defaults.string(forKey: Self.defaultsKey) {
-            _ = policy.restore(stored: stored)
+            if policy.restore(stored: stored) { onQualityChange?() }
         }
-        startMonitoring()
     }
 
     deinit {
@@ -574,6 +582,7 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     }
 
     func setPreference(_ preference: DulcetStreamingQualityPreference) {
+        chosePreference = true
         let changed = policy.setPreference(preference: StreamingQualityPreference(
             unmetered: Self.core(preference.unmetered),
             metered: Self.core(preference.metered)
@@ -599,7 +608,10 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
                 self.previousRoute = route
                 let qualityChanged = route.status == .satisfied && self.policy.setNetwork(
                     network: route.isExpensive || route.isConstrained ? .metered : .unmetered)
-                if changed { self.onPathChange?() }
+                if route.status == .satisfied {
+                    if let last = self.lastUsableRoute, !route.isSameNetwork(as: last) { self.onPathChange?() }
+                    self.lastUsableRoute = route
+                }
                 if qualityChanged { self.onQualityChange?() }
                 if changed { ConnectionNetworkEvents.shared.topologyChanged() }
             }
@@ -632,19 +644,26 @@ final class DulcetCoreDownloadQuality: DulcetDownloadQualitySetting {
     static let defaultsKey = "dulcet.downloadQuality"
 
     private let defaults: UserDefaults
-    private(set) var quality: DulcetDownloadQuality
+    private var choseQuality = false
+    private(set) var quality: DulcetDownloadQuality = .original
     /// Called when the person changes the download quality.
     var onQualityChange: (@MainActor (DulcetDownloadQuality) -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        restoreQuality()
+    }
+
+    func restoreQuality() {
+        guard !choseQuality else { return }
         let decoded = DownloadQuality.Companion.shared.decode(stored: defaults.string(forKey: Self.defaultsKey))
-        self.quality = Self.presentation(decoded)
+        quality = Self.presentation(decoded)
     }
 
     var coreQuality: DownloadQuality { Self.core(quality) }
 
     func setQuality(_ quality: DulcetDownloadQuality) {
+        choseQuality = true
         let changed = self.quality != quality
         self.quality = quality
         defaults.set(Self.core(quality).wireName, forKey: Self.defaultsKey)

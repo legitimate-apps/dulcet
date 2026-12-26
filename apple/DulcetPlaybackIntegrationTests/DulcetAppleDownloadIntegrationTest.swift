@@ -4159,6 +4159,10 @@ final class BindingSavedCredentials: DulcetProviderInstanceCredentialStoring {
         self.providerInstanceID = providerInstanceID
         self.request = request
     }
+    func stageReplacement(_ request: DulcetAccountConnectRequest, id: String, serverIdentity: String,
+                          replacing old: String) throws -> @MainActor (Bool) -> Void {
+        { [self] committed in if committed { try? save(request, providerInstanceID: id) } }
+    }
     func delete() throws { request = nil }
 }
 

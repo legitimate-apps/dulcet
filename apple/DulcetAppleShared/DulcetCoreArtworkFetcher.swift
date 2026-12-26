@@ -322,6 +322,10 @@ extension DulcetCoreArtworkFetcher: DulcetArtworkKeeping {
 }
 
 extension DulcetCoreArtworkFetcher: DulcetArtworkCacheRemoving {
+    func removeRetiredArtwork(serverID: String) async -> Bool {
+        await cache.remove(serverID: serverID)
+    }
+
     func removeCachedArtwork(serverID: String) {
         authorityGenerations[serverID, default: 0] &+= 1
         for operation in operations where operation.serverID == serverID { operation.retire() }

@@ -161,6 +161,7 @@ public protocol DulcetPlaybackResourceLoading: DulcetPlaybackResource {
     func wakeTransportRetries(topologyChanged: Bool)
     func beginPlaybackSeek()
     var receivedPlaybackBytes: UInt64 { get }
+    var waitingForServerCapacity: Bool { get }
     /// Reports every range that came over the network, timed where it was read, before its bytes are
     /// handed over. Bytes this resource had already are never reported. False: it reads from no network.
     func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool
@@ -187,6 +188,7 @@ public extension DulcetPlaybackResourceLoading {
     func wakeTransportRetries(topologyChanged: Bool) {}
     func beginPlaybackSeek() {}
     var receivedPlaybackBytes: UInt64 { 0 }
+    var waitingForServerCapacity: Bool { false }
     func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool { false }
     func holdTransfers(_ held: Bool, interrupting: Bool) {}
     func holdTransfers(_ held: Bool) { holdTransfers(held, interrupting: false) }
@@ -782,6 +784,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         }
         let retryID = UUID()
         let retrying = RetryingPlaybackLoadOperation(
+            budget: transportRetry.budget,
             onStall: { [weak self, isProgressive = progressive != nil] retrying in
                 guard !isProgressive else { return }
                 _ = self?.checkForSilence(request, progressive: nil, retrying: retrying, silence: 1)
@@ -862,6 +865,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private var receivedBytes: UInt64 = 0
     public var receivedPlaybackBytes: UInt64 { lock.withLock { receivedBytes } }
 
+    public var waitingForServerCapacity: Bool {
+        let operations = lock.withLock { Array(activeRetries.values) }
+        return operations.contains { $0.waitingForServerCapacity }
+    }
+
     public func beginPlaybackSeek() {
         lock.withLock { rangeRequestInstants.removeAll() }
     }
@@ -913,7 +921,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             wireRequest,
             progressive: progressive,
             prefix: prefix,
-            busy: PlaybackCapacity(owner: retrying, generation: generation, budget: transportRetry.budget),
+            busy: PlaybackCapacity(owner: retrying, generation: generation),
             isRetryAttempt: isRetryAttempt,
             isCurrent: { [weak retrying] in retrying?.isCurrent(generation: generation) == true },
             onProgress: { [weak retrying] receivedBytes in
@@ -1870,18 +1878,15 @@ private final class CompositePlaybackLoadOperation: DulcetPlaybackResourceLoadOp
 private struct PlaybackCapacity: Sendable {
     weak var owner: RetryingPlaybackLoadOperation?
     let generation: UInt64
-    let budget: TimeInterval
 
     func deferIfBusy(_ start: @escaping @Sendable () -> Void) -> Bool {
-        guard let deadline = owner?.retryNotBefore else { return false }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline, execute: start)
-        return true
+        owner?.deferIfBusy(generation: generation, start) ?? true
     }
 
     func record(_ response: HTTPURLResponse, confirmed: Bool) {
         let delay = TimeInterval.parsedRetryAfter(response.value(forHTTPHeaderField: "Retry-After"), now: Date())
         guard response.statusCode == 429 || delay != nil else { return }
-        owner?.waitForCapacity(after: delay, budget: budget, generation: generation, confirmed: confirmed)
+        owner?.waitForCapacity(after: delay, generation: generation, confirmed: confirmed)
     }
 }
 
@@ -1892,6 +1897,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     @unchecked Sendable {
     private let lock = NSLock()
     private var completion: PlaybackLoadCompletion?
+    private let budget: TimeInterval
     private let onStall: @Sendable (RetryingPlaybackLoadOperation) -> Void
     private var onFinish: (@Sendable () -> Void)?
     private var inner: (any DulcetPlaybackResourceLoadOperation)?
@@ -1917,23 +1923,39 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     // Headers block both reads immediately. A sign-in envelope can withdraw its own wait.
     private var refusals: [UInt64: TimeInterval] = [:]
 
+    var waitingForServerCapacity: Bool {
+        lock.withLock { capacityDeadline != nil || busyDeadline.map { $0 > .now() } == true }
+    }
+
     private var capacityDeadline: DispatchTime? {
         guard let until = refusals.values.max() else { return nil }
         let remaining = until - ProcessInfo.processInfo.systemUptime
         return remaining > 0 ? .now() + remaining : nil
     }
 
-    var retryNotBefore: DispatchTime? { lock.withLock { capacityDeadline } }
+    func deferIfBusy(generation: UInt64, _ start: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            guard !cancelled, completion != nil, generation == attemptGeneration || generation == beside?.generation else { return true }
+            // A parallel refusal can arrive after the retry was scheduled, even during authorization.
+            let deadline = capacityDeadline
+            guard waitFitsLocked(deadline, generation: generation) else { return true }
+            guard let deadline else { return false }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline, execute: start)
+            return true
+        }
+    }
 
     func clearRefusal(generation: UInt64) {
         lock.withLock { refusals[generation] = nil }
     }
 
     init(
+        budget: TimeInterval,
         onStall: @escaping @Sendable (RetryingPlaybackLoadOperation) -> Void,
         onFinish: @escaping @Sendable () -> Void,
         completion: @escaping PlaybackLoadCompletion
     ) {
+        self.budget = budget
         self.onStall = onStall
         self.onFinish = onFinish
         self.completion = completion
@@ -2107,7 +2129,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         }
     }
 
-    func waitForCapacity(after requested: TimeInterval?, budget: TimeInterval, generation: UInt64, confirmed: Bool) {
+    func waitForCapacity(after requested: TimeInterval?, generation: UInt64, confirmed: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         guard !cancelled, completion != nil, attemptGeneration == generation || beside?.generation == generation,
@@ -2132,11 +2154,6 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
             return
         }
         let remaining = max(0, until - now)
-        guard max(0, (pausedAt ?? now) - (firstLoss ?? now)) + remaining <= budget else {
-            lock.unlock()
-            completeAttempt(.failed(error: .serverBusy(retryAfter: remaining.rounded(.up)), refreshReason: nil), generation: generation)
-            return
-        }
         savedPrefix = (inner as? CompositePlaybackLoadOperation)?.prefix ?? savedPrefix
         inner = nil
         let deadline = DispatchTime.now() + remaining
@@ -2165,7 +2182,23 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         }
     }
 
+    private func waitFitsLocked(_ deadline: DispatchTime?, generation: UInt64) -> Bool {
+        guard let firstLoss, let until = refusals.values.max() else { return true }
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = max(0, (pausedAt ?? now) - firstLoss)
+        let remaining = max(0, until - now)
+        let wait = deadline.map { max(0, Double($0.uptimeNanoseconds) - Double(DispatchTime.now().uptimeNanoseconds)) / 1e9 } ?? 0
+        guard elapsed + max(remaining, wait) > budget else { return true }
+        // Play can be holding the resource lock that completion takes.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.completeAttempt(.failed(error: .serverBusy(retryAfter: remaining.rounded(.up)), refreshReason: nil),
+                                  generation: generation)
+        }
+        return false
+    }
+
     private func scheduleLocked(deadline: DispatchTime, generation: UInt64, _ work: @escaping @Sendable () -> Void) {
+        guard waitFitsLocked(deadline, generation: generation) else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lock.lock()
@@ -2745,12 +2778,12 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private var listening = DulcetPlaybackListening()
     /// A piece of ``readOn(whole:)`` is on its way.
     private var readsOn = false, readingOn: Task<Void, Never>?
-    /// There is nothing more to do for it.
-    private var hasBeginning = false, hasWhole = false
+    private var readAhead: PaddedFLAC.ReadAhead?
+    private var hasWhole = false
     /// Up to where the player was given the song from its first byte on, without a gap.
     private var given: Int64 = 0
     /// How far ``readOn(whole:duration:)`` has come in a song that isn't a FLAC.
-    private var ahead = ReadAhead()
+    private var ahead = PiecesAhead()
     /// How long the song is, while it is to begin in one lot (``DulcetPlaybackLot``).
     private var lotOf: TimeInterval?
     private var stepsAside = false
@@ -2939,22 +2972,25 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         guard resource is PaddedFLAC else { return readOnUnasked(whole: wanted, duration: duration) }
         guard latestContentInformation != nil, let song = resource as? PaddedFLAC,
               let whole = lock.withLock({ () -> Bool? in
-                  guard !readsOn, !hasBeginning || wanted && readsNetwork && !hasWhole else { return nil }
+                  guard !readsOn, !hasWhole else { return nil }
+                  if let readAhead {
+                      guard case .beginning = readAhead, wanted, readsNetwork else { return nil }
+                  }
                   readsOn = true
-                  return hasBeginning
+                  return readAhead != nil
               }) else { return }
         let reading = Task { [weak self] in
             let ended = await song.readOn(whole: whole)
             guard let self else { return }
             lock.withLock {
                 (readsOn, readingOn) = (false, nil)
-                guard ended != nil, !Task.isCancelled else { return }
-                if whole { hasWhole = true } else { hasBeginning = true }
+                guard let ended, !Task.isCancelled else { return }
+                readAhead = ended
+                if case .whole = ended { hasWhole = true }
             }
-            if whole, ended != nil { Self.log.notice("next song read ahead, memory=\(Self.megabytes, privacy: .public) MB") }
-            // A refusal ends the resource, so it is reported like one the player ran into. With its beginning here the
-            // song can start: whether the rest was refused for good, its own read finds out.
-            if !whole, case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
+            guard !Task.isCancelled else { return }
+            if case .whole = ended { Self.log.notice("next song read ahead, memory=\(Self.megabytes, privacy: .public) MB") }
+            if case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
         }
         lock.withLock { if readsOn { readingOn = reading } }
     }
@@ -2966,9 +3002,9 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             guard readsNetwork, ahead.comes == nil, !ahead.isOver, let contentInformation,
                   contentInformation.supportsByteRanges else { return nil }
             let length = contentInformation.contentLength
-            ahead.beginning = duration.map { $0 > 0 ? Int64(30 * Double(length) / $0) : 0 } ?? 0
+            let beginning = duration.map { $0 > 0 ? Int64(30 * Double(length) / $0) : 0 } ?? 0
             // As much at a time as of a FLAC, so that the link is judged anew as often.
-            ahead.until = min(length, whole ? Int64(PaddedFLAC.mostWhole) : ahead.beginning, here + DulcetPlaybackPieces.largest / 2)
+            ahead.until = min(length, whole ? Int64(PaddedFLAC.mostWhole) : beginning, here + DulcetPlaybackPieces.largest / 2)
             return nextPiece()
         }
         if let next { bring(next) }
@@ -2996,7 +3032,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private func brought(_ range: DulcetPlaybackByteRange, _ outcome: DulcetPlaybackResourceLoadOutcome) {
         replies.lock()
         defer { replies.unlock() }
-        let (next, waiting, lacksBeginning) = lock.withLock { () -> (DulcetPlaybackByteRange?, [LoadingContext], Bool) in
+        let (next, waiting, isUnheard) = lock.withLock { () -> (DulcetPlaybackByteRange?, [LoadingContext], Bool) in
             guard ahead.comes == range else { return (nil, [], false) }
             (ahead.comes, ahead.operation) = (nil, nil)
             // It may be less than was asked for.
@@ -3006,12 +3042,12 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 hasWhole = hasWhole || here >= information.contentLength
             } else { ahead.isOver = true }
             let waiting = contexts.values.filter { context in defer { context.awaitsPiece = false }; return context.awaitsPiece }
-            return (ahead.isOver ? nil : nextPiece(), waiting, !listening.isAudible && here < ahead.beginning)
+            return (ahead.isOver ? nil : nextPiece(), waiting, !listening.isAudible)
         }
         for context in waiting where owns(context) { loadNextChunk(context) }
         if let next { bring(next) }
-        // As with a FLAC: a refusal ends the resource, and once the song can start, its own read finds that out.
-        if case let .failed(error, reason) = outcome, lacksBeginning { failureHandler(attemptID, error, reason) }
+        // As with a FLAC: a refusal ends the resource. Once the song sounds, its own read finds that out.
+        if case let .failed(error, reason) = outcome, isUnheard { failureHandler(attemptID, error, reason) }
     }
 
     /// What is here goes to the player at once, and for a piece that is on its way it waits. False: ask for the next one.
@@ -3414,13 +3450,13 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     }
 }
 
-private struct ReadAhead {
+private struct PiecesAhead {
     /// In order, and kept as long as the song.
     var pieces: [(start: Int64, data: Data)] = []
     /// The one on its way.
     var comes: DulcetPlaybackByteRange?, operation: (any DulcetPlaybackResourceLoadOperation)?
-    /// Where it stops until it is asked to go on, and where the song's first 30 s end.
-    var until: Int64 = 0, beginning: Int64 = 0
+    /// Where it stops until it is asked to go on.
+    var until: Int64 = 0
     var isOver = false
 }
 

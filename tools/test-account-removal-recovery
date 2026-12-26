@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
 parser.add_argument('--source-ref')
-CONTROLS = ['superseded', 'cancelled', 'timeout-reconnect', 'keep-account', 'success', 'reader-closes-first', 'offline-saved-recovery']
+CONTROLS = ['superseded', 'cancelled', 'timeout-reconnect', 'keep-account', 'success', 'reader-closes-first', 'offline-saved-recovery', 'committed']
 parser.add_argument('--control', choices=CONTROLS)
 args = parser.parse_args()
 
@@ -63,7 +63,7 @@ struct Outcome { var errorKind: String? = nil }
     var abortedWrites: [String] = []
     func abortStreamingCache(writeId: String) { abortedWrites.append(writeId) }
     func removeAccountData() -> Outcome { removals += 1; return Outcome() }
-    func removeAccountDataWithin(timeoutMillis: Int64) -> Outcome { removeAccountData() }
+    func removeAccountDataWithin(timeoutMillis: Int64, deferFiles: Bool = false) -> Outcome { removeAccountData() }
     func close() { closes += 1 }
 }
 @MainActor protocol DulcetDownloadControlling {
@@ -122,7 +122,7 @@ struct Outcome { var errorKind: String? = nil }
     func cancelRetry() {}
     func clearStoredFramingCutOffCounts() {}
     func finishBackgroundEventsIfReady() {}
-    func removeSecuredDownloadInbox() { inboxRemovals += 1 }
+    func removeSecuredDownloadInbox(deferFiles: Bool = false) { inboxRemovals += 1 }
     func notifyDownloadStateChanged() { stateRefreshHandler?() }
     func allSessionTasks() async -> [SessionTask] {
         if !shouldSuspend { return [sessionTask] }
@@ -158,6 +158,7 @@ __FRAMING__
     var account: ReaderAccount? = nil
     var reader: Int? = nil
     func pendingChangeCount(_ completion: (Pending) -> Void) { completion(Pending(count: 0)) }
+    func waitForDetachedReaders(_ completion: @escaping @MainActor () -> Void) { completion() }
     func discardStoredPages() {}
     func close(discardPages: Bool = true, _ completion: @escaping () -> Void) {
         closes += 1
@@ -167,6 +168,7 @@ __FRAMING__
 @MainActor final class Credentials {
     var deletes = 0
     func delete() throws { deletes += 1 }
+    func stageSignOut(_ id: String) throws -> (@MainActor (Bool) -> Void)? { nil }
     func deleteRetiredAccount(_ id: String?) async throws { try delete() }
 }
 enum Connection: Equatable {
@@ -190,7 +192,10 @@ struct Snapshot {
     var currentSnapshot = Snapshot()
     var accountRemovalStatus: Removal = .idle
     var pendingConnection: (() -> Void)?
+    var finishStaging: (@MainActor (Bool) -> Void)?
     var plainHTTPOffer: String?
+    var pendingHTTP: String?
+    var formAfterDemo: String?
     var questionedServerID: String?
     var replacementAllowsSending = false
     func libraryQuestionAnswered(_ id: String) {}
@@ -201,6 +206,8 @@ struct Snapshot {
     var ownerArtworkKeys: [String: String] = [:]
     func forgetArtworkOwners() { ownerArtworkKeys = [:] }
     let artworkMemoryCache = ArtworkMemory()
+    var onQueueRemoved: (@MainActor (String) -> Void)?
+    var removingActiveAccount: Bool { accountRemovalStatus == .removing && (questionedServerID == nil || questionedServerID == providerInstanceID) }
     var onAccountEnding: (() -> Void)?
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"
@@ -315,6 +322,18 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                     try require(downloads.framingVerificationSessions["resource"]?.session.cancellations == 0,
                                 "stale cleanup cancelled a new account's framing verification")
                 }
+            } else if name == "committed" {
+                let presentation = Presentation()
+                presentation.removeSavedAccountData = { _, begin in
+                    guard begin() > 0 else { return false }
+                    presentation.cancelAccountRemoval()
+                    try? await Task.sleep(for: .milliseconds(80))
+                    return true
+                }
+                presentation.removeAccount()
+                await presentation.accountRemovalTask?.value
+                try require(presentation.finished && presentation.credentialStore?.deletes == 1,
+                            "the deadline or cancellation reopened an account after deletion began")
             } else if name == "timeout-reconnect" {
                 let presentation = Presentation()
                 presentation.downloadController = downloads

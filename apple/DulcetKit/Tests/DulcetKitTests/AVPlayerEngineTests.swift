@@ -3582,6 +3582,19 @@ struct AVPlayerEngineTests {
     #endif
 
     @Test
+    func removingThePreloadJustAfterItAdvancedStopsThatSong() async throws {
+        let boundary = try await PreloadBoundary.start()
+        let engine = boundary.engine
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        try await boundary.advance()
+        let id = DulcetPlaybackCommandID("discard")
+        #expect(await execute(engine, .discardPreloaded(commandID: id, attemptID: boundary.next.attemptID))
+            == .completed(commandID: id, result: .withoutData))
+        #expect(engine.currentItemIdentityForTesting() == nil)
+        #expect(boundary.player.items().isEmpty)
+    }
+
+    @Test
     func aDiscardedPreloadIsNotAdvancedIntoAndCannotBeDiscardedTwice() async throws {
         let player = AVQueuePlayer()
         let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())

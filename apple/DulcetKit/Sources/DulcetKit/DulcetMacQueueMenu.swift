@@ -48,7 +48,7 @@ struct DulcetMacQueueMenu: View {
                 onDownload: store.downloadAction(for: entry.track), onNavigate: { showsLibrary() }
             )
         } else {
-            DulcetMacSongsPlaylistMenuItem(tracks: entries.map(\.track))
+            DulcetMacSongsPlaylistMenuItem(songs: entries.map(\.track.id))
                 .dulcetMenuGlyphs()
         }
     }
@@ -57,12 +57,12 @@ struct DulcetMacQueueMenu: View {
 /// Add to Playlist… for several songs at once.
 struct DulcetMacSongsPlaylistMenuItem: View {
     @Environment(DulcetPresentationStore.self) private var store
-    let tracks: [DulcetTrack]
+    let songs: [DulcetProviderItemID]
 
     var body: some View {
-        if let editor = store.playlistEditor, tracks.allSatisfy({ store.isSessionItem($0.id) }) {
+        if let editor = store.playlistEditor, songs.allSatisfy(store.isSessionItem) {
             Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
-                editor.addition = .songs(tracks.map(\.id.rawID), title: DulcetStrings.trackCount(tracks.count))
+                editor.addition = .songs(songs.map(\.rawID), title: DulcetStrings.trackCount(songs.count))
             }
         }
     }

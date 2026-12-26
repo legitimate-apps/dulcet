@@ -983,7 +983,11 @@ internal class LibraryReader(
         val floor = error.automaticRetryFloorMillis()
         // Before the first epoch the reader starts online, but there is no successful read to refresh.
         if (online && sessionEpoch == null && floor != null) goOffline()
-        if (online) return
+        if (online) {
+            // It answers, so the lists stay as they are; but whoever watches the connection has been told that it failed.
+            if (error is DomainError.Server.Busy && floor != null && (foreground || carVisible)) scheduleReconnectRetry(floor, whileOnline = true)
+            return
+        }
         if (floor == null) {
             settle(ReaderStandstill.Failed(error))
             return
@@ -1006,7 +1010,7 @@ internal class LibraryReader(
      * wait then doubled up to its cap (§16.14). A car screen can still be in front behind a locked
      * phone. Only that screen is revalidated until the app returns to the foreground.
      */
-    private fun scheduleReconnectRetry(floorMillis: Long) {
+    private fun scheduleReconnectRetry(floorMillis: Long, whileOnline: Boolean = false) {
         reconnectRetry?.cancel()
         val base = reconnectRetryDelayMillis
         reconnectRetryDelayMillis = minOf(base * 2, config.reconnectRetryMaxMillis)
@@ -1014,7 +1018,7 @@ internal class LibraryReader(
         reconnectRetry = scope.launch {
             delay(wait)
             reconnectRetry = null
-            if ((foreground || carVisible) && reachable && !online) startReconnect(onlyCar = !foreground)
+            if ((foreground || carVisible) && reachable && (whileOnline || !online)) startReconnect(onlyCar = !foreground)
         }
     }
 
@@ -1442,9 +1446,10 @@ internal class LibraryReader(
      * R1d's hook: a pending local change to these entities must be in the next publication. Called
      * on the reader's thread (enforced), it republishes synchronously, before any request.
      */
-    fun republishPendingChanges(rawIds: Set<String>) {
+    fun republishPendingChanges(rawIds: Set<String>, favourites: Boolean = false) {
         checkConfined()
-        visibleHandles().filter { it.mentionsAny(rawIds) }.forEach { it.republish() }
+        visibleHandles().filter { it.mentionsAny(rawIds) || (favourites && it is ListWindow && it.showsFavourites) }
+            .forEach { it.republish() }
     }
 
     /** Set by [MyLibrary]: null where the server has one list of playlists, or has not said. */
@@ -1480,8 +1485,8 @@ internal class LibraryReader(
     }
 
     /**
-     * Re-reads a one-response list live after the device itself changed it on the server (a
-     * playlist created or deleted), so the cached list and every open screen on it show the server's
+     * Re-reads a one-response list live after the device itself changed it on the server,
+     * so the cached list and every open screen on it show the server's
      * new answer: through an open handle when there is one — which shares the list's lock — else
      * through a detached window that is never published.
      */
@@ -1498,6 +1503,18 @@ internal class LibraryReader(
             return
         }
         ListWindow(this, query, ListRequestSpec.of(query)) { }.revalidate(RevalidateCause.Refresh)
+    }
+
+    internal fun favouritesChanged() {
+        owedListRereads += LibraryQuery.Starred
+        if (online) scope.launch {
+            if (owesListReread(LibraryQuery.Starred)) rereadList(LibraryQuery.Starred)
+        }
+    }
+
+    internal fun favouritesRead() {
+        visibleHandles().filterIsInstance<ListWindow>().filter { it.query is LibraryQuery.Songs && it.showsFavourites }
+            .forEach { it.republish() }
     }
 
     private val owedListRereads = mutableSetOf<LibraryQuery>()
@@ -2512,6 +2529,8 @@ internal sealed interface LibraryItem {
         val isrc: String? = null,
         /** Only on the page of a playlist that several people share: who put it in. */
         val addedBy: PlaylistAdder? = null,
+        /** The artist this song is filed under in Downloaded, which can differ from the performer. */
+        val downloadedArtistRawId: String? = null,
     ) : LibraryItem
 
     data class Playlist(
@@ -2666,6 +2685,8 @@ internal data class PendingUserState(val starred: Boolean? = null, val userRatin
  * publish time. The cache row keeps what the server last said; the overlay is never written into it.
  */
 internal fun interface LibraryMutationOverlay {
+    fun addedFavourites(): Set<CacheListMember> = emptySet()
+
     /** Keyed by kind AND id: ids of different kinds may be equal (an artist and an album both `4`). */
     fun pending(serverId: String, targets: Set<CacheListMember>): Map<CacheListMember, PendingUserState>
 

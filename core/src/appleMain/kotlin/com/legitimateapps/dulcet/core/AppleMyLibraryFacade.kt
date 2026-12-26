@@ -34,6 +34,7 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
             subscriptions += subscription
             if (listeningTo !== session) {
                 listeningTo = session
+                session.myLibrary.requestRefreshOnReconnect()
                 session.myLibrary.addChangeListener { if (listeningTo === session) publishAll(session, onlyChanges = true) }
             }
             publish(session, subscription)

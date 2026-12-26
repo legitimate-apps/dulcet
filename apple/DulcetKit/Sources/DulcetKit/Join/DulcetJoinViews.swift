@@ -262,6 +262,7 @@ struct DulcetJoinPage: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .multilineTextAlignment(.leading)
             .dulcetForeground(.primaryTextOnControl)
             .disabled(card.goneSince != nil)
             .accessibilityIdentifier("dulcet.join.helper")
@@ -275,6 +276,7 @@ struct DulcetJoinCodePage: View {
     let joining: DulcetJoining
     /// The connection to it: after a break the same device comes back on a new one.
     @State private var line: DulcetJoining.Helper
+    @State private var attempt: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
     private enum Stage: Equatable { case waiting, quiet, ready, checking, signingIn, ended(String) }
     @State private var stage: Stage = .waiting
@@ -307,7 +309,7 @@ struct DulcetJoinCodePage: View {
         .task(id: line.id) { if stage == .waiting || stage == .quiet { await ask() } }
         .onChange(of: joining.helpers) { _, now in if !now.contains(line), stage == .waiting || stage == .quiet || stage == .ready { comeBack() } }
         .staysOn()
-        .onDisappear { line.session.close() }
+        .onDisappear { attempt?.cancel(); line.session.close() }
     }
 
     /// Has the other screen bring up its code, again and again while it can't.
@@ -329,7 +331,7 @@ struct DulcetJoinCodePage: View {
     private func enter(_ secret: JoinSecret) {
         guard stage == .ready else { return }
         stage = .checking; note = nil
-        Task {
+        attempt = Task {
             do {
                 switch try await line.session.enter(secret) {
                 case .wrong(let fresh):
@@ -340,7 +342,7 @@ struct DulcetJoinCodePage: View {
                     await ask()
                 case .proven:
                     stage = .signingIn
-                    joining.arrived(try await joining.signIn(line.session))
+                    try await joining.signIn(line.session, visit: line.generation)
                 }
             } catch JoinSession.Failure.tooManyTries { stage = .ended(DulcetStrings.joinTooManyTries) } catch {
                 // Nothing was given away yet, so the other device may simply come back.
@@ -378,7 +380,7 @@ struct DulcetAddDevicePage: View {
             .onAppear {
                 helping.tell = { model.notice = $0 }
 #if !os(tvOS)
-                helping.isIn = model.newDevices.letIn
+                helping.isIn = model.newDevices.letIn(as:)
 #endif
                 helping.start()
             }
@@ -466,6 +468,7 @@ struct DulcetAddDevicePage: View {
                         Label(new.device.title, systemImage: new.device.symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .multilineTextAlignment(.leading)
                     .dulcetForeground(.primaryTextOnControl)
                     .accessibilityIdentifier("dulcet.addDevice.found")
                 }

@@ -301,6 +301,9 @@ internal class MutationOutbox(
             decode(row.target_id, row.field_, row.value_, row.local_sequence, row.wall_clock)
         }
 
+    override fun addedFavourites(): Set<CacheListMember> =
+        all().filter { it.field == MutationField.Starred && it.value == 1 }.mapTo(mutableSetOf()) { it.target.member }
+
     /**
      * The overlay (§16.20): for each target, the latest pending value of each field, looked up by
      * kind AND id. Reads the whole outbox — it holds a person's unsent taps, not a library — rather
@@ -717,7 +720,7 @@ internal class LibraryFavourites(
     internal var onUserStateChanged: (() -> Unit)? = null
 
     private fun changed(rawIds: Set<String>, field: MutationField) {
-        guarded(Unit) { reader.republishPendingChanges(rawIds) }
+        guarded(Unit) { reader.republishPendingChanges(rawIds, favourites = field == MutationField.Starred) }
         changeListeners.toList().forEach { listener -> guarded(Unit) { listener(rawIds) } }
         if (field != MutationField.InLibrary) guarded(Unit) { onUserStateChanged?.invoke() }
     }
@@ -762,6 +765,7 @@ internal class LibraryFavourites(
         var saved = 0
         var adopted = 0
         var refused = 0
+        var favouritesChanged = false
         var superseded = 0
         val deferred = mutableSetOf<String>()
         // An authenticated ping was answered this flush: a later refusal of access is its request's own.
@@ -799,12 +803,14 @@ internal class LibraryFavourites(
                 DeliveryDecision.AlreadyApplied -> {
                     outbox.removeIfUnchanged(change)
                     adopted += 1
+                    if (change.field == MutationField.Starred) favouritesChanged = true
                     changed(setOf(change.target.rawId), change.field)
                     emit(MutationOutcome.Saved(change.target, change.field, change.value, sent = false))
                 }
                 is DeliveryDecision.ServerWins -> {
                     outbox.removeIfUnchanged(change)
                     superseded += 1
+                    if (change.field == MutationField.Starred) favouritesChanged = true
                     changed(setOf(change.target.rawId), change.field)
                     emit(MutationOutcome.Superseded(change.target, change.field, decision.serverValue))
                 }
@@ -836,6 +842,7 @@ internal class LibraryFavourites(
                     if (failure == null) {
                         outbox.acknowledge(attempted, reader.cache.issue())
                         saved += 1
+                        if (change.field == MutationField.Starred) favouritesChanged = true
                         changed(setOf(change.target.rawId), change.field)
                         emit(MutationOutcome.Saved(change.target, change.field, change.value))
                         continue
@@ -899,6 +906,7 @@ internal class LibraryFavourites(
         }
         val pending = outbox.pendingCount().toInt()
         busyRun.flushed(met429, sent, pending)
+        if (favouritesChanged) reader.favouritesChanged()
         if (saved > 0) reader.scope.launch { reader.rereadSmartPlaylists() }
         MutationFlushReport(sent, saved, adopted, refused, superseded, deferred.size, stoppedBy, pending)
     } }
