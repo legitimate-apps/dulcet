@@ -118,6 +118,7 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
     public let text: String?
     public let url: URL?
     public let shortURL: URL?
+    public let homeOnly: Bool
     public let person: String?
     public let personName: String?
     public let code: String?
@@ -130,7 +131,8 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
     public var isSignIn: Bool { kind == .form && url != nil && fields.contains { $0.cookie != nil } }
 
     public init(id: String, service: String, kind: Kind, title: String?, text: String?, url: URL?, code: String?, developerToken: String?, progress: String?, error: String?, fields: [Field],
-                shortURL: URL? = nil, person: String? = nil, personName: String? = nil) {
+                shortURL: URL? = nil, person: String? = nil, personName: String? = nil, homeOnly: Bool = false) {
+        self.homeOnly = homeOnly
         self.id = id; self.service = service; self.kind = kind; self.title = title; self.text = text; self.url = url; self.code = code
         self.developerToken = developerToken; self.progress = progress; self.error = error; self.fields = fields
         self.shortURL = shortURL; self.person = person; self.personName = personName

@@ -99,6 +99,7 @@ public data class StreamingStep(
     public val shortUrl: String? = null,
     public val person: String? = null,
     public val personName: String? = null,
+    public val homeOnly: Boolean = false,
 ) {
     /** Never writes out the token or the address of the page. */
     override fun toString(): String = "StreamingStep($service, $type)"

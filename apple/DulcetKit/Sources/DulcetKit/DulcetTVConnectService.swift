@@ -170,7 +170,7 @@ private struct TVServices: View {
         let cookies = step?.fields.contains { $0.cookie != nil } == true
         if let step, let url = step.shortURL, !url.absoluteString.isEmpty {
             let title = (step.personName ?? services.personName).map { DulcetStrings.streamingFor(services.name(of: service), $0) }
-            square(url.absoluteString, label: DulcetStrings.streamingScan, title: title, code: step.code) {
+            square(url.absoluteString, label: DulcetStrings.streamingScan, title: title, code: step.code, homeOnly: step.homeOnly) {
                 if step.kind == .form && !cookies {
                     form(step)
                 } else {
@@ -209,7 +209,7 @@ private struct TVServices: View {
         .padding(.horizontal, DulcetSpacing.xxl)
     }
 
-    private func square(_ link: String, label: String, title: String? = nil, code: String? = nil,
+    private func square(_ link: String, label: String, title: String? = nil, code: String? = nil, homeOnly: Bool = false,
                         @ViewBuilder left: () -> some View) -> some View {
         columns(left: left) {
             VStack(spacing: DulcetSpacing.sm) {
@@ -219,6 +219,7 @@ private struct TVServices: View {
                     DulcetJoinQR(text: link, side: DulcetMetrics.joinSquareSize, label: label)
                 }
                 Text(phone ? DulcetStrings.streamingUsePhone : DulcetStrings.streamingScan).font(.headline)
+                if homeOnly { Text(DulcetStrings.streamingHomeOnly).font(.callout).dulcetForeground(.secondaryTextOnWindow) }
                 if let code { Text(code).font(.largeTitle.monospaced().bold()) }
                 if phone { Text(DulcetStrings.streamingOnPhone).font(.callout).dulcetForeground(.secondaryTextOnWindow) }
             }

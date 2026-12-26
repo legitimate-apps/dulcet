@@ -225,7 +225,7 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
                         val title = (step.personName ?: state.personName)?.let {
                             stringResource(R.string.tv_services_for, kind?.name ?: streamingServiceName(service), it)
                         }
-                        TvServiceSquare(address, title, step.code) {
+                        TvServiceSquare(address, title, step.code, homeOnly = step.homeOnly) {
                             if (step.type == "form" && !cookies) {
                                 TvServiceForm(services, step, state.sending, kind?.name ?: streamingServiceName(service))
                             } else {

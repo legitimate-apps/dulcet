@@ -145,7 +145,7 @@ internal fun TvServiceCancel(cancel: () -> Unit) {
 
 @Composable
 internal fun TvServiceSquare(link: String?, title: String?,
-                            code: String? = null, phone: Boolean = false, left: @Composable () -> Unit) {
+                            code: String? = null, phone: Boolean = false, homeOnly: Boolean = false, left: @Composable () -> Unit) {
     ServiceColumns(left) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
@@ -154,6 +154,8 @@ internal fun TvServiceSquare(link: String?, title: String?,
             if (link != null) JoinSquare(link, TV_SERVICES_SQUARE, Modifier.weight(1f, fill = false).widthIn(max = TV_SERVICES_SQUARE).aspectRatio(1f),
                 spoken = if (phone) stringResource(R.string.tv_streaming_square) else scan)
             Text(if (phone) stringResource(R.string.tv_services_phone) else scan, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+            if (homeOnly) Text(stringResource(R.string.tv_services_home_only), style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (phone) Text(stringResource(R.string.tv_streaming_on_phone), style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (code != null) Text(code, style = MaterialTheme.typography.displayMedium, fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center)

@@ -23,6 +23,7 @@ enum DulcetStrings {
     static let streamingEnded = text("streaming.ended", "Sign-in ended before you could connect.")
     static let streamingNeedsApp = text("streaming.needsApp", "Needs Dulcet on your phone")
     static let streamingUsePhone = text("streaming.usePhone", "Use Dulcet on your phone")
+    static let streamingHomeOnly = text("streaming.homeOnly", "Your phone needs to be on the same Wi-Fi.")
     static let streamingScan = text("streaming.scan", "Scan with your phone’s camera")
     static func streamingFor(_ service: String, _ person: String) -> String {
         formatted("streaming.for", "Connecting %@ for %@", service, person)

@@ -80,6 +80,6 @@ private extension DulcetStreamingStep {
                       Field(id: field.key, kind: Field.Kind(rawValue: field.type) ?? .text, cookie: field.cookie, isWhole: field.whole, label: field.label, help: field.help, link: field.link.flatMap(URL.init(string:)), linkTitle: field.linkTitle,
                             isRequired: field.required, isAdvanced: field.advanced, value: field.text, error: field.error,
                             options: field.options.map { .init(value: $0.text, title: $0.title ?? $0.text) })
-                  }, shortURL: step.shortUrl.flatMap(URL.init(string:)), person: step.person, personName: step.personName)
+                  }, shortURL: step.shortUrl.flatMap(URL.init(string:)), person: step.person, personName: step.personName, homeOnly: step.homeOnly)
     }
 }
