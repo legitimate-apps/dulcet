@@ -52,7 +52,6 @@ internal object ServiceWords {
         service == "deezer" && step == "profile" -> "Choose a Deezer Family Profile"
         step == "playback_auth" || step == "playback_browser_open" -> "Approve Spotify Playback"
         step == "playback_browser" -> "Finish Spotify Approval"
-        step == "developer_optin" -> "Connect Spotify"
         step == "playback_backend" || step == "soloist_terms" -> "Spotify's Player"
         step == "soloist_api_key" -> "Your Spotify Key"
         step == "soloist_repair" -> "Spotify Pairing"
@@ -66,7 +65,6 @@ internal object ServiceWords {
         service == "deezer" && step == "profile" || service == "qobuz" && step == "user" -> null
         step == "playback_auth" || step == "playback_browser_open" -> "In a browser, choose Agree. If the next page won't load, copy its full address."
         step == "playback_browser" -> "Paste the full address of the page that wouldn't load."
-        step == "developer_optin" -> null
         step == "playback_backend" || step == "soloist_terms" -> "Your server downloads this player from Spotify and keeps it up to date. Spotify's terms apply."
         step == "soloist_api_key" -> "Choose Generate API Key on Spotify's page and paste the key here."
         step == "soloist_repair" -> "If playback stopped working, pair again with the same Spotify account."

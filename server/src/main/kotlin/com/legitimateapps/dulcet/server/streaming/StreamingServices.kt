@@ -540,8 +540,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     if (next != null) return present(flow, next, origin)
                     return answer("form", "error" to ServiceWords.error(flow.service, errors.text("base")), "fields" to emptyList<JsonObject>())
                 }
+                val developer = spotifyForm == "developer_optin"
+                // An empty answer keeps a previous opt-in when reconnecting.
+                if (developer && errors.isEmpty()) return present(flow, submit(flow, j("use_developer_key" to false)), origin)
                 // Older apps replace any error above a sign-in page with the same message.
-                if (isSignIn && flow.service == "deezer" && errors.text("base") != null) {
+                if (developer || isSignIn && flow.service == "deezer" && errors.text("base") != null) {
                     val failed = flow.failed(errors.text("base"))
                     attempt("a refused sign-in was not closed") { ask(flow.userId, "config/flows/abort") { put("flow_id", flow.id) } }
                     return failed
