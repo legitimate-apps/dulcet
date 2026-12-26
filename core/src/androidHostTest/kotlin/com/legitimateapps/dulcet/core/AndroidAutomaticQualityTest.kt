@@ -664,12 +664,12 @@ class AndroidAutomaticQualityTest {
                 // next() long enough for 3 slow preload windows to trigger reconsiderSuccessor().
                 awaitUntil(15_000L, {
                     "phase=${c.state.value.phase} preloadBytes=${f.preloadContiguousBytes()} " +
-                        "preloadComplete=${f.isPreloadComplete()} kbps=${server.throttleKbps.get()}"
+                        "preloadComplete=${f.isPreloadComplete()} throttled=${server.hasThrottledBytes}"
                 }) {
                     c.state.value.phase == "Progressing" &&
                         !f.isPreloadComplete() &&
                         f.preloadContiguousBytes() >= preloadBeforeThrottleBytes - 262_144L &&
-                        server.throttleKbps.get() == 100
+                        server.hasThrottledBytes
                 }
 
                 // Take over the preloaded incomplete FLAC.
@@ -760,6 +760,10 @@ class AndroidAutomaticQualityTest {
         fun throttleAfterBytes(id: String, maxBitRate: String?, afterBytes: Long, thenKbps: Int) {
             byteThrottle = ByteThrottle(id, maxBitRate, AtomicLong(afterBytes), thenKbps)
         }
+        val hasThrottledBytes: Boolean get() = byteThrottle?.tripped?.get() == true
+        /** Only the song that was asked for slows down: the one before it can still be loading. */
+        private fun kbpsFor(id: String): Int =
+            byteThrottle?.takeIf { it.id == id && it.tripped.get() }?.thenKbps ?: throttleKbps.get()
 
         init {
             pool.submit {
@@ -868,7 +872,6 @@ class AndroidAutomaticQualityTest {
             val trigger = byteThrottle
             if (trigger != null && trigger.id == id && trigger.maxBitRate == maxBitRate) {
                 if (trigger.remaining.addAndGet(-bytesJustSent.toLong()) <= 0L && trigger.tripped.compareAndSet(false, true)) {
-                    throttleKbps.set(trigger.thenKbps)
                 }
             }
             val hold = streamHold ?: return false
@@ -894,7 +897,7 @@ class AndroidAutomaticQualityTest {
                 } else {
                     chunk.fill(0, 0, n)
                 }
-                val kbps = throttleKbps.get()
+                val kbps = kbpsFor(id)
                 if (kbps > 0) {
                     val chunkNs = (n.toLong() * 8_000_000L) / kbps.toLong()
                     nextDueNs = maxOf(nextDueNs, System.nanoTime()) + chunkNs
@@ -914,7 +917,7 @@ class AndroidAutomaticQualityTest {
             var sent = 0
             var nextDueNs = System.nanoTime()
             while (sent < length && !closed && !refuseConnections.get()) {
-                val kbps = throttleKbps.get()
+                val kbps = kbpsFor(id)
                 val chunkSize = if (kbps in 1..200) 512 else 4_096
                 val n = minOf(chunkSize, length - sent)
                 if (kbps > 0) {
