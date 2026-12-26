@@ -117,6 +117,7 @@ public class PlaybackBinding(context: Context? = null) {
         val start = PlaybackStart(app, accountId, title, coroutineContext.job)
         held = start
         try {
+            ensureActive()
             PlaybackService.request(start, controller)
             ensureActive()
             if (!start.controller.isCompleted) controller?.let(::bind)

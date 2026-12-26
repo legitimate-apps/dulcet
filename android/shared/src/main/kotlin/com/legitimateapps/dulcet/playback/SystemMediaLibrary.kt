@@ -435,6 +435,7 @@ internal class SystemMediaLibrary(
             fun current() = start.generation == AndroidPlaybackController.playbackChoice &&
                 AndroidAccountCredentialStore(context).activeAccountId().orEmpty() == start.accountId
             try {
+                ensureActive()
                 val player = playback() ?: throw CarError(signInError())
                 if (requested == null) throw CarError(badValueError())
                 PlaybackService.takeOver(start)

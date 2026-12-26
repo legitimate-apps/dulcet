@@ -422,8 +422,8 @@ public class AndroidPlaybackController internal constructor(
                 routeRecoveryJob?.cancel(); routeRecoveryJob = null
             } else if (wantsPlay) {
                 if (activePlan != null) {
-                    waitingGuard.release()
                     command(PlaybackCommand.Play(id()))
+                    waitingGuard.release()
                 } else heldRouteFailureAttempt?.let { attempt ->
                     if (queue.snapshot().currentSession?.currentAttempt?.attemptId == attempt)
                         scheduleRouteRecovery(attempt, routeRecoveryError, immediate = true, countEpisode = false)
@@ -722,6 +722,8 @@ public class AndroidPlaybackController internal constructor(
                 }
                 scheduleRouteRecovery(event.attemptId, checkNotNull(routeError), immediate = restartImmediate)
             }
+            if ((failed || event is PlaybackEngineEvent.EndedNaturally) && !ownsOutput() &&
+                lookupChoice()?.output?.requestFocus() == false) pause()
             if (event is PlaybackEngineEvent.EndedNaturally && transition.startDirective != null && wantsPlay) {
                 boundaryRecoveryAttempt = transition.startDirective.attemptId
             }
@@ -942,8 +944,7 @@ public class AndroidPlaybackController internal constructor(
         try {
             lookupChoice()?.let { choice ->
                 choice.player = this
-                // A playing engine already holds focus. Taking it from that engine would pause it.
-                if (!state.value.playWhenReady && choice.output?.requestFocus() == false) {
+                if (!ownsOutput() && choice.output?.requestFocus() == false) {
                     pause()
                     return false
                 }
@@ -1024,6 +1025,10 @@ public class AndroidPlaybackController internal constructor(
         val admittedTracks = tracks.map(::withKnownDuration)
         val admittedStartIndex = startIndex
         resetRouteRecovery(); boundaryRecoveryAttempt = null
+        if (pending != null && !ownsOutput() && pendingChoice?.output?.requestFocus() == false) {
+            pause()
+            return
+        }
         requestGeneration++
         heldQueueAuthorization = null
         val previousWantsPlay = wantsPlay
@@ -1068,9 +1073,10 @@ public class AndroidPlaybackController internal constructor(
             captureEdit(queue.setAutoplay(preferences.getBoolean("autoplay", true)))
             captureEdit(queue.setCrossfade(crossfadeSeconds.seconds))
             if (pending != null) pendingChoice?.let {
-                it.output?.release()
                 heldAdditions += it.additions
                 it.additions.clear()
+                // Completing the lookup can immediately release its guard, before start() runs.
+                if (transition.startDirective != null && wantsPlay) protectStart()
             }
             installedChoice = choice
             applyHeldAdditions()
@@ -1312,10 +1318,13 @@ public class AndroidPlaybackController internal constructor(
             val starting = startJob?.takeIf { it.isActive }
             if (starting != null) {
                 // Pause let go of the CPU, and a start begun while paused never held it.
-                if (!waitingGuard.isActive) startWakeLock.hold().let { hold ->
+                wantsPlay = true
+                protectStart()
+                if (!wantsPlay) return
+                if (!waitingGuard.holdsWakeLock) startWakeLock.hold().let { hold ->
                     starting.invokeOnCompletion { startWakeLock.release(hold) }
                 }
-                wantsPlay = true; syncDataSourcePaused(); recordPlayRequested(); publish(); return
+                syncDataSourcePaused(); recordPlayRequested(); publish(); return
             }
             if (routeRecoveryJob?.isActive == true && wantsPlay) return
             if (refuseForeignQueue()) return
@@ -1356,8 +1365,8 @@ public class AndroidPlaybackController internal constructor(
             wantsPlay = true
             syncDataSourcePaused()
             recordPlayRequested()
-            if (waitingGuard.isActive && !routeRecoveryInterrupted) waitingGuard.release()
             command(PlaybackCommand.Play(id()))
+            if (waitingGuard.isActive && !routeRecoveryInterrupted) waitingGuard.release()
         }
     }
 
@@ -1557,6 +1566,16 @@ public class AndroidPlaybackController internal constructor(
 
     /** True while a new queue is resolving: the core still holds the queue it will replace. */
     private fun queueLoading(): Boolean = lookupChoice() != null || resolution?.isActive == true
+
+    private fun protectStart() {
+        if (waitingGuard.isActive) return
+        val choice = lookupChoice()
+        val output = choice?.output
+        choice?.output = null
+        waitingGuard.protectOutput(output)
+    }
+
+    private fun ownsOutput() = waitingGuard.isActive || (activePlan != null && exo.playWhenReady)
 
     private fun lookupChoice() = pendingChoice?.takeIf {
         it.accountId == providerInstanceId && it.job.isActive && installedChoice != playbackChoice
@@ -2146,7 +2165,8 @@ public class AndroidPlaybackController internal constructor(
         val session = directive.playbackSessionId
         val generation = requestGeneration
         // No player holds a lock between tracks; Media3 releases its own in ENDED and IDLE.
-        val cpuHold = if (wantsPlay && !waitingGuard.isActive) startWakeLock.hold() else null
+        if (wantsPlay && opening != null) protectStart()
+        val cpuHold = if (wantsPlay && !waitingGuard.holdsWakeLock) startWakeLock.hold() else null
         startJob?.cancel()
         startJob = scope.launch {
             suspend fun authorized(): Boolean {
@@ -2232,8 +2252,8 @@ public class AndroidPlaybackController internal constructor(
                 recordAttemptGain(plan.attemptId, sessionSoundCheckGain(session, directive.itemId))
                 command(PlaybackCommand.Prepare(id(), plan.attemptId, plan))
                 if (wantsPlay && !routeRecoveryInterrupted) {
-                    waitingGuard.release()
                     command(PlaybackCommand.Play(id()))
+                    waitingGuard.release()
                 } else {
                     if (!wantsPlay) waitingGuard.release()
                     command(PlaybackCommand.Pause(id()))
@@ -2317,8 +2337,8 @@ public class AndroidPlaybackController internal constructor(
                         recordAttemptGain(result.plan.attemptId, sessionSoundCheckGain(session, directive.itemId))
                         command(PlaybackCommand.Prepare(id(), result.plan.attemptId, result.plan))
                         if (wantsPlay && !routeRecoveryInterrupted) {
-                            waitingGuard.release()
                             command(PlaybackCommand.Play(id()))
+                            waitingGuard.release()
                         } else {
                             if (!wantsPlay) waitingGuard.release()
                             command(PlaybackCommand.Pause(id()))
@@ -2904,7 +2924,7 @@ public class AndroidPlaybackController internal constructor(
 
         private class PendingChoice(val job: Job, val accountId: String, context: Context?) {
             var player: AndroidPlaybackController? = null
-            val output = context?.let {
+            var output = context?.let {
                 AndroidPlaybackOutputGuard(it, onPause = {
                     if (pendingChoice === this) player?.takeUnless { it.isClosed }?.pause() ?: job.cancel()
                 }).apply { observe() }
@@ -2924,6 +2944,11 @@ public class AndroidPlaybackController internal constructor(
             val previous = pendingChoice
             pendingChoice = pending?.let { PendingChoice(it, accountId, context) }
             val choice = ++playbackChoice
+            // An outgoing player already has focus. A second request would pause it.
+            pendingChoice?.let { next ->
+                if (instances.none { !it.closed && it.ownsOutput() } && next.output?.requestFocus() == false)
+                    next.job.cancel()
+            }
             previous?.job?.cancel()
             previous?.drop()
             return choice

@@ -561,6 +561,10 @@ class PlaybackService : MediaLibraryService() {
             val start = PlaybackStart(this@PlaybackService, controller.providerInstanceId,
                 controller.state.value.resumeTitle(this@PlaybackService), coroutineContext.job)
             try {
+                if (!start.job.isActive) {
+                    restorePaused()
+                    return@launch
+                }
                 promote(start, start.generation)
                 if (!start.job.isActive) return@launch
                 controller.openQueue {
