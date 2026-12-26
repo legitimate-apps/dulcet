@@ -31,6 +31,7 @@ struct DulcetDownloadedAssetTarget: Sendable, Hashable {
 @MainActor
 final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, DulcetOfflineLibraryControlling,
     DulcetPlaylistDownloading {
+    private var playbackCopies: [UUID: DulcetPlaybackCacheWrite] = [:]
     private var cacheWrites: [UUID: CacheWrite] = [:]
     private var cacheWriteTails: [UUID: Task<Void, Never>] = [:]
     private struct FramingVerification {
@@ -1373,6 +1374,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             guard generation == reconciliationGeneration, revision == cacheBudgetRevision,
                   serverID == account?.providerInstanceID,
                   client?.setCacheBudgetBytes(bytes: bytes) == true else { return }
+            if bytes == 0 { playbackCopies.values.forEach { $0.abandon() } }
             await reconcileArtworkCache?(serverID, .reconcile(reservationBytes: 0, budgetBytesOverride: nil))
             notifyDownloadStateChanged()
         }
@@ -1644,14 +1646,15 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 refreshArtworkBudget()
             }
         }
-        return DulcetCachingPlaybackResource(source: resource, cacheWrite: cachesRemote ? copy : nil, observe: { [weak self] request, data, information in
-            guard copy.active else { return }
+        if cachesRemote { playbackCopies[token] = copy }
+        return DulcetCachingPlaybackResource(source: resource, cacheWrite: playbackCopies[token], observe: { [weak self] request, data, information in
+            guard cachesRemote, copy.active else { return }
             Task { @MainActor [weak self] in
-                guard let self, copy.active, cacheRemoteResponses, generation == reconciliationGeneration else { return }
+                guard let self, copy.active, generation == reconciliationGeneration else { return }
                 let previous = self.cacheWriteTails[token]
                 let step = Task { @MainActor [weak self] in
                     await previous?.value
-                    guard let self, copy.active, cacheRemoteResponses, generation == reconciliationGeneration else { return }
+                    guard let self, copy.active, generation == reconciliationGeneration else { return }
                     if self.cacheWrites[token] == nil {
                         await self.reconcileArtworkCache?(track.id.providerInstanceID, .reconcile(reservationBytes: information.contentLength, budgetBytesOverride: nil))
                     }
@@ -1666,6 +1669,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }, release: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.playbackCopies[token] = nil
                 let previous = self.cacheWriteTails[token]
                 let step = Task { @MainActor [weak self] in
                     await previous?.value

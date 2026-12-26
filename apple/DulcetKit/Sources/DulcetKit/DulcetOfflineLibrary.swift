@@ -149,10 +149,10 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
         self.cacheWrite = cacheWrite
         self.observe = observe
         self.release = release
-        if let progressive = source as? any DulcetProgressivePlaybackResourceLoading,
+        if let cacheWrite, let progressive = source as? any DulcetProgressivePlaybackResourceLoading,
            progressive.loadsWholeRepresentationProgressively {
             progressive.setWholeRepresentationObserver { data, information in
-                guard !data.isEmpty, Int64(data.count) == information.contentLength else { return }
+                guard cacheWrite.active, !data.isEmpty, Int64(data.count) == information.contentLength else { return }
                 let wholeRequest = DulcetPlaybackResourceLoadRequest(
                     range: DulcetPlaybackByteRange(start: 0, endInclusive: information.contentLength - 1),
                     requiresAudioSignature: true
@@ -179,12 +179,15 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
                 completion(outcome)
             }
         }
+        guard let cacheWrite, cacheWrite.active else {
+            return progressive.loadProgressively(request, receive: receive, completion: completion)
+        }
         let received = ProgressiveCacheWindow()
         return progressive.loadProgressively(request, receive: { data, information in
-            received.append(data)
+            if cacheWrite.active { received.append(data) }
             receive(data, information)
         }, completion: { [observe] outcome in
-            if case let .loaded(_, information) = outcome, !received.data.isEmpty {
+            if cacheWrite.active, case let .loaded(_, information) = outcome, !received.data.isEmpty {
                 observe(request, received.data, information)
             }
             completion(outcome)
@@ -195,8 +198,9 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
     public var description: String { "DulcetCachingPlaybackResource(<redacted>)" }
     public func load(_ request: DulcetPlaybackResourceLoadRequest,
                      completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void) -> any DulcetPlaybackResourceLoadOperation {
-        source.load(request) { [observe] outcome in
-            if case let .loaded(data, information) = outcome { observe(request, data, information) }
+        guard let cacheWrite, cacheWrite.active else { return source.load(request, completion: completion) }
+        return source.load(request) { [observe] outcome in
+            if cacheWrite.active, case let .loaded(data, information) = outcome { observe(request, data, information) }
             completion(outcome)
         }
     }
