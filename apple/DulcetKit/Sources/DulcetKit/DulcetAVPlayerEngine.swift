@@ -1814,7 +1814,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if let current, let duration = current.duration, current.progressBegan,
            duration - current.lastSampledPosition < Self.outputReach { preloaded.loader.beginInOneLot(of: nil) }
         if !waits, let current, current.progressBegan, current.loader.leavesRoom {
-            preloaded.loader.readOn(whole: !current.loader.hasPendingRequests && !DulcetLowDataMode.isOn && !spares.withLock { $0 }())
+            preloaded.loader.readOn(whole: !current.loader.hasPendingRequests && !DulcetLowDataMode.isOn && !spares.withLock { $0 }(),
+                duration: preloaded.duration ?? preloaded.plan.duration)
         }
     }
 
