@@ -2112,11 +2112,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // A queue that is gone by now is not started again.
             guard let account, let queued = queueClient.snapshot().snapshot, !addition.tracks.isEmpty,
                   queued.entries.first?.providerInstanceId == account.providerInstanceId else { return false }
-            catalog.merge(addition.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-            return applyEdit(queueClient.goOn(insertion: ApplePlaybackQueueInsertionDto(
+            let before = Set(queued.entries.map(\.queueEntryId))
+            let transition = queueClient.goOn(insertion: ApplePlaybackQueueInsertionDto(
                 items: addition.tracks.map { Self.queueItem($0) }, sourceKind: addition.sourceKind.rawValue,
                 sourceRawId: addition.sourceID?.rawID, sourceDisplayName: addition.sourceDisplayName, mode: "playLater"
-            ), keptHeard: Int32(clamping: keptHeard)))
+            ), keptHeard: Int32(clamping: keptHeard))
+            guard transition.snapshot?.entries.contains(where: { !before.contains($0.queueEntryId) }) == true else { return false }
+            catalog.merge(addition.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            return applyEdit(transition)
         case let .move(entryID, toIndex):
             guard let coreIndex = coreIndex(forPresentedIndex: toIndex),
                   let snapshot = queueClient.snapshot().snapshot else { return false }

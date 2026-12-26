@@ -751,7 +751,7 @@ public final class DulcetPresentationStore {
         source.send(.editAccountForm(accountFormRequest))
     }
 
-    private var accountFormRequest: DulcetAccountConnectRequest {
+    var accountFormRequest: DulcetAccountConnectRequest {
         DulcetAccountConnectRequest(
             serverURL: accountServerURL,
             username: accountUsername,
@@ -969,7 +969,8 @@ public final class DulcetPresentationStore {
 
     func submitDemo(_ request: DulcetAccountConnectRequest) {
         // Keep the previous form intact in the submission snapshot in case the guest cancels.
-        source.send(.submitAccountConnection(request))
+        if let account = source as? DulcetAccountDataSource { account.submitDemo(request) }
+        else { source.send(.submitAccountConnection(request)) }
     }
 
     public func submitAccountConnection() {
@@ -1808,10 +1809,10 @@ public final class DulcetPresentationStore {
             repeatsAll: playing?.repeatMode == .all,
             stopsAtEnd: playing?.sleepTimer?.choice == .endOfQueue
         ), in: session) { [weak self] tracks, name in
-            self?.source.send(.editQueue(.goOn(
+            (self?.source as? DulcetAccountDataSource)?.continueQueue(.goOn(
                 DulcetQueueAddition(tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: name),
                 keepingHeard: DulcetQueueFeeder.keptHeard
-            )))
+            )) == true
         }
     }
 

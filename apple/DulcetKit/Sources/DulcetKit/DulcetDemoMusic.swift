@@ -55,9 +55,10 @@ extension DulcetPresentationStore {
     }
 
     func startDemo() async throws {
+        let form = accountFormRequest
         let guest = try await DulcetDemoMusic.newGuest()
         // Somebody may have signed in to their own server in the meantime.
-        guard !Task.isCancelled, canStartDemo else { return }
+        guard !Task.isCancelled, canStartDemo, accountFormRequest == form else { return }
         submitDemo(.init(serverURL: DulcetDemoMusic.serverURL, username: guest.username, password: guest.password, allowLocalHTTP: false))
         while true {
             try? await Task.sleep(for: .milliseconds(100))

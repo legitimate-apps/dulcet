@@ -438,14 +438,20 @@ class DownloadPolicyTest {
             val destination = fixture.files.destinationPath(row)
             FileSystem.SYSTEM.write(partial) { write(MP3_BYTES) }
             FileSystem.SYSTEM.write(destination) { write(MP3_BYTES) }
-            blocked = partial
-            fixture.engine.removeAccountData(SERVER_ID)
+            val other = destination.parent!! / "download:other.mp3"
+            FileSystem.SYSTEM.write(other) { write(MP3_BYTES) }
+            val names = listOf(row.fileRelativePath)
+            fixture.engine.removeAccountData(SERVER_ID, deferFiles = true)
             assertNull(fixture.engine.record(row.downloadId))
+            assertTrue(FileSystem.SYSTEM.exists(destination))
+            blocked = partial
+            assertFalse(fixture.files.deleteRetiredFiles(names))
             assertFalse(FileSystem.SYSTEM.exists(destination))
             assertTrue(FileSystem.SYSTEM.exists(partial))
             blocked = null
-            fixture.engine.sweepRetiredFiles()
+            assertTrue(fixture.files.deleteRetiredFiles(names))
             assertFalse(FileSystem.SYSTEM.exists(partial))
+            assertTrue(FileSystem.SYSTEM.exists(other))
         }
     }
 

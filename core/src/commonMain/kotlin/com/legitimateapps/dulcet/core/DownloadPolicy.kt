@@ -1221,14 +1221,14 @@ internal class DownloadPolicyEngine(
      * Deletes every durable artifact owned by one account.
      *
      * Commit the rows together before unlinking anything. A rollback leaves every song
-     * playable, and the launch sweep can finish any unlinks interrupted after commit.
+     * playable. A caller that keeps the names across a restart can unlink them later.
      */
-    fun removeAccountData(serverId: String, timeout: Duration = Duration.INFINITE) {
+    fun removeAccountData(serverId: String, timeout: Duration = Duration.INFINITE, deferFiles: Boolean = false) {
         val started = TimeSource.Monotonic.markNow()
         OwnershipBindingProbe.record("removeAccountData")
         require(serverId.isNotBlank())
         requireMediaBinding(serverId)
-        val rows = store.forServer(serverId)
+        val rows = if (deferFiles) emptyList() else store.forServer(serverId)
         check(started.elapsedNow() < timeout)
         val queries = database.serverDataQueries
         database.transaction {
@@ -1263,14 +1263,6 @@ internal class DownloadPolicyEngine(
         }
         ConnectionRouteRegistry.forget(serverId)
         rows.forEach(files::deleteRetired)
-    }
-
-    fun sweepRetiredFiles() {
-        val listed = files.listFiles().filter { it.name.startsWith("download:") && !it.name.endsWith(".tmp") }
-        if (listed.isEmpty()) return
-        val named = database.downloadsQueries.selectDownloadFileNames().executeAsList()
-            .map { DownloadId(it.download_id) to it.file_relative_path }
-        files.deleteUnnamed(listed, named, bestEffort = true)
     }
 
     /**
@@ -1633,6 +1625,19 @@ internal class DownloadFileStore(
         true
     } catch (_: IOException) { false }
 
+    fun deleteRetiredFiles(names: List<String>): Boolean {
+        var done = true
+        for (name in names) {
+            val id = name.substringBefore('.')
+            require(id.startsWith("download:") && id != name && '/' !in name)
+            for (path in listOf(root / name, root / "$name.atmos.m4a", temporaryRoot / "$id.partial",
+                resumeDataPath(DownloadId(id)), temporaryRoot / "$id$RESUME_DATA_SUFFIX.tmp")) {
+                if (!tryDelete(path)) done = false
+            }
+        }
+        return done
+    }
+
     fun deleteRetired(row: DownloadRecord) {
         tryDelete(temporaryPath(row))
         tryDelete(resumeDataPath(row.downloadId))
@@ -1655,12 +1660,11 @@ internal class DownloadFileStore(
      * file, and returns how many it deleted. [listed] must be taken BEFORE [named] is read: a row is
      * written before any of its files, so a file listed first whose row appears meanwhile is named.
      */
-    fun deleteUnnamed(listed: List<Path>, named: List<Pair<DownloadId, String>>, bestEffort: Boolean = false): Int {
+    fun deleteUnnamed(listed: List<Path>, named: List<Pair<DownloadId, String>>): Int {
         val kept = named.flatMapTo(mutableSetOf()) { (id, relativePath) ->
             listOf(root / relativePath, root / "$relativePath.atmos.m4a", temporaryRoot / "${id.value}.partial", resumeDataPath(id))
         }
         val unnamed = listed.filter { it !in kept }
-        if (bestEffort) return unnamed.count(::tryDelete)
         unnamed.forEach { fileSystem.delete(it, mustExist = false) }
         return unnamed.size
     }
