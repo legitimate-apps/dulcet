@@ -50,6 +50,7 @@ class Scanner(
             UPDATE track_file_identity_v2 SET legacy_cache=0 WHERE path=NEW.path; END""")
         // Issuance order must outlive journal retention and cannot be inferred from UUID order.
         execute("CREATE TABLE IF NOT EXISTS api_album_issued (ordinal INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE)")
+        execute("CREATE TABLE IF NOT EXISTS track_overlap_v1(path TEXT PRIMARY KEY,original TEXT NOT NULL,stamp TEXT NOT NULL,scans INTEGER NOT NULL)")
         execute("CREATE TABLE IF NOT EXISTS track_unreadable_v1(path TEXT PRIMARY KEY,identity TEXT NOT NULL,failures INTEGER NOT NULL,due INTEGER NOT NULL)")
     } }
     private val log = LoggerFactory.getLogger(Scanner::class.java)
@@ -217,7 +218,19 @@ class Scanner(
                 (file.relative !in withoutChangeTime && previousIdentities[file.relative]
                     ?.takeUnless { it.startsWith("metadata-only:") }?.let { it != currentIdentity } == true)
         }
-        val (waiting, due) = differing.partition { file -> unreadable[file.relative]?.let { it.identity == file.stamp(identity(file.relative)) && started < it.due } == true }
+        val overlaps = db.read {
+            query("SELECT * FROM track_overlap_v1") { it.string("path") to Overlap(it.string("original"), it.string("stamp"), it.int("scans")) }.toMap()
+        }
+        val different = differing.mapTo(HashSet()) { it.relative }
+        val (waiting, due) = differing.partition { file ->
+            val stamp = file.stamp(identity(file.relative))
+            unreadable[file.relative]?.let { it.identity == stamp && started < it.due } == true ||
+                overlaps[file.relative]?.let { it.scans < 3 && it.stamp == stamp && it.original in present && it.original !in different } == true
+        }
+        if (tried.isEmpty() && overlaps.isNotEmpty()) db.write {
+            batch("DELETE FROM track_overlap_v1 WHERE path=?", overlaps.keys.filter { it !in present || it in existing }.map { listOf(it) })
+            batch("UPDATE track_overlap_v1 SET scans=scans+1 WHERE path=?", waiting.filter { it.relative in overlaps }.map { listOf(it.relative) })
+        }
         val importing = existing.isEmpty() || db.read { firstImportGoesOn() }
         // What a scan found is written in one go, and everybody else who writes waits for that.
         val inParts = importing || rehearsedChanges > 0 && due.size > rehearsedChanges
@@ -277,7 +290,7 @@ class Scanner(
         // away. ffprobe says the same of one that was gone for a moment, so it is asked twice, and the file has
         // to be there, and the one this scan began with, after each time.
         val broken = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-        val probed = try {
+        val parsed = try {
             changed.map { file ->
                 pool.submit<TrackInfo?> {
                     fun read(): TrackInfo {
@@ -304,7 +317,18 @@ class Scanner(
             pool.shutdown()
         }
         val failed = failures.get()
-        val read = probed.mapTo(HashSet()) { it.path }
+        val read = parsed.mapTo(HashSet()) { it.path }
+        val deferred = if (importing || parsed.isEmpty()) emptyMap() else db.read {
+            pendingCopies(parsed.filter { it.path !in existing }, existing.keys - different - removed.toSet(), allFingerprints)
+        }.filterKeys { it !in overlaps }
+        if (deferred.isNotEmpty() || read.any { it in overlaps }) db.write {
+            batch("DELETE FROM track_overlap_v1 WHERE path=?", read.filter { it in overlaps }.map { listOf(it) })
+            batch("INSERT INTO track_overlap_v1 VALUES(?,?,?,1)", deferred.map { (path, original) ->
+                listOf(path, original, present.getValue(path).stamp(identity(path)))
+            })
+        }
+        val probed = parsed.filter { it.path !in deferred }
+        deferred.keys.forEach { allFingerprints.remove(it) }
         rememberUnreadable(changed.filter { it.relative in broken }.map { it.relative to it.stamp(identity(it.relative)) }, unreadable, present.keys, read)
         if (existing.isNotEmpty() && removed.size == existing.size && probed.isEmpty()) {
             log.warn("scan refused: no usable music files found; catalog retained")
@@ -676,6 +700,25 @@ class Scanner(
             log.warn("the catalog changed while the scan was being worked out; doing it again in place")
         }
         return db.write(work)
+    }
+
+    private class Overlap(val original: String, val stamp: String, val scans: Int)
+
+    /** Give a replacement three scans to finish before issuing a second id. Once the old file
+     * goes, the new one is an ordinary arrival, subject to the same move and replacement rules. */
+    private fun Db.Session.pendingCopies(arrivals: List<TrackInfo>, unchanged: Set<String>, fingerprints: Map<String, String>): Map<String, String> {
+        val pending = mutableMapOf<String, String>()
+        for ((folder, files) in arrivals.groupBy { it.parentDir }) {
+            val songs = songsIn(folder).groupBy { it.key }
+            for ((key, copies) in files.groupBy { it.songKey() }) {
+                val file = copies.singleOrNull() ?: continue
+                val song = songs[key ?: continue]?.singleOrNull() ?: continue
+                if (song.path !in unchanged || !song.lasts(file.duration)) continue
+                if (long("SELECT EXISTS(SELECT 1 FROM track_identity WHERE path=? OR fingerprint=?)", file.path, fingerprints.getValue(file.path)) == 0L)
+                    pending[file.path] = song.path
+            }
+        }
+        return pending
     }
 
     private data class Unreadable(val identity: String, val failures: Int, val due: Long)

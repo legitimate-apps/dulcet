@@ -701,6 +701,28 @@ class ScannerTest {
         assertTrue(idAt("C/02.flac") !in listOf(null, id))
     }
 
+    @Test fun aFormatUpgradeSeenBeforeTheOldFileGoesNeverNeedsASecondId() {
+        put("A/02.mp3", 1.0)
+        ctx.scanner.scan()
+        val id = idAt("A/02.mp3")!!
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO annotation VALUES (?,'song',?,123,4,7,456)", user.id, id)
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track VALUES ('pl',0,?)", id)
+        }
+        put("A/02.flac", 1.2)
+        repeat(2) {
+            ctx.scanner.scan(false)
+            assertNull(idAt("A/02.flac"))
+            assertEquals(id, idAt("A/02.mp3"))
+        }
+        drop("A/02.mp3")
+        ctx.scanner.scan(false)
+        assertEquals(id, idAt("A/02.flac"))
+        assertEquals(7L, ctx.db.read { long("SELECT play_count FROM annotation JOIN playlist_track ON track_id=item_id WHERE item_id=? AND starred=123", id) })
+    }
+
     @Test fun aSongWhoseFolderHasAnotherCopyIsNotRemembered() {
         put("A/02.mp3", 1.0)
         put("A/02.flac", 1.1)
