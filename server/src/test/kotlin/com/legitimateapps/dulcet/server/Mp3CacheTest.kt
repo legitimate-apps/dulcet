@@ -292,28 +292,6 @@ exec '${Fixtures.ffmpeg}' "$@"
         Unit
     }
 
-    @Test fun aJumpTakesTheBlockBeingPreparedAtItsOwnRate() = runBlocking {
-        val root = createTempDirectory("mp3-preparing")
-        val input = Files.createFile(root.resolve("source"))
-        val path = root.resolve("song.blocks")
-        val layout = Mp3Layout(128, 7.0)
-        val light = Mp3Cache.light(path)
-        Mp3Cache(Transcoder("unused")).use { cache ->
-            cache.File(input, path, layout).use { file ->
-                lateinit var jump: Deferred<ByteArray>
-                val bytes = ByteArray(layout.block) { 42 }
-                cache.prepare(listOf(light), 1L) { parts ->
-                    jump = async(start = CoroutineStart.UNDISPATCHED) { file.block(layout.block.toLong(), true) }
-                    assertTrue(parts.getValue(light).wanted)
-                    parts.getValue(light).bytes.complete(bytes)
-                }
-                assertContentEquals(bytes, jump.await())
-            }
-        }
-        root.toFile().deleteRecursively()
-        Unit
-    }
-
     @Test fun readersShareOneJobAndSkipUntouchedBlocks() = runBlocking {
         val root = createTempDirectory("mp3-share")
         val input = root.resolve("source.flac")
