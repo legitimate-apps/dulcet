@@ -488,20 +488,24 @@ internal class PersistentQueueStore(
      */
     fun clearUpcomingEndingStation(serverId: ServerId): QueueState = removeUpcoming(serverId, endingStation = true)
 
-    /** [removeUpcoming] for a station that goes on from its start in the order of [session]. */
+    /** [removeUpcoming] for a station that goes on from its start in the order of [session]. What the listener queued stays, and plays first. */
     fun renewStation(serverId: ServerId, session: String): QueueState {
         write {
             database.transaction {
-                removeUpcoming(serverId, endingStation = false)
+                removeUpcoming(serverId, endingStation = false, keepsQueued = true)
                 database.queueQueries.advanceQueueStation(session, 0, serverId.value)
             }
         }
         return load(serverId)
     }
 
-    private fun removeUpcoming(serverId: ServerId, endingStation: Boolean): QueueState {
+    private fun removeUpcoming(serverId: ServerId, endingStation: Boolean, keepsQueued: Boolean = false): QueueState {
         val state = load(serverId)
-        val keep = state.entries.take(state.currentIndex?.plus(1) ?: 0)
+        val upcoming = state.currentIndex?.plus(1) ?: 0
+        val keep = state.entries
+            .filterIndexed { index, entry ->
+                index < upcoming || keepsQueued && (entry.addedBy == QueueAddedBy.PlayNext || entry.addedBy == QueueAddedBy.AddToQueue)
+            }
             .map(QueueEntry::queueEntryId)
             .toSet()
         if (keep.size == state.entries.size) return if (endingStation) endStation(serverId) else state

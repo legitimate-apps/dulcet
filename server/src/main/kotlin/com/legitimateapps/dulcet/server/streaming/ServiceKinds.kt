@@ -10,8 +10,8 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
 
     companion object {
         private const val PREFIX = "service-"
-        private const val PAID = "Needs a subscription"
-        private const val PREMIUM = "Needs Premium"
+        private const val PAID = "Subscription"
+        private const val PREMIUM = "Premium"
 
         val ALL = listOf(
             ServiceKind("apple_music", "Apple Music", "#FA2E4A", PAID, tried = true),
@@ -30,6 +30,9 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
 
         /** They ask for something only somebody who runs programs of their own has: connected at Music Assistant, not from an app. */
         val TECHNICAL = setOf("neteasecloudmusic", "zvuk_music")
+
+        /** Connected without a hitch, and no song ever came: Bandcamp's search gives no lengths to know a song by, and on 2026-12-25 it answered a server with a page for browsers. */
+        val SILENT = setOf("bandcamp")
 
         fun name(id: String) = ALL[id]?.name ?: id.replace('_', ' ').replaceFirstChar(Char::uppercase)
         fun isSymbol(id: String) = id.startsWith(PREFIX) && id.removePrefix(PREFIX) in ALL
@@ -67,6 +70,7 @@ internal object ServiceWords {
         said == null -> null
         TOKEN.containsMatchIn(said) -> "${ServiceKind.name(service)} didn't take the sign-in. Try again."
         PAIRING in said && "in time" in said -> "“$PAIRING” wasn't chosen in Spotify. If it isn't in Spotify's list, your device and your server are in different networks."
+        "no subscription" in said || "Premium account is required" in said -> "This ${ServiceKind.name(service)} account has no subscription"
         "already set up in" in said || "already used by another" in said -> "This account is already connected"
         else -> plain(said)
     }

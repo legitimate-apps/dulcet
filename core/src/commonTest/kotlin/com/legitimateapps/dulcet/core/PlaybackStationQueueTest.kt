@@ -161,6 +161,17 @@ class PlaybackStationQueueTest {
     }
 
     @Test
+    fun aRenewedStationKeepsWhatTheListenerQueued() {
+        val player = Fixture().controller()
+        player.replaceAndStart(station(1..25))
+        player.enqueue(PlaybackQueueInsertion(items(70..71), QueueSourceContext(QueueSourceKind.Library, null, "Library"), QueueInsertionMode.PlayNext))
+        player.enqueue(PlaybackQueueInsertion(items(80..80), QueueSourceContext(QueueSourceKind.Library, null, "Library"), QueueInsertionMode.Append))
+        assertEquals(names(1..1) + names(70..71) + names(80..80), player.renewStation().snapshot.rawIds())
+        val ask = assertNotNull(player.takeAutoplayRequest())
+        assertEquals(names(1..1) + names(70..71) + names(80..80) + names(60..64), player.appendStationPage(ask.key, items(60..64), returned = 5).snapshot.rawIds())
+    }
+
+    @Test
     fun aPageThatArrivesAfterTheListenerWentBackIsStillTaken() {
         val player = Fixture().controller()
         player.replaceAndStart(station(1..25))

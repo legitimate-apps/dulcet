@@ -299,7 +299,12 @@ extension DulcetPresentationStore {
 private struct DulcetServiceSongsWatch: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
     func body(content: Content) -> some View {
-        content.task(id: store?.librarySession?.readerGeneration) { await store?.librarySession?.streamingServices?.know() }
+        content
+            .task(id: store?.librarySession?.readerGeneration) { await store?.librarySession?.streamingServices?.know() }
+            .onChange(of: store?.librarySession?.isOnline) { _, online in
+                guard online == true, let services = store?.librarySession?.streamingServices else { return }
+                Task { await services.know(); await services.cameBack() }
+            }
     }
 }
 
