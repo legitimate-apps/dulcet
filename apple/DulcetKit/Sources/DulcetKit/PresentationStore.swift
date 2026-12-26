@@ -956,6 +956,14 @@ public final class DulcetPresentationStore {
         }
     }
 
+    func fillIn(_ request: DulcetAccountConnectRequest) {
+        accountServerURL = request.serverURL
+        accountUsername = request.username
+        accountPassword = request.password
+        accountAllowLocalHTTP = request.allowLocalHTTP
+        (source as? any DulcetSavedServerManaging)?.resetPasswordEntry()
+    }
+
     func submitDemo(_ request: DulcetAccountConnectRequest) {
         // Keep the previous form intact in the submission snapshot in case the guest cancels.
         source.send(.submitAccountConnection(request))

@@ -1,15 +1,6 @@
 #if os(macOS) || os(iOS) || os(tvOS)
 import SwiftUI
 
-extension DulcetPresentationStore {
-    func fillIn(_ request: DulcetAccountConnectRequest) {
-        accountServerURL = request.serverURL
-        accountUsername = request.username
-        accountPassword = request.password
-        accountAllowLocalHTTP = request.allowLocalHTTP
-    }
-}
-
 /// What joining needs from the account page: the way on from a device that got in, the questions, and on a Mac its sheets.
 struct DulcetAccountJoining: ViewModifier {
     let store: DulcetPresentationStore
