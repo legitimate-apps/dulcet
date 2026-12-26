@@ -90,6 +90,7 @@ final class DulcetQueueFeeder {
         var partialOrder = false
         /// The list has nothing more.
         var ended = false
+        var restored = false
     }
 
     typealias GoOn = @MainActor ([DulcetTrack], _ sourceName: String) -> Bool
@@ -261,6 +262,10 @@ final class DulcetQueueFeeder {
         feed.lastBatch = feed.lastBatch.intersection(queue.songs.map(\.rawID)).union(tracks.map(\.id.rawID))
         feed.ended = false
         endRead()
+        // The player may have saved the append just before the app stopped, one write ahead of the list.
+        let alreadyQueued = feed.restored && queue.songs.suffix(tracks.count).elementsEqual(tracks.map(\.id))
+        feed.restored = false
+        if alreadyQueued { self.feed = feed; return }
         readingSince = .now
         let asked = turn
         Task { @MainActor [weak self] in
@@ -284,6 +289,7 @@ final class DulcetQueueFeeder {
             self.feed = feed
             return
         }
+        feed.restored = false
         feed.place.returnToTop()
         if feed.partialOrder {
             feed.order = []
@@ -351,7 +357,7 @@ extension DulcetQueueFeeder {
               let source = Self.source(stored) else { return }
         feed = Feed(source: source, name: stored.name, provider: stored.provider, username: stored.username, place: stored.place,
                     lastBatch: Set(stored.lastBatch), drawn: stored.drawn, order: stored.order ?? [],
-                    partialOrder: stored.partialOrder ?? false, ended: stored.ended)
+                    partialOrder: stored.partialOrder ?? false, ended: stored.ended, restored: true)
     }
 
     private func save() {
