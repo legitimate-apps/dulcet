@@ -155,7 +155,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var authorizedTaskGenerations: [Int: Int] = [:]
     private var resumedTaskIdentifiers: Set<Int> = []
     /// Transfers the system ended before the rows were read, as it reports at the next start after the app was swiped away.
-    private var earlyEnds: [(task: URLSessionTask, error: Error?)] = []
+    private struct TransferEnd {
+        let task: URLSessionTask
+        let error: Error?
+        let allowsResume: Bool?
+        let base: String?
+        let generation: Int64?
+        let attempt: Int64?
+    }
+    private var earlyEnds: [TransferEnd] = []
+    private var routeReports: [String: Int] = [:]
+    private var waitingForReport: Set<String> = []
     private var removedTaskIdentifiers: Set<Int> = []
     // Includes restored tasks before any membership change can schedule cancellation.
     private var knownTasks: [Int: URLSessionTask] = [:]
@@ -223,6 +233,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             cancelDownloadedAssetsSync()
             cancelRemoteValidation()
             awaitingInitialMembership = false
+            routeReports = [:]
+            waitingForReport = []
             storedFilesVerification?.cancel()
             storedFilesVerification = nil
             storedFilesRead?.cancel()
@@ -1245,6 +1257,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                         advertised: prepared != nil, stored: files.fileExists(atPath: destination.path),
                         refused: refused.contains(row.rawId)),
                       let prepared, let url = URL(string: prepared.url),
+                      !waitingForRouteReport(prepared.routeBaseUrl),
                       client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration)
                 else { return }
                 // A repair can reuse the original path during the network suspension.
@@ -2055,11 +2068,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         func finishEarlyEnds() {
             // A song that is here, or asked for with another sign-in by now, has no use for what its transfer left.
             let settled = cancel.union(outcome.recoveredDownloadIdentifiers)
-            var startsNext = false
             for end in ends where end.task.downloadIdentifier.map(settled.contains) == false {
-                startsNext = finishInterruptedTask(task: end.task, error: end.error) || startsNext
+                finishTransfer(end)
             }
-            if startsNext { scheduleNextDownload() }
         }
         defer {
             earlyEnds = []
@@ -2152,7 +2163,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                 }
                             } else { current = false }
                             guard current, let identifier = task.downloadIdentifier else { task.cancel(); continue }
-                            if restoredOffCurrentRoute {
+                            if restoredOffCurrentRoute || (task.state == .suspended && waitingForRouteReport(task.restoredDownloadAddress)) {
                                 requeueForNetworkPolicy(task, identifier: identifier)
                                 continue
                             }
@@ -2304,9 +2315,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
+    private func waitingForRouteReport(_ base: String?) -> Bool {
+        guard let base, routeReports[base] != nil else { return false }
+        waitingForReport.insert(base)
+        return true
+    }
+
     private func scheduleNextDownload() {
         guard reconciled, remoteEligible, networkReachable, !identityRejected, validatingDeliveries.isEmpty,
               pendingAutomaticDownloadsEnabled == nil, queuePrepareOperation == nil, let client else { return }
+        if !routeReports.isEmpty, waitingForRouteReport(client.selectedDownloadRoute) { return }
         guard let freeSpace = recentFreeSpace else { return readFreeSpaceThenSchedule() }
         // The core takes off the whole size of a song on its way; what has arrived is already gone
         // from the free space.
@@ -2374,7 +2392,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         request: URLRequest
     ) {
         guard let client else { return }
-        guard remoteEligible, !identityRejected,
+        guard !waitingForRouteReport(prepared.routeBaseUrl), remoteEligible, !identityRejected,
               client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
             client.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
             scheduleNextDownload()
@@ -2455,6 +2473,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         publish(status(for: itemID), for: itemID)
         authorizedTaskGenerations[task.taskIdentifier] = reconciliationGeneration
         guard client.canStartDownload(downloadIdentifier: prepared.downloadIdentifier),
+              !waitingForRouteReport(prepared.routeBaseUrl),
               client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
             removedTaskIdentifiers.insert(task.taskIdentifier)
             client.releasePreparedDownload(downloadIdentifier: prepared.downloadIdentifier)
@@ -2707,6 +2726,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             return
         }
         guard client?.canStartDownload(downloadIdentifier: downloadIdentifier) == true else { return }
+        if waitingForRouteReport(address) {
+            client?.releasePreparedDownload(downloadIdentifier: downloadIdentifier)
+            return
+        }
         let token = UUID()
         let generation = reconciliationGeneration
         let configuration = URLSessionConfiguration.ephemeral
@@ -3037,26 +3060,40 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             drainPendingRouteStarts()
             return
         }
+        let end = TransferEnd(task: task, error: error, allowsResume: capturedAllowsResume,
+                              base: capturedBase, generation: capturedGeneration, attempt: capturedAttempt)
         guard reconciled else {
-            earlyEnds.append((task, error))
+            earlyEnds.append(end)
             return
         }
-        // The system may finish delivering events while the route report is still waiting.
-        let startsNext = finishInterruptedTask(task: task, error: error, allowsResume: capturedAllowsResume)
-        if let error, Self.isRouteTransportFailure(error), let client,
-           let capturedBase, let capturedGeneration, let capturedAttempt, capturedAttempt >= 0 {
-            let generation = reconciliationGeneration
-            _ = client.startReportRouteFailure(routeBaseUrl: capturedBase, routeGeneration: capturedGeneration,
-                routeAttemptGeneration: capturedAttempt) { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, generation == self.reconciliationGeneration else { return }
-                    self.drainPendingRouteStarts()
-                    if startsNext { self.scheduleNextDownload() }
-                }
-            }
-        } else {
+        finishTransfer(end)
+    }
+
+    private func finishTransfer(_ end: TransferEnd) {
+        guard let error = end.error, Self.isRouteTransportFailure(error), let client,
+              let base = end.base, let routeGeneration = end.generation, let attempt = end.attempt, attempt >= 0 else {
+            let startsNext = finishInterruptedTask(end)
             drainPendingRouteStarts()
             if startsNext { scheduleNextDownload() }
+            return
+        }
+        // Publishing the interruption can itself wake the scheduler.
+        let generation = reconciliationGeneration
+        routeReports[base, default: 0] += 1
+        if finishInterruptedTask(end) { waitingForReport.insert(base) }
+        drainPendingRouteStarts()
+        _ = client.startReportRouteFailure(routeBaseUrl: base, routeGeneration: routeGeneration,
+            routeAttemptGeneration: attempt) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, generation == self.reconciliationGeneration else { return }
+                self.routeReports[base, default: 0] -= 1
+                guard self.routeReports[base] == 0 else { return }
+                self.routeReports[base] = nil
+                if self.waitingForReport.remove(base) != nil {
+                    if self.queuePrepareOperation != nil { self.scheduleAfterPreparation = true }
+                    else { self.scheduleNextDownload() }
+                }
+            }
         }
     }
 
@@ -3087,10 +3124,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     /// Saves what a transfer left. True when another one can start: not before a failed address is reported.
-    private func finishInterruptedTask(task: URLSessionTask, error: Error?, allowsResume: Bool? = nil) -> Bool {
+    private func finishInterruptedTask(_ end: TransferEnd) -> Bool {
+        let task = end.task, error = end.error
         guard let downloadIdentifier = task.downloadIdentifier,
               let client else { return false }
-        let canResume = allowsResume ?? client.allowsResume(downloadIdentifier: downloadIdentifier)
+        let canResume = end.allowsResume ?? client.allowsResume(downloadIdentifier: downloadIdentifier)
         probe("task-failed download=\(downloadIdentifier) error=\(error.map { "\(($0 as NSError).domain):\(($0 as NSError).code)" } ?? "none")")
         let target = client.fileTarget(downloadIdentifier: downloadIdentifier)
         guard target.errorKind == nil,
@@ -3104,7 +3142,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // had its data refused, and starts anew.
         let loaded = (error as NSError?)?.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
         let stamp = task.downloadTaskStamp
-        let routeBaseURL = stamp?.routeBaseURL
+        let routeBaseURL = end.base ?? stamp?.routeBaseURL
         let current = stamp?.credentialGeneration.map { $0 == credentialGeneration } ?? !client.connectionsEnrolled
         let resumeData = canResume && current && loaded?.isEmpty == false ? loaded : nil
         let rejectedResumeData = resumedTaskIdentifiers.remove(task.taskIdentifier) != nil && resumeData == nil

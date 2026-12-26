@@ -222,6 +222,7 @@ __REFUSAL__
     func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil, routeBaseURL: String? = nil, receivedBytes: Int64 = 0) { pausedForWiFi = true; keptData = resumeData }
     func status(for item: DulcetProviderItemID) -> DulcetDownloadState { .downloading }
     func publish(_ state: DulcetDownloadState, for item: DulcetProviderItemID) {}
+    func waitingForRouteReport(_ base: String?) -> Bool { false }
     func scheduleNextDownload() { scheduledNext = true }
     func finishBackgroundEventsIfReady() {}
     func probe(_ message: String) {}

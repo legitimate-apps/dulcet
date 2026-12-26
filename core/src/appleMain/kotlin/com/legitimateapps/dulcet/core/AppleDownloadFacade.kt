@@ -1218,10 +1218,16 @@ public class AppleDownloadClient(
         routeBaseUrl: String, routeGeneration: Long, routeAttemptGeneration: Long,
         completion: () -> Unit,
     ): AppleDownloadOperation = AppleDownloadOperationImpl(scope) {
-        ConnectionRouteRegistry.reportCapturedFailure(account.normalizedBaseUrl, account.username,
-            routeBaseUrl, routeGeneration, routeAttemptGeneration)
-        completion()
+        try {
+            ConnectionRouteRegistry.reportCapturedFailure(account.normalizedBaseUrl, account.username,
+                routeBaseUrl, routeGeneration, routeAttemptGeneration)
+        } finally {
+            completion()
+        }
     }
+
+    public val selectedDownloadRoute: String?
+        get() = ConnectionRouteRegistry.leaseFor(account.normalizedBaseUrl, account.username)?.baseUrl
 
     /** Every redirect stays under the lease captured by this task's preparation. */
     public val connectionsEnrolled: Boolean
