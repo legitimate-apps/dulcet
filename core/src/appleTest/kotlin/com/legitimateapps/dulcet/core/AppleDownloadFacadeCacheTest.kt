@@ -29,7 +29,7 @@ class AppleDownloadFacadeCacheTest {
     @Test
     fun aLocalNameNeedsNoResolutionToLeaveAWake() {
         fixtureWithName("http://music.local") { client, _ ->
-            assertEquals("https://wake.invalid/", client.serverCheckAddress)
+            assertEquals("http://music.local/.well-known/dulcet", client.serverCheckAddress)
         }
     }
 
