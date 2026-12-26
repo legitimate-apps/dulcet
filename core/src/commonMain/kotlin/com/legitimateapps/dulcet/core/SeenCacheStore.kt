@@ -1030,6 +1030,8 @@ internal class BoundSeenCache internal constructor(
                 if (downloadedSize != null && newSize != null && downloadedSize != newSize) return@forEach
                 val retention = offlineQueries.selectRetention(serverId, oldTrack.raw_id, dl.transcode_profile)
                     .executeAsOneOrNull()
+                val sizes = downloadsQueries.selectDownloadSourceSizes(serverId, oldTrack.raw_id, dl.transcode_profile)
+                    .executeAsOne()
                 downloadsQueries.deleteDownload(dl.download_id)
                 downloadsQueries.insertExistingDownload(
                     server_id = serverId,
@@ -1052,11 +1054,12 @@ internal class BoundSeenCache internal constructor(
                     auth_generation = dl.auth_generation,
                     updated_at_wall_clock = dl.updated_at_wall_clock,
                 )
-                if (dl.delivered_codec != null || dl.delivered_bitrate_kbps != null) {
+                if (dl.delivered_codec != null || dl.delivered_bitrate_kbps != null || sizes.installed_source_size_bytes != null) {
                     downloadsQueries.updateDownloadDeliveredFormat(
                         expected_container = dl.expected_container,
                         delivered_codec = dl.delivered_codec,
                         delivered_bitrate_kbps = dl.delivered_bitrate_kbps,
+                        installed_source_size_bytes = sizes.installed_source_size_bytes,
                         server_id = serverId,
                         raw_id = newTrack.rawId,
                         transcode_profile = dl.transcode_profile,

@@ -657,8 +657,10 @@ internal class DownloadPolicyEngine(
         ) {
             return DownloadScheduleResult.TranscodeBudgetReservedForPlayback
         }
-        if (eligible.state == DownloadState.Stale) store.setRefresh(eligible, true)
-        else store.markStarted(eligible.downloadId)
+        if (eligible.state == DownloadState.Stale) {
+            store.rememberTransferSource(eligible)
+            store.setRefresh(eligible, true)
+        } else store.markStarted(eligible.downloadId)
         val started = requireNotNull(ownedRecord(eligible.downloadId))
         return DownloadScheduleResult.Start(
             record = started,
@@ -874,14 +876,15 @@ internal class DownloadPolicyEngine(
             return DownloadPromotionResult.Rejected(validation.result.error)
         }
 
-        fun recordFormat() {
+        fun recordFormat(current: DownloadRecord) {
             database.downloadsQueries.updateDownloadDeliveredFormat(
                 expected_container = container.databaseValue(),
                 delivered_codec = container.codecWireName(),
                 delivered_bitrate_kbps = transferCap?.takeIf { container == AudioContainer.Mp3 }?.toLong(),
-                server_id = row.identity.serverId,
-                raw_id = row.identity.rawId,
-                transcode_profile = row.identity.transcodeProfile,
+                installed_source_size_bytes = current.serverSnapshot.sizeBytes,
+                server_id = current.identity.serverId,
+                raw_id = current.identity.rawId,
+                transcode_profile = current.identity.transcodeProfile,
             )
         }
         if (refresh) {
@@ -889,24 +892,36 @@ internal class DownloadPolicyEngine(
             val path = "${downloadId.value}.${secureRandomBytes(8).toLowerHex()}.${container.fileExtension()}"
             val installed = database.transactionWithResult {
                 val current = ownedRecord(downloadId) ?: return@transactionWithResult false
-                if (current.serverSnapshot.sizeBytes != validation.fileLength || !current.needsRefresh ||
-                    isCacheOnly(current.identity)
+                if (!current.needsRefresh || isCacheOnly(current.identity) ||
+                    store.transferSource(current) != current.serverSnapshot.sizeBytes
                 ) return@transactionWithResult false
+                if (current.serverSnapshot.sizeBytes != validation.fileLength) {
+                    // A valid response of another length disproves this report. Keep the installed copy.
+                    store.setRefresh(current, false)
+                    store.markComplete(downloadId, current.fileSizeBytes)
+                    store.resetRetry(current, current.updatedAtWallClock)
+                    return@transactionWithResult false
+                }
                 database.downloadsQueries.updateDownloadPath(path, downloadId.value)
-                recordFormat()
+                recordFormat(current)
                 store.markComplete(downloadId, validation.fileLength)
-                store.resetRetry(row, row.updatedAtWallClock)
+                store.resetRetry(current, current.updatedAtWallClock)
                 files.atomicPromote(row.copy(fileRelativePath = path))
                 true
             }
             if (!installed) {
                 files.deleteTemporary(row)
+                val kept = ownedRecord(downloadId)
+                if (kept?.state == DownloadState.Complete) {
+                    forgetResumeData(downloadId)
+                    return DownloadPromotionResult.AlreadyPromoted(kept)
+                }
                 return DownloadPromotionResult.Rejected(DomainError.Protocol.UnexpectedBinary)
             }
             retireReplacedFile(row)
         } else {
             // Recovery needs the format before a new file can appear at its destination.
-            recordFormat()
+            recordFormat(row)
             files.atomicPromote(row)
             store.markComplete(downloadId, validation.fileLength)
         }
@@ -1808,6 +1823,14 @@ private class SqlDownloadStore(private val database: DulcetDatabase) {
 
     fun all(): List<DownloadRecord> = queries.selectAllDownloads(mapper = ::downloadRecord)
         .executeAsList()
+
+    fun rememberTransferSource(row: DownloadRecord) {
+        queries.rememberTransferSource(row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile)
+    }
+
+    fun transferSource(row: DownloadRecord): Long? = queries.selectDownloadSourceSizes(
+        row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
+    ).executeAsOne().transfer_source_size_bytes
 
     fun setRefresh(row: DownloadRecord, active: Boolean) {
         queries.updateDownloadTransferQuality(

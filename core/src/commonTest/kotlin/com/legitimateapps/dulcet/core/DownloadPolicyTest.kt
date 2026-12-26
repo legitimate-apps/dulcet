@@ -198,6 +198,30 @@ class DownloadPolicyTest {
     }
 
     @Test
+    fun inconsistentSourceSizesKeepThePlayableCopyWithoutRepeatedDownloads() = withFixture { fixture ->
+        val engine = fixture.engine
+        engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val size = MP3_BYTES.size.toLong()
+        fun deliver(row: DownloadRecord): DownloadPromotionResult {
+            engine.writeCompletedTemporaryFile(row.downloadId, MP3_BYTES)
+            return engine.promote(row.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(size)))
+        }
+        val inaccurate = engine.enqueue(request().copy(serverSnapshot = DownloadServerSnapshot(null, size + 1)))
+        assertIs<DownloadPromotionResult.Promoted>(deliver(inaccurate))
+        engine.reconcileServerItem(inaccurate.identity, DownloadServerSnapshot(null, size + 2))
+        assertEquals(DownloadScheduleResult.NothingQueued, engine.schedule(scheduleContext()))
+
+        val original = engine.enqueue(request(DownloadIdentity(SERVER_ID, "original", DownloadIdentity.ORIGINAL_PROFILE)))
+        assertIs<DownloadPromotionResult.Promoted>(deliver(original))
+        val changed = DownloadServerSnapshot(null, size + 3)
+        engine.reconcileServerItem(original.identity, changed)
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(scheduleContext()))
+        assertEquals(original.fileRelativePath, assertIs<DownloadPromotionResult.AlreadyPromoted>(deliver(original)).record.fileRelativePath)
+        engine.reconcileServerItem(original.identity, changed)
+        assertEquals(DownloadScheduleResult.NothingQueued, engine.schedule(scheduleContext()))
+    }
+
+    @Test
     fun aRequestedSongKeepsPlayingUntilTheLatestOriginalTakesItsPlace() = withFixture { fixture ->
         val engine = fixture.engine
         val files = fixture.files

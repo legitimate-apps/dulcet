@@ -79,6 +79,7 @@ WHERE server_id = :server_id AND raw_id = :raw_id AND state IN ('complete', 'sta
     SELECT transcode_profile FROM download_policy_state
     WHERE server_id = :server_id AND raw_id = :raw_id
       AND delivered_bitrate_kbps IS NULL
+      AND (download.transcode_profile != 'original' OR installed_source_size_bytes = download.file_size_bytes)
       AND ((source_size_bytes > 0 AND source_size_bytes != :size)
         OR (download.state = 'stale' AND download.file_size_bytes = :size))
   );

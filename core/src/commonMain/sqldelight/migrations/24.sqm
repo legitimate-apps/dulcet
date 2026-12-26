@@ -1,0 +1,6 @@
+ALTER TABLE download_policy_state ADD COLUMN installed_source_size_bytes INTEGER;
+ALTER TABLE download_policy_state ADD COLUMN transfer_source_size_bytes INTEGER;
+
+-- Older copies could be stale on duration alone. Treat the last report as a baseline.
+UPDATE download_policy_state SET installed_source_size_bytes = source_size_bytes;
+UPDATE download SET state = 'complete' WHERE state = 'stale' AND transcode_profile = 'original';

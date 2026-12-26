@@ -17,6 +17,8 @@ CREATE TABLE download_policy_state (
   delivered_codec TEXT,
   delivered_bitrate_kbps INTEGER,
   transfer_quality TEXT,
+  installed_source_size_bytes INTEGER,
+  transfer_source_size_bytes INTEGER,
   PRIMARY KEY (server_id, raw_id, transcode_profile),
   FOREIGN KEY (server_id, raw_id, transcode_profile)
     REFERENCES download(server_id, raw_id, transcode_profile) ON DELETE CASCADE
@@ -231,6 +233,14 @@ updateDownloadExpectedContainer:
 UPDATE download_policy_state SET expected_container = ?
 WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
 
+rememberTransferSource:
+UPDATE download_policy_state SET transfer_source_size_bytes = source_size_bytes
+WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
+
+selectDownloadSourceSizes:
+SELECT installed_source_size_bytes, transfer_source_size_bytes FROM download_policy_state
+WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
+
 updateDownloadTransferQuality:
 UPDATE download_policy_state SET transfer_quality = ?
 WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
@@ -240,6 +250,8 @@ UPDATE download_policy_state
 SET expected_container = ?,
     delivered_codec = ?,
     delivered_bitrate_kbps = ?,
+    installed_source_size_bytes = ?,
+    transfer_source_size_bytes = NULL,
     transfer_quality = NULL
 WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
 
