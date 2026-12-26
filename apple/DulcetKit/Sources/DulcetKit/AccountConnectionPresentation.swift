@@ -967,7 +967,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// both read it from every snapshot, whatever the destination.
     private var latestPlaybackPresentation: DulcetPlaybackPresentation = .unavailable
     private var awaitingProtectedDataRestore = false {
-        didSet { librarySession?.waitingForFirstUnlock = awaitingProtectedDataRestore }
+        didSet {
+            // A CarPlay list asks again on each change, even while Keychain is still locked.
+            if oldValue != awaitingProtectedDataRestore { librarySession?.waitingForFirstUnlock = awaitingProtectedDataRestore }
+        }
     }
     public var onProtectedDataAvailable: (@MainActor () -> Void)?
     #if os(iOS)
