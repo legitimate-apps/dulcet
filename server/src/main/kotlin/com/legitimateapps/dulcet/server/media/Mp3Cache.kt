@@ -84,11 +84,12 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
 
     // The length of a sparse file includes the entire song even for a single three-second piece.
     // Java exposes no allocated block count. Ask du in batches, falling back to file lengths if unavailable.
-    private fun inventory(root: Path, sweep: Boolean = false): List<Cached> {
+    private fun inventory(root: Path, sweep: Boolean = false, stop: () -> Boolean = { false }): List<Cached> {
         if (!Files.isDirectory(root)) return emptyList()
         val cutoff = System.currentTimeMillis() - PART_STALE_MILLIS
         val files = Files.walk(root, 2).use { paths ->
             paths.iterator().asSequence().mapNotNull { path ->
+                if (stop()) throw TranscodeBusyException()
                 val name = path.fileName.toString()
                 if (name.startsWith(".")) return@mapNotNull null
                 val attrs = try {
@@ -103,6 +104,7 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
             }.toList()
         }
         for (batch in files.chunked(256)) {
+            if (stop()) throw TranscodeBusyException()
             val names = batch.associateBy { it.path.toAbsolutePath().toString() }
             val du = try {
                 ProcessBuilder(listOf("du", "-k") + names.keys).redirectError(ProcessBuilder.Redirect.DISCARD).start()
@@ -120,8 +122,8 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         return files
     }
 
-    internal fun usage(root: Path): Usage {
-        val files = inventory(root)
+    internal fun usage(root: Path, stop: () -> Boolean = { false }): Usage {
+        val files = inventory(root, stop = stop)
         return Usage(files.sumOf { it.bytes }, files.sumOf { if (it.path.toString().endsWith(".flac")) it.bytes else 0L },
             files.sumOf { if (it.light) it.bytes else 0L })
     }

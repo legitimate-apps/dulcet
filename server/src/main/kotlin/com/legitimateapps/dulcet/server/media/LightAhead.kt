@@ -60,6 +60,7 @@ internal class LightAhead(
     }
 
     private fun stop() = closed || requested || busy()
+    private fun interrupted() = ctx.transcoder.active || stop()
 
     override fun pass(): Boolean {
         while (!closed && !requested) {
@@ -89,15 +90,16 @@ internal class LightAhead(
         fun allocated(bytes: Long) = (bytes + unit - 1) / unit * unit
         var failed = 0
         for (blocks in listOf(1, 20)) {
-            val usage = ctx.mp3Cache.usage(root)
+            waitWhileBusy()
+            val usage = ctx.mp3Cache.usage(root, ::interrupted)
             var room = minOf(cacheLimit / 3 - usage.light, cacheLimit - usage.total)
+            if (room <= 0) break
             val work = HashMap<Song, MutableList<Start>>()
             val rates = if (blocks == 1) listOf(96) else listOf(96, 128, 192, 256)
             for (rate in rates) for (song in songs) {
-                if (closed || requested) return true
                 if (room <= 0) break
                 if (rate >= song.bitrate || song.stamp in skipped) continue
-                waitWhileBusy()
+                if (interrupted()) throw TranscodeBusyException()
                 val layout = Mp3Layout(rate, song.duration)
                 val length = minOf(layout.length, blocks * layout.block.toLong()).toInt()
                 val path = transcodePath(root, music.resolve(song.path), song.stamp, OutputFormat.MP3, rate, null, encoder, layout.length).path
@@ -111,8 +113,7 @@ internal class LightAhead(
             }
             for (song in songs) {
                 val starts = work[song] ?: continue
-                waitWhileBusy()
-                if (closed || requested) return true
+                if (interrupted()) throw TranscodeBusyException()
                 if (disk.usableSpace < SPARE_BYTES) return false
                 val before = System.nanoTime()
                 try {
