@@ -10,6 +10,9 @@ import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.legitimateapps.dulcet.core.AndroidDownloadItem
+import com.legitimateapps.dulcet.core.AndroidQueueInsertion
+import com.legitimateapps.dulcet.core.AndroidQueueSource
+import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.core.AndroidServerIdentity
 import com.legitimateapps.dulcet.playback.PlaybackBinding
 import com.legitimateapps.dulcet.search.conformance.untitledAlbumAudio
@@ -60,8 +63,14 @@ class PlaybackBindingContinuityTest {
             val screen = Robolectric.buildActivity(Activity::class.java).setup()
             val activity = screen.get()
             val binding = PlaybackBinding(activity)
+            val album = CompletableDeferred<Unit>()
             val play = Button(activity).apply {
-                setOnClickListener { binding.play(id, "Opening") { it.playSong(id, "album-song-1", "Opening") } }
+                setOnClickListener {
+                    binding.prepare(id, "Opening") {
+                        album.await()
+                        return@prepare { it.playSong(id, "album-song-1", "Opening") }
+                    }
+                }
             }
             activity.setContentView(play)
             val service = Robolectric.buildService(PlaybackService::class.java)
@@ -84,13 +93,17 @@ class PlaybackBindingContinuityTest {
                 assertEquals(Player.STATE_BUFFERING, surface.playbackState)
                 assertTrue(surface.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS))
                 val playback = assertNotNull(owner.playback)
+                assertFalse(playback.additionStartsPlayback)
+                assertTrue(playback.addToQueue(listOf(AndroidTrack(id, "album-song-2", "Next")),
+                    AndroidQueueInsertion.PlayNext, AndroidQueueSource.Search, "Search"))
+                album.complete(Unit)
                 settle("the first metadata request") { server.requests("getSong").isNotEmpty() }
                 assertTrue(playback.state.value.queue.isEmpty())
                 server.releaseSongs()
                 waitOnMain("the selected stream reaches the player", advanceMainByMillis = 20) {
                     playback.state.value.validatedBytesConsumed > 0
                 }
-                assertEquals("album-song-1", playback.state.value.queue.single().track.rawId)
+                assertEquals(listOf("album-song-1", "album-song-2"), playback.state.value.queue.map { it.track.rawId })
                 assertSame(surface, owner.sessions.single().player)
                 settle("the session takes over the opening notification") { owner.isPlaybackOngoing }
                 assertEquals(first.id, notifications.activeNotifications.single().id)
@@ -100,12 +113,15 @@ class PlaybackBindingContinuityTest {
                 owner.onStartCommand(assertNotNull(generateSequence { shadowOf(app).nextStartedService }
                     .firstOrNull { it.action == request.action }), 0, 2)
                 shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(playback.addToQueue(listOf(AndroidTrack(id, "album-song-3", "Later")),
+                    AndroidQueueInsertion.AddToQueue, AndroidQueueSource.Search, "Search"))
                 val pause = notifications.activeNotifications.single().notification.actions.single().actionIntent
                 pause.send()
                 owner.onStartCommand(assertNotNull(shadowOf(app).nextStartedService), 0, 3)
                 shadowOf(Looper.getMainLooper()).idle()
                 owner.triggerNotificationUpdate()
                 assertTrue(waiting.isCancelled)
+                assertEquals(1, playback.state.value.droppedAdditions?.trackCount)
                 assertFalse(playback.state.value.playWhenReady)
                 assertTrue(notifications.activeNotifications.isEmpty())
             } finally {

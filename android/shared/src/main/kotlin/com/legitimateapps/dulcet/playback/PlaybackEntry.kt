@@ -93,7 +93,7 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
 }
 
 internal class PlaybackStart(val context: Context?, val accountId: String, val title: String, val job: Job) {
-    val generation = AndroidPlaybackController.choosePlayback(job)
+    val generation = AndroidPlaybackController.choosePlayback(job, accountId)
     val controller = CompletableDeferred<AndroidPlaybackController>()
 }
 
@@ -117,7 +117,7 @@ public class PlaybackBinding(context: Context? = null) {
         val start = PlaybackStart(app, accountId, title, coroutineContext.job)
         held = start
         try {
-            val needsStart = PlaybackService.request(start, controller)
+            PlaybackService.request(start, controller)
             ensureActive()
             if (!start.controller.isCompleted) controller?.let(::bind)
             val finished = withTimeoutOrNull(90_000L) {
@@ -127,7 +127,7 @@ public class PlaybackBinding(context: Context? = null) {
                     ensureActive()
                     return action.takeIf { !player.isClosed && PlaybackService.current(start, player) }
                 }
-                if (needsStart) player.openQueue(::selection) else selection()?.invoke(player)
+                player.openQueue(::selection)
                 Unit
             }
             if (finished == null) PlaybackService.failed(start, controller)
@@ -137,6 +137,7 @@ public class PlaybackBinding(context: Context? = null) {
             PlaybackService.failed(start, controller)
         } finally {
             if (held === start) held = null
+            AndroidPlaybackController.finishChoice(start.job)
             PlaybackService.finish(start)
         }
     }

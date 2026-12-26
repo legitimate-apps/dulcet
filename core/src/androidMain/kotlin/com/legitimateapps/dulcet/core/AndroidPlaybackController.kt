@@ -390,6 +390,7 @@ public class AndroidPlaybackController internal constructor(
     // read. So whatever is held is always the current resolution's. Close cancels the resolution,
     // and a closed controller applies nothing.
     private val heldAdditions = mutableListOf<HeldAddition>()
+    private var installedChoice: Long? = null
     private var droppedAdditions: AndroidDroppedAdditions? = null
     private var droppedAdditionsSequence = 0L
     @Volatile private var closed = false
@@ -1016,7 +1017,6 @@ public class AndroidPlaybackController internal constructor(
         if (pending == null) wantsPlay = true
         val generation = requestGeneration
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
-        // Additions held for a queue this one supersedes would have been replaced by it.
         dropHeldAdditions()
         resolution?.cancel()
         startJob?.cancel()
@@ -1055,6 +1055,11 @@ public class AndroidPlaybackController internal constructor(
             capture(transition.effects)
             captureEdit(queue.setAutoplay(preferences.getBoolean("autoplay", true)))
             captureEdit(queue.setCrossfade(crossfadeSeconds.seconds))
+            if (pending != null) pendingChoice?.let {
+                heldAdditions += it.additions
+                it.additions.clear()
+            }
+            installedChoice = choice
             applyHeldAdditions()
             if (pending != null) {
                 publish()
@@ -1280,7 +1285,7 @@ public class AndroidPlaybackController internal constructor(
     public fun play() {
         if (!live()) return
         if (opening == null) {
-            if (pendingChoice?.isActive == true) return
+            if (pendingChoice?.job?.isActive == true) return
             choosePlayback()
         }
         val resolving = resolution?.takeIf { it.isActive }
@@ -1370,7 +1375,7 @@ public class AndroidPlaybackController internal constructor(
     }
     public fun togglePlayPause() {
         if (!live()) return
-        if (pendingChoice?.isActive == true || (wantsPlay && queue.snapshot().currentSession != null)) pause() else play()
+        if (pendingChoice?.job?.isActive == true || (wantsPlay && queue.snapshot().currentSession != null)) pause() else play()
     }
     /**
      * Seeks the attempt in progress. With none there is nothing to seek: an entry still resolving,
@@ -1503,14 +1508,24 @@ public class AndroidPlaybackController internal constructor(
         source: AndroidQueueSource,
         sourceName: String,
         sourceRawId: String? = null,
+        forChoice: Long? = null,
     ): Boolean {
         if (!live()) return false
         val named = source == AndroidQueueSource.Album || source == AndroidQueueSource.Artist || source == AndroidQueueSource.Playlist
         require(named == !sourceRawId.isNullOrBlank()) { "Album, artist and playlist queues, and only they, name a source" }
         if (tracks.isEmpty() || tracks.any { it.providerInstanceId != account.providerInstanceId }) return false
         val admitted = tracks.map(::withKnownDuration)
-        if (queueLoading()) {
-            heldAdditions += HeldAddition(admitted, insertion, source, sourceName, sourceRawId)
+        if (forChoice != null && forChoice != (loadingChoice ?: installedChoice)) {
+            reportDropped(admitted.size)
+            return true
+        }
+        val lookup = lookupChoice()
+        if (lookup != null || resolution?.isActive == true) {
+            val addition = HeldAddition(admitted, insertion, source, sourceName, sourceRawId)
+            if (lookup != null) {
+                lookup.player = this
+                lookup.additions += addition
+            } else heldAdditions += addition
             return true
         }
         // The core's queue decides emptiness, not what a surface shows: an entry still resolving
@@ -1531,7 +1546,14 @@ public class AndroidPlaybackController internal constructor(
     )
 
     /** True while a new queue is resolving: the core still holds the queue it will replace. */
-    private fun queueLoading(): Boolean = resolution?.isActive == true
+    private fun queueLoading(): Boolean = lookupChoice() != null || resolution?.isActive == true
+
+    private fun lookupChoice() = pendingChoice?.takeIf {
+        it.accountId == providerInstanceId && it.job.isActive && installedChoice != playbackChoice
+    }
+
+    /** An album added on TV may itself arrive after the queue it was meant for. */
+    public val loadingChoice: Long? get() = playbackChoice.takeIf { queueLoading() }
 
     /**
      * The held additions, applied to the queue just put in place in the order they were made. They are
@@ -1553,6 +1575,11 @@ public class AndroidPlaybackController internal constructor(
         if (heldAdditions.isEmpty()) return
         val tracks = heldAdditions.sumOf { it.tracks.size }
         heldAdditions.clear()
+        reportDropped(tracks)
+    }
+
+    private fun reportDropped(tracks: Int) {
+        if (closed) return
         droppedAdditions = AndroidDroppedAdditions(++droppedAdditionsSequence, tracks)
         publish()
     }
@@ -2865,14 +2892,29 @@ public class AndroidPlaybackController internal constructor(
         public var playbackChoice: Long = 0
             private set
 
-        private var pendingChoice: Job? = null
+        private class PendingChoice(val job: Job, val accountId: String) {
+            val additions = mutableListOf<HeldAddition>()
+            var player: AndroidPlaybackController? = null
 
-        public fun choosePlayback(pending: Job? = null): Long {
+            fun drop() {
+                if (additions.isNotEmpty()) player?.reportDropped(additions.sumOf { it.tracks.size })
+                additions.clear()
+                player = null
+            }
+        }
+        private var pendingChoice: PendingChoice? = null
+
+        public fun choosePlayback(pending: Job? = null, accountId: String = ""): Long {
             val previous = pendingChoice
-            pendingChoice = pending
+            pendingChoice = pending?.let { PendingChoice(it, accountId) }
             val choice = ++playbackChoice
-            previous?.cancel()
+            previous?.job?.cancel()
+            previous?.drop()
             return choice
+        }
+
+        public fun finishChoice(job: Job) {
+            pendingChoice?.takeIf { it.job === job }?.drop()
         }
 
         private val instances = java.util.concurrent.CopyOnWriteArraySet<AndroidPlaybackController>()

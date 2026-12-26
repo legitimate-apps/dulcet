@@ -141,10 +141,12 @@ public fun queueAlbum(
     providerInstanceId: String,
     publication: AndroidLibraryPublication,
     insertion: AndroidQueueInsertion,
+    forChoice: Long? = null,
 ): Boolean {
     val album = publication.header as? AndroidLibraryItem.Album ?: return false
     val tracks = publication.playableTracks(providerInstanceId)
     if (playback == null || tracks.isEmpty()) return false
+    if (forChoice != null) return playback.addToQueue(tracks, insertion, AndroidQueueSource.Album, album.title, album.rawId, forChoice)
     return playback.queueFromApp(tracks, insertion, AndroidQueueSource.Album, album.title, album.rawId)
 }
 

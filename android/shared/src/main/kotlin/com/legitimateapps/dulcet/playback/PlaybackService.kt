@@ -618,14 +618,14 @@ class PlaybackService : MediaLibraryService() {
         private var failedAccount: String? = null
         public fun opening(accountId: String): Boolean = pending?.accountId == accountId
 
-        internal fun request(start: PlaybackStart, bound: AndroidPlaybackController?): Boolean {
-            val context = start.context ?: return false
+        internal fun request(start: PlaybackStart, bound: AndroidPlaybackController?) {
+            val context = start.context ?: return
             val service = running
             val player = service?.playback ?: bound?.takeUnless { it.isClosed }
             failedAccount = null
             if (player?.state?.value?.playWhenReady == true && player.providerInstanceId == start.accountId) {
                 start.controller.complete(player)
-                return false
+                return
             }
             pending = start
             val intent = Intent(context, PlaybackService::class.java).setAction(START_SELECTION)
@@ -639,7 +639,6 @@ class PlaybackService : MediaLibraryService() {
                 service?.promote(start, start.generation)
                 service?.deliver(start)
             }
-            return true
         }
 
         // A local bind can arrive between onCreate and onStartCommand. Only deliver()

@@ -50,8 +50,9 @@ internal fun TvContextCard(
             }
             return
         }
+        val choice = playback?.loadingChoice
         collecting = session.collectAlbums(listOf(item.rawId)) { publications ->
-            if (publications.singleOrNull()?.let { queueAlbum(playback, account.providerInstanceId, it, insertion) } != true)
+            if (publications.singleOrNull()?.let { queueAlbum(playback, account.providerInstanceId, it, insertion, choice) } != true)
                 queueEditRefused(context)
         }
     }
