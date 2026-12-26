@@ -242,6 +242,8 @@ public class AndroidDownloadController internal constructor(
     // eviction all use the same executor, not independent per-controller serial queues.
     private val database = databaseDispatcher
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Apart from [scope]: it lasts as long as the controller, so nobody can wait for it to end. */
+    private val songLineWatch = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val store: DulcetDatabaseStore = openStore()
     private val engine = DownloadPolicyEngine(
         store.database,
@@ -336,7 +338,7 @@ public class AndroidDownloadController internal constructor(
         // its reconciliation fails quietly and it runs and schedules nothing.
         runBlocking(database) { if (engine.isMediaBindingCurrent()) cache() }
         instances += this
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { AndroidSongLine.timesFreed.drop(1).collect { scheduleNext() } }
+        songLineWatch.launch(start = CoroutineStart.UNDISPATCHED) { AndroidSongLine.timesFreed.drop(1).collect { scope.launch { scheduleNext() } } }
         mediaBinding.purgedDownloadIds.forEach { tasks.cancel(it.value) }
         scope.launch {
             var missingOnReconcile = emptySet<String>()
@@ -1221,6 +1223,7 @@ public class AndroidDownloadController internal constructor(
             mutableReachedAccountLimit.value = false
         }
         instances -= this
+        songLineWatch.cancel()
         scope.cancel()
         closeNetworkAccess()
         // The store is released on the database thread, after anything already queued there.
