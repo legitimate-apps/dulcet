@@ -718,10 +718,12 @@ SELECT count(*) FROM cache_track WHERE server_id = ?;
 countArtists:
 SELECT count(*) FROM cache_artist WHERE server_id = ?;
 
-selectLeastRecentlyAccessedList:
+listsByLastAccess:
 SELECT list_key FROM cache_list WHERE server_id = ?
-ORDER BY last_access_wall, list_key
-LIMIT 1;
+ORDER BY last_access_wall, list_key;
+
+listsHoldingKind:
+SELECT DISTINCT list_key FROM cache_list_member WHERE server_id = ? AND item_kind = ?;
 
 -- Candidates are computed against UNCORRELATED sets (pinned ids, window members, albums of
 -- pinned tracks), which SQLite materialises once per statement. The previous correlated form

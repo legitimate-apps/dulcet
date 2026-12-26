@@ -548,6 +548,7 @@ internal class BoundSeenCache internal constructor(
     val discardedPendingChanges: Long = 0,
     private val rowCounts: () -> CacheRowCounts,
 ) {
+    var openLists: () -> Set<String> = { emptySet() }
     private val queries get() = database.seenCacheQueries
     internal val depthQueries get() = database.libraryDepthQueries
     private val releaseMetadata by lazy {
@@ -1679,8 +1680,16 @@ internal class BoundSeenCache internal constructor(
 
         fun target(ceiling: Long): Long = ceiling - maxOf(1L, ceiling / 100)
 
-        fun releaseOneList(): Boolean {
-            val key = queries.selectLeastRecentlyAccessedList(serverId).executeAsOneOrNull() ?: return false
+        // A visible window and its members can exceed the soft limits until it closes.
+        val releasable by lazy {
+            val open = openLists()
+            queries.listsByLastAccess(serverId).executeAsList().filterNot { it in open }.toMutableSet()
+        }
+        fun releaseOneList(kind: CacheItemKind? = null): Boolean {
+            if (releasable.isEmpty()) return false
+            val holding = kind?.let { queries.listsHoldingKind(serverId, it.wireName).executeAsList().toSet() }
+            val key = releasable.firstOrNull { holding == null || it in holding } ?: return false
+            releasable.remove(key)
             deleteListInTransaction(key)
             lists += key
             return true
@@ -1722,7 +1731,7 @@ internal class BoundSeenCache internal constructor(
                 known.albums -= 1
                 albums += rawId
             },
-            release = ::releaseOneList,
+            release = { releaseOneList(CacheItemKind.Album) },
         )
         reduce(
             count = { known.tracks },
@@ -1741,7 +1750,7 @@ internal class BoundSeenCache internal constructor(
                 known.tracks -= 1
                 tracks += rawId
             },
-            release = { releaseOneDetail() || releaseOneList() },
+            release = { releaseOneDetail() || releaseOneList(CacheItemKind.Track) },
         )
         reduce(
             count = { known.artists },
@@ -1755,7 +1764,7 @@ internal class BoundSeenCache internal constructor(
                 known.artists -= 1
                 artists += rawId
             },
-            release = ::releaseOneList,
+            release = { releaseOneList(CacheItemKind.Artist) },
         )
         return EvictionReport(lists, albums, tracks, artists)
     }

@@ -234,6 +234,8 @@ internal abstract class ReaderHandle(
     /** Builds the publication from the cache as it stands now. */
     protected abstract fun snapshot(): LibraryPublication
 
+    open fun keepLists(keys: MutableSet<String>) = Unit
+
     abstract fun mentionsAny(rawIds: Set<String>): Boolean
 
     fun republish() {
@@ -488,6 +490,7 @@ internal abstract class ReaderHandle(
             saysReading(error) || reader.completingReconnect -> LibraryFreshness.Loading
             internalFailure -> LibraryFreshness.Unavailable(LibraryUnavailableReason.InternalFailure)
             error != null -> LibraryFreshness.Unavailable(LibraryUnavailableReason.Failed(error))
+            this is ListWindow && !readOwed -> LibraryFreshness.Unavailable(LibraryUnavailableReason.InternalFailure)
             else -> LibraryFreshness.Loading
         }
     }
@@ -718,6 +721,11 @@ internal class ListWindow(
     private var spec: ListRequestSpec = chosenSpec()
 
     override val lock: Mutex get() = reader.listLock(spec.listKey)
+
+    override fun keepLists(keys: MutableSet<String>) {
+        keys += spec.listKey
+        if (showsFavourites) keys += favourites.listKey
+    }
 
     /**
      * The viewport, in server positions. A new handle opens at the TOP of its list, whatever depth
@@ -2255,7 +2263,11 @@ internal class ListWindow(
             total = null,
             header = null,
             items = local,
-            itemsState = if (local.isEmpty() && freshness == LibraryFreshness.Loading) LibraryItemsState.Loading else LibraryItemsState.Present,
+            itemsState = when {
+                local.isNotEmpty() -> LibraryItemsState.Present
+                freshness == LibraryFreshness.Loading -> LibraryItemsState.Loading
+                else -> LibraryItemsState.Unavailable
+            },
             order = if (local.isNotEmpty()) LibraryItemsOrder.LocalView else LibraryItemsOrder.Server,
             anchor = anchor,
             songsOrder = songsOrder(state = null).takeIf { local.isNotEmpty() },
@@ -2795,6 +2807,7 @@ internal class CollectionDetailWindow(
             else -> playlistDetailListKey(rawId)
         }
     override val lock: Mutex get() = reader.listLock(listKey)
+    override fun keepLists(keys: MutableSet<String>) { keys += listKey }
     private var gone = false
     private val liveThisSession: Boolean get() = listKey in reader.liveListReads
 

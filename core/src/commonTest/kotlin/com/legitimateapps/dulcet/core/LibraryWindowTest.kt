@@ -15,6 +15,23 @@ import kotlin.test.assertTrue
  * Every assertion is on request counts, cache contents and publications — never wall time.
  */
 class LibraryWindowTest {
+    @Test
+    fun artistsStayReadableAboveTheCacheLimitUntilTheLastWindowCloses() = readerTest(
+        SeenCacheCeilings.DEFAULT.copy(artists = 1),
+    ) { env ->
+        val reader = env.reader(NO_LOOK_AHEAD)
+        reader.connect()
+        val pubs = Publications(env.server)
+        val first = reader.open(LibraryQuery.Artists(), pubs)
+        val second = reader.open(LibraryQuery.Artists(), pubs)
+        advanceUntilIdle()
+        assertEquals(env.server.artists.map { it.first }, pubs.ids())
+        first.close()
+        assertTrue(reader.cache.evictIfNeeded().lists.isEmpty())
+        second.close()
+        assertTrue(reader.cache.evictIfNeeded().lists.isNotEmpty())
+    }
+
     @Test fun everyExternalShuffleRequestsAFreshServerWideSongSample() = readerTest { env ->
         var sequence = 0
         env.server.responseOverride = { request -> if (request.endpoint == "getRandomSongs") {
