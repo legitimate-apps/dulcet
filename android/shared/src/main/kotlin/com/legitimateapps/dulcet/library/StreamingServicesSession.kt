@@ -97,6 +97,9 @@ public class StreamingServicesSession internal constructor(
         scope.launch { for (wait in listOf(0L, 2_000L, 6_000L)) { delay(wait); if (refreshed()) return@launch } }
     }
 
+    /** A page that shows something for them was opened: read them, unless that was only just done. */
+    public fun opened() { if (!hasRead || SystemClock.elapsedRealtime() - readAt > 30_000) refresh() }
+
     /** The network or the app came back: a service may have been connected or given up on another device meanwhile. */
     public fun cameBack() { if (state.value.available.isNotEmpty() && SystemClock.elapsedRealtime() - readAt > 30_000) refresh() }
 

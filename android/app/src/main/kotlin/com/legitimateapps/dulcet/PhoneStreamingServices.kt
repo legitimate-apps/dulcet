@@ -115,7 +115,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
             val offer: @Composable (String) -> Unit = { service ->
                 val kind = state.kinds[service]
                 SettingRow(title = streamingServiceName(service),
-                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\n"),
+                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\u00A0· "),
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
                     trailing = { ConnectButton(service, stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
             }
@@ -197,7 +197,7 @@ private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: S
         "soundcloud" -> R.drawable.service_soundcloud
         else -> null
     }
-    val sent = rememberArtwork(account, if (mark == null) kind?.symbol else null, 96)
+    val sent = rememberArtwork(account, if (mark == null) kind?.symbol else null, 96, transparent = true)
     Box(Modifier.size(DulcetSizes.genreTile).background(DulcetServiceColors.of(service, kind?.color), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
         if (mark != null) Icon(painterResource(mark), null, Modifier.size(DulcetSizes.icon), tint = Color.White)
         else if (sent != null) Icon(sent, null, Modifier.size(DulcetSizes.icon), tint = Color.White)

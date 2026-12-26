@@ -135,16 +135,20 @@ public object ArtworkImages {
         return best
     }
 
-    /** [cachedOnly]: read only what this device has kept, sending nothing (an account awaiting Reconnect). */
-    public suspend fun load(context: Context, account: SearchAccount, key: String, pixels: Int, cachedOnly: Boolean = false): ImageBitmap? {
+    /**
+     * [cachedOnly]: read only what this device has kept, sending nothing (an account awaiting Reconnect).
+     * [transparent]: a symbol to be tinted keeps what is see-through in it, where a cover is filled.
+     */
+    public suspend fun load(context: Context, account: SearchAccount, key: String, pixels: Int, cachedOnly: Boolean = false,
+                            transparent: Boolean = false): ImageBitmap? {
         decoded.get(cacheKey(account, key, pixels))?.let { return it }
         val covers = repository(context, account)
         val bytes = covers.load(key, pixels, cachedOnly)
         if (bytes == null) {
-            paintKeptCopy(covers, account, key, pixels)
+            paintKeptCopy(covers, account, key, pixels, transparent)
             return null
         }
-        val image = decodeAndKeep(account, key, bytes, pixels, pixels)
+        val image = decodeAndKeep(account, key, bytes, pixels, pixels, transparent)
         // Bytes no decoder can read would otherwise fail from the disk on every try, for as long as they stay there.
         if (image == null) covers.discardUndecodable(key, pixels)
         return image
@@ -158,10 +162,10 @@ public object ArtworkImages {
      * The requested size could not be had, so a copy this device kept at another size paints in its place.
      * It is kept apart from the requested size, so the tile goes on asking for the sharper picture.
      */
-    private suspend fun paintKeptCopy(covers: AndroidArtworkRepository, account: SearchAccount, key: String, pixels: Int) {
+    private suspend fun paintKeptCopy(covers: AndroidArtworkRepository, account: SearchAccount, key: String, pixels: Int, transparent: Boolean) {
         if (covers.isKnownMissing(key, pixels) || hasAnySize(account, key)) return
         val kept = covers.keptAtAnotherSize(key, pixels) ?: return
-        decodeAndKeep(account, key, kept, pixels, KEPT_COPY_PIXELS)
+        decodeAndKeep(account, key, kept, pixels, KEPT_COPY_PIXELS, transparent)
     }
 
     private fun hasAnySize(account: SearchAccount, key: String): Boolean {
@@ -169,7 +173,7 @@ public object ArtworkImages {
         return decoded.snapshot().keys.any { it.startsWith(prefix) }
     }
 
-    private suspend fun decodeAndKeep(account: SearchAccount, key: String, bytes: ByteArray, pixels: Int, storedAs: Int): ImageBitmap? =
+    private suspend fun decodeAndKeep(account: SearchAccount, key: String, bytes: ByteArray, pixels: Int, storedAs: Int, transparent: Boolean): ImageBitmap? =
         withContext(Dispatchers.Default) {
             val bitmap = decodeForDisplay(bytes, pixels) ?: return@withContext null
             val tiny = scaledSample(bitmap)
@@ -180,7 +184,7 @@ public object ArtworkImages {
                 samples.put(cacheKey(account, key, 0), out)
             }
             if (tiny !== bitmap) tiny.recycle()
-            flattenTransparency(bitmap, accentColor).asImageBitmap().also { store(account, key, storedAs, it) }
+            (if (transparent) bitmap else flattenTransparency(bitmap, accentColor)).asImageBitmap().also { store(account, key, storedAs, it) }
         }
 
     /**
@@ -284,7 +288,7 @@ public object ArtworkImages {
 
 /** Cover art for [key] at about [pixels] square — another size's cached decode while that loads — or null when there is none. */
 @Composable
-public fun rememberArtwork(account: SearchAccount, key: String?, pixels: Int): ImageBitmap? {
+public fun rememberArtwork(account: SearchAccount, key: String?, pixels: Int, transparent: Boolean = false): ImageBitmap? {
     val context = LocalContext.current
     // A saved account awaiting Reconnect sends nothing (§13.1): its covers come from this device's
     // cache, and the ones it lacks load when the person reconnects.
@@ -304,7 +308,7 @@ public fun rememberArtwork(account: SearchAccount, key: String?, pixels: Int): I
         if (key.isNullOrBlank()) return@LaunchedEffect
         tile.outcome = ArtworkOutcome.Waiting
         if (cachedOnly) {
-            val kept = runCatching { ArtworkImages.load(context, account, key, pixels, cachedOnly = true) }.getOrNull()
+            val kept = runCatching { ArtworkImages.load(context, account, key, pixels, cachedOnly = true, transparent = transparent) }.getOrNull()
             kept?.let { loaded = it }
             tile.outcome = if (kept != null) ArtworkOutcome.Answered else ArtworkOutcome.NotKept
             return@LaunchedEffect
@@ -316,7 +320,7 @@ public fun rememberArtwork(account: SearchAccount, key: String?, pixels: Int): I
         var attempt = 0
         while (true) {
             val fetched = ArtworkImages.cached(account, key, pixels) ?: try {
-                ArtworkImages.load(context, account, key, pixels)
+                ArtworkImages.load(context, account, key, pixels, transparent = transparent)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled // leaving composition cancels the load; that is not a missing cover
             } catch (_: Exception) { null }
