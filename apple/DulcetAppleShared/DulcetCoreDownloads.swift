@@ -841,6 +841,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard outcome.errorKind == nil else { return .init() }
         let cancelled = Set(outcome.taskIdentifiersToCancel)
         if !cancelled.isEmpty {
+            discardWaitingStarts(cancelled)
             cancelFramingVerifications(downloadIdentifiers: cancelled)
             removedTaskIdentifiers.formUnion(knownTasks.compactMap { taskID, task in
                 task.downloadIdentifier.map(cancelled.contains) == true ? taskID : nil
@@ -1550,6 +1551,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard outcome.errorKind == nil else { return }
         let cancelled = Set(outcome.taskIdentifiersToCancel)
         if !cancelled.isEmpty {
+            discardWaitingStarts(cancelled)
             cancelFramingVerifications(downloadIdentifiers: cancelled)
             // Mark known tasks before URLSession's asynchronous enumeration. Completion may
             // already be queued on the main actor when cancellation loses the race.
@@ -2103,6 +2105,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                 requeueForNetworkPolicy(task, identifier: identifier)
                             } else if task.state == .suspended {
                                 if allowAutomaticDownloadsOnCurrentNetwork || !wifiOnly || canStageWiFiOnlyTasks {
+                                    guard client?.canStartDownload(downloadIdentifier: identifier) == true else { task.cancel(); continue }
                                     task.resume()
                                 } else {
                                     requeueForNetworkPolicy(task, identifier: identifier)
@@ -2326,6 +2329,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         missingFileRawIDs.remove(itemID.rawID)
         pendingMissingNoticeRawIDs.remove(itemID.rawID)
+        guard client.canStartDownload(downloadIdentifier: prepared.downloadIdentifier) else {
+            scheduleNextDownload()
+            return
+        }
         if knownTasks.values.contains(where: { $0.downloadIdentifier == prepared.downloadIdentifier }) {
             pendingRouteStarts[prepared.downloadIdentifier] = (prepared, itemID, request, reconciliationGeneration)
             return
@@ -2383,7 +2390,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             token: deliveryToken, routeBaseURL: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration)
         publish(status(for: itemID), for: itemID)
         authorizedTaskGenerations[task.taskIdentifier] = reconciliationGeneration
-        guard client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
+        guard client.canStartDownload(downloadIdentifier: prepared.downloadIdentifier),
+              client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
             task.cancel(); return
         }
         task.resume()
@@ -2631,6 +2639,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             framingVerificationFailed(task: task, error: URLError(.networkConnectionLost))
             return
         }
+        guard client?.canStartDownload(downloadIdentifier: downloadIdentifier) == true else { return }
         let token = UUID()
         let generation = reconciliationGeneration
         let configuration = URLSessionConfiguration.ephemeral
@@ -2980,6 +2989,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             finishInterruptedTask(task: task, error: error, allowsResume: capturedAllowsResume)
             drainPendingRouteStarts()
         }
+    }
+
+    private func discardWaitingStarts(_ identifiers: Set<String>) {
+        for identifier in identifiers { pendingRouteStarts[identifier] = nil }
+        deferredPreparations.removeAll { $0.outcome.prepared.map { identifiers.contains($0.downloadIdentifier) } == true }
     }
 
     private func drainPendingRouteStarts() {

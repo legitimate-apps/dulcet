@@ -64,6 +64,7 @@ struct ApplePreparedDownloadDto {
     func discardResumeData(downloadIdentifier: String) { discardedResumeData = true }
     func isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Int64) -> Bool { true }
     func status(rawId: String) -> (errorKind: String?, state: String) { (nil, "downloading") }
+    func canStartDownload(downloadIdentifier: String) -> Bool { ownsDownloadTask(downloadIdentifier: downloadIdentifier) }
     func ownsDownloadTask(downloadIdentifier: String) -> Bool { downloadIdentifier == "same-download-id" }
     func allowsRestoredRequest(url: String) -> Bool { true }
     func isRestoredRequestOnCurrentRoute(url: String) -> Bool { true }

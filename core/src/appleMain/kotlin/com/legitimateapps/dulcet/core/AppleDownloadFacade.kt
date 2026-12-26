@@ -439,6 +439,13 @@ public class AppleDownloadClient(
         }
     }
 
+    public fun canStartDownload(downloadIdentifier: String): Boolean = try {
+        val policy = requireNotNull(engine)
+        val row = policy.record(DownloadId(downloadIdentifier))
+        row != null && row.identity.serverId == account.providerInstanceId &&
+            row.state == DownloadState.Downloading && !policy.isCacheOnly(row.identity)
+    } catch (_: Throwable) { false }
+
     public fun ownsDownloadTask(downloadIdentifier: String): Boolean = try {
         database?.database?.downloadsQueries?.selectDownloadById(downloadIdentifier)
             ?.executeAsOneOrNull()?.server_id == account.providerInstanceId

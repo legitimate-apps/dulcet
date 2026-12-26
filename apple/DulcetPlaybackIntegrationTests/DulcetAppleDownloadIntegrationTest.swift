@@ -1400,6 +1400,36 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         }
     }
 
+    func testRemovingAndRequestingAgainStartsOnlyTheNewDownload() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let audio = try Data(contentsOf: audioURL)
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-remove-race-\(UUID())")
+        let name = "dulcet-remove-race-\(UUID()).db"
+        let account = DulcetPlaybackAccount(providerInstanceID: "loopback-provider",
+            normalizedServerURL: server.baseURL.absoluteString, username: "fixture", password: "fixture",
+            allowLocalHTTP: true, credentialGeneration: 1)
+        let controller = DulcetCoreDownloadController(databaseName: name, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer { controller.disconnect(); try? FileManager.default.removeItem(at: root); removeAdapterTestDatabase(name) }
+        var held: (() -> Void)?
+        controller.preparedDownloadDelivery = { held = $0 }
+        controller.configure(account: account)
+        controller.setAutomaticDownloadsEnabled(false)
+        let track = rejectionTrack("requested-again")
+        controller.requestDownload(track)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "Real core preparation did not complete") { held != nil }
+        let deliver = try XCTUnwrap(held)
+        controller.preparedDownloadDelivery = nil
+        XCTAssertTrue(controller.removeDownload(track.id).removedRawIDs.contains(track.id.rawID))
+        controller.requestDownload(track)
+        deliver()
+        try await waitUntil(timeout: .seconds(5), failureMessage: "The new download did not finish") {
+            controller.status(for: track.id).isLocallyPlayable
+        }
+        XCTAssertEqual(server.requestQueries.count, 1)
+    }
+
     func testACompletedDeliveryWinsAgainstALatePreparedDownload() async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
