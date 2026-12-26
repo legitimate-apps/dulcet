@@ -36,6 +36,7 @@ final class DulcetHelping {
     @ObservationIgnored var tell: (String) -> Void = { _ in }
     /// This one is in, with a yes given here.
     @ObservationIgnored var isIn: (String) -> Void = { _ in }
+    @ObservationIgnored private var own = ""
 
     @ObservationIgnored private let serving: any DulcetJoinServing
     @ObservationIgnored private var addresses: [String] = []
@@ -77,7 +78,7 @@ final class DulcetHelping {
         guard search == nil else { return }
         if access == nil {
             guard let account = serving.account() else { return }
-            username = account.username; addresses = account.addresses; access = account.access; givesKeys = nil; notIn = false
+            username = account.username; addresses = account.addresses; access = account.access; givesKeys = nil; notIn = false; own = ""
         }
         screen.openedByPerson(); sentAway = []
         Task { [weak self] in await self?.askServer() }
@@ -113,7 +114,7 @@ final class DulcetHelping {
         while !Task.isCancelled, givesKeys == nil, !notIn, let access {
             do {
                 let id = try await access.offeredBy()
-                try await access.check()
+                own = try await access.check()
                 instanceID = id; givesKeys = true
             }
             catch DulcetDeviceProblem.notOffered { instanceID = nil; givesKeys = false }
@@ -287,7 +288,7 @@ final class DulcetHelping {
             if shown === session { sendAway() } else { back() }
             return
         }
-        if outcome == .signedIn { isIn(name) }
+        if outcome == .signedIn { isIn(own) }
         end(session, words(outcome))
     }
     /// Whether the server gives out keys has to be known by now. A server that is off or out of reach is waited for only a moment, and

@@ -378,7 +378,7 @@ struct DulcetAddDevicePage: View {
             .onAppear {
                 helping.tell = { model.notice = $0 }
 #if !os(tvOS)
-                helping.isIn = model.newDevices.letIn
+                helping.isIn = model.newDevices.letIn(as:)
 #endif
                 helping.start()
             }

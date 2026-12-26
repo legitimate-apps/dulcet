@@ -190,36 +190,66 @@ struct JoinSessionTests {
         #expect(DulcetNewDevices.new(in: all, known: ["a"]).map(\.id) == ["b", "c"], "The oldest first, never this one")
     }
 
+    @Test func whatWasLetInHereIsKnownByWhoSaidYesAndNotByItsName() {
+        func iPhone(_ id: String, by: String?) -> DulcetOwnDevice {
+            .init(id: id, name: "iPhone", kind: .phone, letInBy: "Mac", letInByID: by, added: nil, lastUsed: nil, isThisOne: id == "me")
+        }
+        let all = [iPhone("me", by: nil), iPhone("elsewhere", by: "other mac"), iPhone("here", by: "me"), iPhone("before", by: "session"), iPhone("old", by: nil)]
+        #expect(DulcetNewDevices.new(in: all, known: [], own: ["session"]).map(\.id) == ["elsewhere", "old"])
+    }
+
     @MainActor private final class Home: DulcetJoinServing, DulcetDeviceAccess {
         var list: [DulcetOwnDevice]?
+        var server = "server"
+        var meanwhile: () -> Void = {}
         var hasAccount: Bool { true }
         func newDevice(serverURL: String, instanceID: String) -> any DulcetNewDeviceAsking { fatalError("nobody joins") }
         func account() -> (username: String, addresses: [String], access: any DulcetDeviceAccess)? { ("sam", ["http://172.16.0.5:4533"], self) }
         func end(_ request: DulcetAccountConnectRequest) {}
-        func offeredBy() async throws -> String { "server" }
-        func check() async throws {}
+        func offeredBy() async throws -> String { server }
+        func check() async throws -> String { "me" }
         func asking(code: String) async throws -> (name: String, kind: String) { ("", "") }
         func answer(code: String, letIn: Bool) async throws {}
-        func devices() async throws -> [DulcetOwnDevice] { try #require(list) }
+        func devices() async throws -> [DulcetOwnDevice] { meanwhile(); return try #require(list) }
         func remove(_ id: String) async throws { list?.removeAll { $0.id == id } }
         func close() {}
         func leave() {}
+        static func mac(_ id: String, by: String? = nil) -> DulcetOwnDevice {
+            .init(id: id, name: "Mac", kind: .computer, letInBy: nil, letInByID: by, added: nil, lastUsed: nil, isThisOne: false)
+        }
     }
 
     @MainActor @Test func aDeviceLetInHereIsNotAskedAboutEvenAfterTheAppWasClosed() async throws {
-        func device(_ id: String) -> DulcetOwnDevice { .init(id: id, name: "Mac", kind: .computer, letInBy: nil, added: nil, lastUsed: nil, isThisOne: false) }
         let kept = try #require(UserDefaults(suiteName: "new-devices-\(UUID())")), home = Home()
         home.list = []
         await DulcetNewDevices(serving: home, kept: kept).look()
         home.list = nil
-        DulcetNewDevices(serving: home, kept: kept).letIn("Mac") // closed before the server answered
-        home.list = [device("a")]
-        await DulcetNewDevices(serving: home, kept: kept).look()
+        DulcetNewDevices(serving: home, kept: kept).letIn(as: "session") // closed before the server answered
+        home.list = [Home.mac("b"), Home.mac("a", by: "session")]
         let opened = DulcetNewDevices(serving: home, kept: kept)
-        home.list = [device("a"), device("b")]
         await opened.look()
-        #expect(opened.asking?.id == "b", "The one let in here is known, the next Mac isn't")
+        #expect(opened.asking?.device.id == "b", "The one let in here is known, another Mac isn't")
         #expect(await opened.answered(remove: true) && home.list?.map(\.id) == ["a"])
+    }
+
+    @MainActor @Test func aQuestionStaysWithTheAccountItIsAbout() async throws {
+        let kept = try #require(UserDefaults(suiteName: "new-devices-\(UUID())")), home = Home()
+        home.list = []
+        await DulcetNewDevices(serving: home, kept: kept).look()
+        home.list = [Home.mac("a")]
+        let model = DulcetNewDevices(serving: home, kept: kept)
+        home.meanwhile = { model.forget() }
+        await model.look()
+        #expect(model.asking == nil, "Somebody else signed in before the server answered")
+        home.meanwhile = {}
+        await model.look()
+        #expect(model.asking?.device.id == "a")
+        home.server = "another"
+        #expect(await !model.answered(remove: true) && home.list?.map(\.id) == ["a"], "Never removed at another server, nor called gone")
+        await model.look()
+        #expect(model.asking == nil)
+        model.forget()
+        #expect(model.asking == nil)
     }
 #endif
 

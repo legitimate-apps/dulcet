@@ -15,10 +15,12 @@ public struct DulcetOwnDevice: Identifiable, Equatable, Sendable {
     public let id: String, name: String, kind: JoinKind?
     /// What the device that let it in was called.
     public let letInBy: String?
+    /// Who that was: names repeat.
+    public let letInByID: String?
     public let added: Date?, lastUsed: Date?
     public let isThisOne: Bool
-    public init(id: String, name: String, kind: JoinKind?, letInBy: String?, added: Date?, lastUsed: Date?, isThisOne: Bool) {
-        self.id = id; self.name = name; self.kind = kind; self.letInBy = letInBy; self.added = added; self.lastUsed = lastUsed; self.isThisOne = isThisOne
+    public init(id: String, name: String, kind: JoinKind?, letInBy: String?, letInByID: String? = nil, added: Date?, lastUsed: Date?, isThisOne: Bool) {
+        self.id = id; self.name = name; self.kind = kind; self.letInBy = letInBy; self.letInByID = letInByID; self.added = added; self.lastUsed = lastUsed; self.isThisOne = isThisOne
     }
 }
 
@@ -37,7 +39,8 @@ public struct DulcetOwnDevice: Identifiable, Equatable, Sendable {
     /// The id of a server that gives each device its own key; `notOffered` elsewhere.
     func offeredBy() async throws -> String
     /// Whether the server still takes this device itself: `signInAgain` when it was removed, or its password changed.
-    func check() async throws
+    /// The id it lets others in as.
+    func check() async throws -> String
     func asking(code: String) async throws -> (name: String, kind: String)
     func answer(code: String, letIn: Bool) async throws
     func devices() async throws -> [DulcetOwnDevice]

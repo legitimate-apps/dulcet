@@ -273,6 +273,8 @@ private fun JoinNotices(joining: JoinViewModel?, account: AccountConnectViewMode
     // Saved is what every later start finds; Connected only the first one, right after signing in.
     val isIn = status is AccountConnectStatus.Saved || status is AccountConnectStatus.Connected
     LaunchedEffect(lifecycle, isIn) {
+        // The next one here isn't told of the last one's devices.
+        if (!isIn) joining.newDevices.forget()
         if (isIn) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { joining.newDevices.watch() }
     }
     val new by joining.newDevices.asking.collectAsStateWithLifecycle()
