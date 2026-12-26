@@ -155,6 +155,9 @@ internal fun TvConnectScreen(
     val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
     val httpFocus = remember { FocusRequester() }
+    val newCode = remember { FocusRequester() }
+    /** "New code" while it stands there. */
+    var besideTheFields by remember { mutableStateOf<FocusRequester?>(null) }
     val submitFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     var attemptCancelFocused by remember { mutableStateOf(false) }
@@ -256,6 +259,8 @@ internal fun TvConnectScreen(
                     onPassword = { offered = it },
                     connecting = connecting,
                     modifier = Modifier.padding(top = TvSpacing.xl),
+                    newCode = newCode,
+                    onNewCode = { besideTheFields = newCode.takeIf { _ -> it } },
                 )
             }
             TvConnectForm(Modifier.weight(7f)) {
@@ -265,20 +270,20 @@ internal fun TvConnectScreen(
                     !connecting, "tv.connect.server",
                     KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                     placeholder = stringResource(R.string.tv_server_address_hint), modifier = Modifier.focusRequester(first),
-                    errorMessage = addressError,
+                    errorMessage = addressError, left = besideTheFields,
                 )
                 TvField(stringResource(R.string.tv_username), username, { username = it }, !connecting, "tv.connect.username",
-                    KeyboardOptions(imeAction = ImeAction.Next))
+                    KeyboardOptions(imeAction = ImeAction.Next), left = besideTheFields)
                 TvField(stringResource(R.string.tv_password), password, { password = it }, !connecting, "tv.connect.password",
                     KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     visual = PasswordVisualTransformation(),
-                    modifier = Modifier.focusRequester(passwordFocus).focusProperties { down = httpFocus },
+                    modifier = Modifier.focusRequester(passwordFocus).focusProperties { down = httpFocus }, left = besideTheFields,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
                     Switch(
                         checked = allowLocalHttp, onCheckedChange = { if (attempt == null) allowLocalHttp = it },
                         enabled = !connecting,
-                        modifier = Modifier.focusRequester(httpFocus).focusProperties { down = submitFocus }
+                        modifier = Modifier.focusRequester(httpFocus).focusProperties { down = submitFocus; besideTheFields?.let { left = it } }
                             .testTag("tv.connect.allow-local-http"),
                         colors = SwitchDefaults.colors(
                             disabledCheckedTrackColor = colors.secondaryContainer,
@@ -443,6 +448,7 @@ internal fun TvField(
     visual: VisualTransformation = VisualTransformation.None,
     modifier: Modifier = Modifier,
     errorMessage: String? = null,
+    left: FocusRequester? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val fieldGroup = remember { BringIntoViewRequester() }
@@ -484,7 +490,7 @@ internal fun TvField(
                     inner()
                 },
                 // A text field consumes the D-pad for its cursor, which traps a remote in the first
-                // field. Up and Down leave the field; Left and Right too, except to move the cursor in what is being typed.
+                // field. Up and Down leave the field; Left and Right move the cursor, or Left goes to [left].
                 modifier = modifier.fillMaxWidth()
                     .semantics { if (errorMessage != null) error(errorMessage) }
                     .onFocusChanged { focused = it.isFocused; if (!it.isFocused) editing = false }
@@ -504,8 +510,7 @@ internal fun TvField(
                             }
                             Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
                             Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Up)
-                            Key.DirectionLeft -> (!editing || value.isEmpty()) && focusManager.moveFocus(FocusDirection.Left)
-                            Key.DirectionRight -> (!editing || value.isEmpty()) && focusManager.moveFocus(FocusDirection.Right)
+                            Key.DirectionLeft -> if (left != null && (!editing || value.isEmpty())) { left.requestFocus(); true } else false
                             else -> false
                         }
                     }.testTag(tag),
