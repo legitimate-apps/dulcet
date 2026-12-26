@@ -726,6 +726,7 @@ public class AppleDownloadClient(
                 account.providerInstanceId to credentialGeneration,
             ),
             protectedPlayback = mapOf(account.providerInstanceId to protectedRawIds.toSet()),
+            resumesTemporaryFile = { it.identity.serverId == account.providerInstanceId && policy.part(it) != null },
             wallClockMilliseconds = wallClockNow(),
         )
         reconciled = true
@@ -1168,7 +1169,7 @@ public class AppleDownloadClient(
         val gotFurther = if (data == null || data.length == 0UL || !allowsResume(downloadIdentifier) ||
             (connectionsEnrolled && routeBaseUrl == null)
         ) {
-            policy.clearResumeData(downloadId)
+            if (downloadPart(downloadIdentifier) == null) policy.clearResumeData(downloadId)
             false
         } else {
             policy.recordResumeData(downloadId, data.toDownloadByteArray(), wallClockMilliseconds, receivedBytes,
@@ -1194,7 +1195,7 @@ public class AppleDownloadClient(
         val policy = requireNotNull(engine)
         val downloadId = DownloadId(downloadIdentifier)
         val bytes = if ((connectionsEnrolled && routeBaseUrl == null) || resumeData == null) {
-            policy.clearResumeData(downloadId)
+            if (downloadPart(downloadIdentifier) == null) policy.clearResumeData(downloadId)
             null
         } else {
             resumeData.toDownloadByteArray().takeIf { it.isNotEmpty() }
@@ -1228,6 +1229,34 @@ public class AppleDownloadClient(
     } catch (_: Throwable) {
         0L
     }
+
+    public val hasSeveralDownloadRoutes: Boolean
+        get() = ConnectionRouteRegistry.hasSeveralRoutes(account.normalizedBaseUrl, account.username)
+
+    // A part has no request or address. The empty route line keeps it out of URLSession resume data.
+    private fun DownloadPolicyEngine.part(row: DownloadRecord): ByteArray? {
+        freshResumeData(row, wallClockNow()) ?: return null
+        val marker = try { files.readResumeData(row.downloadId) } catch (_: Throwable) { null } ?: return null
+        if (marker.size < 3 || marker[0] != '\n'.code.toByte() || marker[1] != '{'.code.toByte()) return null
+        return marker.copyOfRange(1, marker.size)
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    public fun downloadPart(downloadIdentifier: String): NSData? = try {
+        requireReconciled()
+        val policy = requireNotNull(engine)
+        policy.record(DownloadId(downloadIdentifier))?.takeIf { it.identity.serverId == account.providerInstanceId }
+            ?.let { policy.part(it) }?.toNSData()
+    } catch (_: Throwable) { null }
+
+    @OptIn(ExperimentalForeignApi::class)
+    public fun keepDownloadPart(downloadIdentifier: String, part: NSData, receivedBytes: Long): Boolean = try {
+        requireReconciled()
+        val policy = requireNotNull(engine)
+        val id = DownloadId(downloadIdentifier)
+        canStartDownload(downloadIdentifier) && policy.recordResumeData(id, part.toDownloadByteArray(),
+            wallClockNow(), receivedBytes)
+    } catch (_: Throwable) { false }
 
     @OptIn(ExperimentalForeignApi::class)
     public fun resumeData(

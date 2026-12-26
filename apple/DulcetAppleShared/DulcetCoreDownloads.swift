@@ -157,6 +157,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     // Only tasks started here after accepted identity carry this process-local proof.
     private var authorizedTaskGenerations: [Int: Int] = [:]
     private var resumedTaskIdentifiers: Set<Int> = []
+    private var needsWholeDownload = Set<String>()
     /// Transfers the system ended before the rows were read, as it reports at the next start after the app was swiped away.
     private struct TransferEnd {
         let task: URLSessionTask
@@ -2617,6 +2618,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         retryNotBeforeWallClock = nil
     }
 
+    private func downloadPart(_ id: String, client: AppleDownloadClient) -> DownloadPart? {
+        guard let data = client.downloadPart(downloadIdentifier: id) as Data?,
+              let part = try? JSONDecoder().decode(DownloadPart.self, from: data),
+              part.server == client.acceptedServerIdentity, part.isValid else { return nil }
+        return part
+    }
+
     private func startTask(
         prepared: ApplePreparedDownloadDto,
         itemID: DulcetProviderItemID,
@@ -2662,7 +2670,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         request.allowsConstrainedNetworkAccess = !wifiOnly
         // A transcoded download restarts from byte zero unless the server serves MP3 byte ranges.
         let allowsResume = prepared.allowsResume
-        let resume = !allowsResume ? nil : client.resumeData(
+        let identifier = prepared.downloadIdentifier
+        let part = downloadPart(identifier, client: client)
+        let resume = !allowsResume || part != nil ? nil : client.resumeData(
             downloadIdentifier: prepared.downloadIdentifier,
             routeBaseUrl: prepared.routeBaseUrl,
             wallClockMilliseconds: Date().downloadWallClockMilliseconds
@@ -2685,6 +2695,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 candidate.cancel()
                 client.discardResumeData(downloadIdentifier: prepared.downloadIdentifier)
             }
+        }
+        // A system resume request belongs to one address. With several addresses keep completed
+        // ranges instead, so every request can be signed for the address in use now.
+        if resumableTask == nil, allowsResume, client.hasSeveralDownloadRoutes,
+           client.acceptedServerIdentity != nil, !needsWholeDownload.contains(identifier) {
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            request.setValue(DownloadPart.range(after: part), forHTTPHeaderField: "Range")
+            request.setValue(part?.tag, forHTTPHeaderField: "If-Range")
         }
         let task = resumableTask ?? session.downloadTask(with: request)
         task.taskDescription = DownloadTaskStamp(
@@ -3190,20 +3208,38 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
               let account else { return false }
         let itemID = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
         let targetURL = URL(fileURLWithPath: temporaryFilePath)
-        do {
-            try FileManager.default.createDirectory(
-                at: targetURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            if FileManager.default.fileExists(atPath: targetURL.path) {
-                try FileManager.default.removeItem(at: targetURL)
+        let payload = secured.payloadURL(in: downloadInboxURL)
+        var contentLength = secured.exactContentLength
+        if let range = secured.requestedPart, secured.statusCode == 416 || secured.statusCode == 400 ||
+            (secured.statusCode == 206 && contentLength == nil) {
+            func requestWholeFile() -> Bool {
+                needsWholeDownload.insert(downloadIdentifier)
+                client.discardResumeData(downloadIdentifier: downloadIdentifier)
+                client.releasePreparedDownload(downloadIdentifier: downloadIdentifier)
+                return removeSecuredDownload(secured)
             }
-            try FileManager.default.moveItem(at: secured.payloadURL(in: downloadInboxURL), to: targetURL)
-        } catch {
+            let previous = downloadPart(downloadIdentifier, client: client)
+            guard secured.statusCode == 206,
+                  let identity = client.acceptedServerIdentity, identity == secured.serverIdentity,
+                  let part = DownloadPart.answer(after: previous, request: range, server: identity,
+                    tag: secured.entityTag, contentRange: secured.contentRange, length: secured.deliveredFileLength,
+                    declared: secured.contentLength),
+                  DownloadPart.save(payload, to: targetURL, after: previous) else {
+                return requestWholeFile()
+            }
+            if part.received < part.total {
+                guard let data = try? JSONEncoder().encode(part),
+                      client.keepDownloadPart(downloadIdentifier: downloadIdentifier, part: data,
+                                              receivedBytes: part.received) else { return requestWholeFile() }
+                client.releasePreparedDownload(downloadIdentifier: downloadIdentifier)
+                return removeSecuredDownload(secured)
+            }
+            try? FileManager.default.removeItem(at: payload)
+            contentLength = part.total
+        } else if !DownloadPart.save(payload, to: targetURL, after: nil) {
             return false
         }
         let statusCode = secured.statusCode ?? 0
-        let contentLength = secured.exactContentLength
         let wasMeteredOverride = client.hasMeteredOverride(downloadIdentifier: downloadIdentifier)
         let outcome = client.finishDownload(
             downloadIdentifier: downloadIdentifier,
@@ -3226,6 +3262,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         if outcome.retryExhausted {
             notifyDownloadStopped(rawID: rawID)
         } else if publishedState == .downloaded || publishedState == .stale {
+            needsWholeDownload.remove(downloadIdentifier)
             clearFramingCutOffCount(for: downloadIdentifier)
             stoppedNoticeRawIDs.remove(rawID)
             fillMixes()
@@ -3345,7 +3382,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let stamp = task.downloadTaskStamp
         let routeBaseURL = end.base ?? stamp?.routeBaseURL
         let current = stamp?.credentialGeneration.map { $0 == credentialGeneration } ?? !client.connectionsEnrolled
-        let resumeData = canResume && current && loaded?.isEmpty == false ? loaded : nil
+        let resumeData = canResume && current && task.requestedPart == nil && loaded?.isEmpty == false ? loaded : nil
         let rejectedResumeData = resumedTaskIdentifiers.remove(task.taskIdentifier) != nil && resumeData == nil
         let outcome: AppleDownloadStatusOutcomeDto
         if let urlError = error as? URLError,
@@ -3418,7 +3455,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             let receipt = SecuredInterruption(downloadIdentifier: stamp.downloadIdentifier,
                 providerInstanceID: stamp.providerInstanceID ?? account?.providerInstanceID,
                 serverIdentity: stamp.serverIdentity, credentialGeneration: generation, routeBaseURL: address,
-                receivedBytes: end.task.countOfBytesReceived, resumeData: end.allowsResume == false ? nil : data,
+                receivedBytes: end.task.countOfBytesReceived, resumeData: end.allowsResume == false || end.task.requestedPart != nil ? nil : data,
                 savedAt: Date().downloadWallClockMilliseconds, serverUnavailable: end.serverUnavailable)
             // One atomic file keeps opaque credentials out of the delivery metadata and database.
             let file = inbox.appendingPathComponent(UUID().uuidString + ".interruption")
@@ -3500,7 +3537,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             deliveryToken: authority?.token,
             requestURL: routeBase == nil ? task.originalRequest?.url?.downloadAddressWithoutQuery : nil,
             credentialGeneration: stamp?.credentialGeneration,
-            serverIdentity: stamp?.serverIdentity
+            serverIdentity: stamp?.serverIdentity,
+            requestedPart: task.requestedPart,
+            entityTag: task.requestedPart == nil ? nil : response?.value(forHTTPHeaderField: "ETag")
         )
         do {
             try FileManager.default.createDirectory(
@@ -3869,8 +3908,62 @@ private extension URL {
 private extension URLSessionTask {
     var downloadTaskStamp: DownloadTaskStamp? { taskDescription.flatMap(DownloadTaskStamp.decode) }
     var downloadIdentifier: String? { downloadTaskStamp?.downloadIdentifier }
+    var requestedPart: String? {
+        guard let range = originalRequest?.value(forHTTPHeaderField: "Range"), !range.hasSuffix("-") else { return nil }
+        return range
+    }
     var restoredDownloadAddress: String? {
         downloadTaskStamp?.routeBaseURL ?? originalRequest?.url?.downloadAddressWithoutQuery
+    }
+}
+
+struct DownloadPart: Codable {
+    let server: String
+    let tag: String
+    let total: Int64
+    let received: Int64
+
+    var isValid: Bool {
+        !server.isEmpty && received > 0 && received <= total &&
+            tag.utf8.count >= 2 && tag.first == "\"" && tag.last == "\"" &&
+            tag.utf8.dropFirst().dropLast().allSatisfy { $0 == 33 || (35...126).contains($0) }
+    }
+
+    static func range(after part: Self?) -> String {
+        let start = part?.received ?? 0
+        let size: Int64 = part == nil ? 524_288 : 4_194_304
+        return "bytes=\(start)-\(min(start.addingClamped(size), part?.total ?? .max) - 1)"
+    }
+
+    static func answer(after part: Self?, request: String, server: String, tag: String?,
+                       contentRange: String?, length: Int64, declared: String?) -> Self? {
+        guard let tag, let contentRange, let total = Int64(contentRange.split(separator: "/").last ?? ""),
+              total > 0, length > 0, declared.flatMap(Int64.init) == length,
+              request == range(after: part), let requestedEnd = Int64(request.split(separator: "-").last ?? "") else { return nil }
+        let start = part?.received ?? 0
+        let end = min(total - 1, requestedEnd)
+        guard end >= start, end - start + 1 == length, contentRange == "bytes \(start)-\(end)/\(total)" else { return nil }
+        if let part, !part.isValid || part.server != server || part.total != total || part.tag != tag { return nil }
+        let next = Self(server: server, tag: tag, total: total, received: end + 1)
+        return next.isValid ? next : nil
+    }
+
+    static func save(_ source: URL, to destination: URL, after previous: Self?) -> Bool {
+        do {
+            if let previous {
+                let file = try FileHandle(forWritingTo: destination)
+                defer { try? file.close() }
+                guard try file.seekToEnd() == UInt64(previous.received) else { return false }
+                try file.write(contentsOf: Data(contentsOf: source, options: .mappedIfSafe))
+            } else {
+                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                try FileManager.default.moveItem(at: source, to: destination)
+            }
+            return true
+        } catch { return false }
     }
 }
 
@@ -3891,6 +3984,8 @@ private struct DulcetSecuredDownload: Codable {
     var requestURL: String? = nil
     var credentialGeneration: Int64? = nil
     var serverIdentity: String? = nil
+    var requestedPart: String? = nil
+    var entityTag: String? = nil
 
     func payloadURL(in inbox: URL) -> URL {
         inbox.appendingPathComponent("\(identifier).download")

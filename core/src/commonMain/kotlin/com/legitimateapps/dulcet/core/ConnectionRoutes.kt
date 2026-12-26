@@ -114,6 +114,9 @@ internal object ConnectionRouteRegistry {
         val entry = entries.load()[key(anchorBaseUrl, username)]
         return RouteSelectionSnapshot(entry != null, entry?.lease)
     }
+    fun hasSeveralRoutes(anchorBaseUrl: String, username: String): Boolean =
+        entries.load()[key(anchorBaseUrl, username)]?.configuration?.candidates.orEmpty().count { !it.route.removed } > 1
+
     fun isEnrolled(anchorBaseUrl: String, username: String): Boolean = selectionFor(anchorBaseUrl, username).enrolled
     fun leaseFor(anchorBaseUrl: String, username: String): RouteLease? = selectionFor(anchorBaseUrl, username).lease
     /** Any non-removed, non-quarantined saved HTTPS route of this account that owns [url]. */
