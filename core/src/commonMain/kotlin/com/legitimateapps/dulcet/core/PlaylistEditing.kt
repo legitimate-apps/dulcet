@@ -1624,7 +1624,7 @@ internal class PlaylistEditor(
         val read = send.read(row.playlistId)
         val server = read.ids
         val target = row.target
-        val ids = read.playlist.places?.ids
+        val ids = read.entryIds
         val known = row.places?.ids
         val originals by lazy { known.orEmpty().toSet() }
         fun matches(order: List<Int>?): Boolean = known == null || order == null ||
@@ -1723,7 +1723,7 @@ internal class PlaylistEditor(
             val detail = send.read(row.playlistId)
             val readBack = detail.ids
             // Kept only if exactly the chosen entries went missing and nothing else changed.
-            if (readBack != after || current.places?.ids?.let { old -> kept.map { old[it] } != detail.playlist.places?.ids } == true)
+            if (readBack != after || current.places?.ids?.let { old -> kept.map { old[it] } != detail.entryIds } == true)
                 return EntriesEnd.Finish(current, PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, readBack, row.target))
             expected = readBack
             if (index < batches.lastIndex) {

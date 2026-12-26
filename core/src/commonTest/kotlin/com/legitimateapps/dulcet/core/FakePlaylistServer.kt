@@ -31,12 +31,39 @@ internal class FakePlaylistServer(
         val id: String,
         var name: String,
         val owner: String,
-        val entries: MutableList<String> = mutableListOf(),
+        songs: List<String> = emptyList(),
         var comment: String? = null,
         var isPublic: Boolean = false,
         val created: Long = 0L,
-    )
+    ) {
+        data class Entry(val id: String, val song: String)
 
+        private var next = 0
+        private fun entry(song: String) = Entry("place-${next++}", song)
+        private val rows = songs.map(::entry).toMutableList()
+        val entryIds: List<String> get() = rows.map { it.id }
+        val entries: MutableList<String> = object : AbstractMutableList<String>() {
+            override val size get() = rows.size
+            override fun get(index: Int) = rows[index].song
+            override fun add(index: Int, element: String) = rows.add(index, entry(element))
+            override fun removeAt(index: Int) = rows.removeAt(index).song
+            override fun set(index: Int, element: String) = rows.set(index, entry(element)).song
+        }
+
+        fun replace(songs: List<String>, positions: List<String>): Boolean {
+            val used = mutableSetOf<Int>()
+            val replacement = positions.mapIndexed { at, value ->
+                val old = value.toIntOrNull() ?: return false
+                if (old < 0) entry(songs[at])
+                else rows.getOrNull(old)?.takeIf { used.add(old) && it.song == songs[at] } ?: return false
+            }
+            rows.clear()
+            rows.addAll(replacement)
+            return true
+        }
+    }
+
+    var identifiesEntries = false
     val playlists = mutableListOf<Playlist>()
 
     /** The songs `star` has starred and `unstar` has not since unstarred. */
@@ -102,7 +129,7 @@ internal class FakePlaylistServer(
     fun playlist(id: String): Playlist = playlists.first { it.id == id }
 
     fun add(name: String, entries: List<String>, owner: String = user, isPublic: Boolean = false, created: Long = now()): Playlist =
-        Playlist("pl-${nextId++}", name, owner, entries.toMutableList(), isPublic = isPublic, created = created).also { playlists += it }
+        Playlist("pl-${nextId++}", name, owner, entries, isPublic = isPublic, created = created).also { playlists += it }
 
     fun writes(): List<Request> = log.filter { it.endpoint in WRITES }
 
@@ -151,7 +178,7 @@ internal class FakePlaylistServer(
         "getPlaylists" -> ok(""""playlists":{"playlist":[${playlists.filter(::visible).sortedBy { it.name.lowercase() }.joinToString(",") { header(it) }}]}""")
         "getPlaylist" -> {
             val p = playlists.firstOrNull { it.id == request.one("id") }?.takeIf(::visible)
-            if (p == null) error(70) else ok(detail(""""playlist":{${header(p).removeSurrounding("{", "}")},"entry":[${p.entries.joinToString(",") { songJson(it) }}]}"""))
+            if (p == null) error(70) else ok(detail(""""playlist":{${header(p).removeSurrounding("{", "}")},"entry":[${playlistSongs(p)}]}"""))
         }
         "createPlaylist" -> {
             val id = request.one("playlistId")
@@ -171,8 +198,14 @@ internal class FakePlaylistServer(
                 when {
                     p == null || !visible(p) -> error(70)
                     p.owner != user -> error(50)
-                    else -> {
-                        if (request.all("songId").isNotEmpty()) {
+                    else -> run {
+                        val base = request.all("dulcetBaseEntryId")
+                        val positions = request.all("dulcetEntryPosition")
+                        val requested = request.all("songId")
+                        if (requested.isNotEmpty() && (base.isNotEmpty() || positions.isNotEmpty())) {
+                            if (base != p.entryIds || positions.size != requested.size || requested != songIds ||
+                                !p.replace(songIds, positions)) return@run error(0)
+                        } else if (requested.isNotEmpty()) {
                             p.entries.clear()
                             p.entries += songIds
                         }
@@ -186,14 +219,16 @@ internal class FakePlaylistServer(
             when {
                 p == null || !visible(p) -> error(70)
                 p.owner != user -> error(50)
-                else -> {
+                else -> run {
+                    val remove = request.all("songIndexToRemove").mapNotNull(String::toIntOrNull).toSet()
+                    val ids = request.all("dulcetEntryIdToRemove").toSet()
+                    if (ids.isNotEmpty() && (remove.isNotEmpty() || !p.entryIds.containsAll(ids))) return@run error(0)
                     request.one("name")?.takeIf(String::isNotEmpty)?.let { p.name = it }
                     if (!ignoreComment) request.one("comment")?.let { p.comment = it.ifEmpty { null } }
                     request.one("public")?.let { p.isPublic = it == "true" }
-                    val remove = request.all("songIndexToRemove").mapNotNull(String::toIntOrNull).toSet()
-                    val kept = p.entries.filterIndexed { index, _ -> index !in remove }
-                    p.entries.clear()
-                    p.entries += kept + request.all("songIdToAdd").filter { it in songs }
+                    val indices = if (ids.isEmpty()) remove else p.entryIds.withIndex().filter { it.value in ids }.map { it.index }
+                    indices.sortedDescending().forEach { if (it in p.entries.indices) p.entries.removeAt(it) }
+                    p.entries += request.all("songIdToAdd").filter { it in songs }
                     ok(null)
                 }
             }
@@ -210,6 +245,14 @@ internal class FakePlaylistServer(
             }
         }
         else -> error("unexpected endpoint ${request.endpoint}")
+    }
+
+    private fun playlistSongs(p: Playlist): String {
+        val ids = if (identifiesEntries) p.entryIds else null
+        return p.entries.mapIndexed { i, song ->
+            if (ids == null) songJson(song)
+            else songJson(song).dropLast(1) + ""","dulcetEntryId":"${ids[i]}"}"""
+        }.joinToString(",")
     }
 
     private fun header(p: Playlist): String = buildString {
