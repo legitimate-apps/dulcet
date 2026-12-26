@@ -817,11 +817,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         guard let look = retrying.look(for: silence, asks: asks) else { return nil }
         if let beside = look.beside {
             Self.rangeGuardLogger.notice("Playback byte-range read is silent; asking beside it")
-            let prefix = retrying.currentPrefix
-            let received = progressive == nil && !request.requiresAudioSignature
-                ? retrying.currentTaskIdentifier.flatMap { receivedPrefix(for: $0, matching: request.range, after: prefix) }
-                : nil
-            ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true, prefix: received ?? prefix)
+            var prefix = retrying.currentPrefix
+            if progressive == nil, !request.requiresAudioSignature, let task = retrying.currentTaskIdentifier {
+                prefix = receivedPrefix(for: task, matching: request.range, after: prefix)
+            }
+            ask(request, progressive: progressive, retrying: retrying, generation: beside, isRetryAttempt: true, prefix: prefix)
         }
         return look.wait
     }
@@ -830,10 +830,18 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         for taskIdentifier: Int, matching range: DulcetPlaybackByteRange, after prefix: PlaybackPrefix?
     ) -> PlaybackPrefix? {
         lock.withLock {
-            guard let transfer = transfersByTask[taskIdentifier] else { return nil }
+            guard let transfer = transfersByTask[taskIdentifier] else { return prefix }
+            if Self.originalChanged(after: prefix, response: transfer.response) { return nil }
             let remaining = DulcetPlaybackByteRange(start: range.start + Int64(prefix?.data.count ?? 0), endInclusive: range.endInclusive)
-            return self.prefix(transfer.body, response: transfer.response, matching: remaining, after: prefix)
+            return self.prefix(transfer.body, response: transfer.response, matching: remaining, after: prefix) ?? prefix
         }
+    }
+
+    private static func originalChanged(after prefix: PlaybackPrefix?, response: URLResponse?) -> Bool {
+        guard let prefix, prefix.tag == nil, let http = response as? HTTPURLResponse, http.statusCode == 206,
+              strongTag(http) == nil else { return false }
+        // With neither validator on either piece, originals still resume by range and total length alone.
+        return prefix.lastModified != http.value(forHTTPHeaderField: "Last-Modified")
     }
 
     private func prefix(
@@ -849,7 +857,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let tag = Self.strongTag(http)
         if automaticMP3 || streamsWholeResponses, tag == nil { return nil }
         if let previous, previous.totalLength != total || previous.tag != tag { return nil }
-        return ((previous?.data ?? Data()) + body, total, tag)
+        return ((previous?.data ?? Data()) + body, total, tag, http.value(forHTTPHeaderField: "Last-Modified"))
     }
 
     private var receivedBytes: UInt64 = 0
@@ -1110,6 +1118,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     self.clearRedirectCount(taskIdentifier: operation.taskIdentifier)
                     guard !operation.isCancelled, !self.lock.withLock({ self.playbackCancelled }) else {
                         completion(.cancelled)
+                        return
+                    }
+                    if Self.originalChanged(after: operation.prefix, response: response) {
+                        if networkLoss?(nil) != true { completion(.failed(error: .transport, refreshReason: nil)) }
                         return
                     }
                     if error != nil, progressive == nil, !request.requiresAudioSignature,
@@ -1750,7 +1762,7 @@ private extension URLRequest {
     }
 }
 
-private typealias PlaybackPrefix = (data: Data, totalLength: Int64, tag: String?)
+private typealias PlaybackPrefix = (data: Data, totalLength: Int64, tag: String?, lastModified: String?)
 
 private final class CompositePlaybackLoadOperation: DulcetPlaybackResourceLoadOperation,
     @unchecked Sendable {
@@ -1935,6 +1947,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         var waiting: DispatchWorkItem?
         if overtakes {
             inner = beside?.operation
+            savedPrefix = nil
             attemptGeneration = generation
             waiting = pending
             pending = nil

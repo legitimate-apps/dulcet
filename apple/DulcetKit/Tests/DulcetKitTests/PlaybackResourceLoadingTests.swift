@@ -626,6 +626,33 @@ extension PlaybackResourceLoadingTests {
         #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=160-195"])
     }
 
+    @Test(arguments: [
+        ("Mon, 01 Jun 2026 00:00:00 GMT", "Tue, 02 Jun 2026 00:00:00 GMT"),
+        ("Mon, 01 Jun 2026 00:00:00 GMT", nil),
+        (nil, "Tue, 02 Jun 2026 00:00:00 GMT")
+    ] as [(String?, String?)])
+    func aChangedLastModifiedRestartsTheRange(first: String?, next: String?) async {
+        let log = ScriptedRequestLog()
+        let replacement = Data(repeating: 2, count: 96)
+        let resource = ridingResource(log: log) { number in
+            let start = number == 3 ? 140 : 100
+            var headers = ["Content-Type": "audio/mpeg", "Content-Range": "bytes \(start)-195/960",
+                           "Content-Length": String(196 - start), "ETag": "W/\"weak\""]
+            headers["Last-Modified"] = number == 2 ? first : next
+            if number == 2 {
+                return .endedByLostConnection(status: 206, headers: headers, body: Data(repeating: 1, count: 40))
+            }
+            return .response(status: 206, headers: headers, body: Data(replacement.suffix(196 - start)))
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        guard case let .loaded(data, _) = await load(resource, range: .init(start: 100, endInclusive: 195)) else {
+            Issue.record("the replacement did not load")
+            return
+        }
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=100-195"])
+        #expect(data == replacement)
+    }
+
     @Test
     func aBusyReplyWithABodyCannotReplaceAPartlyLoadedRead() async {
         let log = ScriptedRequestLog()
