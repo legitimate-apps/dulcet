@@ -662,10 +662,11 @@ class AndroidAutomaticQualityTest {
                 // Wait until s2 has preloaded > 75 s (still incomplete) and the server dropped to 100 kbps.
                 // Check slightly below preloadBeforeThrottleBytes so buffered bytes in transit do not delay
                 // next() long enough for 3 slow preload windows to trigger reconsiderSuccessor().
-                awaitUntil(15_000L, {
-                    "phase=${c.state.value.phase} preloadBytes=${f.preloadContiguousBytes()} " +
+                // The clock runs slower here, or a busy machine plays the first song to its end before that.
+                awaitUntil(25_000L, {
+                    "idx=${c.state.value.currentIndex} phase=${c.state.value.phase} preloadBytes=${f.preloadContiguousBytes()} " +
                         "preloadComplete=${f.isPreloadComplete()} throttled=${server.hasThrottledBytes}"
-                }) {
+                }, stepMs = 10L, sleepMs = 10L) {
                     c.state.value.phase == "Progressing" &&
                         !f.isPreloadComplete() &&
                         f.preloadContiguousBytes() >= preloadBeforeThrottleBytes - 262_144L &&
