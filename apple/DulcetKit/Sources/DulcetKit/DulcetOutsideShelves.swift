@@ -117,6 +117,7 @@ struct DulcetOutsideSongRow: View {
 
     var body: some View {
         let isHere = model.isHere(song)
+        let opens = isHere || pageItem != nil
         HStack(spacing: DulcetSpacing.xs) {
             Button(action: open) {
                 HStack(spacing: DulcetSpacing.sm) {
@@ -129,7 +130,7 @@ struct DulcetOutsideSongRow: View {
                         DulcetDiscoverArtworkView(reader: model.reader, artworkId: song.artworkId, size: DulcetMetrics.rowArtworkSize, title: song.title)
                     }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(verbatim: song.title).font(.body).dulcetForeground(.primaryTextOnWindow).lineLimit(lines)
+                        Text(verbatim: song.title).font(.body).dulcetForeground(opens ? .primaryTextOnWindow : .secondaryTextOnWindow).lineLimit(lines)
                         Text(verbatim: song.artist ?? String()).font(.subheadline).dulcetForeground(.secondaryTextOnWindow).lineLimit(lines)
                     }
                     Spacer(minLength: 0)
@@ -138,8 +139,9 @@ struct DulcetOutsideSongRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .allowsHitTesting(opens)
             .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(opens ? .isButton : [])
             .accessibilityLabel(spoken)
             .accessibilityIdentifier("dulcet.outside.song.\(index)")
             if !isHere { DulcetRequestButton(item: song, model: model, source: source) }
@@ -151,11 +153,14 @@ struct DulcetOutsideSongRow: View {
     private func open() {
         if model.isHere(song) {
             // From this song on, whatever of the list is here.
-            store.playDiscoverSongs(songs[index...].compactMap { model.references(for: $0).first }, name: name)
-        } else if song.target != nil {
-            store.pushReaderPage(.discoverPage(.metadata(.init(item: song), source)))
+            store.playDiscoverSongs(songs[index...].compactMap { model.references(for: $0).first }, name: name, startsWithFirst: true)
+        } else if let item = pageItem {
+            store.pushReaderPage(.discoverPage(.metadata(.init(item: item), source)))
         }
     }
+
+    /// What a song that isn't here opens. Nil for one the catalogue names without saying which recording it is.
+    private var pageItem: DulcetDiscoverItem? { song.target == nil ? nil : song }
 }
 
 /// What this person asked for and how it stands.
@@ -255,9 +260,11 @@ private struct DulcetRequestTile: View {
 
 extension DulcetPresentationStore {
     /// Plays the first of these songs as soon as it is found on the server, and lets the others follow.
-    func playDiscoverSongs(_ songs: [DulcetDiscoverLibraryRef], name: String) {
+    /// `startsWithFirst` when the person picked that very song: no other plays in its place.
+    func playDiscoverSongs(_ songs: [DulcetDiscoverLibraryRef], name: String, startsWithFirst: Bool = false) {
         guard let session = librarySession, let lookup = session.reader as? any DulcetLibrarySongLookingUp, !songs.isEmpty else { return }
         let generation = session.readerGeneration
+        let stillWanted = beginReaderPlay()
         discoverSongsPlaying?.cancel()
         discoverSongsPlaying = Task { [weak self, weak session] in
             var following: [DulcetTrack] = []
@@ -266,8 +273,12 @@ extension DulcetPresentationStore {
                 guard song.providerInstanceId == session?.account?.providerInstanceID else { continue }
                 let found = DulcetSongLookup()
                 let item = await found.item { lookup.lookupLibrarySong(song, completion: $0) }
-                guard !Task.isCancelled, let self, let session, session === librarySession, generation == session.readerGeneration else { return }
-                guard let item, !item.isUnavailableOffline, let track = item.playableTrack else { continue }
+                guard !Task.isCancelled, let self, let session, session === librarySession, generation == session.readerGeneration,
+                      first != nil || stillWanted() else { return }
+                guard let item, !item.isUnavailableOffline, let track = item.playableTrack else {
+                    if first == nil, startsWithFirst { break }
+                    continue
+                }
                 if first == nil {
                     first = track
                     playReaderTracks([track], sourceKind: .library, sourceID: nil, sourceName: name)
@@ -275,7 +286,10 @@ extension DulcetPresentationStore {
                     following.append(track)
                 }
             }
-            guard let self, let first else { session?.post(DulcetStrings.discoverLookupUnavailable); return }
+            guard let self, let first else {
+                session?.post(self?.connectionTrouble ?? DulcetStrings.discoverLookupUnavailable)
+                return
+            }
             // Something else was put on meanwhile.
             guard isNowPlaying(first), !following.isEmpty else { return }
             editQueue(.playLater(.init(tracks: following, sourceKind: .library, sourceID: nil, sourceDisplayName: name)))
