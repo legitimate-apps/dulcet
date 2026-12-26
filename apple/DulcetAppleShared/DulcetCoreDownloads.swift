@@ -223,7 +223,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             cancelDownloadedAssetsSync()
             cancelRemoteValidation()
             awaitingInitialMembership = false
-            storedFilesVerificationInFlight = false
+            storedFilesVerification?.cancel()
+            storedFilesVerification = nil
+            storedFilesRead?.cancel()
+            storedFilesRead = nil
             storedFilesVerifiedAt = nil
             myLibraryPlan?.cancel()
             myLibraryPlan = nil
@@ -884,7 +887,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     static let storedFilesVerificationInterval: Duration = .seconds(10 * 60)
     /// The last check, per client, on the monotonic clock; never persisted.
     private var storedFilesVerifiedAt: (client: ObjectIdentifier, at: ContinuousClock.Instant)?
-    private var storedFilesVerificationInFlight = false
+    private var storedFilesVerification: Task<Void, Never>?
+    private var storedFilesRead: (any AppleDownloadOperation)?
 
     private struct StoredFileCheck: Sendable {
         let downloadIdentifier: String
@@ -895,47 +899,58 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// List files on the planner lane and check their sizes off the main actor. The core
     /// re-checks and repairs only the files that failed.
     func verifyStoredFiles() {
-        guard reconciled, account != nil, let client, !storedFilesVerificationInFlight else { return }
+        guard reconciled, account != nil, let client, storedFilesVerification == nil else { return }
         let clientID = ObjectIdentifier(client)
         let now = ContinuousClock.now
         if let last = storedFilesVerifiedAt, last.client == clientID,
            last.at.duration(to: now) < Self.storedFilesVerificationInterval { return }
-        storedFilesVerificationInFlight = true
         let generation = reconciliationGeneration
-        Task { @MainActor [weak self] in
+        storedFilesVerification = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
             let checks: [StoredFileCheck]? = await withCheckedContinuation { continuation in
-                _ = client.readStoredFileChecks { @Sendable rows in
+                self.storedFilesRead = client.readStoredFileChecks { @Sendable rows in
                     continuation.resume(returning: rows?.map {
                         StoredFileCheck(downloadIdentifier: $0.downloadId.value, path: $0.path,
                                         exactByteLength: $0.exactByteLength?.int64Value)
                     })
                 }
             }
-            guard let self, generation == reconciliationGeneration, self.client === client, reconciled else { return }
+            guard generation == reconciliationGeneration, self.client === client, reconciled else { return }
+            storedFilesRead = nil
             guard let checks else {
-                storedFilesVerificationInFlight = false
+                storedFilesVerification = nil
                 return
             }
             storedFilesVerifiedAt = (clientID, now)
-            let failing = await Task.detached(priority: .utility) {
+            let scan = Task.detached(priority: .utility) {
                 Self.storedFilesFailingMetadata(checks)
-            }.value
+            }
+            let failing = await withTaskCancellationHandler {
+                await scan.value
+            } onCancel: {
+                scan.cancel()
+            }
             guard generation == reconciliationGeneration, self.client === client, reconciled else { return }
-            storedFilesVerificationInFlight = false
+            storedFilesVerification = nil
             finishStoredFilesVerification(failing: failing)
         }
     }
 
     /// Size only, never contents: a regular, non-empty file at the recorded length.
     private nonisolated static func storedFilesFailingMetadata(_ checks: [StoredFileCheck]) -> [String] {
-        checks.compactMap { check in
+        var failing: [String] = []
+        for check in checks {
+            if Task.isCancelled { return [] }
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: check.path),
                   attributes[.type] as? FileAttributeType == .typeRegular,
                   let size = (attributes[.size] as? NSNumber)?.int64Value, size > 0,
                   check.exactByteLength.map({ $0 == size }) ?? true
-            else { return check.downloadIdentifier }
-            return nil
+            else {
+                failing.append(check.downloadIdentifier)
+                continue
+            }
         }
+        return failing
     }
 
     private func finishStoredFilesVerification(failing: [String]) {
