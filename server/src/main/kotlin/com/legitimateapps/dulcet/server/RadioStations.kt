@@ -25,6 +25,7 @@ import kotlin.math.sqrt
  */
 class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = ZoneId.systemDefault()) {
     private val log = org.slf4j.LoggerFactory.getLogger("dulcet-radio")
+    /** A genre or decade is pictured by [artistId], one of its artists, or by an album's [coverArt] alone. */
     class Tile(val id: String, val title: String, val kind: String, val coverArt: String? = null, val artistId: String? = null)
     class Section(val id: String, val title: String, val stations: List<Tile>)
     class Page(val id: String, val title: String, val session: String, val songs: List<String>)
@@ -43,6 +44,11 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         private const val OFTEN = 0.3
         /** Listeners an artist's best known songs have, below which its tags are nobody's but the file's. */
         private const val KNOWN = 500.0
+        /** An artist with fewer songs here pictures no genre or decade. */
+        private const val FACE_SONGS = 3
+        /** The least part of an artist's songs that make a decade theirs. */
+        private const val FACE_BELONGS = 0.35
+        private const val FACE_PLAYS = 3.0
         const val ALBUM_GAP = 20
         const val ARTIST_GAP = 8
         /** On an artist station, places between two of the artist's own songs from one album. */
@@ -634,6 +640,11 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     private fun leading(library: RadioLibrary, station: String): List<TasteArtist> {
         library.artists[station.removePrefix("artist:")]?.let { return listOf(TasteArtist(it.name, 1.0)) }
         val genre = library.genres[station.removePrefix("genre:")] ?: return emptyList()
+        return own(library, genre).take(12).mapIndexed { place, artist -> TasteArtist(artist.name, 1 / (1 + 0.1 * place)) }
+    }
+
+    /** The artists [genre] is about, strongest first. */
+    private fun own(library: RadioLibrary, genre: RadioLibrary.Genre): List<RadioLibrary.Artist> {
         // One song is too often tagged wrong to say what else belongs there, and so is an artist hardly anyone knows
         // while there are others.
         val counts = genre.songs.groupingBy { it.artistId }.eachCount().filterValues { it >= FEW }
@@ -647,7 +658,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         fun often() = if (genre.christmas) emptyList() else known.map { it to counts.getValue(it.id).toDouble() / it.songs.size }
             .filter { it.second >= OFTEN }.sortedByDescending { it.second }.take(FEW).map { it.first }.takeIf { it.size > 1 }.orEmpty()
         return near(known).ifEmpty { near(theirs) }.ifEmpty { often() }
-            .sortedWith(compareByDescending<RadioLibrary.Artist> { centrality(it, genre) * it.fame.pow(0.5) }.thenBy { it.id }).take(12).mapIndexed { place, artist -> TasteArtist(artist.name, 1 / (1 + 0.1 * place)) }
+            .sortedWith(compareByDescending<RadioLibrary.Artist> { centrality(it, genre) * it.fame.pow(0.5) }.thenBy { it.id })
     }
 
     fun page(user: String, now: Long = System.currentTimeMillis()): List<Section> {
@@ -656,13 +667,56 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val season = christmas(now)
         val genres = genres(library, listener, season)
         val shown = genres.toSet()
+        val artists = artists(library, listener)
+        // What the library has most of comes first: an app shows the first few and keeps the others behind Show All.
+        val more = library.genres.values.filter { it.songs.size >= MIN_GENRE && it !in shown && (season || !it.christmas) }
+            .sortedWith(compareByDescending<RadioLibrary.Genre> { it.songs.size }.thenBy { it.key })
+        val faces = Faces(library, listener, artists.mapNotNull { it.artistId })
         return listOf(
             Section("yours", "Made for You", yours(library, listener, user)),
-            Section("artists", "Artist Stations", artists(library, listener)),
-            Section("genres", "Stations by Genre", genres.map(::tile)),
-            Section("decades", "Stations by Decade", library.decades.filter { it.value >= MIN_DECADE }.keys.sortedDescending().map { Tile("decade:$it", "${it}s", "decade") }),
-            Section("moreGenres", "More Genres", library.genres.values.filter { it.songs.size >= MIN_GENRE && it !in shown && (season || !it.christmas) }.map(::tile).sortedBy { fold(it.title) }),
+            Section("artists", "Artist Stations", artists),
+            Section("genres", "Stations by Genre", genres.map(faces::tile)),
+            Section("decades", "Stations by Decade", library.decades.filter { it.value >= MIN_DECADE }.keys.sortedDescending().map(faces::tile)),
+            Section("moreGenres", "More Genres", more.map(faces::tile)),
         )
+    }
+
+    /**
+     * What a page's genres and decades are pictured by: a photo of one of their own artists, one the listener plays
+     * before a well-known one, or else a cover. Nobody and no album is on the page twice, and the tiles seen first
+     * choose first, so they are to be asked for in the page's order.
+     */
+    private inner class Faces(private val library: RadioLibrary, private val listener: Listener, shown: List<String>) {
+        private val taken = shown.toHashSet()
+        private val most = listener.artists.values.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
+
+        fun tile(genre: RadioLibrary.Genre): Tile {
+            val own = own(library, genre)
+            return tile("genre:${genre.key}", title(genre), "genre", genre.songs, own.associateWith { centrality(it, genre) * it.fame.pow(0.5) })
+        }
+
+        fun tile(decade: Int): Tile {
+            val songs = decadeSongs(library, decade).map { it.song }
+            val own = songs.groupingBy { it.artistId }.eachCount().mapNotNull { (id, count) -> library.artists[id]?.takeIf { count >= FACE_SONGS }?.let { it to count } }.mapNotNull { (artist, count) ->
+                val share = count.toDouble() / artist.songs.size
+                (artist to share * share * artist.fame.pow(0.5)).takeIf { share >= FACE_BELONGS }
+            }.toMap()
+            return tile("decade:$decade", "${decade}s", "decade", songs, own)
+        }
+
+        private fun tile(id: String, title: String, kind: String, songs: List<Song>, own: Map<RadioLibrary.Artist, Double>): Tile {
+            val face = own.entries.map { (artist, weight) -> artist to weight * (1 + 4 * plays(artist)) }
+                .sortedWith(compareByDescending<Pair<RadioLibrary.Artist, Double>> { it.second }.thenBy { it.first.id }).map { it.first }
+                .firstOrNull { it.id !in taken && ctx.catalog.hasArtistPhoto(it.id, it.mbid) }
+            if (face != null) return Tile(id, title, kind, cover(face), face.id).also { taken.add(face.id) }
+            val named = own.keys.mapTo(HashSet()) { it.id }
+            val album = songs.sortedWith(compareByDescending<Song> { it.artistId in named }.thenByDescending { it.listeners }.thenBy { it.pick.id })
+                .map { it.pick.albumId }.distinct().firstOrNull { it !in taken }
+            return Tile(id, title, kind, album?.also(taken::add)?.let { "al-$it" })
+        }
+
+        /** A song heard once makes nobody's artist. */
+        private fun plays(artist: RadioLibrary.Artist) = (listener.artists[artist.id] ?: 0.0).takeIf { it >= FACE_PLAYS }?.let { sqrt(it / most) } ?: 0.0
     }
 
     private fun cover(artist: RadioLibrary.Artist) = ctx.catalog.artistCoverArt(artist.id, artist.mbid)
@@ -696,7 +750,6 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         return (mine + near + famous).distinct().take(SHELF).map { id -> library.artists.getValue(id).let { Tile(id(it.id), it.name, "artist", cover(it), it.id) } }
     }
 
-    private fun tile(genre: RadioLibrary.Genre) = Tile("genre:${genre.key}", title(genre), "genre")
     private val initials = Regex("\\b(Edm|Idm|Uk|Us|Dj|Mpb|Ebm|Aor)\\b")
     private val possessive = Regex("'S\\b")
     private fun title(genre: RadioLibrary.Genre) = initials.replace(genre.title) { it.value.uppercase() }.replace(possessive, "'s")

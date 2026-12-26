@@ -157,7 +157,7 @@ internal class RadioSource(
         val station = { name: String -> RadioStation(name, name, "genre", StationSource.Genre.storageValue) }
         // The list at the foot holds genres a station can play for a while, as the server's does.
         return genres.take(SHELF).map { station(it.first) } to
-            genres.drop(SHELF).filter { it.second >= MORE_GENRE_SONGS }.map { station(it.first) }.sortedBy { it.title.lowercase() }
+            genres.drop(SHELF).filter { it.second >= MORE_GENRE_SONGS }.map { station(it.first) }
     }
 
     /** OpenSubsonic has no count by decade, so each is asked for as many songs as a station needs. */

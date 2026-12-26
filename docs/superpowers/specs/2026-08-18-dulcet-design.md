@@ -18758,7 +18758,7 @@ sharing the existing item commands while preserving primary Select navigation.
 | `artists` Artist Stations | the caller's ten most played artists, then up to six similar ones, then well-known artists spread over genres; 20 in all, each with at least five songs |
 | `genres` Stations by Genre | 20 genres of at least 50 songs: broad ones first (a genre is narrow when its name holds a bigger one's words, as Indie Rock holds Rock), the caller's own weighted up, never two sharing a word side by side |
 | `decades` Stations by Decade | decades of at least 100 songs, newest first |
-| `moreGenres` | every other genre of at least 50 songs, A to Z |
+| `moreGenres` | every other genre of at least 50 songs, most songs first |
 
 `getDulcetStation` takes `id` (or `artistId` to start that artist's station), `session`, `offset` and `size` (1 to 50,
 default 25) and answers `dulcetStation { id, title, session, song[] }`. The first call may send any random string as
