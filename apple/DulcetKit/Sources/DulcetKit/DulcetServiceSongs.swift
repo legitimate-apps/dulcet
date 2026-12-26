@@ -7,6 +7,9 @@ public struct DulcetServiceWant: Hashable, Sendable {
     public let artist: String
     public let title: String
     public let isrc: String?
+    public let disc: Int?
+    public let track: Int?
+    public let duration: Int?
 }
 
 /// The album such songs are on: the service is asked for it once instead of for each song.
@@ -111,7 +114,7 @@ public final class DulcetServiceSongs {
             guard !next.isEmpty else { return true }
             let wanted = next.map { item in
                 DulcetServiceWant(key: item.id, artist: item.artist ?? "", title: item.title,
-                                  isrc: item.isrc)
+                                  isrc: item.isrc, disc: item.disc, track: item.position, duration: item.duration)
             }
             search?.asked.formUnion(next.map(\.id))
             let before = turn, began = ContinuousClock.now
@@ -149,6 +152,19 @@ struct DulcetOutsideSong {
     var isLacking: Bool { ref == nil && track == nil }
 }
 
+/// An older server, or two separate answers, can give the same recording to two album slots.
+func albumRecordings(_ tracks: [DulcetTrack?], queued: [Int: DulcetTrack] = [:]) -> [DulcetTrack?] {
+    var ids = Set(queued.values.map(\.id))
+    var codes = Set(queued.values.compactMap { $0.streamed?.isrc?.uppercased() })
+    return tracks.enumerated().map { index, track in
+        if let playing = queued[index] { return playing }
+        guard let track, !ids.contains(track.id) else { return nil }
+        if let code = track.streamed?.isrc?.uppercased(), !codes.insert(code).inserted { return nil }
+        ids.insert(track.id)
+        return track
+    }
+}
+
 /// Such a list on its way into the queue. What isn't known when the first song starts comes in later, at its place.
 @MainActor private final class DulcetOutsideQueue {
     let songs: [DulcetOutsideSong]
@@ -174,7 +190,14 @@ struct DulcetOutsideSong {
 
     func isCurrent(in store: DulcetPresentationStore?) -> Bool { store?.librarySession === session && generation == session.readerGeneration }
 
-    func track(_ at: Int) -> DulcetTrack? { queued[at] ?? songs[at].track ?? looked[at] ?? (songs[at].ref == nil ? services?.track(songs[at].item) : nil) }
+    private func resolved(_ at: Int) -> DulcetTrack? { queued[at] ?? songs[at].track ?? looked[at] ?? (songs[at].ref == nil ? services?.track(songs[at].item) : nil) }
+
+    var resolvedTracks: [DulcetTrack?] {
+        let tracks = songs.indices.map(resolved)
+        return album == nil ? tracks : albumRecordings(tracks, queued: queued)
+    }
+
+    func track(_ at: Int) -> DulcetTrack? { album == nil ? resolved(at) : resolvedTracks[at] }
 
     /// Finds the song at `order`'s start, of the server or of the service, and with it whatever else comes in the same answer.
     func find(first order: ArraySlice<Int>) async {
@@ -220,13 +243,14 @@ struct DulcetOutsideSong {
 
     /// Takes the songs known by now and not queued yet, with their places.
     func take() -> [(at: Int, track: DulcetTrack)] {
-        let new = songs.indices.compactMap { at in queued[at] != nil ? nil : track(at).map { (at: at, track: $0) } }
+        let tracks = resolvedTracks
+        let new = songs.indices.compactMap { at in queued[at] != nil ? nil : tracks[at].map { (at: at, track: $0) } }
         new.forEach { queued[$0.at] = $0.track }
         return new
     }
 
     /// The whole list as the queue knows it; empty where a song isn't found.
-    var order: [String] { songs.indices.map { track($0)?.id.rawID ?? "" } }
+    var order: [String] { resolvedTracks.map { $0?.id.rawID ?? "" } }
 
     /// The server's songs and the service's side by side; `found` is called when some are there.
     func fill(from start: Int, _ found: @escaping @MainActor () -> Void) async {
@@ -237,7 +261,7 @@ struct DulcetOutsideSong {
     }
 
     private func lookUpRest(_ found: @MainActor () -> Void) async {
-        for (count, at) in songs.indices.filter({ track($0) == nil && songs[$0].ref != nil }).enumerated() {
+        for (count, at) in songs.indices.filter({ songs[$0].ref != nil && resolved($0) == nil }).enumerated() {
             await look(up: at)
             guard !Task.isCancelled else { return }
             if count % 20 == 0 { found() }
@@ -276,7 +300,8 @@ extension DulcetPresentationStore {
         let page = (selectedDestination, readerPath)
         discoverSongsPlaying = Task { [weak self] in
             // Shuffle names no song, so one that is there opens it.
-            let order = shuffle ? songs.indices.shuffled().sorted { queue.track($0) != nil && queue.track($1) == nil } : Array(songs.indices[start...])
+            let ready = queue.resolvedTracks
+            let order = shuffle ? songs.indices.shuffled().sorted { ready[$0] != nil && ready[$1] == nil } : Array(songs.indices[start...])
             // A service that has hardly any of them, or answers slowly, would keep the listener waiting for minutes.
             let limit = Task { [weak self] in
                 guard (try? await Task.sleep(for: .seconds(30))) != nil, let self, playbackChoice == choice, queue.isCurrent(in: self) else { return }
