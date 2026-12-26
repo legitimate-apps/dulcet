@@ -301,17 +301,17 @@ enum DulcetStrings {
     #if os(macOS)
     static let downloadStoppedNotice = text(
         "download.stopped.retryLimit.mac",
-        "Download stopped after repeated failures. Click the song to try again."
+        "Download stopped after repeated failures. To try again, choose Retry Download in the song's menu."
     )
     #elseif os(tvOS)
     static let downloadStoppedNotice = text(
         "download.stopped.retryLimit.tv",
-        "Download stopped after repeated failures. Select the song to try again."
+        "Download stopped after repeated failures. To try again, choose Retry Download in the song's menu."
     )
     #else
     static let downloadStoppedNotice = text(
         "download.stopped.retryLimit",
-        "Download stopped after repeated failures. Tap the song to try again."
+        "Download stopped after repeated failures. To try again, choose Retry Download in the song's menu."
     )
     #endif
     static let playbackRetryStoppedShort = text(
