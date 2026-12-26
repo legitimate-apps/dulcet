@@ -4,6 +4,22 @@ import Intents
 /// "Play Johnny Cash in Dulcet" where Siri has no Apple Intelligence. DulcetSiriMusic.swift answers the others.
 @MainActor
 final class DulcetSiriKitHandler: NSObject, @preconcurrency INPlayMediaIntentHandling {
+    /// Siri gives finding ten seconds, and the app's start takes several of them. Playing has ten of its own, so what
+    /// isn't found in time after a start is looked for on in there.
+    private static let answerAfterStart = Duration.seconds(4.6)
+    private static let unfinished = "looking"
+    private let started = ContinuousClock.now
+    private var looking: Task<DulcetSpokenMatch?, any Error>?
+
+    /// Nil when time is up first.
+    private func result(of search: Task<DulcetSpokenMatch?, any Error>) async -> Result<DulcetSpokenMatch?, any Error>? {
+        guard ContinuousClock.now - started < .seconds(12) else { return await search.result }
+        var result: Result<DulcetSpokenMatch?, any Error>?
+        Task { result = await search.result }
+        while result == nil, ContinuousClock.now - started < Self.answerAfterStart { try? await Task.sleep(for: .milliseconds(25)) }
+        return result
+    }
+
     func resolveMediaItems(for intent: INPlayMediaIntent) async -> [INPlayMediaMediaItemResolutionResult] {
         if let items = intent.mediaItems, !items.isEmpty { return INPlayMediaMediaItemResolutionResult.successes(with: items) }
         let wish = Self.wish(intent.mediaSearch)
@@ -11,8 +27,15 @@ final class DulcetSiriKitHandler: NSObject, @preconcurrency INPlayMediaIntentHan
             let name = switch wish { case .library: "library"; case .favourites: "favourites"; case .similar: "similar"; default: "anything" }
             return [.success(with: INMediaItem(identifier: name, title: nil, type: .music, artwork: nil))]
         }
+        looking?.cancel()
+        looking = nil
+        let search = Task { try await DulcetSystemActions.shared.find(requests) }
+        guard let result = await result(of: search) else {
+            looking = search
+            return [.success(with: INMediaItem(identifier: Self.unfinished, title: nil, type: .music, artwork: nil))]
+        }
         do {
-            guard let match = try await DulcetSystemActions.shared.find(requests) else { return [.unsupported()] }
+            guard let match = try result.get() else { return [.unsupported()] }
             let type: INMediaItemType = switch match.kind {
             case .song: .song
             case .album: .album
@@ -33,7 +56,13 @@ final class DulcetSiriKitHandler: NSObject, @preconcurrency INPlayMediaIntentHan
         let repeats: DulcetRepeatMode? = switch intent.playbackRepeatMode { case .all: .all; case .one: .one; default: nil }
         do {
             let id = intent.mediaItems?.first?.identifier ?? intent.mediaContainer?.identifier ?? "anything"
-            if let match = DulcetSpokenMatch(token: id) {
+            var match = DulcetSpokenMatch(token: id)
+            if id == Self.unfinished {
+                match = try await looking?.value
+                looking = nil
+                guard match != nil else { return INPlayMediaIntentResponse(code: .failure, userActivity: nil) }
+            }
+            if let match {
                 switch intent.playbackQueueLocation {
                 case .next: try await actions.add(match, next: true)
                 case .later: try await actions.add(match, next: false)
@@ -44,6 +73,9 @@ final class DulcetSiriKitHandler: NSObject, @preconcurrency INPlayMediaIntentHan
                 let next: Bool? = switch intent.playbackQueueLocation { case .next: true; case .later: false; default: nil }
                 try await actions.play(wish, shuffle: shuffle, repeats: repeats, next: next)
             }
+            return INPlayMediaIntentResponse(code: .success, userActivity: nil)
+        } catch is CancellationError {
+            // Something newer was chosen meanwhile and has its way. That is no failure to speak of.
             return INPlayMediaIntentResponse(code: .success, userActivity: nil)
         } catch {
             return INPlayMediaIntentResponse(code: .failure, userActivity: nil)

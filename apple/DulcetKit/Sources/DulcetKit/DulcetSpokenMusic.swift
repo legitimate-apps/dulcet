@@ -370,16 +370,17 @@ final class DulcetSpokenLooking {
 extension DulcetSystemActions {
     /// Plays the nearest thing to what was asked for, and never asks back: somebody may be driving.
     public func play(_ wish: DulcetSpokenWish, shuffle: Bool = false, repeats: DulcetRepeatMode? = nil, next: Bool? = nil) async throws {
+        let previousQueue = store?.currentQueueCheck()
         switch wish {
-        case .anything where next == nil: try await playSomething()
+        case .anything where next == nil:
+            try await playSomething()
+            return await setRepeat(repeats, in: store?.currentQueueCheck())
         case .anything, .library: try await shuffleLibrary(next: next)
         case .favourites: try await playFavourites(shuffle: shuffle, next: next)
         case .similar: try await playSimilar(next: next)
         case let .music(requests):
             if let next {
-                let session = try await readySession(patience: 0)
-                guard let store else { throw Failure.unavailable }
-                let sameQueue = store.currentQueueCheck()
+                let (session, sameQueue) = try await readySessionForQueue(patience: 0)
                 guard let match = try await searchMusic(requests, in: session) else { throw Failure.notFound }
                 return try await add(match, next: next, in: session, into: sameQueue)
             }
@@ -387,7 +388,7 @@ extension DulcetSystemActions {
             guard let match = try await find(requests) else { throw Failure.notFound }
             return try await play(match, shuffle: shuffle, repeats: repeats, after: choice)
         }
-        if next == nil { await setRepeat(repeats) }
+        if next == nil, previousQueue?() != true { await setRepeat(repeats, in: store?.currentQueueCheck()) }
     }
 
     private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "SpokenMusic")
@@ -401,7 +402,26 @@ extension DulcetSystemActions {
         let choice = store?.playbackChoice
         let match = try await searchMusic(requests)
         if let choice, store?.playbackChoice != choice { throw CancellationError() }
+        prepare(match)
         return match
+    }
+
+    /// The songs of what was just found, on their way while Siri still decides to play it.
+    private static var prepared: (id: DulcetProviderItemID, generation: Int, songs: Task<Songs, any Error>)?
+
+    private func prepare(_ match: DulcetSpokenMatch?) {
+        Self.prepared?.songs.cancel()
+        Self.prepared = nil
+        guard let match, [.artist, .album, .playlist].contains(match.kind), let session = store?.librarySession else { return }
+        Self.prepared = (match.id, session.readerGeneration, Task { try await songs(of: match, in: session, startingQueue: true) })
+    }
+
+    private func preparedSongs(of match: DulcetSpokenMatch, in session: DulcetLibrarySession) async -> Songs? {
+        guard let ready = Self.prepared else { return nil }
+        Self.prepared = nil
+        guard ready.id == match.id, ready.generation == session.readerGeneration else { ready.songs.cancel(); return nil }
+        guard let songs = try? await ready.songs.value, !songs.first.isEmpty, ready.generation == session.readerGeneration else { return nil }
+        return songs
     }
 
     private func searchMusic(_ requests: [DulcetSpokenRequest], in known: DulcetLibrarySession? = nil) async throws -> DulcetSpokenMatch? {
@@ -499,7 +519,7 @@ extension DulcetSystemActions {
         // Asking for an artist every morning shouldn't start with the same song every morning.
         let shuffle = shuffle || match.kind == .artist || match.kind == .genre
         let session = try await readySession(patience: 0)
-        var songs = try await songs(of: match, in: session, startingQueue: true)
+        var songs = if let ready = await preparedSongs(of: match, in: session) { ready } else { try await songs(of: match, in: session, startingQueue: true) }
         Self.log.notice("start stage spoken songs \(songs.first.count, privacy: .public)")
         // A refused start leaves the previous queue in place. It must never receive the other albums.
         let previousQueue = store?.currentQueueCheck()
@@ -508,7 +528,7 @@ extension DulcetSystemActions {
         if let place = songs.genrePlace, let session = store?.librarySession {
             store?.queueFeeder.begin(.songs(.songsByGenre(match.title)), named: match.title, queued: songs.first, endingAt: place, in: session)
         }
-        await setRepeat(repeats)
+        await setRepeat(repeats, in: sameQueue)
         guard let rest = songs.rest, let sameQueue else { return }
         songs.rest = nil
         Task { [weak store] in
@@ -520,24 +540,23 @@ extension DulcetSystemActions {
         }
     }
 
-    private func setRepeat(_ wanted: DulcetRepeatMode?) async {
-        guard let store, let wanted else { return }
+    /// For the queue it was said about, and no other that comes meanwhile.
+    private func setRepeat(_ wanted: DulcetRepeatMode?, in sameQueue: (@MainActor () -> Bool)?) async {
+        guard let store, let wanted, let sameQueue else { return }
         for _ in 0..<60 {
-            guard let mode = store.snapshot.nowPlaying?.repeatMode, mode != wanted else {
-                if store.snapshot.nowPlaying != nil { return }
-                try? await Task.sleep(for: .milliseconds(50))
-                continue
+            guard !Task.isCancelled, sameQueue() else { return }
+            if let mode = store.snapshot.nowPlaying?.repeatMode {
+                if mode == wanted { return }
+                store.sendPlaybackControl(.cycleRepeat)
             }
-            store.sendPlaybackControl(.cycleRepeat)
-            try? await Task.sleep(for: .milliseconds(50))
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
         }
     }
 
     /// "Play Hurt next."
     public func add(_ match: DulcetSpokenMatch, next: Bool) async throws {
-        let session = try await readySession(patience: 0)
-        guard let store else { throw Failure.unavailable }
-        try await add(match, next: next, in: session, into: store.currentQueueCheck())
+        let (session, sameQueue) = try await readySessionForQueue(patience: 0)
+        try await add(match, next: next, in: session, into: sameQueue)
     }
 
     private func add(_ match: DulcetSpokenMatch, next: Bool, in session: DulcetLibrarySession,
@@ -549,7 +568,7 @@ extension DulcetSystemActions {
     }
 
     /// What can start now, and what comes behind it.
-    private struct Songs {
+    private struct Songs: Sendable {
         var first: [DulcetTrack]
         var rest: AsyncStream<[DulcetTrack]>?
         var genrePlace: DulcetQueueFeeder.Place?
@@ -625,17 +644,20 @@ extension DulcetSystemActions {
 
     /// Goes on where the music stopped, or shuffles the library where nothing did.
     public func playSomething() async throws {
+        let choice = store?.playbackChoice
         _ = try await readySession(patience: 40)
         guard let store else { throw Failure.connect }
+        // Paused, or something else played, during the wait.
+        if let choice, store.playbackChoice != choice { throw CancellationError() }
         if store.snapshot.nowPlaying != nil { store.sendPlaybackControl(.play) } else { try await shuffleLibrary() }
     }
 
     /// A station from the song that plays.
     public func playSimilar(next: Bool? = nil) async throws {
-        _ = try await readySession()
-        guard let store else { throw Failure.connect }
-        guard let track = store.snapshot.nowPlaying?.current else { throw Failure.nothingPlaying }
-        let choice = next == nil ? store.notePlaybackChoice() : nil, sameQueue = store.currentQueueCheck()
+        let choice = next == nil ? store?.notePlaybackChoice() : nil, playing = store?.snapshot.nowPlaying?.current
+        let (_, sameQueue) = try await readySessionForQueue()
+        if let choice, store?.playbackChoice != choice { throw CancellationError() }
+        guard let store, let track = playing ?? store.snapshot.nowPlaying?.current else { throw Failure.nothingPlaying }
         let songs = try await window(.listenNowStation(track.id)).playableTracks
         try enqueue(songs, kind: DulcetPlaybackSource.station.kind, name: DulcetStrings.stationName(track.title), id: DulcetPlaybackSource.station.id,
                     after: choice, next: next, into: sameQueue)

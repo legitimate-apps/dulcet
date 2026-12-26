@@ -88,12 +88,10 @@ struct DulcetAddCurrentToPlaylistIntent: AudioPlaybackIntent {
     @Parameter(title: "Playlist name") var name: String
     @MainActor func perform() async throws -> some IntentResult { try await DulcetSystemActions.shared.addCurrent(toPlaylist: name); return .result() }
 }
+/// No phrase here stands for something with a name, such as "Play an album in Dulcet": Siri then asks "What's the album name?"
+/// when somebody has just said it. Names are answered by DulcetSiriKit.swift and DulcetSiriMusic.swift.
 struct DulcetShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(intent: DulcetPlayAlbumIntent(), phrases: ["Play an album in \(.applicationName)"], shortTitle: "Play Album", systemImageName: "square.stack")
-        AppShortcut(intent: DulcetPlayArtistIntent(), phrases: ["Play an artist in \(.applicationName)"], shortTitle: "Play Artist", systemImageName: "person")
-        AppShortcut(intent: DulcetPlayPlaylistIntent(), phrases: ["Play a playlist in \(.applicationName)"], shortTitle: "Play Playlist", systemImageName: "music.note.list")
-        AppShortcut(intent: DulcetPlaySongIntent(), phrases: ["Play a song in \(.applicationName)"], shortTitle: "Play Song", systemImageName: "music.note")
         AppShortcut(intent: DulcetResumeIntent(), phrases: ["Resume \(.applicationName)", "Play \(.applicationName)", "Play music in \(.applicationName)", "Play some music in \(.applicationName)"], shortTitle: "Resume", systemImageName: "play.fill")
         AppShortcut(intent: DulcetShuffleLibraryIntent(), phrases: ["Shuffle my library in \(.applicationName)", "Shuffle my music in \(.applicationName)", "Play my music in \(.applicationName)"], shortTitle: "Shuffle Library", systemImageName: "shuffle")
         AppShortcut(intent: DulcetFavouritesIntent(), phrases: ["Play my favorites in \(.applicationName)", "Play my favorite songs in \(.applicationName)"], shortTitle: "Play Favorites", systemImageName: "heart.fill")

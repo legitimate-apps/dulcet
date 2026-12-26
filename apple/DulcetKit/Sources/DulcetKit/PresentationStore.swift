@@ -1087,6 +1087,8 @@ public final class DulcetPresentationStore {
     /// control, a jump or a clear. A request that started earlier (a station's first page) plays
     /// only if no choice came after it.
     public private(set) var playbackChoice = 0
+    /// Bumped only when other music was chosen: Pause leaves the queue that Play Next means.
+    private(set) var queueChoice = 0
     /// Adds songs to a queue started from a whole list before it runs out.
     @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 
@@ -1096,6 +1098,7 @@ public final class DulcetPresentationStore {
     @discardableResult
     public func notePlaybackChoice() -> Int {
         playbackChoice += 1
+        queueChoice += 1
         onPendingPlaybackChoice?()
         return playbackChoice
     }

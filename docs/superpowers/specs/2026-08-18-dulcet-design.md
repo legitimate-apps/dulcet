@@ -9167,7 +9167,14 @@ SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported
 A genre starts with the first portion available, at most 200 songs. With 25 left, the queue reads on
 from the last row reached and shuffles each new portion until the genre ends. An album and a
 playlist play in their order. Play Next and Play Last insert the requested songs, including collections
-such as Favorites, without interrupting the current song. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
+such as Favorites, without interrupting the current song. OBSERVED on an iPhone 11 Pro Max with iOS 27.2.1 (no Apple
+Intelligence), the sentence given to Siri as text, the phone locked and the app not running: an artist, a song, "ALBUM by
+ARTIST", one's own playlist, misspelled names and an artist who is only on the server played after 10 to 17 s, also at LTE and
+3G. Two things failed and are changed since. Siri ended a request 10 s after it began, the app's start included, and said
+"Something went wrong" when the answer "nothing found" came later; after a cold start the app now answers 4.6 s after its own
+start at the latest and goes on looking while Siri has it play, which has ten seconds of its own. And "Play the album X" was
+caught by the App Shortcut "Play an album in Dulcet", so no phrase stands for something with a name any more. ASSUMED: both
+changes on a phone, a spoken voice, and phones with Apple Intelligence.
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections

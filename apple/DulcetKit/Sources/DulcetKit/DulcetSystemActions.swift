@@ -185,8 +185,7 @@ public final class DulcetSystemActions {
 
     public func shuffleLibrary(next: Bool? = nil) async throws {
         let choice = next == nil ? store?.notePlaybackChoice() : nil
-        let session = try await readySession()
-        let sameQueue = store?.currentQueueCheck()
+        let (session, sameQueue) = try await readySessionForQueue()
         let generation = session.readerGeneration
         for _ in 0..<100 where session.myLibrary.availability == .unknown {
             try Task.checkCancellation()
@@ -235,8 +234,7 @@ public final class DulcetSystemActions {
 
     public func playFavourites(shuffle: Bool = false, next: Bool? = nil) async throws {
         let choice = next == nil ? store?.notePlaybackChoice() : nil
-        let session = try await readySession()
-        let sameQueue = store?.currentQueueCheck()
+        let (session, sameQueue) = try await readySessionForQueue()
         let publication = try await window(.favourites, in: session)
         guard !publication.items.isEmpty else { throw Failure.noFavourites }
         try enqueue(publication.playableTracks, kind: .library, name: DulcetStrings.readerFavorites, id: nil, shuffle: shuffle, after: choice, next: next, into: sameQueue)
@@ -266,6 +264,16 @@ public final class DulcetSystemActions {
     }
 
     /// With a `patience` the session is handed over once that is over, connected or not: what is on the device plays without the server.
+    /// The library once it is open, for something meant for the queue there is now. Other music chosen during the wait wins.
+    /// On a cold start the queue itself comes back during the wait, so only a choice counts until then.
+    func readySessionForQueue(patience: Int? = nil) async throws -> (session: DulcetLibrarySession, sameQueue: @MainActor () -> Bool) {
+        let choice = store?.queueChoice
+        let session = try await readySession(patience: patience)
+        guard let store else { throw Failure.connect }
+        if let choice, store.queueChoice != choice { throw CancellationError() }
+        return (session, store.currentQueueCheck())
+    }
+
     func readySession(patience: Int? = nil) async throws -> DulcetLibrarySession {
         var prepared = false
         for turn in 0..<200 {

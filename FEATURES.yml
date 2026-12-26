@@ -6166,11 +6166,11 @@
         },
         "ios": {
           "status": "partial",
-          "reason": "App Intent and App Shortcut source exists; OS delivery and playback proof is pending. tvOS SDK compilation is tracked separately; Google Assistant is tracked with the media library session.",
+          "reason": "Music asked for by name through Siri was seen playing on an iPhone without Apple Intelligence, locked and with the app not running (2026-12-25, by hand). Pending: the same on a phone with Apple Intelligence, favorites and shuffle by voice, and a repeatable proof.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "system-intents-ios-os-trigger-proof",
-            "reason": "App Intent and App Shortcut source exists; OS delivery and playback proof is pending. tvOS SDK compilation is tracked separately; Google Assistant is tracked with the media library session."
+            "reason": "Music asked for by name through Siri was seen playing on an iPhone without Apple Intelligence, locked and with the app not running (2026-12-25, by hand). Pending: the same on a phone with Apple Intelligence, favorites and shuffle by voice, and a repeatable proof."
           }
         },
         "ipados": {
