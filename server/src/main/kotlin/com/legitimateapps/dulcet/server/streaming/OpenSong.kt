@@ -74,7 +74,7 @@ internal class OpenSong(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (synchronized(lock) { move != mine }) continue
+                if (error !is OtherAccount && synchronized(lock) { move != mine }) continue
                 broken = uri
                 // From another account it is not tried again: each try would start the song there.
                 if (++failures >= 4 || error is OtherAccount) {
@@ -99,7 +99,10 @@ internal class OpenSong(
             HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(20)).header("Range", "bytes=$start-").build(), HttpResponse.BodyHandlers.ofInputStream(),
         )
         response.body().use { input ->
-            if (response.statusCode() != 206) throw SongFailure("status ${response.statusCode()}")
+            if (response.statusCode() != 206) {
+                prove()
+                throw SongFailure("status ${response.statusCode()}")
+            }
             synchronized(lock) { if (move != mine) return true; body = input }
             val buffer = ByteArray(16 * 1024)
             var proven = false
@@ -147,6 +150,7 @@ internal class OpenSong(
             while (part == null) {
                 val seen = news.value
                 synchronized(lock) {
+                    if (failure is OtherAccount) throw failure!!
                     if (filled[block] > into) part = blocks[block]!!.copyOfRange(into, minOf(filled[block], into + most))
                     else {
                         failure?.let { throw it }

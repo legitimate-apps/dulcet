@@ -22,6 +22,7 @@ internal class FakeMusicAssistant : AutoCloseable {
     private lateinit var players: Players
     private val playing = mutableMapOf<String, String>()
     val reloads = CopyOnWriteArrayList<String>()
+    val clears = CopyOnWriteArrayList<String>()
     val plays = CopyOnWriteArrayList<String>()
     @Volatile var owner = "member"
     @Volatile var provider: (String) -> String = { it }
@@ -72,7 +73,7 @@ internal class FakeMusicAssistant : AutoCloseable {
                 "null"
             }
             "player_queues/get" -> """{"current_item":{"streamdetails":{"provider":"${provider(playing.getValue(queue))}"}}}"""
-            "player_queues/clear" -> { playing.remove(queue); "null" }
+            "player_queues/clear" -> { playing.remove(queue); clears += queue; "null" }
             else -> return call.answer("{}", 400)
         })
     }

@@ -103,18 +103,21 @@ class ServiceSongsTest {
 
     @Test fun `a connection given to someone else never gets a play request`() = station {
         assistant.owner = "another"
-        assertEquals(HttpStatusCode.TooManyRequests, play(song("first")).status)
+        assertEquals(0, errorCode(song("first")))
         assertTrue(assistant.plays.isEmpty())
     }
 
     @Test fun `a substitute account is refused before the first request and again when sound arrives`() = station {
         assistant.provider = { "another" }
-        assertEquals(HttpStatusCode.TooManyRequests, play(song("first")).status)
+        assertEquals(0, errorCode(song("first")))
+        assertEquals(1, assistant.clears.size)
         assertEquals(0, assistant.reads)
         assistant.provider = { if (assistant.reads == 0) it else "another" }
         val next = song("next")
         ctx.db.write { execute("UPDATE service_song SET size=256 WHERE id=?", next) }
-        assertEquals(HttpStatusCode.TooManyRequests, play(next).status)
+        assertEquals(0, errorCode(next))
+        assertEquals(2, assistant.clears.size)
+        assertEquals(2, assistant.plays.size)
         assertEquals(1, assistant.reads)
     }
 

@@ -435,7 +435,13 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
 
     private suspend fun start(players: Players, player: Players.Player, song: ServiceSong): OpenSong {
         val asked = System.nanoTime()
-        suspend fun prove() { if (players.source(player) != song.instance) throw OtherAccount() }
+        suspend fun prove() {
+            // An instance URI is a preference. Even a later range can be served by a substitute.
+            if (players.source(player) != song.instance) {
+                players.release(player)
+                throw OtherAccount()
+            }
+        }
         // As the person it is for, so it comes from their account.
         suspend fun play() = players.play(player, song.uri) { command, timeout, arguments ->
             checkAccount(song)
@@ -463,9 +469,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private suspend fun size(song: ServiceSong, address: URI, prove: suspend () -> Unit): Long {
         ctx.db.read { single("SELECT size FROM service_song WHERE id=?", song.id) { it.longOrNull("size") } }?.let { return it }
         val response = http.sendAsync(HttpRequest.newBuilder(address).timeout(Duration.ofSeconds(20)).header("Range", "bytes=0-1").build(), HttpResponse.BodyHandlers.discarding()).await()
+        prove()
         val size = response.headers().firstValue("Content-Range").orElse("").substringAfterLast('/').toLongOrNull()
             ?.takeIf { response.statusCode() == 206 && it in 1..MAX_BYTES } ?: throw SongFailure("the song has no length, status ${response.statusCode()}")
-        prove()
         ctx.db.later("size ${song.id}") { execute("UPDATE service_song SET size=? WHERE id=?", size, song.id) }
         return size
     }
@@ -496,7 +502,8 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
             opening.withLock { playing.values.filter { it.song.userId == user && it.song.instance == song.instance && it.song.id != id }.forEach(::close) }
             return TranscodeBusyException()
         }
-        if (temporary(error) || error is OtherAccount) return if (again.put(user, id) == id) trouble else TranscodeBusyException()
+        if (error is OtherAccount) return SubsonicError(0, "Check your ${ServiceKind.name(song.service)} connection before playing this song.", "service-account")
+        if (temporary(error)) return if (again.put(user, id) == id) trouble else TranscodeBusyException()
         // A service whose sign-in ended can answer as though each song were missing.
         if (failures.merge(user, setOf(id), Set<String>::plus)!!.size >= 2) {
             failures.remove(user)
