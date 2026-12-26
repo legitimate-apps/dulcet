@@ -2089,7 +2089,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         preloadLog.append("advanced")
         automaticPreloadFailuresByItem[next.track.id] = nil
         currentRemoteAttemptID = next.corePlan == nil ? nil : next.attemptID
-        boundaryTransportRecoveryAttempt = next.endHeld ? next.attemptID : nil
+        boundaryTransportRecoveryAttempt = routePlaybackWanted ? next.attemptID : nil
         routeRecoveryFailedAtMilliseconds = 0
         currentPlanIsTranscoded = next.corePlan?.isTranscoded ?? false
         // Promoted before its own Ready, the mark waits for that Ready (§29.4).
