@@ -54,6 +54,8 @@ public enum DulcetDiscoverHomeRoute: Hashable, Sendable {
     var playlist: DulcetDiscoverPlaylist?
     var loading = false
     var error: DulcetDiscoverFailure?
+    /// The rows after those shown couldn't be read; Try Again asks for them, not for the whole list.
+    private(set) var moreFailed = false
     // The scroll binding tracks position continuously. Retain the anchor across navigation
     // without invalidating the observable page and its lazy rows on each scroll update.
     @ObservationIgnored var scrollID: String?
@@ -72,9 +74,10 @@ public enum DulcetDiscoverHomeRoute: Hashable, Sendable {
     }
     func open() { if !hasPage { load() } }
     func more() { guard !loading, let cursor = nextCursor else { return }; load(cursor: cursor) }
+    func again() { if moreFailed { more() } else { load() } }
     func load(cursor: String? = nil) {
         let generation = selection.begin()
-        operation?.cancel(); loading = true; error = nil
+        operation?.cancel(); loading = true; error = nil; moreFailed = false
         switch route {
         case let .shelf(id):
             operation = reader.shelf(id: id, cursor: cursor) { [weak self] result in
@@ -104,7 +107,7 @@ public enum DulcetDiscoverHomeRoute: Hashable, Sendable {
     }
     private func failed(_ error: DulcetDiscoverFailure, cursor: String?) {
         if error.code == "cursor-expired", cursor != nil { load(); return }
-        if error.code != "cancelled" { self.error = error }
+        if error.code != "cancelled" { self.error = error; moreFailed = cursor != nil }
     }
     func close() { selection.close(); operation?.cancel(); operation = nil; loading = false }
 }

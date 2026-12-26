@@ -997,6 +997,8 @@ struct DulcetArtworkView: View {
     @State private var loadGeneration = 0
     @State private var retryTask: Task<Void, Never>?
     @State private var loadFinished = false
+    /// The last answer was that there is no picture. What stands in for it stays while it is asked for once more.
+    @State private var hasNoPicture = false
     /// A lazy grid keeps every tile it has drawn, with its state, long after the tile scrolled
     /// away. A tile out of sight therefore holds no picture: the bounded
     /// ``DulcetArtworkMemoryCache`` keeps the recent ones for the way back.
@@ -1114,7 +1116,7 @@ struct DulcetArtworkView: View {
 
     /// There may be a picture, and nobody knows yet: neither it nor the word that there is none has come.
     private var isComing: Bool {
-        artwork.remoteReference != nil && !showsStockPicture && !(loadFinished && isNearViewport)
+        artwork.remoteReference != nil && !showsStockPicture && !hasNoPicture && !(loadFinished && isNearViewport)
     }
 
     /// The server sent its stock picture for this reference.
@@ -1135,7 +1137,10 @@ struct DulcetArtworkView: View {
     private func startLoading() {
         cancelLoading()
         loadFinished = false
-        if decodedReference != artwork.remoteReference { decodedImage = nil }
+        if decodedReference != artwork.remoteReference {
+            decodedImage = nil
+            hasNoPicture = false
+        }
         decodedReference = artwork.remoteReference
         if let reference = artwork.remoteReference, !reference.isSong,
            let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket, allowingOtherSizes: false) {
@@ -1167,6 +1172,7 @@ struct DulcetArtworkView: View {
             switch outcome {
             case .loaded, .loadedFromOtherSize:
                 decodedReference = reference
+                hasNoPicture = false
                 // A made cover is a picture to show, but a collage looks for a real one first.
                 if let onNoPicture, store.isMadeCover(reference) {
                     Task { @MainActor in
@@ -1201,6 +1207,7 @@ struct DulcetArtworkView: View {
                 }
             case .unavailable, .failed:
                 loadFinished = true
+                hasNoPicture = true
                 if let onNoPicture {
                     Task { @MainActor in
                         guard generation == loadGeneration else { return }

@@ -193,7 +193,7 @@ private struct DulcetListAnchoring: ViewModifier {
 func dulcetReaderRetry(_ store: DulcetPresentationStore) {
     guard let session = store.librarySession else { return }
     if session.mode == .deviceOnly {
-        store.submitAccountConnection()
+        store.reconnectAccount()
     } else {
         session.reconnect()
     }
@@ -621,11 +621,13 @@ struct DulcetFavouriteMenuItem: View {
 // MARK: - Playing what a screen shows
 
 extension DulcetPresentationStore {
-    /// Plays `tracks` from `start`, attributed to where they came from.
+    /// Plays `tracks` from `start`, attributed to where they came from. Whoever gives a start has a song somebody tapped,
+    /// unless they say otherwise.
     func playReaderTracks(
         _ tracks: [DulcetTrack],
         startingAt start: DulcetTrack? = nil,
         startIndex: Int? = nil,
+        isSongChosen: Bool = true,
         shuffle: Bool = false,
         sourceKind: DulcetPlaybackQueueSourceKind,
         sourceID: DulcetProviderItemID?,
@@ -648,6 +650,7 @@ extension DulcetPresentationStore {
             sourceID: sourceID,
             sourceDisplayName: sourceName,
             startIndex: resolvedStart,
+            isSongChosen: isSongChosen && !shuffle && (start != nil || startIndex != nil),
             shuffle: shuffle
         ))
     }
@@ -667,15 +670,15 @@ extension DulcetPresentationStore {
         }
     }
 
-    /// The same in My Library, whose songs are all here.
-    func playSong(_ track: DulcetTrack, inMyLibrary songs: [DulcetTrack], sourceName: String, at index: Int? = nil) {
+    /// The same in My Library, whose songs are all here. Its Play begins with the first one, which nobody chose.
+    func playSong(_ track: DulcetTrack, inMyLibrary songs: [DulcetTrack], sourceName: String, at index: Int? = nil, isChosen: Bool = true) {
         let start = index.flatMap { songs.indices.contains($0) ? $0 : nil } ?? songs.firstIndex { $0.id == track.id }
-        playSong(track, inSongs: songs, startIndex: start, from: .myLibrary, sourceName: sourceName) { last in
+        playSong(track, inSongs: songs, startIndex: start, isChosen: isChosen, from: .myLibrary, sourceName: sourceName) { last in
             (songs.map(\.id.rawID).prefix { $0 != last.id.rawID } + [last.id.rawID], 0)
         }
     }
 
-    private func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], startIndex: Int? = nil,
+    private func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], startIndex: Int? = nil, isChosen: Bool = true,
                           from source: DulcetQueueFeeder.Source, sourceName: String, limit: Int = .max,
                           endingAt place: (DulcetTrack) -> (passed: [String], offset: Int)) {
         let picked: (tracks: [DulcetTrack], startIndex: Int?) = startIndex.map {
@@ -683,7 +686,8 @@ extension DulcetPresentationStore {
             return (run.tracks, run.startIndex)
         } ?? (songs.songsRun(around: track), nil)
         let run = Array(picked.tracks.prefix(limit))
-        playReaderTracks(run, startingAt: track, startIndex: picked.startIndex, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        playReaderTracks(run, startingAt: track, startIndex: picked.startIndex, isSongChosen: isChosen,
+                         sourceKind: .library, sourceID: nil, sourceName: sourceName)
         guard let session = librarySession, let last = run.last else { return }
         let (passed, offset) = place(last)
         let list: DulcetLibraryQuery? = if case let .songs(query) = source { query } else { nil }
@@ -868,8 +872,15 @@ extension DulcetPresentationStore {
         readTop(of: model.query, shown: window, count: 500) { [weak self] top in
             guard stillWanted() else { return }
             let tracks = top.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
-            guard let first = tracks.first else { return }
-            self?.playSong(first, inSongs: tracks, from: .songs(model.query), sourceName: sourceName) { _ in (top.passed, top.nextOffset) }
+            guard let first = tracks.first else {
+                // Without the server, what is here may stand anywhere in the list.
+                self?.librarySession?.resolveTracks(of: .downloaded) { [weak self] tracks, _ in
+                    guard stillWanted() else { return }
+                    self?.playReaderTracks(tracks, sourceKind: .library, sourceID: nil, sourceName: DulcetStrings.libraryDownloaded)
+                }
+                return
+            }
+            self?.playSong(first, inSongs: tracks, isChosen: false, from: .songs(model.query), sourceName: sourceName) { _ in (top.passed, top.nextOffset) }
         }
     }
 
@@ -4617,12 +4628,11 @@ extension DulcetPresentationStore {
             guard let lookup = session.reader as? any DulcetLibrarySongLookingUp else {
                 session.post(DulcetStrings.discoverLookupUnavailable); return
             }
-            let generation = session.readerGeneration
+            let stillWanted = beginReaderPlay()
             let requestID = UUID()
             discoverLibraryLookupID = requestID
             discoverLibraryLookup = lookup.lookupLibrarySong(reference) { [weak self, weak session] item in
-                guard let self, let session, session === self.librarySession,
-                      generation == session.readerGeneration, self.discoverLibraryLookupID == requestID else { return }
+                guard stillWanted(), let self, let session, self.discoverLibraryLookupID == requestID else { return }
                 self.discoverLibraryLookupID = nil
                 self.discoverLibraryLookup = nil
                 guard let item, item.id == id, !item.isUnavailableOffline, let track = item.playableTrack else {

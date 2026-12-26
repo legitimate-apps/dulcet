@@ -358,7 +358,10 @@ public struct DulcetSettingsView: View {
         .dulcetAccountAlerts(store: store)
         .id(store.accountPresentationID)
         .onAppear { store.settingsWindowOpen = true }
-        .onDisappear { store.settingsWindowOpen = false }
+        .onDisappear {
+            store.settingsWindowOpen = false
+            store.accountPageClosed()
+        }
         .modifier(DulcetSupportRefresh(support: store.support))
         .modifier(DulcetServerAdminLook(store: store))
         .onChange(of: store.serverAdmin?.isAvailable) { _, there in

@@ -1292,7 +1292,13 @@ Every cached row is keyed by `server_id` (§9.2). Two accounts on one physical s
 `server_id`s.
 
 **Decision (resolves what revision 1 left open):** **queues are per-account, and exactly one account
-is "active" for playback at a time.** A queue may not mix items from different `server_id`s. Account UI lists saved servers directly, with Add Server alongside them. Switching
+is "active" for playback at a time.** A queue may not mix items from different `server_id`s. Account UI lists saved servers directly, with Add Server alongside them. A form
+begun there (another server, another password) never takes the open account's place: covers, downloads and play from
+outside go by the open account while somebody types, and closing the page drops the form and leaves the account as it
+was. A sign-in already on its way goes on, and the page comes back only to say that it failed; a server
+other than the open one is never tried again by itself, except right after the person has allowed the local network
+access it was waiting for. Play from outside takes the place of a form that was begun. On iPhone and
+iPad the keyboard's Return goes on to the first field still empty, and signs in once all three are filled in. Switching
 the active account stops playback, finalizes the current scrobble session, and restores its saved queue
 and resume position; each account keeps its own library and downloads. This
 is chosen because a mixed queue would require per-item credential and capability switching mid-playback
@@ -2113,9 +2119,9 @@ assumed, because the protocol does not expose the cap:
 - Start optimistic — assume the server tolerates playback **plus** one preload.
 - On the **first `Server.Busy` attributable to a preload**, drop that server's budget to **1** and stop
   preloading *transcoded* streams for the rest of the session. Log it; surface it in diagnostics.
-- **The next song is read before its turn** on Apple, for a FLAC: its first 30 s while the link has room for them, and all
-  of it, at most 48 MB, once the playing song asks for nothing more (§28, 2026-12-24). AVFoundation alone leaves it at the
-  first moments until then; other formats it reads whole.
+- **The next song is read before its turn** on Apple: its first 30 s while the link has room for them, and all of it, at
+  most 48 MB, once the playing song asks for nothing more (§28, 2026-12-24 and 2026-12-25). AVFoundation alone leaves it at
+  the first moments until then; only in an MP3 behind another MP3 does it read on by itself.
 - **Preloading a direct-play stream never consumes a transcode slot**, so it continues regardless. The
   budget applies to transcoded plans only, which is also why `PlaybackPlan.transcode` (§9.4) has to be
   known before preload is scheduled.
@@ -3747,6 +3753,13 @@ Previous still move the queue by one entry. The entry is held for the server as 
 (§12.1), and plays when the server answers; only the last entry's end finishes the queue. Repeat One
 holds the same song, and a sleep timer set to the end of the queue does not take the dropout for that end. A saved
 account with no connection has nothing to wait for, and its queue finishes as before.
+
+**A song nobody chose doesn't wait while others are here (Apple, 2026-12-25).** Play on a list, Next or the end of a song can
+bring up a song before the app knows that its server is away. Once it knows, and if that song hasn't sounded, the next one
+that is on this device plays. A song tapped in a list or in Up Next stays: it waits for its server, or shows its failure with
+Try Again, and so does a queue with nothing on this device. Where the app keeps no downloads (Apple TV) nothing changes: a
+connection failure never moves the queue on.
+While the saved account is still signing in, a song waits for the answer first.
 
 A song chosen while the app is still signing in to its saved account waits for that sign-in. It is the
 queue's current song at once, shown as opening, and the song before it falls silent. Pause, a call or a
@@ -9054,6 +9067,20 @@ grey to black, and the count in the header is of the songs that play. A list sta
 only for a missing one whose turn it is. What is found later goes into the queue at its place in the list (`place`): behind the
 nearest song before it that came from the same list, or ahead of the nearest one after it. A queue started from something else
 meanwhile, or cleared, takes none of them. Such a song is never kept, downloaded, counted as the library's or put in a playlist.
+
+**2026-12-25 — The next song is read ahead whatever its format (§12.8).** That AVFoundation reads other formats whole by
+itself is true only behind an MP3. Behind a FLAC that is all here it takes the first three seconds of a queued MP3 and asks
+for nothing more until its turn. OBSERVED on an iPhone simulator, lossless songs at 12 Mbit/s: the next one had been
+exchanged for its 256 kbit/s version, 98,304 bytes of that were read, and in a dead spot that began 69 s later the music
+stopped 2.9 s into it. The loader now reads on in it as it does in a FLAC, in pieces of 128 KB at most, and only while the
+player asks for nothing of the song itself. What it read stays with it until the song is over: the player gets it without
+another request, and waits for a piece that is on its way.
+
+**2026-12-25 — Play on a list in a dead spot goes on with what is on the device (§14.5.1).** OBSERVED in the iPhone simulator
+with a playlist of 15 songs, some of them downloaded: pressed before the app had noticed that the server was silent, Play waited
+at the first song, which wasn't here, for as long as the dead spot lasted. It goes on now with the next song that is here, as it
+would have if the app had known. OBSERVED again with an album of eight songs, the third one downloaded: 21 s until the server
+counted as away, then the third song within 0.5 s.
 
 **2026-12-25 — "Try with Demo Music": a guest account for people without a server (§22.3).** The sign-in page and the
 signed-out Home offer it on iPhone, iPad and Mac. One tap sends `POST /guest` to the project's public demo server

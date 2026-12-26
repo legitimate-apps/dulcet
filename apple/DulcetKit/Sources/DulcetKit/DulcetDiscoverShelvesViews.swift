@@ -153,25 +153,32 @@ struct DulcetDiscoverListView: View {
     }
     var body: some View {
         DulcetReaderPage(title: title, titleInHeader: shelf == nil) { width in
-            DulcetDiscoverStatusView(status: status, prefix: prefix) { page.load() }
+            DulcetDiscoverStatusView(status: status, prefix: prefix) { page.again() }
             if page.hasPage {
                 content(width: width)
                 if page.nextCursor != nil {
                     // The list goes on by itself.
-                    ProgressView().frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget)
-                        .accessibilityIdentifier(prefix + ".more").onAppear { page.more() }
-                        .id(page.nextCursor)
+                    Group {
+                        if page.error != nil {
+                            Button(DulcetStrings.tryAgain) { page.again() }.dulcetForeground(.accentTextOnWindow)
+                        } else {
+                            ProgressView().onAppear { page.more() }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget)
+                    .accessibilityIdentifier(prefix + ".more")
+                    .id(page.nextCursor)
                 }
             } else if page.loading {
                 ProgressView().frame(maxWidth: .infinity, minHeight: DulcetListenNowShelfMetrics.waitingHeight)
                     .accessibilityIdentifier(prefix + ".loading")
             }
         }
-        .dulcetDiscoverConnection(status, prefix: prefix) { page.load() }
+        .dulcetDiscoverConnection(status, prefix: prefix) { page.again() }
         .accessibilityIdentifier(prefix)
         .onAppear { model.open(); page.open() }.onDisappear { page.close(); model.close() }
         .onChange(of: store.librarySession?.isOnline) { _, online in
-            if online == true, page.error?.code == "offline" { page.load() }
+            if online == true, page.error?.code == "offline" { page.again() }
         }
     }
 
