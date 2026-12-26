@@ -956,6 +956,11 @@ public final class DulcetPresentationStore {
         }
     }
 
+    func submitDemo(_ request: DulcetAccountConnectRequest) {
+        // Keep the previous form intact in the submission snapshot in case the guest cancels.
+        source.send(.submitAccountConnection(request))
+    }
+
     public func submitAccountConnection() {
         source.send(.submitAccountConnection(accountFormRequest))
     }
@@ -1075,8 +1080,7 @@ public final class DulcetPresentationStore {
     func leaveDemo() {
         guard isDemoGuest else { return }
         dismissSignOutOffer()
-        signOutOwner = signOutAccountID
-        removeAccountNow(discarding: nil)
+        (source as? any DulcetSavedServerManaging)?.leaveDemo()
     }
 
     /// Sends the unsent changes, then signs out once none are left. If the server cannot be

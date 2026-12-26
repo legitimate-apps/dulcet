@@ -5056,6 +5056,24 @@ final class SavedServerMemoryCredentials: DulcetSavedServerCredentialStoring {
     }
 }
 
+@Test @MainActor
+func leavingConnectingDemoRestoresRefusedAccount() throws {
+    let credentials = SavedServerMemoryCredentials()
+    let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener",
+        password: "fixture", allowLocalHTTP: false)
+    try credentials.save(saved, providerInstanceID: "kept", serverIdentity: "original")
+    let connector = ControlledAccountConnector()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        removeSavedAccountData: { _, _ in Issue.record("The real account must never start deletion"); return false }))
+    connector.complete(.failed(accountFailure(.invalidCredentials)))
+    let before = store.snapshot
+    store.submitDemo(.init(serverURL: DulcetDemoMusic.serverURL, username: "guest-test", password: "guest", allowLocalHTTP: false))
+    #expect(store.isDemoGuest)
+    store.leaveDemo()
+    #expect(store.snapshot == before)
+    #expect(try credentials.load() == saved)
+}
+
 @Test("serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged",
       arguments: [("navidrome", "dulcet"), ("dulcet", "navidrome")]) @MainActor
 func serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged(identities: (String, String)) async throws {

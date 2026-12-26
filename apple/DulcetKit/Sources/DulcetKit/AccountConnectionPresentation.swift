@@ -727,6 +727,7 @@ public protocol DulcetSavedServerManaging: AnyObject {
     func pendingAccountChangeCount() -> Int64?
     var signOutAccountID: String? { get }
     func signOut(discarding count: Int64?, askAgain: @escaping @MainActor (Int64?) -> Void)
+    func leaveDemo()
     func retryFailedReplacement() -> Bool
     /// How many downloads of the account in use would leave with it, as far as it can be read.
     var downloadsOfAccount: Int { get }
@@ -1818,6 +1819,21 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     public var signOutAccountID: String? { providerInstanceID }
+
+    public func leaveDemo() {
+        guard accountRemovalStatus == .idle, pendingConnection == nil else { return }
+        if let id = providerInstanceID, let store = credentialStore as? any DulcetSavedServerCredentialStoring,
+           let saved = savedRecord(id, in: store).request,
+           DulcetDemoMusic.isGuest(serverURL: saved.serverURL, username: saved.username) {
+            signOut(discarding: nil) { _ in }
+        } else if currentSnapshot.accountConnection == .connecting,
+                  DulcetDemoMusic.isGuest(serverURL: currentSnapshot.accountForm.serverURL, username: currentSnapshot.accountForm.username),
+                  let previous = preSubmissionSnapshot {
+            cancelActiveSubmission()
+            currentSnapshot = previous
+            snapshotHandler?(previous)
+        }
+    }
 
     public func signOut(discarding count: Int64?, askAgain: @escaping @MainActor (Int64?) -> Void) {
         guard accountRemovalStatus != .removing, pendingConnection == nil else { return }
