@@ -3551,12 +3551,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     downloadsRemoved = await removeSaved(removedServerID) {
                         guard self.accountRemovalID == removalID, self.generation == removalGeneration,
                               !Task.isCancelled else { return 0 }
-                        self.watchRemovalStep("files_and_rows", id: removalID)
+                        self.accountRemovalWatchdog?.cancel()
+                        self.accountRemovalWatchdog = nil
+                        self.removalStep = "files_and_rows"
+                        self.removalStepStarted = .now
                         let duration = self.accountRemovalTimeout.components
                         return duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000
                     }
                 } else if let downloadController {
-                    self.watchRemovalStep("files_and_rows", id: removalID)
+                    self.watchRemovalStep("transfers", id: removalID)
                     downloadsRemoved = await downloadController.removeAccountData()
                 } else {
                     downloadsRemoved = true
@@ -3596,6 +3599,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 self.completeCommittedRemoval()
             } onCancel: { [weak self] in
                 Task { @MainActor [weak self] in
+                    guard self?.removalStep != "files_and_rows" else { return }
                     self?.failAccountRemoval(removalID)
                 }
             }
@@ -3634,6 +3638,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// Cancels presentation-owned cleanup without waiting for adapter cooperation.
     /// Internal cancellation boundary; no presentation action exposes it yet.
     func cancelAccountRemoval() {
+        guard removalStep != "files_and_rows" else { return }
         accountRemovalTask?.cancel()
     }
 

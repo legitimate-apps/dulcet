@@ -243,6 +243,10 @@ public object AppleMediaBindingClient {
         } finally { opened.close() }
     } catch (_: Throwable) { -1L }
 
+    public fun sweepRetiredFiles(databaseName: String, downloadRootPath: String) {
+        withPolicy(databaseName, downloadRootPath) { it.sweepRetiredFiles(); true }
+    }
+
     /** The caller retires playback and every writer before invoking this account-scoped removal. */
     public fun removeAccountData(databaseName: String, downloadRootPath: String, providerInstanceId: String,
         timeoutMillis: Long): Boolean = withPolicy(databaseName, downloadRootPath) { policy ->
@@ -336,7 +340,10 @@ public object AppleMediaBindingClient {
         try {
             action(DownloadPolicyEngine(opened.database, DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM),
                 keepsResumeDataInFiles = true))
-        } finally { opened.close() }
+        } finally {
+            // A close error cannot undo a committed account removal.
+            runCatching { opened.close() }
+        }
     } catch (_: Throwable) { false }
 }
 

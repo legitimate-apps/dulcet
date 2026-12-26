@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
 parser.add_argument('--source-ref')
-CONTROLS = ['superseded', 'cancelled', 'timeout-reconnect', 'keep-account', 'success', 'reader-closes-first', 'offline-saved-recovery']
+CONTROLS = ['superseded', 'cancelled', 'timeout-reconnect', 'keep-account', 'success', 'reader-closes-first', 'offline-saved-recovery', 'committed']
 parser.add_argument('--control', choices=CONTROLS)
 args = parser.parse_args()
 
@@ -315,6 +315,18 @@ struct Failure: Error, CustomStringConvertible { var description: String }
                     try require(downloads.framingVerificationSessions["resource"]?.session.cancellations == 0,
                                 "stale cleanup cancelled a new account's framing verification")
                 }
+            } else if name == "committed" {
+                let presentation = Presentation()
+                presentation.removeSavedAccountData = { _, begin in
+                    guard begin() > 0 else { return false }
+                    presentation.cancelAccountRemoval()
+                    try? await Task.sleep(for: .milliseconds(80))
+                    return true
+                }
+                presentation.removeAccount()
+                await presentation.accountRemovalTask?.value
+                try require(presentation.finished && presentation.credentialStore?.deletes == 1,
+                            "the deadline or cancellation reopened an account after deletion began")
             } else if name == "timeout-reconnect" {
                 let presentation = Presentation()
                 presentation.downloadController = downloads

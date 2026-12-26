@@ -548,8 +548,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         )
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
+        let databaseName = productionDatabaseName
+        Task.detached(priority: .utility) {
+            AppleMediaBindingClient.shared.sweepRetiredFiles(databaseName: databaseName, downloadRootPath: root.path)
+        }
         return Self(
-            databaseName: productionDatabaseName,
+            databaseName: databaseName,
             downloadRootURL: root,
             sessionConfiguration: configuration
         )
