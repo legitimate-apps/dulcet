@@ -14,6 +14,8 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         /// The server doesn't take this account's sign-in any more. Trying again brings nothing, signing in does.
         case signInRefused
         case deviceRemoved
+        /// A guest of the demo has no sign-in to repeat, only a server of their own to go on with.
+        case demoEnded
         /// Somebody else's server stands at the saved address, as it can on another network. Never an invitation to sign in there.
         case differentServer
     }
@@ -28,6 +30,7 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         case .connecting: DulcetStrings.connecting
         case .signInRefused: DulcetStrings.readerPageSignInRefused
         case .deviceRemoved: DulcetStrings.readerPageDeviceRemoved
+        case .demoEnded: DulcetStrings.demoOver
         case .differentServer: DulcetStrings.readerPageDifferentServer
         }
     }
@@ -35,16 +38,16 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
     public var symbol: String {
         switch cause {
         case .deviceOffline: "wifi.slash"
-        case .serverUnreachable, .connectionFailed, .signInRefused, .deviceRemoved, .differentServer: "exclamationmark.circle"
+        case .serverUnreachable, .connectionFailed, .signInRefused, .deviceRemoved, .demoEnded, .differentServer: "exclamationmark.circle"
         case .connecting: "arrow.triangle.2.circlepath"
         }
     }
     public var offersRetry: Bool { cause != .deviceOffline && cause != .connecting }
-    var isRefused: Bool { cause == .signInRefused || cause == .deviceRemoved }
+    var isRefused: Bool { cause == .signInRefused || cause == .deviceRemoved || cause == .demoEnded }
     /// Trying again brings nothing; the account page says what does.
     var opensAccount: Bool { isRefused || cause == .differentServer }
     var actionTitle: String {
-        isRefused ? DulcetStrings.signInAgain : cause == .differentServer ? DulcetStrings.learnMore : DulcetStrings.tryAgain
+        cause == .demoEnded ? DulcetStrings.demoEnd : isRefused ? DulcetStrings.signInAgain : cause == .differentServer ? DulcetStrings.learnMore : DulcetStrings.tryAgain
     }
 
     /// The path monitor has its own grace. Wait for unanswered requests too, so a
@@ -55,7 +58,7 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         switch cause {
         case .serverUnreachable: .seconds(3)
         case .connecting: .seconds(5)
-        case .deviceOffline, .connectionFailed, .signInRefused, .deviceRemoved, .differentServer: .zero
+        case .deviceOffline, .connectionFailed, .signInRefused, .deviceRemoved, .demoEnded, .differentServer: .zero
         }
     }
 
