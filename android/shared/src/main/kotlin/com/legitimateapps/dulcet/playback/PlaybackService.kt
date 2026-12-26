@@ -244,7 +244,7 @@ class PlaybackService : MediaLibraryService() {
                 playbackEndpointAccount = endpoint
                 return existing
             }
-            releasePlayback()
+            retirePlayback(replacementId = account.id)
         }
         observers
         val service = applicationContext
@@ -439,12 +439,20 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** Ends playback for sign-out (spec §14.7) and always clears the widget, even without a live controller. */
-    fun releasePlayback() {
-        pending?.job?.cancel()
-        removeStart()
+    fun releasePlayback() = retirePlayback()
+
+    private fun retirePlayback(replacementId: String? = null) {
+        // The tap can already belong to the incoming account. Stop also cancels that choice.
+        val keepStart = replacementId != null && pending?.let {
+            it.job.isActive && it.accountId == replacementId && it.generation == AndroidPlaybackController.playbackChoice
+        } == true
+        if (!keepStart) {
+            pending?.job?.cancel()
+            removeStart()
+        }
         SystemArtworkProvider.clearAccount(playbackAccountId)
         PlaybackWidgetState.clear(this)
-        teardownPlayback(stopController = true)
+        teardownPlayback(stopController = !keepStart)
     }
 
     private var delivered: PlaybackStart? = null
