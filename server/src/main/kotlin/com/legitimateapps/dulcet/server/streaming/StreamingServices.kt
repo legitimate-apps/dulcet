@@ -550,7 +550,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     val type = field.text("type")
                     JsonObject(j(
                         "key" to field.text("key"), "type" to if (field["options"].objects().isNotEmpty()) "choice" else when (type) { "secure_string" -> "secret"; "boolean" -> "switch"; in NOTES -> "note"; else -> "text" },
-                        "cookie" to browser?.cookies?.get(field.text("key")), "whole" to (true.takeIf { flow.service == YOUTUBE && isSignIn }), "label" to ServiceWords.label(field.text("key"), field.text("label")), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Get the Key".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to (field.text("required") == "true" || field.text("key") == browser?.cookies?.keys?.first()), "advanced" to (field.text("advanced") == "true"),
+                        "cookie" to browser?.cookies?.get(field.text("key")), "whole" to (true.takeIf { flow.service == YOUTUBE && isSignIn }), "label" to ServiceWords.label(field.text("key"), field.text("label")), "help" to ServiceWords.help(field.text("description")), "link" to (if (field.text("key") == SPOTIFY_KEY) SPOTIFY_KEYS else field.text("help_link")), "linkTitle" to "Spotify Soloist API Key".takeIf { field.text("key") == SPOTIFY_KEY }, "required" to (field.text("required") == "true" || field.text("key") == browser?.cookies?.keys?.first()), "advanced" to (field.text("advanced") == "true"),
                         "value" to when {
                             field.text("key") == CONSENT -> "false"
                             type == "secure_string" -> null
