@@ -115,6 +115,8 @@ public struct DulcetPlaybackQueueIntent: Sendable, Hashable {
     public let sourceID: DulcetProviderItemID?
     public let sourceDisplayName: String
     public let startIndex: Int?
+    /// Somebody tapped the song at `startIndex` itself, rather than Play on the whole list.
+    public let isSongChosen: Bool
     public let shuffle: Bool
     /// Set when the tracks are a station's first songs: the queue then grows from it.
     public let station: DulcetStationQueue?
@@ -125,10 +127,12 @@ public struct DulcetPlaybackQueueIntent: Sendable, Hashable {
         sourceID: DulcetProviderItemID?,
         sourceDisplayName: String,
         startIndex: Int?,
+        isSongChosen: Bool? = nil,
         shuffle: Bool,
         station: DulcetStationQueue? = nil
     ) {
         self.station = station
+        self.isSongChosen = isSongChosen ?? ((startIndex ?? 0) > 0)
         self.tracks = tracks
         self.sourceKind = sourceKind
         self.sourceID = sourceID

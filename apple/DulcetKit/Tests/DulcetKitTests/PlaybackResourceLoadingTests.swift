@@ -2154,6 +2154,38 @@ struct ProgressivePlaybackResourceTests {
         withExtendedLifetime(delegate) {}
     }
 
+    /// The player looks at a queued song's first seconds and leaves it alone until its turn. By then the rest is here, and
+    /// nothing of it is asked for again.
+    @Test(arguments: [false, true]) @MainActor
+    func aQueuedSongIsReadOnWhileThePlayerLeavesIt(bytesComeOnTheWay: Bool) async throws {
+        let body = try Self.nativeMP3Body(), duration = 235.363, second = Int64(Double(body.count) / duration)
+        // Nothing past 18 s until the player has let go of it: on a busy Mac it lets go late.
+        let source = GatedMediaResource(body, until: 18 * second, isRemote: true)
+        let delegate = DulcetAVAssetResourceLoaderDelegate(resource: bytesComeOnTheWay ? StreamedMediaResource(source: source) : source,
+            attemptID: .init("ahead"), expectedContainer: .mp3, traceHandler: nil, failureHandler: { _, _, _ in })
+        let asset = AVURLAsset(url: URL(string: "dulcet-stream://ahead/track.mp3")!)
+        asset.resourceLoader.setDelegate(delegate, queue: DispatchQueue(label: "dulcet.tests.ahead"))
+        _ = try await asset.load(.isPlayable)
+        try #require(await waitFor { !delegate.hasPendingRequests })
+        let looked = source.asked.map(\.start).max() ?? 0
+        try #require(!delegate.isWhole && looked < 20 * second)
+        source.open()
+        for _ in 0..<50 {
+            delegate.readOn(whole: false, duration: duration)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect((25 * second...30 * second).contains(source.asked.map(\.start).max() ?? 0), "Its beginning, while the link isn't free for more")
+        #expect(await waitFor { delegate.readOn(whole: true, duration: duration); return delegate.isWhole })
+        let count = source.asked.count
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset)); player.isMuted = true
+        defer { player.pause(); player.replaceCurrentItem(with: nil); asset.resourceLoader.setDelegate(nil, queue: nil) }
+        await player.seek(to: CMTime(seconds: duration - 20, preferredTimescale: 600))
+        player.play()
+        #expect(await waitFor { player.currentTime().seconds > duration - 19.5 })
+        #expect(source.asked.dropFirst(count).allSatisfy { $0.start <= looked })
+        withExtendedLifetime(delegate) {}
+    }
+
     private static func nativeMP3Body() throws -> Data {
         #if SWIFT_PACKAGE
         let fixture = Bundle.module.url(forResource: "navidrome-reference", withExtension: "mp3", subdirectory: "Fixtures")
@@ -2188,10 +2220,14 @@ struct ProgressivePlaybackResourceTests {
 private final class GatedMediaResource: DulcetPlaybackResourceLoading, @unchecked Sendable {
     private final class Operation: DulcetPlaybackResourceLoadOperation { func cancel() {} }
     private let lock = NSLock(), body: Data
-    private var until: Int64, waiting: [@Sendable () -> Void] = []
+    private var until: Int64, waiting: [@Sendable () -> Void] = [], ranges: [DulcetPlaybackByteRange] = []
     var description: String { "GatedMediaResource" }
+    var asked: [DulcetPlaybackByteRange] { lock.withLock { ranges } }
     var isWaiting: Bool { lock.withLock { !waiting.isEmpty } }
-    init(_ body: Data, until: Int64) { (self.body, self.until) = (body, until) }
+    /// Counts as read over the network.
+    private let isRemote: Bool
+    init(_ body: Data, until: Int64, isRemote: Bool = false) { (self.body, self.until, self.isRemote) = (body, until, isRemote) }
+    func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool { isRemote }
     func load(_ request: DulcetPlaybackResourceLoadRequest,
               completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void) -> any DulcetPlaybackResourceLoadOperation {
         let start = request.range.start, end = min(request.range.endInclusive + 1, start + 65_536, Int64(body.count))
@@ -2199,6 +2235,7 @@ private final class GatedMediaResource: DulcetPlaybackResourceLoading, @unchecke
             completion(.loaded(data: Data(body[Int(start)..<Int(end)]), contentInformation: .init(contentLength: Int64(body.count), supportsByteRanges: true)))
         }
         let isOpen = lock.withLock { () -> Bool in
+            ranges.append(request.range)
             if end > until { waiting.append(answer) }
             return end <= until
         }
@@ -2206,6 +2243,27 @@ private final class GatedMediaResource: DulcetPlaybackResourceLoading, @unchecke
         return Operation()
     }
     func open() { lock.withLock { until = .max; defer { waiting = [] }; return waiting }.forEach { $0() } }
+}
+
+/// Hands its bytes over on the way, and none at the end.
+private final class StreamedMediaResource: DulcetProgressivePlaybackResourceLoading, @unchecked Sendable {
+    let source: GatedMediaResource
+    var description: String { "StreamedMediaResource" }
+    init(source: GatedMediaResource) { self.source = source }
+    func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool { source.observeTransfers(observer) }
+    func load(_ request: DulcetPlaybackResourceLoadRequest,
+              completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void) -> any DulcetPlaybackResourceLoadOperation {
+        source.load(request, completion: completion)
+    }
+    func loadProgressively(_ request: DulcetPlaybackResourceLoadRequest,
+                           receive: @escaping @Sendable (Data, DulcetPlaybackContentInformation) -> Void,
+                           completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void) -> any DulcetPlaybackResourceLoadOperation {
+        source.load(request) { outcome in
+            guard case let .loaded(data, information) = outcome else { return completion(outcome) }
+            receive(data, information)
+            completion(.loaded(data: Data(), contentInformation: information))
+        }
+    }
 }
 
 private final class HandedOver: @unchecked Sendable {

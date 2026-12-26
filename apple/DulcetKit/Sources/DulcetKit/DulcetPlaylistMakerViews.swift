@@ -36,9 +36,9 @@ extension View {
 }
 
 private extension View {
-    /// While this is on screen and `recipe` is being made, how it is going is asked for.
-    func dulcetFollows(_ recipe: DulcetPlaylistRecipe, by maker: DulcetPlaylistMaker?) -> some View {
-        task(id: recipe.isActive) { if recipe.isActive { await maker?.follow(recipe.id) } }
+    /// While this is on screen and `recipe` is being made, how it is going is asked for, and at once when the server is back.
+    func dulcetFollows(_ recipe: DulcetPlaylistRecipe, in store: DulcetPresentationStore) -> some View {
+        task(id: [recipe.isActive, store.connectionTrouble == nil]) { if recipe.isActive { await store.playlistMaker?.follow(recipe.id) } }
     }
 }
 
@@ -69,7 +69,7 @@ struct DulcetPlaylistRecipeArtwork: View {
         .overlay(alignment: .bottomTrailing) { if recipe.isOutline, !recipe.isActive { sign } }
         .overlay { if recipe.isActive { edge } }
         .accessibilityHidden(true)
-        .dulcetFollows(recipe, by: store.playlistMaker)
+        .dulcetFollows(recipe, in: store)
     }
 
     /// In the corner and on the disc where an album has its +.
@@ -417,6 +417,13 @@ struct DulcetPlaylistRequestSheet: View {
                 .contentTransition(.numericText())
                 .animation(.default, value: recipe.considered)
                 .accessibilityIdentifier("dulcet.playlist.request.progress")
+            if store.connectionTrouble == nil, let problem = maker.problem(of: recipe) {
+                Text(problem)
+                    .font(.callout)
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("dulcet.playlist.request.failed")
+            }
             Button(DulcetStrings.playlistCancel) { maker.cancel(recipe) }
                 .disabled(maker.sending.contains(recipe.id))
                 .accessibilityIdentifier("dulcet.playlist.request.cancel")
@@ -429,7 +436,10 @@ struct DulcetPlaylistRequestSheet: View {
     private func make() { maker.make(recipe, asked: asked) }
 
     private var progress: String {
-        guard recipe.state == .working else { return DulcetStrings.playlistWaiting }
+        if let trouble = store.connectionTrouble { return trouble }
+        guard recipe.state == .working else {
+            return maker.absentMaker(of: recipe).map(DulcetStrings.playlistMakerAway) ?? DulcetStrings.playlistWaiting
+        }
         return recipe.considered == 0 ? DulcetStrings.playlistThinking : DulcetStrings.playlistConsidered(recipe.considered)
     }
 
@@ -462,7 +472,7 @@ struct DulcetPlaylistUpdateStatus: View {
                     .buttonStyle(.plain)
                     .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
-                    .dulcetFollows(recipe, by: maker)
+                    .dulcetFollows(recipe, in: store)
                 } else if item.isEditable, recipe.newSongs > 0 {
                     Button(DulcetStrings.playlistUpdateWith(recipe.newSongs), systemImage: "sparkles") { maker.make(recipe) }
                         .buttonStyle(.bordered)

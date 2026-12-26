@@ -2756,6 +2756,10 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private var readsOn = false, readingOn: Task<Void, Never>?
     private var readAhead: PaddedFLAC.ReadAhead?
     private var hasWhole = false
+    /// Up to where the player was given the song from its first byte on, without a gap.
+    private var given: Int64 = 0
+    /// How far ``readOn(whole:duration:)`` has come in a song that isn't a FLAC.
+    private var ahead = PiecesAhead()
     /// How long the song is, while it is to begin in one lot (``DulcetPlaybackLot``).
     private var lotOf: TimeInterval?
     private var stepsAside = false
@@ -2881,6 +2885,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         let data = context.gathered.prefix(count)
         context.gathered = Data(context.gathered.dropFirst(count))
         context.loadingRequest.dataRequest?.respond(with: data)
+        lock.withLock { if context.startOffset <= given { given = max(given, context.handedOffset) } }
         traceHandler?(.responded(requestID: context.requestID, byteCount: count))
     }
 
@@ -2938,8 +2943,9 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     }
 
     /// The song prepared here gets the next piece of its beginning, and once that is here of the rest, if the link is
-    /// free for the `whole` song. A FLAC only: AVFoundation itself reads on in others. A file on this device is whole.
-    func readOn(whole wanted: Bool) {
+    /// free for the `whole` song. A file on this device is whole.
+    func readOn(whole wanted: Bool, duration: TimeInterval?) {
+        guard resource is PaddedFLAC else { return readOnUnasked(whole: wanted, duration: duration) }
         guard latestContentInformation != nil, let song = resource as? PaddedFLAC,
               let whole = lock.withLock({ () -> Bool? in
                   guard !readsOn, !hasWhole else { return nil }
@@ -2963,6 +2969,95 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             if case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
         }
         lock.withLock { if readsOn { readingOn = reading } }
+    }
+
+    /// The same for any other song. Behind an MP3 the player reads on in it by itself, and is left to it. Behind a FLAC it
+    /// asks for three seconds of it, and for nothing more until its turn has come.
+    private func readOnUnasked(whole: Bool, duration: TimeInterval?) {
+        let next = lock.withLock { () -> DulcetPlaybackByteRange? in
+            guard readsNetwork, ahead.comes == nil, !ahead.isOver, let contentInformation,
+                  contentInformation.supportsByteRanges else { return nil }
+            let length = contentInformation.contentLength
+            let beginning = duration.map { $0 > 0 ? Int64(30 * Double(length) / $0) : 0 } ?? 0
+            // As much at a time as of a FLAC, so that the link is judged anew as often.
+            ahead.until = min(length, whole ? Int64(PaddedFLAC.mostWhole) : beginning, here + DulcetPlaybackPieces.largest / 2)
+            return nextPiece()
+        }
+        if let next { bring(next) }
+    }
+
+    /// Up to where the song is here without a gap. Like ``nextPiece()`` only under the lock.
+    private var here: Int64 { max(given, ahead.pieces.last.map { $0.start + Int64($0.data.count) } ?? 0) }
+
+    /// Not while the player reads by itself, or before it had its first look at the song. Short ones, for its turn may
+    /// come in the middle of one.
+    private func nextPiece() -> DulcetPlaybackByteRange? {
+        guard contexts.isEmpty, given >= 16 * 1024, here < ahead.until else { return nil }
+        ahead.comes = .init(start: here, endInclusive: min(ahead.until, here + 128 * 1024) - 1)
+        return ahead.comes
+    }
+
+    private func bring(_ range: DulcetPlaybackByteRange) {
+        let request = DulcetPlaybackResourceLoadRequest(range: range, requiresAudioSignature: false)
+        // Some answers hand their bytes over on the way, and none at the end.
+        let came = OSAllocatedUnfairLock(initialState: Data())
+        let ended: @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void = { [weak self] outcome in
+            if case let .loaded(data, information) = outcome, data.isEmpty {
+                self?.brought(range, .loaded(data: came.withLock { $0 }, contentInformation: information))
+            } else { self?.brought(range, outcome) }
+        }
+        let operation = (resource as? any DulcetProgressivePlaybackResourceLoading)?
+            .loadProgressively(request, receive: { data, _ in came.withLock { $0.append(data) } }, completion: ended)
+            ?? resource.load(request, completion: ended)
+        lock.withLock { if ahead.comes == range { ahead.operation = operation } }
+    }
+
+    private func brought(_ range: DulcetPlaybackByteRange, _ outcome: DulcetPlaybackResourceLoadOutcome) {
+        replies.lock()
+        defer { replies.unlock() }
+        let (next, waiting, isUnheard) = lock.withLock { () -> (DulcetPlaybackByteRange?, [LoadingContext], Bool) in
+            guard ahead.comes == range else { return (nil, [], false) }
+            (ahead.comes, ahead.operation) = (nil, nil)
+            // It may be less than was asked for.
+            if case let .loaded(data, information) = outcome, !data.isEmpty, Int64(data.count) <= range.length,
+               information == contentInformation {
+                ahead.pieces.append((range.start, data))
+                hasWhole = hasWhole || here >= information.contentLength
+            } else { ahead.isOver = true }
+            let waiting = contexts.values.filter { context in defer { context.awaitsPiece = false }; return context.awaitsPiece }
+            return (ahead.isOver ? nil : nextPiece(), waiting, !listening.isAudible)
+        }
+        for context in waiting where owns(context) { loadNextChunk(context) }
+        if let next { bring(next) }
+        // As with a FLAC: a refusal ends the resource. Once the song sounds, its own read finds that out.
+        if case let .failed(error, reason) = outcome, isUnheard { failureHandler(attemptID, error, reason) }
+    }
+
+    /// What is here goes to the player at once, and for a piece that is on its way it waits. False: ask for the next one.
+    private func takesFromAhead(_ context: LoadingContext) -> Bool {
+        replies.lock()
+        defer { replies.unlock() }
+        while owns(context) {
+            let at = context.nextOffset
+            let (piece, information) = lock.withLock { () -> (Data?, DulcetPlaybackContentInformation?) in
+                guard let hit = ahead.pieces.last(where: { $0.start <= at && at < $0.start + Int64($0.data.count) }) else {
+                    context.awaitsPiece = ahead.comes.map { $0.start <= at && at <= $0.endInclusive } == true
+                    return (nil, nil)
+                }
+                let wanted = context.requestsToEnd ? Int64.max : max(0, context.requestedEndExclusive - at)
+                return (hit.data.dropFirst(Int(at - hit.start)).prefix(Int(min(Int64(hit.data.count), wanted))), contentInformation)
+            }
+            guard let piece, let information else { return context.awaitsPiece }
+            if context.contentInformation == nil {
+                context.contentInformation = information
+                fillContentInformation(context.loadingRequest, with: information)
+                traceHandler?(.contentInformationPublished(requestID: context.requestID))
+            }
+            hand(Data(piece), to: context)
+            if context.nextOffset >= information.contentLength ||
+                (!context.requestsToEnd && context.nextOffset >= context.requestedEndExclusive) { complete(context) }
+        }
+        return true
     }
 
     /// What the app holds, as the system counts it against its limit.
@@ -2996,12 +3091,16 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     func drain() {
         replies.lock()
         retired = true
-        let (pending, reading) = lock.withLock {
-            defer { contexts.removeAll() }
-            return (Array(contexts.values), readingOn)
+        let (pending, reading, piece) = lock.withLock {
+            defer {
+                contexts.removeAll()
+                (ahead.comes, ahead.operation) = (nil, nil)
+            }
+            return (Array(contexts.values), readingOn, ahead.operation)
         }
         // Another song may need the link now.
         reading?.cancel()
+        piece?.cancel()
         if !pending.isEmpty { refusedRead = true }
         for context in pending {
             context.loadingRequest.finishLoading(with: URLError(.cancelled))
@@ -3095,7 +3194,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     }
 
     private func loadNextChunk(_ context: LoadingContext) {
-        guard !context.isCancelled, !lock.withLock({ context.isAside = stepsAside; return stepsAside }) else { return }
+        guard !context.isCancelled, !takesFromAhead(context),
+              !lock.withLock({ context.isAside = stepsAside; return stepsAside }) else { return }
         if sizesPieces { size(context) }
         guard let range = Self.nextRange(
             offset: context.nextOffset,
@@ -3333,6 +3433,16 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     }
 }
 
+private struct PiecesAhead {
+    /// In order, and kept as long as the song.
+    var pieces: [(start: Int64, data: Data)] = []
+    /// The one on its way.
+    var comes: DulcetPlaybackByteRange?, operation: (any DulcetPlaybackResourceLoadOperation)?
+    /// Where it stops until it is asked to go on.
+    var until: Int64 = 0
+    var isOver = false
+}
+
 private final class LoadingContext: @unchecked Sendable {
     let loadingRequest: AVAssetResourceLoadingRequest
     let requestID: Int
@@ -3352,6 +3462,8 @@ private final class LoadingContext: @unchecked Sendable {
     var contentInformation: DulcetPlaybackContentInformation?
     /// Its next piece waits. Under the loader's own lock.
     var isAside = false
+    /// It gets that piece from one that is being read on (``DulcetAVAssetResourceLoaderDelegate/readOn(whole:duration:)``).
+    var awaitsPiece = false
 
     private let lock = NSLock()
     private var operation: (any DulcetPlaybackResourceLoadOperation)?
