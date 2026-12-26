@@ -4589,6 +4589,10 @@ private final class InstanceCredentialStore: DulcetProviderInstanceCredentialSto
         persisted = request
         self.providerInstanceID = providerInstanceID
     }
+    func stageReplacement(_ request: DulcetAccountConnectRequest, id: String, serverIdentity: String,
+                          replacing old: String) throws -> @MainActor (Bool) -> Void {
+        { [self] committed in if committed { try? save(request, providerInstanceID: id) } }
+    }
     func delete() throws { persisted = nil }
 }
 
@@ -5020,6 +5024,18 @@ func serverConfirmedIdenticalCanonicalUsernameRetainsMediaAfterTypedCaseChanges(
 @MainActor
 final class SavedServerMemoryCredentials: DulcetSavedServerCredentialStoring {
     private var records: [String: (DulcetAccountConnectRequest, String)] = [:]
+    var refuseReplacement = false
+    func stageReplacement(_ request: DulcetAccountConnectRequest, id: String, serverIdentity: String,
+                          replacing old: String) throws -> @MainActor (Bool) -> Void {
+        if refuseReplacement { throw DulcetCredentialStoreError.interactionNotAllowed }
+        records[id] = (request, serverIdentity)
+        return { [self] committed in
+            if committed {
+                savedProviderInstanceIDs.append(id)
+                providerInstanceID = id
+            } else { records[id] = nil }
+        }
+    }
     private(set) var savedProviderInstanceIDs: [String] = []
     var providerInstanceID: String?
     var serverIdentity: String { providerInstanceID.flatMap { records[$0]?.1 } ?? "" }
@@ -5056,6 +5072,24 @@ final class SavedServerMemoryCredentials: DulcetSavedServerCredentialStoring {
     }
 }
 
+@Test @MainActor
+func leavingConnectingDemoRestoresRefusedAccount() throws {
+    let credentials = SavedServerMemoryCredentials()
+    let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener",
+        password: "fixture", allowLocalHTTP: false)
+    try credentials.save(saved, providerInstanceID: "kept", serverIdentity: "original")
+    let connector = ControlledAccountConnector()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        removeSavedAccountData: { _, _ in Issue.record("The real account must never start deletion"); return false }))
+    connector.complete(.failed(accountFailure(.invalidCredentials)))
+    let before = store.snapshot
+    store.submitDemo(.init(serverURL: DulcetDemoMusic.serverURL, username: "guest-test", password: "guest", allowLocalHTTP: false))
+    #expect(store.isDemoGuest)
+    store.leaveDemo()
+    #expect(store.snapshot == before)
+    #expect(try credentials.load() == saved)
+}
+
 @Test("serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged",
       arguments: [("navidrome", "dulcet"), ("dulcet", "navidrome")]) @MainActor
 func serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged(identities: (String, String)) async throws {
@@ -5071,6 +5105,8 @@ func serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged(identities: (S
         playbackController: playback, downloadController: downloads, providerInstanceIDFactory: { "replacement-id" },
         countAccountDownloads: { _ in 7 }, removeSavedAccountData: { id, _ in
             #expect(playback.disconnectCount > 0, "The player must retire before deletion starts")
+            #expect(credentials.providerInstanceID == "server-a")
+            #expect((try? credentials.load(providerInstanceID: "replacement-id")) == request)
             removed.append(id)
             return true
         })
@@ -5094,7 +5130,15 @@ func serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged(identities: (S
     store.submitAccountConnection()
     connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: request.serverURL,
         canonicalUsername: "alice", serverIdentity: identities.1)))
+    credentials.refuseReplacement = true
     store.confirmServerReplacement()
+    #expect(store.snapshot.accountRemoval == .failed)
+    #expect(removed.isEmpty)
+    #expect(playback.disconnectCount == 0)
+    #expect(try credentials.load() == request)
+    #expect(credentials.serverIdentity == identities.0)
+    credentials.refuseReplacement = false
+    #expect(source.retryFailedReplacement())
     for _ in 0..<100 where credentials.providerInstanceID != "replacement-id" { await Task.yield() }
     #expect(removed == ["server-a"])
     #expect(credentials.providerInstanceID == "replacement-id")
@@ -5602,6 +5646,12 @@ func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
     )
     let store = DulcetPresentationStore(source: source)
 
+    var settingsReads = 0
+    source.onProtectedDataAvailable = {
+        #expect(downloads.configuredAccount == nil)
+        #expect(factory.openedAccounts.isEmpty)
+        settingsReads += 1
+    }
     // Before first unlock: no lost-password or persistence error, nothing configured yet.
     #expect(store.snapshot.state == .accountConnectIdle)
     #expect(store.snapshot.accountConnection == .idle)
@@ -5614,6 +5664,7 @@ func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
     #expect(store.snapshot.state == .accountConnectIdle)
     #expect(store.snapshot.accountConnection == .idle)
 
+    #expect(settingsReads == 0)
     // Once Keychain answers and the app comes to the front, everything restores once.
     credentials.failures = [:]
     session.setForeground(false)
@@ -5632,6 +5683,7 @@ func aLockedKeychainWaitsWithoutErrorAndRestoresOnceWhenUnlocked() throws {
     session.setForeground(true)
     #expect(factory.openedAccounts.count == 1)
     #expect(offlineConfigureCount == 1)
+    #expect(settingsReads == 1)
 }
 
 @Test @MainActor

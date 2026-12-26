@@ -58,6 +58,7 @@ final class DulcetMacSongSelection {
     /// Whether the Songs table is on screen and has read this song.
     @ObservationIgnored var tableHolds: ((DulcetProviderItemID) -> Bool)?
     @ObservationIgnored private var play: (() -> Void)?
+    @ObservationIgnored private var uncovered: (() -> Void)?
     /// What the selected songs' own context menu holds, for the menu bar's Song menu.
     private(set) var menu: (() -> AnyView)?
     /// Where Share Song in the menu bar opens its window.
@@ -74,7 +75,25 @@ final class DulcetMacSongSelection {
         if selected != row { selected = row }
     }
 
+    /// The player covers the page: the menu bar is about its song, and this selection is back when it closes.
+    func cover() {
+        let (selected, others, lead, list, play, menu) = (selected, others, lead, list, play, menu)
+        clear()
+        guard let selected else { return }
+        uncovered = { [weak self] in
+            guard let self else { return }
+            (self.lead, self.list, self.play, self.menu, self.others, self.selected) = (lead, list, play, menu, others, selected)
+        }
+    }
+
+    func uncover() {
+        let back = uncovered
+        uncovered = nil
+        back?()
+    }
+
     func clear() {
+        uncovered = nil
         play = nil
         list = nil
         lead = nil
@@ -88,6 +107,11 @@ final class DulcetMacSongSelection {
     var canPlaySelected: Bool { selected != nil }
 
     func playSelected() { play?() }
+
+    /// Return in `row`. The keyboard stays in a row that Command has just taken out of the selection.
+    fileprivate func playSelected(from row: Row, orElse playRow: () -> Void) {
+        if selected == nil || selected == row && others.isEmpty { playRow() } else { playSelected() }
+    }
 
     func reveal(_ song: DulcetProviderItemID) { songToReveal = song }
 
@@ -148,7 +172,8 @@ final class DulcetMacSongSelection {
 
     /// The menu of a song that is one of several chosen in `list`.
     func menuForSeveral(with song: DulcetProviderItemID, in list: DulcetMacSongList?) -> AnyView? {
-        guard let list, list === self.list, !others.isEmpty, several.contains(where: { $0.id == song }) else { return nil }
+        // `others` first: the row that asks is told when it changes, which `list` can't do.
+        guard !others.isEmpty, let list, list === self.list, several.contains(where: { $0.id == song }) else { return nil }
         return list.menuForSeveral(several)
     }
 
@@ -166,7 +191,7 @@ final class DulcetMacSongSelection {
 
     /// Selects the row under or over `row`, and scrolls it into view.
     func move(from focused: Row, down: Bool) {
-        let row = others.isEmpty ? focused : lead ?? focused
+        let row = selected == nil ? focused : lead ?? focused
         guard let start = anchors.allObjects.first(where: { $0.row == row && $0.window != nil }) else { return }
         if let next = neighbour(of: start, down: down) {
             next.choose()
@@ -276,7 +301,7 @@ private struct DulcetMacSongRowInteraction: ViewModifier {
             // Downloaded or changed since the click: the menu bar offers what the row's own menu does now.
             .onChange(of: track) { _, _ in if selection.selected == row, selection.others.isEmpty { selection.select(row, menu: menu, play: play) } }
             .onKeyPress(.return, phases: .down) { _ in
-                if selection.several(with: row) == nil { play() } else { selection.playSelected() }
+                selection.playSelected(from: row, orElse: play)
                 return .handled
             }
             .onKeyPress(keys: [.upArrow, .downArrow]) { press in

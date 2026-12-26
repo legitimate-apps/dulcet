@@ -13,7 +13,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.legitimateapps.dulcet.core.AndroidAlbumListType
-import com.legitimateapps.dulcet.core.AndroidLibraryCachedReason
 import com.legitimateapps.dulcet.core.AndroidLibraryChangeField
 import com.legitimateapps.dulcet.core.AndroidLibraryChangeOutcome
 import com.legitimateapps.dulcet.core.AndroidLibraryConnection
@@ -344,13 +343,6 @@ public class LibrarySession internal constructor(
 
     private val outcomeRegistration: AndroidLibraryOutcomeRegistration =
         reader.addChangeOutcomeListener { outcome ->
-            // The server's favourites changed. The favourites list is user state, which the catalog
-            // epoch never covers (§16.11), so a list read live earlier in this session no longer
-            // says what the server holds: the next favourites list opened reads it again.
-            if (outcome.field == AndroidLibraryChangeField.Favourite &&
-                ((outcome is AndroidLibraryChangeOutcome.Saved && outcome.sent) || outcome is AndroidLibraryChangeOutcome.Superseded)) {
-                favouritesGeneration += 1
-            }
             latestOutcomes.update { it + (LibraryOutcomeKey(outcome.target, outcome.field) to outcome) }
             observationState.update { it.copy(changeOutcomes = (it.changeOutcomes + outcome).takeLast(MAX_FRAMES)) }
         }
@@ -379,7 +371,7 @@ public class LibrarySession internal constructor(
         // Opening a row reads it, so a screen opens only the rows it draws. Each keeps its place in
         // HOME_ROWS as its name: the same row is the same surface whichever screen opened it.
         if (row !in rows) return@mapIndexedNotNull null
-        LibraryHomeRowSurface(row, openSurface("home.$index", favourites = row == AndroidLibraryHomeRow.Favourites) { listener ->
+        LibraryHomeRowSurface(row, openSurface("home.$index") { listener ->
             reader.openHomeRow(row, listener)
         })
     }
@@ -428,7 +420,7 @@ public class LibrarySession internal constructor(
      * The account's favourites (`getStarred2`, one response, §16.9): artists, then albums, then
      * songs, each carrying any pending change. The caller closes it.
      */
-    public fun openFavourites(): LibrarySurface = openSurface("favourites", favourites = true) { listener ->
+    public fun openFavourites(): LibrarySurface = openSurface("favourites") { listener ->
         reader.openWindow(AndroidLibraryQuery.Starred, listener)
     }
 
@@ -930,47 +922,13 @@ public class LibrarySession internal constructor(
 
     // ---- Surfaces ---------------------------------------------------------------------------------------
 
-    /**
-     * Saved changes are covered only by a completed favourites read, never by scheduling one: a
-     * home row can close and cancel its refresh on the way to the favourites screen. A read covers
-     * the generation it started under, so a change saved during it still needs a later read.
-     * A list already on screen is not re-read, so a heart taken off there leaves its row in place,
-     * hollow, where it can be put back.
-     */
-    private var favouritesGeneration = 0L
-    private var favouritesReadGeneration = 0L
-
     private fun openSurface(
         key: String,
-        favourites: Boolean = false,
         open: ((AndroidLibraryPublication) -> Unit) -> AndroidLibraryWindow,
     ): LibrarySurface {
         lateinit var surface: LibrarySurface
-        var first = favourites
-        var readingFavouritesGeneration: Long? = null
         val window = open { publication ->
             surface.deliver(publication)
-            if (favourites) {
-                val freshness = publication.freshness
-                val reading = freshness == AndroidLibraryFreshness.Loading ||
-                    (freshness is AndroidLibraryFreshness.Cached && freshness.reason == AndroidLibraryCachedReason.Revalidating)
-                if (reading) {
-                    if (readingFavouritesGeneration == null) readingFavouritesGeneration = favouritesGeneration
-                } else {
-                    if (freshness == AndroidLibraryFreshness.Live) {
-                        readingFavouritesGeneration?.let { generation ->
-                            favouritesReadGeneration = maxOf(favouritesReadGeneration, generation)
-                        }
-                    }
-                    readingFavouritesGeneration = null
-                }
-                if (first) {
-                    first = false
-                    if (favouritesReadGeneration < favouritesGeneration && freshness == AndroidLibraryFreshness.Live) {
-                        surface.refresh()
-                    }
-                }
-            }
             // Live content means the reader is reading again while this session still says it
             // reads nothing. A screen says `live` only once a reconnect has run every step (§16.14).
             // - Offline: the reader's own reconnect brought it back — its retry, or the one an

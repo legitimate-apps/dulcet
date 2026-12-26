@@ -23,7 +23,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -312,6 +311,7 @@ internal class LibraryReader(
     }
 
     private val probeNow = Channel<Unit>(Channel.CONFLATED)
+    private var probeRequested = false
     private var askedOnOpen: ComparableTimeMark? = null
 
     /** A page served from cache has no request of its own to notice the server is back. Many shelves open at once ask once. */
@@ -319,6 +319,7 @@ internal class LibraryReader(
         if (!online || !foreground || !serverUnreachable) return
         if (askedOnOpen?.let { it.elapsedNow() < 1.seconds } == true) return
         askedOnOpen = config.monotonic.markNow()
+        probeRequested = true
         probeNow.trySend(Unit)
     }
 
@@ -402,12 +403,11 @@ internal class LibraryReader(
         while (foreground && online && serverUnreachable) {
             val heard = ConnectionNetworkEvents.heardCount()
             val gen = ConnectionNetworkEvents.generation()
-            var left = wait
-            while (left > 0 && ConnectionNetworkEvents.heardCount() == heard && ConnectionNetworkEvents.generation() == gen) {
-                val step = minOf(left, SILENCE_STEP_MILLIS)
-                if (withTimeoutOrNull(step) { probeNow.receive() } != null) break
-                left -= step
+            ConnectionNetworkEvents.signals.await(wait, probeNow) {
+                probeRequested || ConnectionNetworkEvents.heardCount() != heard ||
+                    ConnectionNetworkEvents.generation() != gen
             }
+            probeRequested = false
             // The ping's own answer has cleared the flag by then. Other bytes, which can answer for it, clear nothing.
             launch { if (serverAnswersPing() == true) setServerUnreachable(false, republish = true) }
             wait = if (ConnectionNetworkEvents.generation() != gen) {
@@ -465,10 +465,10 @@ internal class LibraryReader(
                 null
             }
         }
-        var left = config.serverProbeTimeoutMillis
-        while (left > 0 && ping.isActive && ConnectionNetworkEvents.heardCount() == heard) {
-            withTimeoutOrNull(minOf(left, SILENCE_STEP_MILLIS)) { ping.join() }
-            left -= SILENCE_STEP_MILLIS
+        val finished = Channel<Unit>(Channel.CONFLATED)
+        ping.invokeOnCompletion { finished.trySend(Unit) }
+        ConnectionNetworkEvents.signals.await(config.serverProbeTimeoutMillis, finished) {
+            !ping.isActive || ConnectionNetworkEvents.heardCount() != heard
         }
         ping.cancel()
         if (!gateway && ConnectionNetworkEvents.heardCount() != heard) true else says
@@ -507,13 +507,9 @@ internal class LibraryReader(
     private fun watchSilence() {
         if (silence != null || !online || !foreground || serverUnreachable || serverProbe != null) return
         silence = scope.launch {
-            var quiet = 0L
-            var heard = ConnectionNetworkEvents.heardCount()
-            while (quiet < patienceMillis) {
-                delay(minOf(SILENCE_STEP_MILLIS, config.silentRequestMillis))
-                val now = ConnectionNetworkEvents.heardCount()
-                quiet = if (now == heard) quiet + SILENCE_STEP_MILLIS else 0
-                heard = now
+            while (true) {
+                val heard = ConnectionNetworkEvents.heardCount()
+                if (!ConnectionNetworkEvents.signals.await(patienceMillis) { ConnectionNetworkEvents.heardCount() != heard }) break
             }
             silence = null
             suspectServerUnreachable()
@@ -987,7 +983,11 @@ internal class LibraryReader(
         val floor = error.automaticRetryFloorMillis()
         // Before the first epoch the reader starts online, but there is no successful read to refresh.
         if (online && sessionEpoch == null && floor != null) goOffline()
-        if (online) return
+        if (online) {
+            // It answers, so the lists stay as they are; but whoever watches the connection has been told that it failed.
+            if (error is DomainError.Server.Busy && floor != null && (foreground || carVisible)) scheduleReconnectRetry(floor, whileOnline = true)
+            return
+        }
         if (floor == null) {
             settle(ReaderStandstill.Failed(error))
             return
@@ -1010,7 +1010,7 @@ internal class LibraryReader(
      * wait then doubled up to its cap (§16.14). A car screen can still be in front behind a locked
      * phone. Only that screen is revalidated until the app returns to the foreground.
      */
-    private fun scheduleReconnectRetry(floorMillis: Long) {
+    private fun scheduleReconnectRetry(floorMillis: Long, whileOnline: Boolean = false) {
         reconnectRetry?.cancel()
         val base = reconnectRetryDelayMillis
         reconnectRetryDelayMillis = minOf(base * 2, config.reconnectRetryMaxMillis)
@@ -1018,7 +1018,7 @@ internal class LibraryReader(
         reconnectRetry = scope.launch {
             delay(wait)
             reconnectRetry = null
-            if ((foreground || carVisible) && reachable && !online) startReconnect(onlyCar = !foreground)
+            if ((foreground || carVisible) && reachable && (whileOnline || !online)) startReconnect(onlyCar = !foreground)
         }
     }
 
@@ -1446,9 +1446,10 @@ internal class LibraryReader(
      * R1d's hook: a pending local change to these entities must be in the next publication. Called
      * on the reader's thread (enforced), it republishes synchronously, before any request.
      */
-    fun republishPendingChanges(rawIds: Set<String>) {
+    fun republishPendingChanges(rawIds: Set<String>, favourites: Boolean = false) {
         checkConfined()
-        visibleHandles().filter { it.mentionsAny(rawIds) }.forEach { it.republish() }
+        visibleHandles().filter { it.mentionsAny(rawIds) || (favourites && it is ListWindow && it.showsFavourites) }
+            .forEach { it.republish() }
     }
 
     /** Set by [MyLibrary]: null where the server has one list of playlists, or has not said. */
@@ -1484,8 +1485,8 @@ internal class LibraryReader(
     }
 
     /**
-     * Re-reads a one-response list live after the device itself changed it on the server (a
-     * playlist created or deleted), so the cached list and every open screen on it show the server's
+     * Re-reads a one-response list live after the device itself changed it on the server,
+     * so the cached list and every open screen on it show the server's
      * new answer: through an open handle when there is one — which shares the list's lock — else
      * through a detached window that is never published.
      */
@@ -1502,6 +1503,18 @@ internal class LibraryReader(
             return
         }
         ListWindow(this, query, ListRequestSpec.of(query)) { }.revalidate(RevalidateCause.Refresh)
+    }
+
+    internal fun favouritesChanged() {
+        owedListRereads += LibraryQuery.Starred
+        if (online) scope.launch {
+            if (owesListReread(LibraryQuery.Starred)) rereadList(LibraryQuery.Starred)
+        }
+    }
+
+    internal fun favouritesRead() {
+        visibleHandles().filterIsInstance<ListWindow>().filter { it.query is LibraryQuery.Songs && it.showsFavourites }
+            .forEach { it.republish() }
     }
 
     private val owedListRereads = mutableSetOf<LibraryQuery>()
@@ -1573,6 +1586,12 @@ internal class LibraryReader(
         handles += windows
         windows.forEach(ListWindow::start)
         return LibraryHomeHandle(windows)
+    }
+
+    internal fun show(handle: ReaderHandle) {
+        handles += handle
+        handle.start()
+        if (!foreground && reachable && !online && reconnectRetry == null) startReconnect(onlyCar = true)
     }
 
     internal fun closed(handle: ReaderHandle) {
@@ -1695,7 +1714,7 @@ internal class LibraryReader(
         val before = sessionEpoch?.let { ScanStatusReading(it.lastScan, it.scanning) }
         if (watched) startedWaiting()
         val response = try {
-            request().also { ConnectionNetworkEvents.heard() }
+            request().also { if (watched || !it.statusCode.isGatewayStatus) ConnectionNetworkEvents.heard() }
         } catch (cancelled: CancellationException) {
             currentCoroutineContext().ensureActive()
             if (outbox) throw cancelled
@@ -2510,6 +2529,8 @@ internal sealed interface LibraryItem {
         val isrc: String? = null,
         /** Only on the page of a playlist that several people share: who put it in. */
         val addedBy: PlaylistAdder? = null,
+        /** The artist this song is filed under in Downloaded, which can differ from the performer. */
+        val downloadedArtistRawId: String? = null,
     ) : LibraryItem
 
     data class Playlist(
@@ -2569,6 +2590,7 @@ internal sealed interface LibraryItem {
 // ---- Handles ------------------------------------------------------------------------------------------
 
 internal interface LibraryWindowHandle {
+    fun setCovered(value: Boolean)
     val query: LibraryQuery
 
     /**
@@ -2663,6 +2685,8 @@ internal data class PendingUserState(val starred: Boolean? = null, val userRatin
  * publish time. The cache row keeps what the server last said; the overlay is never written into it.
  */
 internal fun interface LibraryMutationOverlay {
+    fun addedFavourites(): Set<CacheListMember> = emptySet()
+
     /** Keyed by kind AND id: ids of different kinds may be equal (an artist and an album both `4`). */
     fun pending(serverId: String, targets: Set<CacheListMember>): Map<CacheListMember, PendingUserState>
 
@@ -2917,9 +2941,6 @@ internal val LIBRARY_BUSY_CAP: Duration = 5.minutes
 
 /** The doublings after which the floor is past [LIBRARY_BUSY_CAP] anyway; bounds the shift. */
 private const val BUSY_MAX_DOUBLINGS = 16
-
-/** How often a silent line is looked at for a sign of the server. */
-private const val SILENCE_STEP_MILLIS = 1_000L
 
 /** The longest a silent line is given, once the server has answered for it more than once. */
 private const val SILENCE_MAX_MILLIS = 24_000L

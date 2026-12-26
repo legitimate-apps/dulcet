@@ -142,6 +142,9 @@ JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
 WHERE d.server_id = ?
 ORDER BY p.enqueue_sequence, d.download_id;
 
+retiringDownloads:
+SELECT file_relative_path FROM download WHERE server_id = ?;
+
 selectDownloadFileNames:
 SELECT download_id, file_relative_path FROM download;
 
@@ -310,6 +313,15 @@ LEFT JOIN offline_media_retention AS r USING (server_id, raw_id, transcode_profi
 WHERE d.server_id = ? AND d.raw_id IN ?
   AND (r.server_id IS NULL OR r.explicit_download = 1 OR r.automatic_download = 1)
 ORDER BY p.enqueue_sequence, d.download_id;
+
+nextDownloadWork:
+SELECT d.download_id, p.retry_not_before_wall_clock
+FROM download AS d
+JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
+LEFT JOIN offline_media_retention AS r USING (server_id, raw_id, transcode_profile)
+WHERE d.server_id = ? AND d.state IN ('queued', 'interrupted', 'downloading')
+  AND (r.server_id IS NULL OR r.explicit_download = 1 OR r.automatic_download = 1)
+ORDER BY p.retry_not_before_wall_clock LIMIT 1;
 
 selectPlayableDownloadsForItem:
 SELECT file_relative_path FROM download

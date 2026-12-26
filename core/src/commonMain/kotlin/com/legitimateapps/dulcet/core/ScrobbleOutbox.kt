@@ -347,6 +347,7 @@ internal class ScrobbleOutboxDeliveryWorker(
             }
             refused.keys.retainAll(pending.map { it.refusedKey() }.toSet())
             pending.forEach { entry ->
+                currentCoroutineContext().ensureActive()
                 val key = entry.refusedKey()
                 val waiting = refused[key]
                 if (waiting != null && monotonicClock.now() < waiting.retryAt) {
@@ -367,6 +368,7 @@ internal class ScrobbleOutboxDeliveryWorker(
                     entry.toSubmittedPlay()
                 }
                 val sent = sender.send(ScrobbleEndpointRequest(event))
+                if (sent is ScrobbleSendResult.Failed) currentCoroutineContext().ensureActive()
                 when (sent) {
                     is ScrobbleSendResult.Sent -> {
                         attemptedEntries += entry

@@ -36,6 +36,8 @@ private struct DulcetScreenStaysOn: ViewModifier {
 struct DulcetLyricsPanel: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var advancing = false
+    @State private var keepsScreenOn = false
     @State private var model = DulcetLyricsModel()
     @State private var anchor = DulcetLyricsClockAnchor(elapsed: .zero, at: .now)
 #if !os(tvOS)
@@ -45,6 +47,7 @@ struct DulcetLyricsPanel: View {
     let track: DulcetTrack
     let elapsed: Duration
     let isPlaying: Bool
+    var progressing = true
     /// The color of the synced lines, for what the panel stands on: the player's artwork or a window.
     let lineColor: DulcetRegisteredContrastPair
     /// Whether the playing track can be sought; a line tap seeks only then.
@@ -88,7 +91,25 @@ struct DulcetLyricsPanel: View {
             .onChange(of: presentationState ?? model.state, initial: true) { _, state in
                 onAvailabilityChanged(state == .none)
             }
-            .modifier(DulcetScreenStaysOn(isWanted: isPlaying && followsSong))
+            .modifier(DulcetScreenStaysOn(isWanted: isPlaying && followsSong && keepsScreenOn))
+            .task(id: progress) {
+                guard isPlaying, followsSong else {
+                    advancing = false
+                    keepsScreenOn = false
+                    return
+                }
+                advancing = progressing
+                if progressing {
+                    keepsScreenOn = true
+                    // The clock extrapolates for at most two seconds after the last report.
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    advancing = false
+                }
+                guard keepsScreenOn else { return }
+                try? await Task.sleep(for: .seconds(progressing ? 8 : 10))
+                if !Task.isCancelled { keepsScreenOn = false }
+            }
             .onAppear {
                 anchor = DulcetLyricsClockAnchor(elapsed: elapsed, at: .now)
                 model.load(DulcetLyricsRequest(track: track), from: reader, opened: true)
@@ -102,6 +123,16 @@ struct DulcetLyricsPanel: View {
             .onChange(of: store.librarySession?.serverAnswers == true) { _, answers in
                 if answers { model.serverAnswersAgain(from: reader) }
             }
+    }
+
+    private struct Progress: Equatable {
+        let playing: Bool
+        let position: Duration?
+    }
+
+    private var progress: Progress {
+        let playing = isPlaying && followsSong
+        return Progress(playing: playing, position: playing && progressing ? elapsed : nil)
     }
 
     /// Lines that move with the song. Whoever scrolls plain lyrics touches the screen anyway.
@@ -153,8 +184,8 @@ struct DulcetLyricsPanel: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .synced(document):
             let status = DulcetLyricsPresentation.status(model.publication)
-            DulcetLyricsClock { now, follow in
-                let position = anchor.position(at: now, playing: isPlaying)
+            DulcetLyricsClock(running: isPlaying && progressing && advancing) { now, follow in
+                let position = anchor.position(at: now, playing: isPlaying && progressing && advancing)
                 let gap = DulcetLyricsPresentation.instrumentalGap(in: document, at: position)
                 let cursor = document.cursor(at: position)
                 return DulcetSyncedLyrics(
@@ -401,6 +432,8 @@ struct DulcetLyricsFollow: Equatable, Sendable {
     /// The last hand scroll's moment; nil while following.
     private var manualScrollAt: Date?
 
+    var resumeAt: Date? { manualScrollAt?.addingTimeInterval(Self.resumeDelay) }
+
     func following(at now: Date) -> Bool {
         guard let manualScrollAt else { return true }
         return now.timeIntervalSince(manualScrollAt) >= Self.resumeDelay
@@ -472,12 +505,24 @@ enum DulcetLyricsDimming {
 
 private struct DulcetLyricsClock<Content: View>: View {
     @State private var follow = DulcetLyricsFollow()
+    @State private var now = Date.now
+    let running: Bool
     let content: (Date, Binding<DulcetLyricsFollow>) -> Content
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.2)) { context in
-            content(context.date, $follow)
-        }
+        content(now, $follow)
+            .task(id: running) {
+                while running, !Task.isCancelled {
+                    now = .now
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+            .task(id: running ? nil : follow.resumeAt) {
+                guard !running, let deadline = follow.resumeAt else { return }
+                let wait = deadline.timeIntervalSinceNow
+                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                if !Task.isCancelled { now = .now }
+            }
     }
 }
 

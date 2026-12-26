@@ -512,6 +512,28 @@ extension PlaybackResourceLoadingTests {
     }
 
     @Test
+    func pauseKeepsTheBeginningOfABrokenReadUntilPlay() async throws {
+        let log = ScriptedRequestLog()
+        let resource = ridingResource(policy: .init(delays: [0.2], budget: 5, silence: 0.1), log: log) { number in
+            guard number == 2 else { return partialAnswer() }
+            return .endedByLostConnection(status: 206, headers: [
+                "Content-Type": "audio/mpeg", "Content-Length": "96", "Content-Range": "bytes 100-195/960"
+            ], body: Data("ID3".utf8))
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        async let pending = load(resource, range: .init(start: 100, endInclusive: 195))
+        for _ in 0..<200 where log.observed.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        resource.setPlaybackPaused(true)
+        resource.wakeTransportRetries(topologyChanged: true)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(log.observed.count == 2)
+        resource.setPlaybackPaused(false)
+        guard case .loaded = await pending else { Issue.record("Play did not resume"); return }
+        #expect(log.observed.last == "bytes=103-195")
+    }
+
+    // Not text/plain: URLSession holds back the head of a short reply of that type to guess what it is.
+    @Test
     func aCut503KeepsTheServersWaitWithoutReportingTheAddress() async {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
@@ -519,7 +541,7 @@ extension PlaybackResourceLoadingTests {
         ScriptedPlaybackURLProtocol.install { request in
             guard log.record(request) == 2 else { return partialAnswer() }
             return .endedByLostConnection(status: 503, headers: [
-                "Content-Type": "text/plain", "Content-Length": "100", "Retry-After": "90"
+                "Content-Type": "application/json", "Content-Length": "100", "Retry-After": "90"
             ], body: Data("maintenance".utf8))
         }
         let authorizer = RouteFeedbackAuthorizer(url: URL(string: "https://source.invalid/stream")!, holdFeedback: false)
@@ -671,7 +693,7 @@ extension PlaybackResourceLoadingTests {
             case 3:
                 status == 429
                     ? .response(status: 429, headers: [:], body: Data("busy".utf8))
-                    : .stalled(status: 503, headers: ["Content-Type": "text/plain", "Retry-After": "1"],
+                    : .stalled(status: 503, headers: ["Content-Type": "application/json", "Retry-After": "1"],
                                body: Data("busy".utf8))
             default:
                 .response(status: 206, headers: ["Content-Type": "audio/mpeg", "Content-Range": "bytes 140-195/960",
