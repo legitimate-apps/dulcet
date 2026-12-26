@@ -262,6 +262,12 @@
     },
     {
       "file": "core/src/androidMain/kotlin/com/legitimateapps/dulcet/core/AndroidPlaybackController.kt",
+      "kind": "equality",
+      "type": "sameAccount",
+      "source": "store, previous, expected"
+    },
+    {
+      "file": "core/src/androidMain/kotlin/com/legitimateapps/dulcet/core/AndroidPlaybackController.kt",
       "kind": "transport_snapshot",
       "type": "PlaybackWireClient",
       "source": "expected"
