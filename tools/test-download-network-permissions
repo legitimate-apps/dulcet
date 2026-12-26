@@ -48,7 +48,7 @@ __PARAMETERS__
     return parameters
 }
 ''' + source[source.index('private extension URL {'):source.index('private extension URLSessionTask {')] + r'''
-struct DulcetProviderItemID { let rawID: String }
+struct DulcetProviderItemID { let rawID: String; let providerInstanceID = "account" }
 enum DulcetDownloadState: String { case downloading, downloaded, stale }
 struct ApplePreparedDownloadDto {
     var routeBaseUrl = "https://alternate.example.invalid/music"
@@ -64,6 +64,7 @@ struct ApplePreparedDownloadDto {
     func discardResumeData(downloadIdentifier: String) { discardedResumeData = true }
     func isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Int64) -> Bool { true }
     func status(rawId: String) -> (errorKind: String?, state: String) { (nil, "downloading") }
+    func releasePreparedDownload(downloadIdentifier: String) {}
     func canStartDownload(downloadIdentifier: String) -> Bool { ownsDownloadTask(downloadIdentifier: downloadIdentifier) }
     func ownsDownloadTask(downloadIdentifier: String) -> Bool { downloadIdentifier == "same-download-id" }
     func allowsRestoredRequest(url: String) -> Bool { true }
@@ -72,30 +73,7 @@ struct ApplePreparedDownloadDto {
         (nil, useResumeData ? NSData(data: Data([1])) : nil)
     }
 }
-struct DownloadTaskStamp {
-    let downloadIdentifier: String
-    let credentialGeneration: Int64?
-    let serverIdentity: String?
-    let routeBaseURL: String?
-    var encoded: String {
-        guard let credentialGeneration, let serverIdentity, !serverIdentity.isEmpty else { return downloadIdentifier }
-        if let routeBaseURL, !routeBaseURL.isEmpty {
-            return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)\n\(routeBaseURL)"
-        }
-        return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)"
-    }
-    static func decode(_ value: String) -> DownloadTaskStamp? {
-        let parts = value.split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false)
-        guard let first = parts.first, !first.isEmpty else { return nil }
-        if parts.count >= 3, let gen = Int64(parts[1]), !parts[2].isEmpty {
-            let route = parts.count == 4 && !parts[3].isEmpty ? String(parts[3]) : nil
-            return DownloadTaskStamp(downloadIdentifier: String(first), credentialGeneration: gen,
-                serverIdentity: String(parts[2]), routeBaseURL: route)
-        }
-        return DownloadTaskStamp(downloadIdentifier: String(first), credentialGeneration: nil,
-            serverIdentity: nil, routeBaseURL: nil)
-    }
-}
+''' + source[source.index('private struct DownloadTaskStamp {'):source.index('private extension URL {')].replace('private struct DownloadTaskStamp', 'struct DownloadTaskStamp') + r'''
 extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
 @MainActor final class SessionTask {
     static var next = 0
@@ -221,6 +199,7 @@ __REFUSAL__
     func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil, routeBaseURL: String? = nil, receivedBytes: Int64 = 0) { pausedForWiFi = true; keptData = resumeData }
     func status(for item: DulcetProviderItemID) -> DulcetDownloadState { .downloading }
     func publish(_ state: DulcetDownloadState, for item: DulcetProviderItemID) {}
+    func waitingForRouteReport(_ base: String?) -> Bool { false }
     func scheduleNextDownload() { scheduledNext = true }
     func finishBackgroundEventsIfReady() {}
     func probe(_ message: String) {}

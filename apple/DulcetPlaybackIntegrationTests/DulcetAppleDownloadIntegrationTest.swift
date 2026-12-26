@@ -1401,6 +1401,11 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
     }
 
     func testRemovingAndRequestingAgainStartsOnlyTheNewDownload() async throws {
+        try await removeProtectedDownload(requestBeforeDelivery: true)
+        try await removeProtectedDownload(requestBeforeDelivery: false)
+    }
+
+    private func removeProtectedDownload(requestBeforeDelivery: Bool) async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
         let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
@@ -1421,9 +1426,13 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         try await waitUntil(timeout: .seconds(5), failureMessage: "Real core preparation did not complete") { held != nil }
         let deliver = try XCTUnwrap(held)
         controller.preparedDownloadDelivery = nil
+        let playing = controller.cachingResource(DulcetLocalFilePlaybackResource(fileURL: audioURL,
+            exactByteLength: Int64(audio.count)), track: track, expectedContainer: .mp3)
+        defer { withExtendedLifetime(playing) {} }
         XCTAssertTrue(controller.removeDownload(track.id).removedRawIDs.contains(track.id.rawID))
-        controller.requestDownload(track)
+        if requestBeforeDelivery { controller.requestDownload(track) }
         deliver()
+        if !requestBeforeDelivery { controller.requestDownload(track) }
         try await waitUntil(timeout: .seconds(5), failureMessage: "The new download did not finish") {
             controller.status(for: track.id).isLocallyPlayable
         }

@@ -931,6 +931,10 @@ internal class DownloadPolicyEngine(
         if (retention(identity)?.isDeferredRemoval == true || (row.state != DownloadState.Complete && row.state != DownloadState.Stale)) {
             return OfflinePlaybackPlanResult.NotDownloaded
         }
+        return storedFilePlan(row)
+    }
+
+    private fun storedFilePlan(row: DownloadRecord): OfflinePlaybackPlanResult {
         if (!files.destinationExists(row)) return OfflinePlaybackPlanResult.MissingFile
         val exactLength = row.exactByteLength ?: return OfflinePlaybackPlanResult.MissingFile
         return OfflinePlaybackPlanResult.Available(
@@ -1408,7 +1412,7 @@ internal class DownloadPolicyEngine(
         val row = store.byIdentity(identity) ?: return null
         return when (row.state) {
             DownloadState.Complete, DownloadState.Stale -> {
-                val plan = offlinePlaybackPlan(identity)
+                val plan = storedFilePlan(row)
                 if (plan is OfflinePlaybackPlanResult.Available && verifyOffline(plan.plan) == OfflinePlaybackVerification.Valid) {
                     row
                 } else {
