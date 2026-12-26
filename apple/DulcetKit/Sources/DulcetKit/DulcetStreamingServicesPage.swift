@@ -262,9 +262,13 @@ private struct DulcetStreamingStepSheet: View {
             if let code = services.step?.code {
                 Text(code).font(.largeTitle.monospaced().weight(.semibold)).dulcetSelectableText()
             }
+            if let text = services.step?.text {
+                Text(text).multilineTextAlignment(.center).dulcetForeground(.secondaryTextOnWindow)
+            }
             Button(DulcetStrings.signIn) { show(services.step?.url) }
                 .buttonStyle(.dulcetProminent).buttonBorderShape(.capsule).controlSize(.large)
         }
+        .padding(.horizontal, DulcetSpacing.xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
