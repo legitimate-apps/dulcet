@@ -751,7 +751,7 @@ public final class DulcetPresentationStore {
         source.send(.editAccountForm(accountFormRequest))
     }
 
-    private var accountFormRequest: DulcetAccountConnectRequest {
+    var accountFormRequest: DulcetAccountConnectRequest {
         DulcetAccountConnectRequest(
             serverURL: accountServerURL,
             username: accountUsername,
