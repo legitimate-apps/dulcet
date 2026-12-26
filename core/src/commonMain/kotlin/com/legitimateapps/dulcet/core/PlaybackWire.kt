@@ -1047,12 +1047,12 @@ private fun String.toPlaybackDeliveryProtocolOrNull(): PlaybackDeliveryProtocol?
 
 /** One `getSong` answer, read where it is asked for and never kept. A zero or an empty text is the server not knowing. */
 internal class SourceSong(private val song: JsonObject) {
-    val bitRateKbps: Int? get() = number("bitRate")?.toInt()
-    val sampleRateHz: Int? get() = number("samplingRate")?.toInt()
-    val bitDepth: Int? get() = number("bitDepth")?.toInt()
-    val channels: Int? get() = number("channelCount")?.toInt()
+    val bitRateKbps: Int? get() = integer("bitRate")
+    val sampleRateHz: Int? get() = integer("samplingRate")
+    val bitDepth: Int? get() = integer("bitDepth")
+    val channels: Int? get() = integer("channelCount")
     val sizeBytes: Long? get() = number("size")
-    val year: Int? get() = number("year")?.toInt()
+    val year: Int? get() = integer("year")
     val plays: Long? get() = number("playCount")
     val genre: String? get() = text("genre")
     val composer: String? get() = text("displayComposer")
@@ -1060,6 +1060,7 @@ internal class SourceSong(private val song: JsonObject) {
     val addedAtEpochMillis: Long? get() = text("created")?.let(::parseIsoInstantMillis)
     val playedAtEpochMillis: Long? get() = text("played")?.let(::parseIsoInstantMillis)
 
+    private fun integer(name: String): Int? = number(name)?.takeIf { it <= Int.MAX_VALUE }?.toInt()
     private fun number(name: String): Long? = (song[name] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 }
     private fun text(name: String): String? = song.requiredString(name)?.takeIf(String::isNotBlank)
 }
