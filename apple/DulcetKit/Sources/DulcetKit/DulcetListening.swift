@@ -195,14 +195,16 @@ struct DulcetListenQuestion: Codable, Sendable {}
                     self.send(link.stateForNewcomers, to: .only(context.source))
                 }
             },
-            Task { [weak link] in
+            Task { [weak self, weak link] in
                 try? await Task.sleep(for: .milliseconds(300))
-                while !Task.isCancelled {
+                for _ in 0..<20 where !Task.isCancelled {
                     guard link?.askIfNeeded({
                         messenger.send(DulcetListenQuestion(), to: .all) { @Sendable _ in }
                     }) == true else { return }
                     try? await Task.sleep(for: .seconds(1))
                 }
+                guard !Task.isCancelled, let link, link.needsQueue, self?.link === link else { return }
+                self?.leave()
             },
         ]
         // Used once per player, on the engine's queue.
