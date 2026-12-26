@@ -378,7 +378,7 @@ public class AndroidPlaybackController internal constructor(
             field = value
             if (!value) {
                 cancelAutoplayWait()
-                waitingGuard.release()
+                releaseIdleOutput()
             }
         }
     /**
@@ -1588,6 +1588,12 @@ public class AndroidPlaybackController internal constructor(
 
     /** True while a new queue is resolving: the core still holds the queue it will replace. */
     private fun queueLoading(): Boolean = lookupChoice() != null || resolution?.isActive == true
+
+    private fun releaseIdleOutput() {
+        if (wantsPlay) return
+        // A new lookup can still be using the outgoing song's focus when that song or its wait ends.
+        if (lookupChoice()?.player === this) waitingGuard.releaseWakeLock() else waitingGuard.release()
+    }
 
     private fun protectStart() {
         if (waitingGuard.isActive) return
@@ -2956,6 +2962,7 @@ public class AndroidPlaybackController internal constructor(
 
             fun drop() {
                 output?.release()
+                player?.releaseIdleOutput()
                 if (additions.isNotEmpty()) player?.reportDropped(additions.sumOf { it.tracks.size })
                 additions.clear()
                 player = null
@@ -2969,13 +2976,13 @@ public class AndroidPlaybackController internal constructor(
             val previous = pendingChoice
             pendingChoice = pending?.let { PendingChoice(it, accountId, context) }
             val choice = ++playbackChoice
+            previous?.job?.cancel()
+            previous?.drop()
             // An outgoing player already has focus. A second request would pause it.
             if (requestFocus) pendingChoice?.let { next ->
                 if (instances.none { !it.closed && it.waitingGuard.isActive } && next.output?.requestFocus() == false)
                     next.job.cancel()
             }
-            previous?.job?.cancel()
-            previous?.drop()
             return choice
         }
 
