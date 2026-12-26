@@ -331,6 +331,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         table.delegate = self
         table.target = self
         table.doubleAction = #selector(doubleClicked)
+        table.onShown = { [weak self] in self?.tellKeptSelection() }
         table.onReturn = { [weak self] in self?.playSelection() }
         table.onName = { [weak self] in self?.go(toName: $0) }
         table.canDelete = { [weak self] in self?.removable.isEmpty == false }
@@ -663,6 +664,12 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         if !isMatching { tellSelection() }
+    }
+
+    /// The rows chosen before another page was opened from here are still chosen, and a click on one of them changes nothing for AppKit.
+    private func tellKeptSelection() {
+        guard let table, table.window != nil, !isCovered, store.songSelection.selected == nil, !table.selectedRowIndexes.isEmpty else { return }
+        tellSelection()
     }
 
     private func tellSelection() {
@@ -1004,11 +1011,23 @@ struct DulcetMacSongsMenu: View {
 
 final class DulcetMacSongNSTableView: NSTableView {
     fileprivate var onReturn: () -> Void = {}
+    fileprivate var onShown: () -> Void = {}
     /// The letters typed so far. AppKit's own type-to-select forgets them at a song that is not read yet.
     var onName: (String) -> Void = { _ in }
     fileprivate var canDelete: () -> Bool = { false }
     fileprivate var onDelete: () -> Void = {}
     fileprivate var menuForRow: (Int, NSEvent) -> NSMenu? = { _, _ in nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Not inside the update that brings the page back.
+        if window != nil { DispatchQueue.main.async { [weak self] in self?.onShown() } }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        onShown()
+    }
 
     /// Edit > Delete.
     @objc func delete(_ sender: Any?) { onDelete() }
