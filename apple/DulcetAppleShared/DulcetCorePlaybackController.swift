@@ -1568,6 +1568,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         if !fromAddition { queueGeneration += 1 }
+        if transition.startDirective != nil { listenLink?.pickedQueue() }
         Self.startLog.notice("start stage directive")
         if let directive = transition.startDirective, directive.shouldAutoPlay {
             artworkFetchGate?.beginOpening(id: directive.attemptId)
@@ -1762,6 +1763,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func send(_ intent: DulcetPlaybackControlIntent) {
+        if listenLink?.waiting != nil, intent != .next, intent != .previous { return }
         // A failed offline setup leaves no account, even if the core retains an old session.
         guard account != nil else { return publishFailure() }
         guard let snapshot = queueClient.snapshot().snapshot else { return }
@@ -2099,6 +2101,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     @discardableResult
     func edit(_ intent: DulcetQueueEditIntent) -> Bool {
+        guard applyQueueIntent(intent) else { return false }
+        switch intent {
+        case .jump, .goOn: break
+        default: listenLink?.queueChanged()
+        }
+        return true
+    }
+
+    private func applyQueueIntent(_ intent: DulcetQueueEditIntent) -> Bool {
         switch intent {
         case let .playNext(addition):
             return enqueue(addition, mode: "playNext")
@@ -2134,7 +2145,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return applyEdit(queueClient.clearUpcoming())
         case let .jump(entryID):
             let transition = queueClient.jumpTo(queueEntryId: entryID.rawValue, allowUnavailable: permitsRemoteProbe)
-            guard transition.errorKind == nil else { return false }
+            guard transition.errorKind == nil, transition.startDirective != nil else { return false }
+            listenLink?.pickedEntry()
             if let directive = transition.startDirective, directive.shouldAutoPlay {
                 artworkFetchGate?.beginOpening(id: directive.attemptId)
             }
@@ -2311,7 +2323,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let transition = queueClient.enqueue(insertion: ApplePlaybackQueueInsertionDto(
             items: tracks.map { Self.queueItem($0) }, sourceKind: DulcetPlaybackQueueSourceKind.library.rawValue, sourceRawId: nil,
             sourceDisplayName: DulcetPlaybackStrings.listeningTogether, mode: "playLater"
-        ), allowUnavailable: permitsRemoteProbe)
+        ), allowUnavailable: true)
         guard transition.errorKind == nil else { return }
         named(queueClient.snapshot().snapshot?.entries.map(\.queueEntryId).filter { !before.contains($0) } ?? [])
         applyEdit(transition)
@@ -2331,12 +2343,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func listenJump(to id: String, plays: Bool) {
-        let transition = queueClient.jumpTo(queueEntryId: id, allowUnavailable: permitsRemoteProbe)
+        let transition = queueClient.jumpTo(queueEntryId: id, allowUnavailable: true)
         guard transition.errorKind == nil else { return }
         startShared(transition, plays: plays && !listenWaitsForPlay)
     }
 
     func listenStepOut() {
+        resetRouteRecovery()
         retireStart()
         abandonPreload(reason: "listening-missing")
         execute(.stop(commandID: commandID("listening-missing")))
@@ -2348,7 +2361,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let transition = queueClient.replaceAndStart(request: ApplePlaybackQueueRequestDto(
             items: tracks.map { Self.queueItem($0) }, sourceKind: DulcetPlaybackQueueSourceKind.library.rawValue,
             sourceRawId: nil, sourceDisplayName: DulcetPlaybackStrings.listeningTogether, startIndex: Int32(index), shuffle: false, station: nil
-        ), allowUnavailable: permitsRemoteProbe)
+        ), allowUnavailable: true)
         guard transition.errorKind == nil else { return publishFailure() }
         queueGeneration += 1
         named(queueClient.snapshot().snapshot?.entries.map(\.queueEntryId) ?? [])
@@ -3095,7 +3108,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if case .engineTornDown = event {
             abandonPreload(reason: "engine-torn-down")
         }
-        if case .endedNaturally = event { listenLink?.songEnded() }
         var endedSession: ApplePlaybackCoreSessionDto?
         var holdingForPreload = false
         var continuingAtBoundary = false
@@ -3146,6 +3158,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             Self.log.notice("engine failure kind=\(recoveryError.coreName, privacy: .public) recovering=\(recovering, privacy: .public) wanted=\(self.routePlaybackWanted, privacy: .public) afterProgress=\(failedAfterProgress, privacy: .public)")
         }
         let transition = record(event, awaitingRouteRecovery: recovering)
+        if let listenLink, let current = transition.snapshot?.currentSession, current.attemptId == event.attemptID.rawValue {
+            if case let .endedNaturally(attempt, position) = event, current.phase == "Stopped" {
+                let seconds = Double(absoluteMediaMilliseconds(position, attemptID: attempt)) / 1_000
+                publish(transition)
+                listenLink.songEnded(at: seconds)
+                return
+            }
+            if recoveryError != nil, !recovering, current.phase == Self.failedPhase { listenLink.songFailed() }
+        }
         if let endedSession, let snapshot = transition.snapshot, snapshot.awaitingAutoplay,
            routePlaybackWanted, !autoplayAccessRefused {
             waitForAutoplay(after: endedSession, in: snapshot)
@@ -3319,7 +3340,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func afterPublishing(_ snapshot: ApplePlaybackQueueSnapshotDto) {
         sendCrossfadeIfChanged(snapshot)
-        listenLink?.queueChanged()
         // Give the queue one early retry at the boundary.
         if autoplayHadSession, snapshot.currentSession == nil, let deadline = autoplaySuppressedUntil {
             autoplayFailures = min(autoplayFailures, 1)
@@ -3755,7 +3775,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func requestPreloadIfNeeded() {
-        guard preload == nil, account != nil else { return }
+        guard listenLink == nil, preload == nil, account != nil else { return }
         if let until = preloadSuppressedUntil, routeRecoveryNow() < until { return }
         guard let snapshot = queueClient.snapshot().snapshot,
               let session = snapshot.currentSession,
@@ -5076,6 +5096,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         // The server didn't take this account: one look at the connection says why, in the account.
         if errorKind == "authentication" { onPlaybackGaveUpOnServer?() }
+        if let session = transition.snapshot?.currentSession, session.attemptId == attemptId, session.phase == Self.failedPhase {
+            listenLink?.songFailed()
+        }
         noteSkippedAfterFailure(transition)
         if transition.errorKind == nil, let directive = transition.startDirective {
             start(directive, presentsPausedSelection: directive.shouldAutoPlay == false)

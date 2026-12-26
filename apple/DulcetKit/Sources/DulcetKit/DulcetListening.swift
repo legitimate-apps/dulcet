@@ -43,6 +43,7 @@ struct DulcetListenQuestion: Codable, Sendable {}
         didSet { onParticipation?(isOn) }
     }
     public private(set) var listeners = 0
+    public private(set) var waiting: DulcetListenWait?
     /// The song everyone else hears now and this library doesn't have.
     public private(set) var missingTitle: String?
     public private(set) var rejoinsWithNext = true
@@ -143,6 +144,8 @@ struct DulcetListenQuestion: Codable, Sendable {}
             self?.send($0, to: .all)
             self?.nameCurrentSong()
         }
+        waiting = link.waiting
+        link.onWait = { [weak self] in self?.waiting = $0 }
         link.onMissing = { [weak self] in
             self?.missingTitle = $0?.title
             self?.rejoinsWithNext = $0?.hasNext ?? false
@@ -242,6 +245,7 @@ struct DulcetListenQuestion: Codable, Sendable {}
         messenger = nil
         link = nil
         isOn = false
+        waiting = nil
         listeners = 0
         missingTitle = nil
     }

@@ -202,10 +202,26 @@ import Testing
         _ = other.receive(link.queue.state)
         player.listenRows?.current = "B"
         player.listenRows?.session = "2"
-        link.queueChanged()
+        link.pickedEntry()
         #expect(link.queue.state.current == "B")
         link.receive(other.perform(.go(leaving: 1, to: "C", playing: true, ended: false))!)
         #expect(link.queue.state.turn == 2 && player.listenRows?.current == "C")
+    }
+
+    @MainActor @Test func aShortOrBrokenCopyDoesNotEndTheGroupsSong() {
+        let rows = ["A", "B"].map { DulcetListenRows.Row(id: $0, track: track($0)) }
+        let player = Player(rows: .init(rows: rows, current: "A", session: "1", plays: true))
+        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        link.startWithOwnQueue()
+        link.onSend = { _ in Issue.record("Skipped for everyone") }
+        link.songEnded(at: 30)
+        #expect(link.waiting == .missing("A") && player.listenRows?.plays == false)
+        var other = DulcetListenQueue(me: Self.b)
+        _ = other.receive(link.queue.state)
+        link.receive(other.perform(.go(leaving: 1, to: "B", playing: true, ended: true))!)
+        #expect(player.listenRows?.current == "B" && link.waiting == nil)
+        link.songFailed()
+        #expect(link.queue.state.current == "B" && link.waiting == .missing("B"))
     }
 
     @MainActor private final class Player: DulcetListenPlaying {
@@ -224,7 +240,10 @@ import Testing
         func listenAdd(_ tracks: [DulcetTrack], named: ([String]) -> Void) {}
         func listenRemove(_ ids: [String]) {}
         func listenArrange(_ ids: [String]) {}
-        func listenJump(to id: String, plays: Bool) { listenRows?.current = id }
+        func listenJump(to id: String, plays: Bool) {
+            listenRows?.current = id
+            listenRows?.plays = plays
+        }
         func listenStepOut() { listenRows?.plays = false }
         func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
             own = listenRows

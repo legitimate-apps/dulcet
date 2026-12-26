@@ -1249,6 +1249,8 @@ internal class PlaybackQueueController(
         if (event is PlaybackEngineEvent.EndedNaturally && accepted &&
             event.attemptId == playback.currentSession?.currentAttempt?.attemptId
         ) {
+            // Only the shared order knows the successor, including songs missing on this device.
+            if (sharing) return PlaybackQueueTransition(snapshot(), null, reduction.effects)
             // A track played to its end: the queue is healthy, and a new pass begins (rule 3).
             skippedPastFailures.clear()
             if (preloadWillTakeOver()) {
@@ -1277,7 +1279,7 @@ internal class PlaybackQueueController(
     ): PlaybackQueueTransition {
         val stop = PlaybackQueueTransition(snapshot(), null, effects)
         val owner = playbackFailureOwner(error)
-        if (owner == PlaybackFailureOwner.NotAFailure) return stop
+        if (sharing || owner == PlaybackFailureOwner.NotAFailure) return stop
         val state = queues.loadActive() ?: return stop
         val failed = state.currentIndex?.let(state.entries::get) ?: return stop
         if (playback.currentSession?.queueEntryId != failed.queueEntryId) return stop
