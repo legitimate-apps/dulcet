@@ -43,7 +43,7 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         val pending = mutableMapOf<Long, CompletableDeferred<ByteArray>>()
     }
 
-    internal data class Usage(val total: Long, val flac: Long)
+    internal data class Usage(val total: Long, val flac: Long, val light: Long)
 
     internal companion object {
         const val DEFAULT_LIMIT = 16L * 1024 * 1024 * 1024
@@ -51,23 +51,53 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         private val entries = mutableMapOf<Path, Entry>()
     }
 
-    internal fun usage(root: Path): Usage {
-        if (!Files.isDirectory(root)) return Usage(0, 0)
-        var total = 0L
-        var flac = 0L
-        Files.walk(root, 2).use { paths ->
-            for (path in paths) {
+    private class Cached(val path: Path, val attrs: BasicFileAttributes) {
+        val light = path.fileName.toString().endsWith(".light")
+        var bytes = attrs.size()
+    }
+
+    // The length of a sparse file includes the entire song even for a single three-second piece.
+    // Java exposes no allocated block count. Ask du in batches, falling back to file lengths if unavailable.
+    private fun inventory(root: Path, sweep: Boolean = false): List<Cached> {
+        if (!Files.isDirectory(root)) return emptyList()
+        val cutoff = System.currentTimeMillis() - PART_STALE_MILLIS
+        val files = Files.walk(root, 2).use { paths ->
+            paths.iterator().asSequence().mapNotNull { path ->
                 val name = path.fileName.toString()
-                if (name.startsWith(".") || name.endsWith(".part")) continue
+                if (name.startsWith(".")) return@mapNotNull null
                 val attrs = try {
                     Files.readAttributes(path, BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                } catch (_: IOException) { continue }
-                if (!attrs.isRegularFile) continue
-                total += attrs.size()
-                if (name.endsWith(".flac")) flac += attrs.size()
-            }
+                } catch (_: IOException) { return@mapNotNull null }
+                if (!attrs.isRegularFile) return@mapNotNull null
+                if (name.endsWith(".part")) {
+                    if (sweep && attrs.lastModifiedTime().toMillis() < cutoff) runCatching { Files.deleteIfExists(path) }
+                    return@mapNotNull null
+                }
+                Cached(path, attrs)
+            }.toList()
         }
-        return Usage(total, flac)
+        for (batch in files.chunked(256)) {
+            val names = batch.associateBy { it.path.toAbsolutePath().toString() }
+            val du = try {
+                ProcessBuilder(listOf("du", "-k") + names.keys).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            } catch (_: IOException) { break }
+            try {
+                du.inputStream.bufferedReader().useLines { lines ->
+                    for (line in lines) {
+                        val kb = line.substringBefore('\t').trim().toLongOrNull() ?: continue
+                        names[line.substringAfter('\t')]?.bytes = kb * 1024
+                    }
+                }
+                du.waitFor()
+            } finally { du.destroyForcibly() }
+        }
+        return files
+    }
+
+    internal fun usage(root: Path): Usage {
+        val files = inventory(root)
+        return Usage(files.sumOf { it.bytes }, files.sumOf { if (it.path.toString().endsWith(".flac")) it.bytes else 0L },
+            files.sumOf { if (it.light) it.bytes else 0L })
     }
 
     // Bound outstanding responses that can need another encode after sending headers.
@@ -80,25 +110,15 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
     // are still being encoded and become eligible only after their atomic rename,
     // except stale ones left behind by an interrupted process.
     fun sweep(root: Path, limit: Long = DEFAULT_LIMIT) {
-        if (!Files.isDirectory(root)) return
-        val cutoff = System.currentTimeMillis() - PART_STALE_MILLIS
-        val files = Files.walk(root, 2).use { paths ->
-            paths.iterator().asSequence().filter { !it.fileName.toString().startsWith(".") }
-                .mapNotNull { path ->
-                    val attrs = try {
-                        Files.readAttributes(path, BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                    } catch (_: IOException) { return@mapNotNull null }
-                    if (!attrs.isRegularFile) return@mapNotNull null
-                    if (path.fileName.toString().endsWith(".part")) {
-                        if (attrs.lastModifiedTime().toMillis() < cutoff) runCatching { Files.deleteIfExists(path) }
-                        return@mapNotNull null
-                    }
-                    path to attrs
-                }.sortedBy { it.second.lastAccessTime() }.toList()
-        }
-        var bytes = files.sumOf { it.second.size() }
-        for ((path, attrs) in files) {
-            if (bytes <= limit) break
+        val files = inventory(root, sweep = true)
+        var bytes = files.sumOf { it.bytes }
+        if (bytes <= limit) return
+        // Even a busy light file must never cost a listener a cached song.
+        var light = files.sumOf { if (it.light) it.bytes else 0L }
+        for (file in files.sortedWith(compareBy({ !it.light }, { it.attrs.lastAccessTime() }))) {
+            val path = file.path
+            val attrs = file.attrs
+            if (bytes <= limit || !file.light && bytes - light <= limit) break
             synchronized(entries) {
                 if (path in entries) return@synchronized
                 try {
@@ -107,7 +127,10 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
                         // Another request may have read or replaced it during the walk.
                         val current = Files.readAttributes(path, BasicFileAttributes::class.java)
                         if (current.fileKey() == attrs.fileKey() && current.lastAccessTime() == attrs.lastAccessTime()
-                            && Files.deleteIfExists(path)) bytes -= attrs.size()
+                            && Files.deleteIfExists(path)) {
+                            bytes -= file.bytes
+                            if (file.light) light -= file.bytes
+                        }
                     }
                 } catch (_: IOException) {
                     // A disappearing or unwritable entry need not stop the sweep.

@@ -83,7 +83,7 @@ class Mp3CacheTest {
         val source = Files.createTempFile("source", ".flac")
         cache.File(source, playing, Mp3Layout(256, 10.0)).use {
             assertTrue(cache.serveCached(streaming) {
-                cache.sweep(root, 300)
+                cache.sweep(root, cache.usage(root).total - 1)
                 assertFalse(Files.exists(older))
                 for (path in listOf(recent, playing, streaming)) assertTrue(Files.exists(path))
             })
