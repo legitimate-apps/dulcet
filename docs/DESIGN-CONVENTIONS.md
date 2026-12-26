@@ -244,8 +244,8 @@ A screen picks a text style; it never sets a point or sp size.
 - **Recovery words:** "Try Again" when the server is unreachable and "Sign In Again" when credentials
   were refused (Apple Title Case; Android writes "Try again" and "Sign in again"). A retry appears only
   when retrying can help.
-- **Account forms:** a field error sits in its field's row, `DulcetSpacing.xxs` below the field. While
-  connecting, a small progress indicator sits where the error would, and the fields are disabled. On
+- **Account forms:** a field error sits in its field's row, `DulcetSpacing.xxs` below the field. What was
+  wrong with the server address goes once the address is changed. While connecting, a small progress indicator sits where the error would, and the fields are disabled. On
   Android a busy button keeps its label, disabled, with a `DulcetSizes.progressIndicator` spinner.
 - **Dialogs on Android TV:** every dialog is `TvDialogShell`, which owns its padding, width and overscan
   bound. A confirm is `TvConfirmDialog` (safe answer first and focused, destructive answer to its right);
