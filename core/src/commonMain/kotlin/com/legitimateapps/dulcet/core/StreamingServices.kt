@@ -18,6 +18,8 @@ public data class StreamingConnection(
     public val own: Boolean = false,
     /** False when the service stopped taking the sign-in. */
     public val working: Boolean = true,
+    public val label: String? = null,
+    public val sharedBy: String? = null,
 )
 
 /** What Radio may play new songs from, the first asked first, and what can be connected. */

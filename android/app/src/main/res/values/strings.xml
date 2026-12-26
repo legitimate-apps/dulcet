@@ -34,10 +34,6 @@
     <string name="tab_new">New</string>
     <string name="tab_radio">Radio</string>
     <string name="streaming_services">Streaming services</string>
-    <string name="streaming_connected">Connected</string>
-    <string name="streaming_not_working">Not working</string>
-    <string name="streaming_shared_by">Shared by %1$s</string>
-    <string name="streaming_ask_sharer">Ask who shared it to sign in again</string>
     <string name="streaming_not_connected">Not connected</string>
     <string name="streaming_refused">Didn\'t work</string>
     <string name="streaming_disconnect">Disconnect</string>

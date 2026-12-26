@@ -80,6 +80,7 @@ import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
+import com.legitimateapps.dulcet.ui.details
 import com.legitimateapps.dulcet.ui.rememberArtwork
 
 /** Account, Streaming services: what Radio plays new songs from. */
@@ -180,18 +181,13 @@ private fun ConnectButton(service: String, name: String, label: String, connecti
 private fun ConnectedService(connection: StreamingConnection, name: String, icon: @Composable () -> Unit, busy: Boolean, connecting: Boolean, connect: () -> Unit,
                              moveUp: (() -> Unit)?, moveDown: (() -> Unit)?, disconnect: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
-    val detail = when {
-        connection.working -> listOfNotNull(connection.account, stringResource(R.string.streaming_connected)).metadataLine()
-        connection.own -> connection.account
-        else -> connection.account?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.streaming_shared_by, it) }
-            ?: stringResource(R.string.streaming_ask_sharer)
-    }
+    val detail = connection.details() + listOfNotNull(if (connection.working) stringResource(SharedR.string.streaming_connected) else null)
     SettingRow(title = name,
-        supporting = detail,
+        supporting = detail.takeIf { it.isNotEmpty() }?.metadataLine(),
         leading = icon, tag = "streaming.connected.${connection.service}",
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!connection.working && !connection.own) Text(stringResource(R.string.streaming_not_working), color = MaterialTheme.colorScheme.error)
+                if (!connection.working && !connection.own) Text(stringResource(SharedR.string.streaming_not_working), color = MaterialTheme.colorScheme.error)
                 if (!connection.working && connection.own) ConnectButton(connection.service, name, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
                 if (moveUp != null || moveDown != null || disconnect != null) Box(Modifier.trailingOptical()) {
                     IconButton({ menu = true }, Modifier.testTag("streaming.menu.${connection.service}")) {

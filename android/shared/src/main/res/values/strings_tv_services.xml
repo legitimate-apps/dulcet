@@ -1,4 +1,8 @@
 <resources>
     <string name="streaming_tv_person">This TV is signed in as %1$s</string>
     <string name="streaming_tv_sign_in">Sign in as %1$s on this phone, or connect on the TV.</string>
+    <string name="streaming_connected">Connected</string>
+    <string name="streaming_not_working">Not working</string>
+    <string name="streaming_shared_by">Shared by %1$s</string>
+    <string name="streaming_ask_sharer">Ask the person who runs your server to sign in again.</string>
 </resources>

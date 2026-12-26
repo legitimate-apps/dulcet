@@ -7,12 +7,23 @@ public struct DulcetStreamingConnection: Identifiable, Hashable, Sendable {
     public let id: String
     public let service: String
     public let account: String?
+    public let label: String?
+    public let sharedBy: String?
     /// False when somebody shares it with this person.
     public let isOwn: Bool
     public let isWorking: Bool
 
-    public init(id: String, service: String, account: String?, isOwn: Bool, isWorking: Bool) {
+    public init(id: String, service: String, account: String?, isOwn: Bool, isWorking: Bool, label: String? = nil, sharedBy: String? = nil) {
+        self.label = label; self.sharedBy = sharedBy
         self.id = id; self.service = service; self.account = account; self.isOwn = isOwn; self.isWorking = isWorking
+    }
+
+    var detail: String? {
+        let by = sharedBy?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let credit = by.isEmpty ? nil : DulcetStrings.streamingSharedBy(by)
+        let help = !isWorking && !isOwn && credit == nil ? DulcetStrings.streamingAskSharer : nil
+        let words = [label, account == label ? nil : account, credit, help].compactMap { $0 }.filter { !$0.isEmpty }
+        return words.isEmpty ? nil : words.joined(separator: "\u{00A0}· ")
     }
 }
 
