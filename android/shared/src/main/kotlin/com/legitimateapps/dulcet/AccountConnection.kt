@@ -14,13 +14,20 @@ internal object AccountEnrollment {
 
     @Synchronized fun cancel(id: String) { jobs.remove(id)?.cancel() }
 
-    @Synchronized fun start(store: AccountCredentialStore, account: StoredAccount, request: AccountConnectionRequest) {
-        cancel(account.id)
+    fun retry(store: AndroidAccountCredentialStore, id: String) {
+        if (store.enrollmentDue(id)) start(store, id)
+    }
+
+    @Synchronized fun start(store: AccountCredentialStore, id: String, request: AccountConnectionRequest? = null) {
+        if (id in jobs) return
         val job = afterwards.launch(Dispatchers.IO) {
-            runCatching { if (account in store.savedAccounts()) store.enrollConnections(account, request) }
+            runCatching {
+                val account = store.load()?.takeIf { it.id == id } ?: return@runCatching
+                store.enrollConnections(account, request ?: account.request())
+            }
         }
-        jobs[account.id] = job
-        job.invokeOnCompletion { synchronized(this) { jobs.remove(account.id, job) } }
+        jobs[id] = job
+        job.invokeOnCompletion { synchronized(this) { jobs.remove(id, job) } }
     }
 }
 
@@ -145,21 +152,19 @@ private suspend fun connectAndSave(
                 if (previousActive != null && changesSelection && (previous == null || continuesSaved) && replacement?.retirePlayback() == false)
                     return AccountConnectOutcome.PersistenceFailed
                 if (!stillWanted()) return AccountConnectOutcome.Superseded
+                val enroll = 1 in result.account.capabilities.extensions["dulcetRoutes"].orEmpty() &&
+                    confirmed.serverUrl.startsWith("https://")
                 val continued = if (continuesSaved) {
-                    store.saveAuthenticatedContinuation(requireNotNull(previous), confirmed)
+                    store.saveAuthenticatedContinuation(requireNotNull(previous), confirmed, enroll)
                 } else null
                 val saved = if (continued != null) {
                     if (continued.id != store.activeAccountId() && store.activate(continued.id) == null)
                         return AccountConnectOutcome.PersistenceFailed
                     continued
-                } else store.saveAdditional(confirmed)
+                } else store.saveAdditional(confirmed, enroll)
                 // The person chose Connect: the library this opens reads the server (spec §13.1).
                 SavedAccountConnection.connectedOnTheForm(saved.id)
-                if (1 in result.account.capabilities.extensions["dulcetRoutes"].orEmpty() &&
-                    saved.serverUrl.startsWith("https://")) {
-                    // A failed directory leaves the authenticated single route and owned state.
-                    AccountEnrollment.start(store, saved, request)
-                }
+                if (enroll) AccountEnrollment.start(store, saved.id, request)
                 AccountConnectOutcome.Connected(serverName, result.account.normalizedBaseUrl)
             } catch (_: CredentialStoreException) {
                 AccountConnectOutcome.PersistenceFailed

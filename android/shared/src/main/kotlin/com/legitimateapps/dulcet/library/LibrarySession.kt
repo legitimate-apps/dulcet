@@ -1,6 +1,8 @@
 package com.legitimateapps.dulcet.library
 
 import android.content.Context
+import com.legitimateapps.dulcet.AccountEnrollment
+import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.LinkProperties
@@ -93,6 +95,7 @@ public class LibrarySession internal constructor(
     private val connectivity: ConnectivityManager?,
     private val savedAccountId: String? = null,
     private val streamingOwner: StreamingServicesOwner? = null,
+    private val retryEnrollment: () -> Unit = {},
 ) : AutoCloseable {
     /**
      * [foreground]: whether the host is in the foreground now ([hostInForeground]), for the process's
@@ -105,6 +108,9 @@ public class LibrarySession internal constructor(
         context.applicationContext.getSystemService(ConnectivityManager::class.java),
         account.providerInstanceId.takeIf { restoredAccount },
         streamingOwner,
+        AndroidAccountCredentialStore(context.applicationContext).let { store ->
+            { AccountEnrollment.retry(store, account.providerInstanceId) }
+        },
     )
 
     private val mutableDepth = MutableStateFlow<com.legitimateapps.dulcet.core.LibraryDepthState?>(null)
@@ -326,6 +332,7 @@ public class LibrarySession internal constructor(
     }
 
     private val reconnectRegistration = reader.observeReconnect { outcome ->
+        if (!closed && started && outcome.epochRead && lastReport != false) retryEnrollment()
         // Explicit reconnect callers already observe their own answers. Reader-owned retries must
         // also update a cold player with no library windows, while respecting the latest network hint.
         if (!closed && started && (connectionState.value.readerOffline() || outcome.error.meansUnreachable()) && !awaitingReconnect &&
