@@ -744,6 +744,11 @@ internal class MyLibrary(
 
     // ---- Entry points -----------------------------------------------------------------------------
 
+    fun requestRefreshOnReconnect() {
+        reader.checkConfined()
+        refreshRequested = true
+    }
+
     fun addChangeListener(listener: () -> Unit) {
         reader.checkConfined()
         listeners += listener

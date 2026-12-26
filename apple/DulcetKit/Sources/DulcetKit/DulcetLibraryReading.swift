@@ -1276,9 +1276,8 @@ public final class DulcetLibrarySession {
             rejectServerIdentity()
             onServerIdentityChanged?()
         }
-        // Start My Library detection on the first successful connection of each reader, and
-        // refresh again on reconnect unless the server is already known to lack My Library (§29.9).
-        if connection.error == nil,
+        // Initial connection and car-only reconnects skip the reader's normal surface refresh.
+        if connection.error == nil, !connection.revalidatesMyLibrary,
            foreground || (isInFrontInCar && !refreshedMyLibraryInCar),
            !requestedInitialMyLibraryRefresh || myLibrary.availability != .unavailable,
            let library = reader as? any DulcetMyLibraryReading {
