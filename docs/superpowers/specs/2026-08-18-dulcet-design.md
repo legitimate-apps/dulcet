@@ -2121,6 +2121,15 @@ assumed, because the protocol does not expose the cap:
 - **The next song is read before its turn** on Apple, for a FLAC: its first 30 s while the link has room for them, and all
   of it, at most 48 MB, once the playing song asks for nothing more (§28, 2026-12-24). AVFoundation alone leaves it at the
   first moments until then; other formats it reads whole.
+- **Then the two songs behind it** on iPhone, iPad and Mac, one after the other and only while the playing song and the next
+  one are here and no cover waits: they go into the streaming cache as a whole, in the quality the link carries, so that
+  a dead spot may last for several songs and a Next goes on in it. Not in Low Data Mode, not with the streaming cache
+  switched off, not in Dolby Atmos, and not above 48 MB: no answer longer than that is read, whatever the server makes of the
+  range, and none that names no length and comes in no chunks, because its end looks like a cut. Each piece is kept before the next one is asked for. The reading ends when the song leaves the next three, somebody
+  starts another one, or the quality or the network changes. A busy server's own time is waited out, a connection that broke
+  gets half a minute, and a song that was refused isn't asked for again. A song that is on its way when its turn to be prepared
+  comes is prepared once it is here, at once if nothing of it has come yet or in Low Data Mode, once nothing more has come
+  for 10 s, or 18 s before its turn at the latest.
 - **Preloading a direct-play stream never consumes a transcode slot**, so it continues regardless. The
   budget applies to transcoded plans only, which is also why `PlaybackPlan.transcode` (§9.4) has to be
   known before preload is scheduled.
@@ -9255,7 +9264,9 @@ comes, until twelve to fourteen seconds are through. A song that reached the pla
 ten starts had a running clock 0.35 to 0.5 s after those bytes were here, half of them after a Next. 3.1 s first and more
 later, or 4.3 s in all, were as slow as before, and so was a new player for each song. In the middle of a song nothing
 of this is needed: after a stall the music is back with the first piece. The phone's own speaker starts with two to three
-seconds, so there nothing is kept back.
+seconds, so there nothing is kept back. OBSERVED with the app itself in CarPlay: at 780 kbit/s the first song took 5.2
+and 5.4 s (13.7 and 15.3 before), a Next onto a prepared song 0.9 to 1.2 s and onto one that wasn't 3.2 to 4.0 s (7.2 to 8.0);
+at LTE the first song 1.8 s (4.8) and five Nexts in a row at most 0.9 to 1.5 s. Play after a pause of five seconds: 0.6 s.
 The next song is read as soon as 14 seconds of the playing one are in hand, and its beginning has the link to itself, so
 that a Next finds those seconds; until now it waited until the playing one was complete, which on a slow link is most of
 the song.
