@@ -3470,6 +3470,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let removalGeneration = generation
         let connectedStatus = currentSnapshot.accountConnection
         accountRemovalStatus = .removing
+        plainHTTPOffer = nil
         publishAccountRemovalState(
             state: .accountRemoving,
             status: connectedStatus
