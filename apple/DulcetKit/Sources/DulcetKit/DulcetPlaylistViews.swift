@@ -276,6 +276,9 @@ private struct DulcetPlaylistPageContent: View {
     @State private var editing = false
     @State private var renaming = false
     @State private var confirmingDelete = false
+#if os(macOS)
+    @Environment(\.undoManager) private var undoManager
+#endif
     @State private var addingSongs = false
     @State private var showsPeople = false
 #if os(iOS)
@@ -782,6 +785,14 @@ private struct DulcetPlaylistPageContent: View {
         EmptyView()
     }
 #else
+    private func remove(_ edit: DulcetPlaylistEdit) {
+#if os(macOS)
+        store.playlistEditor?.perform(inOrder: [edit], undoManager: undoManager)
+#else
+        store.playlistEditor?.perform(edit)
+#endif
+    }
+
     private func editList(_ window: DulcetLibraryWindow, context: DulcetPlaylistEditContext) -> some View {
         let title = window.header?.displayTitle ?? DulcetStrings.playlistUntitledName
 #if os(iOS)
@@ -810,7 +821,7 @@ private struct DulcetPlaylistPageContent: View {
                 HStack(spacing: DulcetSpacing.xs) {
 #if os(macOS)
                     Button {
-                        store.playlistEditor?.perform(context.remove(index))
+                        remove(context.remove(index))
                     } label: {
                         Image(systemName: "minus.circle.fill").symbolRenderingMode(.multicolor)
                     }
@@ -829,7 +840,7 @@ private struct DulcetPlaylistPageContent: View {
                     if index < window.items.count - 1 {
                         Button(DulcetStrings.playlistMoveDown) { store.playlistEditor?.perform(context.move(index, to: index + 1)) }
                     }
-                    Button(DulcetStrings.playlistRemove) { store.playlistEditor?.perform(context.remove(index)) }
+                    Button(DulcetStrings.playlistRemove) { remove(context.remove(index)) }
                 }
             }
             .onMove { source, destination in
@@ -837,7 +848,7 @@ private struct DulcetPlaylistPageContent: View {
                 store.playlistEditor?.perform(edit)
             }
             .onDelete { offsets in
-                store.playlistEditor?.perform(context.remove(offsets))
+                remove(context.remove(offsets))
             }
         }
 #if os(iOS)
@@ -938,19 +949,6 @@ struct DulcetPlaylistEditContext: Equatable {
             defer { view.insert(view.remove(at: step.from), at: step.to) }
             return .move(playlistID: playlistID, from: step.from, to: step.to, expected: view)
         }
-    }
-
-    /// Puts removed rows back where they were: added at the end, then moved up one by one.
-    func undoing(removalOf offsets: IndexSet) -> [DulcetPlaylistEdit] {
-        let removed = offsets.map { expected[$0] }
-        var view = expected.enumerated().filter { !offsets.contains($0.offset) }.map(\.element)
-        let end = view.count
-        view += removed
-        return [.append(playlistID: playlistID, songs: removed)]
-            + offsets.enumerated().filter { end + $0.offset != $0.element }.map { place, offset in
-                defer { view.insert(view.remove(at: end + place), at: offset) }
-                return .move(playlistID: playlistID, from: end + place, to: offset, expected: view)
-            }
     }
 
     /// `List.onMove` names the gap to drop into, counted before the row is taken out; the core

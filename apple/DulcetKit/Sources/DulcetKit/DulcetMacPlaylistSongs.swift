@@ -244,20 +244,13 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
         let offsets = IndexSet(rows.map(\.index))
         var items = window.items
         items.remove(atOffsets: offsets)
-        if let editor = store.playlistEditor {
-            let undo = edits.undoing(removalOf: offsets)
-            undoManager?.registerUndo(withTarget: editor) { editor in
-                MainActor.assumeIsolated { editor.perform(inOrder: undo, showsResult: true) { _ in } }
-            }
-            undoManager?.setActionName(DulcetStrings.playlistRemove)
-        }
         make([edits.remove(offsets)], leaving: items)
     }
 
     private func make(_ edits: [DulcetPlaylistEdit], leaving items: [DulcetReaderItem]) {
         guard let editor = store.playlistEditor, !edits.isEmpty else { return }
         arranged = items
-        editor.perform(inOrder: edits) { isRecorded in
+        editor.perform(inOrder: edits, undoManager: undoManager) { isRecorded in
             guard isRecorded else { return arranged = nil }
             // The reader shows it at once. If it shows another list by then, that is the playlist.
             Task {

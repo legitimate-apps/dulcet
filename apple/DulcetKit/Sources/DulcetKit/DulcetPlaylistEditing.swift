@@ -29,6 +29,7 @@ public enum DulcetPlaylistEdit: Sendable, Hashable {
     case append(playlistID: String, songs: [String])
     case appendAlbum(playlistID: String, albumID: String)
     case remove(playlistID: String, indices: [Int], expected: [String])
+    case restore(playlistID: String, indices: [Int], original: [String])
     case move(playlistID: String, from: Int, to: Int, expected: [String])
     case delete(playlistID: String)
     /// Puts it in the Server Library, where everyone on the server has it, or takes it out. It stays the same playlist.
@@ -297,7 +298,7 @@ public enum DulcetPlaylistPresentation {
         let playlistID: String
         switch edit {
         case let .rename(id, _), let .append(id, _), let .appendAlbum(id, _), let .remove(id, _, _),
-             let .move(id, _, _, _), let .delete(id), let .publish(id, _):
+             let .restore(id, _, _), let .move(id, _, _, _), let .delete(id), let .publish(id, _):
             playlistID = id
         case .create, .createFromAlbum, .withdraw, .chooseCreated:
             return nil
@@ -462,6 +463,9 @@ public final class DulcetPlaylistEditor {
     /// drops it as settled.
     @ObservationIgnored private var arrivals = 0
     @ObservationIgnored private var arrivedAt: [String: Int] = [:]
+#if os(macOS)
+    @ObservationIgnored private weak var undoManager: UndoManager?
+#endif
     @ObservationIgnored private var closed = false
     /// Playlists on their way into the Server Library (true) or out of it, by raw id: said once the server has done it.
     @ObservationIgnored private var publishing: [String: Bool] = [:]
@@ -508,6 +512,9 @@ public final class DulcetPlaylistEditor {
 
     public func close() {
         closed = true
+#if os(macOS)
+        undoManager?.removeAllActions(withTarget: self)
+#endif
         outcomes?.cancel()
         outcomes = nil
         addition = nil
@@ -608,19 +615,26 @@ public final class DulcetPlaylistEditor {
         }
     }
 
-    /// Edits that build on each other, each sent once the one before it is recorded. `completion` hears
-    /// whether all of them were.
-    func perform(inOrder edits: [DulcetPlaylistEdit], showsResult: Bool = false, completion: @escaping @MainActor (Bool) -> Void) {
+#if os(macOS)
+    func perform(inOrder edits: [DulcetPlaylistEdit], undoManager: UndoManager?, completion: @escaping @MainActor (Bool) -> Void = { _ in }) {
         guard let edit = edits.first else { return completion(true) }
-        perform(edit, showsResult: showsResult) { [weak self] result in
-            switch result.record {
-            case .pending, .compactedAway, .unchanged:
-                guard let self else { return completion(false) }
-                perform(inOrder: Array(edits.dropFirst()), showsResult: showsResult, completion: completion)
-            default: completion(false)
+        perform(edit) { [weak self, weak undoManager] result in
+            guard let self, !closed, result.error == nil, result.record == .pending || result.record == .compactedAway else {
+                return completion(false)
             }
+            if case let .remove(id, indices, original) = edit, let undoManager {
+                self.undoManager = undoManager
+                undoManager.registerUndo(withTarget: self) { editor in
+                    MainActor.assumeIsolated {
+                        editor.perform(.restore(playlistID: editor.resolvedID(id), indices: indices, original: original))
+                    }
+                }
+                undoManager.setActionName(DulcetStrings.playlistRemove)
+            }
+            perform(inOrder: Array(edits.dropFirst()), undoManager: undoManager, completion: completion)
         }
     }
+#endif
 
     /// Adds what the chooser is adding to `playlistID`, and closes the chooser. The chooser takes
     /// one choice: a second tap that lands while the sheet is still leaving the screen finds the

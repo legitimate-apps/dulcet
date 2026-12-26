@@ -619,19 +619,30 @@ func positionalEditsCarryTheViewThePersonActedOn() throws {
 
 /// Each edit names the list the ones before it leave, or the core refuses it as made on an old view.
 @Test
-func editsOfSeveralRowsBuildOnEachOtherAndARemovalCanBeUndone() throws {
+func editsOfSeveralRowsBuildOnEachOther() throws {
     let window = playlistWindow(header: playlistItem(), tracks: ["a", "b", "b", "c", "d"])
     let context = try #require(DulcetPlaylistEditContext(window: window, id: playlistID))
     #expect(try applying(context.moves([0, 3], toOffset: 5), to: context.expected) == ["b", "b", "d", "a", "c"])
     #expect(context.moves([1, 2], toOffset: 2).isEmpty)
-    for chosen in 1..<32 {
-        let rows = IndexSet((0..<5).filter { chosen & (1 << $0) != 0 })
-        let removed = try applying([context.remove(rows)], to: context.expected)
-        #expect(try applying(context.undoing(removalOf: rows), to: removed) == context.expected, "rows \(Array(rows))")
-    }
 }
 
 #if os(macOS)
+@Test @MainActor
+func onlyARecordedRemovalOffersOneUndo() throws {
+    let fake = RecordingPlaylists()
+    let editor = DulcetPlaylistEditor(editing: fake, session: nil)
+    let manager = UndoManager()
+    let songs = ["a", "b", "a"]
+    let edit = DulcetPlaylistEdit.remove(playlistID: "p", indices: [0, 2], expected: songs)
+    editor.perform(inOrder: [edit], undoManager: manager)
+    fake.complete(0, record: "staleView")
+    editor.perform(inOrder: [edit], undoManager: manager)
+    #expect(!manager.canUndo)
+    fake.complete(1, record: "pending")
+    manager.undo()
+    #expect(fake.edits == [edit, edit, .restore(playlistID: "p", indices: [0, 2], original: songs)])
+}
+
 /// Songs is the table from the first frame, also while its rows are still being read; only a list that turned
 /// out empty or cannot be read is the general page's to explain.
 @Test
@@ -665,10 +676,6 @@ private func applying(_ edits: [DulcetPlaylistEdit], to songs: [String]) throws 
     var list = songs
     for edit in edits {
         switch edit {
-        case let .append(_, songs): list += songs
-        case let .remove(_, indices, expected):
-            try #require(expected == list)
-            list = list.enumerated().filter { !indices.contains($0.offset) }.map(\.element)
         case let .move(_, from, to, expected):
             try #require(expected == list)
             list.insert(list.remove(at: from), at: to)
