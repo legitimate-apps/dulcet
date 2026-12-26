@@ -490,7 +490,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     func serverAnswered() {
         guard !remoteEligible || (client?.serverNotBefore ?? 0) > 0 else { return }
         client?.checkServerNow()
-        wakeDownloads()
+        if (client?.serverNotBefore ?? 0) <= Date().downloadWallClockMilliseconds { wakeDownloads() }
     }
 
     private func wakeDownloads() {

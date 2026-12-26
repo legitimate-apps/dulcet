@@ -46,6 +46,11 @@ class AppleDownloadFacadeCacheTest {
         assertEquals(wait, client.recordServerAway(id, null, null, 0, 3).retryNotBeforeWallClock)
         assertEquals(0L, client.retryAttemptCount("first"))
         assertEquals(0L, client.retryAttemptCount("second"))
+        client.finishDownload(id, 503, "application/json", -1, 60_000, 4)
+        val minimum = client.requestedNotBefore
+        client.checkServerNow()
+        assertTrue(minimum > wait)
+        assertEquals(minimum, client.nextDownloadWork())
     }
 
     @Test

@@ -555,8 +555,10 @@ public class AppleDownloadClient(
             .executeAsOneOrNull()?.let { maxOf(serverNotBefore, it.retry_not_before_wall_clock ?: 0L) } ?: Long.MAX_VALUE
     } catch (_: Throwable) { Long.MAX_VALUE }
 
-    public var serverNotBefore: Long = 0
+    private var probeNotBefore = 0L
+    public var requestedNotBefore: Long = 0
         private set
+    public val serverNotBefore: Long get() = maxOf(probeNotBefore, requestedNotBefore)
 
     public var unavailableAttempts: Int = 0
         private set
@@ -564,8 +566,6 @@ public class AppleDownloadClient(
     public fun restoreServerWait(attempts: Int) {
         unavailableAttempts = maxOf(unavailableAttempts, attempts.coerceIn(0, 9))
     }
-
-    private var identityUnavailable = false
 
     public fun prepareServerCheck(completion: (String?, String?) -> Unit): AppleDownloadOperation =
         AppleDownloadOperationImpl(scope) {
@@ -580,24 +580,25 @@ public class AppleDownloadClient(
         }
 
     public fun checkServerNow() {
-        serverNotBefore = 0
+        probeNotBefore = 0
     }
 
     private fun waitForServer(error: DomainError) {
         val now = wallClockNow()
         // Several transfers can report the same outage before the next probe.
-        if (now >= serverNotBefore) unavailableAttempts++
-        else if (error !is DomainError.Server.Busy || error.retryAfter == null) return
-        val next = serverRetryAt(now, unavailableAttempts, error).coerceAtMost(now + 900_000L)
-        serverNotBefore = maxOf(serverNotBefore, next)
+        if (now >= serverNotBefore) {
+            unavailableAttempts = (unavailableAttempts + 1).coerceAtMost(9)
+            probeNotBefore = serverRetryAt(now, unavailableAttempts, error)
+        }
+        val minimum = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds
+        if (minimum != null) requestedNotBefore = maxOf(requestedNotBefore, now + minimum.coerceIn(0, Long.MAX_VALUE - now - 1))
         verifiedIdentityConnection = null
     }
 
     private fun serverAnswered() {
         if (unavailableAttempts > 0) retryStoppedDownloads(explicit = false)
-        identityUnavailable = false
         unavailableAttempts = 0
-        serverNotBefore = 0
+        checkServerNow()
     }
 
     /** Authenticated shared gate, used before resuming OS tasks or promoting their deliveries. */
@@ -624,8 +625,7 @@ public class AppleDownloadClient(
         val resolved = if (identityRejected) DomainError.Protocol.ServerIdentityChanged else error
         if (resolved != null && resolved != DomainError.Protocol.ServerIdentityChanged && !resolved.isDownloadRefusal()) {
             waitForServer(resolved)
-            identityUnavailable = true
-        } else if (resolved == null && identityUnavailable) {
+        } else if (resolved == null) {
             serverAnswered()
         }
         verifiedIdentityConnection = if (resolved == null && currentIdentityConnection() == connection) connection else null
@@ -1017,7 +1017,7 @@ public class AppleDownloadClient(
         }
         // What a cut had left is used up by this delivery: asked for again it would be refused again, or its damage added to.
         fun notKept(error: DomainError, kind: String = error.appleDownloadKind()): AppleDownloadPromotionOutcomeDto {
-            if (serverNotBefore <= wallClockNow()) serverAnswered()
+            serverAnswered()
             policy.clearResumeData(downloadId)
             val exhausted = policy.recordFailure(downloadId, error, wallClockMilliseconds)?.exhausted == true
             return AppleDownloadPromotionOutcomeDto(
@@ -1032,12 +1032,11 @@ public class AppleDownloadClient(
                     if (exhausted) "failed" else "queued", -1, "resumeDataRefused", retryExhausted = exhausted,
                 )
             }
-            val failure = when (statusCode) {
-                401 -> DomainError.Auth.InvalidCredentials
-                403 -> DomainError.Server.HttpStatus(statusCode)
-                429, 503 -> DomainError.Server.Busy(
-                    retryAfterMilliseconds.takeIf { it >= 0 }?.milliseconds,
-                )
+            val failure = when {
+                statusCode == 401 -> DomainError.Auth.InvalidCredentials
+                statusCode == 403 -> DomainError.Server.HttpStatus(statusCode)
+                statusCode == 429 || statusCode == 503 || statusCode in 500..599 && retryAfterMilliseconds >= 0 ->
+                    DomainError.Server.Busy(retryAfterMilliseconds.takeIf { it >= 0 }?.milliseconds)
                 else -> DomainError.Server.Unknown(statusCode)
             }
             if (failure.isServerAway() || statusCode in 300..399) {
