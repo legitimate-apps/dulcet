@@ -63,21 +63,17 @@ public interface AccountDataGateway {
     public suspend fun sweepSaved(savedAccountIds: () -> Set<String>, activeAccountId: () -> String?): Set<String> = sweep(activeAccountId)
 }
 
-/**
- * The production gateway. The changes' count and their flush are the account's library reader's —
- * its session count, which is unknown when a queued change cannot be decoded, and its reconnect,
- * which flushes the outboxes first — so there is one definition of both. Plays are the scrobble
- * outbox's, which the reader does not own.
- */
 public class CoreAccountDataGateway(context: Context) : AccountDataGateway {
     private val context = context.applicationContext
 
     override suspend fun pendingChanges(account: StoredAccount): PendingChanges? {
-        val plays = AndroidAccountData(context, account.id).pendingPlays() ?: return null
-        val edits = suspendCancellableCoroutine<Long?> { continuation ->
-            reader(account).pendingChangeCount { count -> if (continuation.isActive) continuation.resume(count) }
-        } ?: return null
-        return PendingChanges(plays, edits)
+        val data = AndroidAccountData(context, account.id)
+        val plays = data.pendingPlays() ?: return null
+        val reader = AndroidLibraryReader.currentFor(account.id)
+        val edits = if (reader == null) data.pendingEdits() else suspendCancellableCoroutine<Long?> { continuation ->
+            reader.pendingChangeCount { count -> if (continuation.isActive) continuation.resume(count) }
+        }
+        return PendingChanges(plays, edits ?: return null)
     }
 
     override suspend fun send(account: StoredAccount, changes: Boolean): PendingChanges? {

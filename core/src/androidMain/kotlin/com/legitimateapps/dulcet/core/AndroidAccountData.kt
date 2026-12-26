@@ -17,10 +17,7 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * The device-held half of signing out on Android (spec §14.7): the account's unsent plays, sending
- * them, and deleting everything the device holds for it. The count and the flush of favourite,
- * rating and playlist changes belong to the account's library reader
- * ([AndroidLibraryReader.pendingChangeCount], and its reconnect's flush), which is their one
- * definition; this class counts only the scrobble outbox, which the reader does not own.
+ * them, counting edits when the account has no open reader, and removing the account's data.
  *
  * **What can still write after a removal.** [removeAccountData] waits for the process's library
  * reader to terminate before it deletes anything, because that reader writes seen-cache rows on its
@@ -66,6 +63,18 @@ public class AndroidAccountData internal constructor(
 
     init {
         require(serverId.isNotBlank())
+    }
+
+    /** Favourites, ratings and playlist edits share one outbox. Wishes have their own. */
+    public suspend fun pendingEdits(): Long? = withContext(Dispatchers.IO) {
+        try {
+            withStore(openStore) { store ->
+                store.database.protectedReservedDataQueries.countPendingMutations(serverId).executeAsOne() +
+                    store.database.wishlistQueries.countPending(serverId).executeAsOne()
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
