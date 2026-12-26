@@ -26,18 +26,33 @@ internal fun JsonObject.playlistAdder(): PlaylistAdder? {
     return if (name.isBlank() && !me) null else PlaylistAdder(text("dulcetAddedById"), name, me)
 }
 
-/** As the cache keeps it: `[id, name, me, [song, ...]]` for each person. */
-internal fun Map<String, PlaylistAdder>.toCacheText(): String = JsonArray(
+/** The old cache grouped songs by contributor. New lists group positions instead. */
+internal data class PlaylistPlaces(
+    val ids: List<String>?,
+    val adders: Map<String, PlaylistAdder>,
+    val bySong: Boolean = false,
+) {
+    fun toCacheText(): String = if (bySong) adders.grouped().toString() else JsonObject(buildMap {
+        ids?.let { put("ids", JsonArray(it.map(::JsonPrimitive))) }
+        put("adders", adders.grouped())
+    }).toString()
+}
+
+private fun Map<String, PlaylistAdder>.grouped() = JsonArray(
     entries.groupBy({ it.value }, { it.key }).map { (who, songs) ->
         JsonArray(listOf(JsonPrimitive(who.id), JsonPrimitive(who.name), JsonPrimitive(who.me), JsonArray(songs.map(::JsonPrimitive))))
     },
-).toString()
+)
 
-internal fun playlistAdders(cacheText: String?): Map<String, PlaylistAdder> = buildMap {
-    if (cacheText == null) return@buildMap
-    Json.parseToJsonElement(cacheText).jsonArray.forEach { row ->
+internal fun playlistPlaces(cacheText: String): PlaylistPlaces {
+    val value = Json.parseToJsonElement(cacheText)
+    val fields = value as? JsonObject
+    val ids = fields?.get("ids")?.jsonArray?.map { it.jsonPrimitive.content }
+    val adders = mutableMapOf<String, PlaylistAdder>()
+    (fields?.get("adders") ?: value).jsonArray.forEach { row ->
         val (id, name, me, songs) = row.jsonArray
         val who = PlaylistAdder(id.jsonPrimitive.content, name.jsonPrimitive.content, me.jsonPrimitive.boolean)
-        songs.jsonArray.forEach { put(it.jsonPrimitive.content, who) }
+        songs.jsonArray.forEach { adders[it.jsonPrimitive.content] = who }
     }
+    return PlaylistPlaces(ids, adders, bySong = fields == null)
 }

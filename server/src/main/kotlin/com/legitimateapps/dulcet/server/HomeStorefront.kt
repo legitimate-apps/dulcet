@@ -65,6 +65,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
 
     private fun tracksVisible(user: String) = ctx.access.catalogPredicate(user, "track", "t")
     private fun albumsVisible(user: String) = ctx.access.catalogPredicate(user, "album", "al")
+    private fun albumSongCount(user: String) = if (ctx.access.isUnrestricted(user)) "al.song_count" else "(SELECT COUNT(*) FROM track t WHERE t.album_id=al.id AND ${tracksVisible(user)})"
 
     /**
      * Albums dated in full within the window, newest first. The date is the edition's, so an album that
@@ -119,7 +120,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     private fun popularAlbums(user: String, from: String = "album al"): List<Album> = ctx.db.read {
         query(
             """SELECT al.id,al.artist_id,al.name FROM $from JOIN album_popularity p ON p.album_id=al.id
-                WHERE p.listeners>0 AND al.song_count>=$FULL_ALBUM_SONGS AND al.album_artist<>? AND al.compilation=0 AND ${albumsVisible(user)}
+                WHERE p.listeners>0 AND ${albumSongCount(user)}>=$FULL_ALBUM_SONGS AND al.album_artist<>? AND al.compilation=0 AND ${albumsVisible(user)}
                 ORDER BY p.listeners DESC,al.id""", VARIOUS_ARTISTS,
         ) { Album(it.string("id"), it.string("artist_id"), it.string("name")) }
     }.let { albums -> val seasonal = seasonalAlbums(); albums.filter { it.id !in seasonal } }
@@ -272,7 +273,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     /** More than half the album's songs, so one high-resolution bonus track does not qualify a record. */
     private fun hiRes(user: String, today: LocalDate, limit: Int): List<String> = turn(popularAlbums(
         user,
-        "album al JOIN (SELECT t.album_id,COUNT(*) AS songs FROM track t WHERE t.bit_depth>=24 AND t.sample_rate>48000 AND ${tracksVisible(user)} GROUP BY t.album_id) h ON h.album_id=al.id AND h.songs*2>al.song_count",
+        "album al JOIN (SELECT t.album_id,COUNT(*) AS songs FROM track t WHERE t.bit_depth>=24 AND t.sample_rate>48000 AND ${tracksVisible(user)} GROUP BY t.album_id) h ON h.album_id=al.id AND h.songs*2>${albumSongCount(user)}",
     ), today, limit)
 
     /** Adding an album adds the whole of it, so only albums known by their songs can be part-owned. */

@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.tv
 import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
@@ -120,6 +121,17 @@ class TvPlayerFavouriteSessionTest {
         } finally {
             controller.close()
         }
+    }
+
+    @Test fun aSongOfAnotherAccountOffersNoLibraryActions() {
+        val state = AndroidPlaybackState(title = "Other", phase = "Playing", playbackSessionId = "s",
+            queue = listOf(AndroidQueueEntry("q1", AndroidTrack("provider:other", TRACK, "Other"))), currentIndex = 0)
+        compose.setContent { MaterialTheme(colorScheme = darkColorScheme()) { TvNowPlaying(account, state, null) } }
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithTag("tv.player.favourite").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithTag("tv.player.lyrics").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithTag("tv.player.more").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithTag("tv.player.request").fetchSemanticsNodes().isEmpty())
     }
 
     private fun starSelected(star: Int): Boolean =

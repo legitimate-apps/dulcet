@@ -192,9 +192,9 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
             "taken" -> return (job.reported ?: "requested") to job.note
             null -> announce(s, id)
             else -> {
+                s.execute("DELETE FROM api_wish_order WHERE job_id=? AND wish_id<>? AND wish_id IN (SELECT id FROM wishlist_wish WHERE state='unavailable')", id, wish.id)
                 s.execute("UPDATE api_wish_job SET state='waiting',reported=NULL,worker_id=NULL,worker_name=NULL,token=NULL,taken=0,reference=NULL,note=NULL,failures=0,next_attempt=0,alive=NULL,updated=? WHERE id=?", now, id)
                 announce(s, id)
-                wishes(s, id).filter { it.id != wish.id && it.state == "unavailable" }.forEach { ctx.wishlist.report(s, it, "wanted", null) }
             }
         }
         return null
@@ -218,7 +218,10 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
             try {
                 if (arrived(next)) continue
                 // A second copy of what is here could only take its place, whoever may see it.
-                if (db.read { wishes(this, next.id) }.any { ctx.wishFulfilment.isInTheHouse(it) }) { passed += next.id; continue }
+                if (db.read { wishes(this, next.id) }.any { ctx.wishFulfilment.isInTheHouse(it) }) {
+                    db.write { execute("UPDATE api_wish_job SET state='waiting',next_attempt=?,updated=? WHERE id=? AND ((state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?))", now + LOOK_AGAIN, now, next.id, now, now - SILENT_AFTER) }
+                    passed += next.id; continue
+                }
             } catch (e: CancellationException) { throw e }
               catch (_: UpstreamUnavailable) { passed += next.id; continue }
               catch (e: Exception) { log.warn("Passing over wish job {}: {}", next.id, e.toString()); passed += next.id; continue }

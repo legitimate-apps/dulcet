@@ -309,7 +309,11 @@ public class AndroidLibraryReader internal constructor(
     public fun setLibraryPin(kind: String, rawId: String, pinned: Boolean): Boolean = depthChange {
         it.cache.setLibraryPin(kind, rawId, pinned)
     }
-    public fun recordSearch(text: String): Boolean = depthChange { it.cache.recordSearch(text) }
+    public fun recordSearch(text: String): Boolean {
+        if (closed.get()) return false
+        onReader { composed()?.session?.recordSearch(text) }
+        return true
+    }
     public fun clearRecentSearches(): Boolean = depthChange { it.cache.clearRecentSearches() }
     private fun depthChange(work: (LibraryReader) -> Unit): Boolean {
         if (closed.get()) return false

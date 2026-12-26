@@ -99,12 +99,18 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
             "createdAt" to iso(recipe.created), "expiresAt" to if (state == "open") recipe.expires?.takeIf { it > clock() }?.let(::iso) else null)
     }
     /** What a request can be pictured with, as `coverArt` ids: the albums of its playlist or, while that is being made, of the songs looked at last, and before that what it starts from. */
-    fun covers(recipe: JsonObject): List<String> = db.read {
-        fun albums(tracks: List<String>) = tracks.mapNotNull { string("SELECT album_id FROM track WHERE id=?", it) }.map { "al-$it" }
+    fun covers(user: User, recipe: JsonObject): List<String> = db.read {
+        val visible = ctx.access.catalogPredicate(user.id, "track", "t")
+        fun albums(tracks: List<String>) = tracks.mapNotNull { string("SELECT t.album_id FROM track t WHERE t.id=? AND $visible", it) }.map { "al-$it" }
         val looked = ((recipe["progress"] as? JsonObject)?.get("trackIds") as? JsonArray).orEmpty().map { it.jsonPrimitive.content }.asReversed()
         val songs = looked.ifEmpty { (recipe["playlistId"] as? JsonPrimitive)?.contentOrNull?.let { id -> ctx.apiUserData.lines(id).take(16).map { it.second } }.orEmpty() }
         val seeds = seeds(recipe["seeds"] ?: JsonArray(emptyList())).groupBy({ it.type }, { it.id })
-        albums(songs).ifEmpty { albums(seeds["track"].orEmpty()) + seeds["album"].orEmpty().map { "al-$it" } + seeds["artist"].orEmpty().map { "ar-$it" } + seeds["playlist"].orEmpty().map { "pl-$it" } }.distinct().take(8)
+        albums(songs).ifEmpty {
+            albums(seeds["track"].orEmpty()) +
+                seeds["album"].orEmpty().filter { ctx.access.canReadCatalog(user.id, "album", it) }.map { "al-$it" } +
+                seeds["artist"].orEmpty().filter { ctx.access.canReadCatalog(user.id, "artist", it) }.map { "ar-$it" } +
+                seeds["playlist"].orEmpty().filter { ctx.access.playlists.may(user.id, it, PlaylistAction.Read) }.map { "pl-$it" }
+        }.distinct().take(8)
     }
     private fun progress(going: Session?, job: Job) = j("startedAt" to iso(job.started ?: job.created), "step" to (going?.tools?.step ?: j("kind" to "thinking")), "considered" to (going?.tools?.seen?.size ?: 0), "trackIds" to going?.tools?.seen.orEmpty().takeLast(30).map { it.track })
 

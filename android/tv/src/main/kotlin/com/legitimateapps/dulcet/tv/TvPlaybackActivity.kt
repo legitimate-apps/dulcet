@@ -35,7 +35,10 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.IconButtonDefaults
 import com.legitimateapps.dulcet.core.AndroidRepeatMode
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -104,6 +107,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
+import com.legitimateapps.dulcet.core.AndroidPlaybackStorage
 import com.legitimateapps.dulcet.playback.PlayRequest
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.ui.DroppedAdditionsNotice
@@ -124,6 +128,7 @@ import com.legitimateapps.dulcet.ui.ArtworkEntity
  */
 class TvPlaybackActivity : ComponentActivity() {
     private val pending = MutableStateFlow<PlayRequest?>(null)
+    private var loaded by mutableStateOf<Result<SearchAccount?>?>(null)
     private var controller: AndroidPlaybackController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -131,13 +136,8 @@ class TvPlaybackActivity : ComponentActivity() {
         if (savedInstanceState == null) accept(intent)
         setContent {
             TvTheme {
-                val loaded by androidx.compose.runtime.produceState<Result<SearchAccount?>?>(null) {
-                    value = kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) {
-                        runCatching { ProductionSearchHostDependencies.loadAccount(this@TvPlaybackActivity) }
-                    }
-                }
-                val account = (loaded ?: return@TvTheme).getOrNull()
-                val playback = rememberPlaybackController()
+                val active = (loaded ?: return@TvTheme).getOrNull()
+                val playback = key(active?.providerInstanceId) { rememberPlaybackController() }
                 controller = playback
                 val request by pending.collectAsStateWithLifecycle()
                 val plays = rememberPlaybackBinding(playback)
@@ -149,20 +149,34 @@ class TvPlaybackActivity : ComponentActivity() {
                 val state by key(playback) { remember { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
                     .collectAsStateWithLifecycle() }
                 // Whether anything plays is known once playback answers; until then the page says nothing.
-                var asking by remember(playback) { mutableStateOf(account != null && playback == null) }
-                LaunchedEffect(playback) { delay(PLAYBACK_ANSWER_MILLISECONDS); asking = false }
-                if (asking && account?.let { PlaybackService.opening(it.providerInstanceId) } != true)
+                var asking by remember(active?.providerInstanceId, playback) { mutableStateOf(active != null && playback == null) }
+                LaunchedEffect(active?.providerInstanceId, playback) { delay(PLAYBACK_ANSWER_MILLISECONDS); asking = false }
+                if (asking && active?.let { PlaybackService.opening(it.providerInstanceId) } != true)
                     Surface(Modifier.fillMaxSize()) {}
-                else TvNowPlaying(account, state, playback)
+                else TvNowPlaying(active, state, playback)
                 DroppedAdditionsNotice(playback, state.droppedAdditions, state.queueConfirmation)
             }
         }
     }
 
+    override fun onStart() {
+        reloadAccount()
+        super.onStart()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        reloadAccount()
         accept(intent)
+    }
+
+    private fun reloadAccount() {
+        lifecycleScope.launch {
+            loaded = withContext(AndroidPlaybackStorage.dispatcher) {
+                runCatching { ProductionSearchHostDependencies.loadAccount(this@TvPlaybackActivity) }
+            }
+        }
     }
 
     private fun accept(intent: Intent?) {
@@ -283,10 +297,11 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
         TvPlaylistQuestion(it)
     }
     val current = state.queue.getOrNull(state.currentIndex ?: -1)?.track
+    val ownTrack = current?.takeIf { account != null && it.providerInstanceId == account.providerInstanceId }
     val wishlist = library?.discoverWishlist
-    WatchSongRequests(wishlist, state.queue.map { it.track })
+    WatchSongRequests(wishlist, state.queue.map { it.track }.filter { it.providerInstanceId == account?.providerInstanceId })
     // A streaming service's song is no library song: it has its request where the heart is, and no rating.
-    val rawId = current?.takeIf { it.service == null }?.rawId
+    val rawId = ownTrack?.takeIf { it.service == null }?.rawId
     val target = remember(rawId) { rawId?.let { AndroidLibraryEntity(AndroidLibraryEntityKind.Track, it) } }
     val favourite = if (library != null && target != null) {
         val value = rememberWatchedFavourite(library, target)
@@ -300,7 +315,11 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
     } else {
         null
     }
-    val lyrics: (@Composable () -> Unit)? = library?.let { session -> { TvLyricsPanel(session, state) } }
+    val lyrics: (@Composable () -> Unit)? = if (library != null && ownTrack != null) {
+        { TvLyricsPanel(library, state) }
+    } else {
+        null
+    }
     val currentConnection = library?.connection?.collectAsState()?.value
     val saved = if (library != null && account != null && currentConnection != null) {
         val connection = rememberStatedConnection(currentConnection)
@@ -310,7 +329,7 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
     } else {
         null
     }
-    val hint = if (library != null && account != null) {
+    val hint = if (library != null && account != null && (current == null || ownTrack != null)) {
         val notes = remember { runCatching { context.getSharedPreferences("dulcet.ui", 0) }.getOrNull() }
         val online = currentConnection is LibraryConnectionState.Online
         val hint = rememberServiceHint(library.streamingServices, notes, account.providerInstanceId, state, online, playback)
@@ -325,13 +344,14 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
         }
         return
     }
-    TvNowPlayingScreen(account, if (opening != null) state.copy(playWhenReady = true) else state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
+    val screenAccount = if (state.hasSession && current != null && ownTrack == null) null else account
+    TvNowPlayingScreen(screenAccount, if (opening != null) state.copy(playWhenReady = true) else state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
         listening = playback?.let { controller -> {
             TvListeningSessionButton(state, controller::setAutoplay, controller::setSleepTimer, controller::setCrossfade, rating)
-            if (library != null && account != null) TvPlayerSongMenu(account, library, current)
+            if (library != null && account != null) TvPlayerSongMenu(account, library, ownTrack)
         } },
         hint = hint,
-        request = current?.takeIf { it.service != null }?.let { track -> { TvSongRequest(wishlist, track) } })
+        request = ownTrack?.takeIf { it.service != null }?.let { track -> { TvSongRequest(wishlist, track) } })
 }
 
 @Composable
@@ -644,6 +664,7 @@ private fun TvPlayerEmpty(signedIn: Boolean, emptyFocus: FocusRequester, saved: 
                             onClick = {
                                 context.startActivity(Intent(context, TvSearchActivity::class.java)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                (context as? android.app.Activity)?.finish()
                             },
                             modifier = Modifier.focusRequester(emptyFocus)
                                 .testTag(if (signedIn) "tv.player.browse" else "tv.player.connect"),

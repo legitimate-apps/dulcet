@@ -371,9 +371,17 @@ internal fun PlaylistScreen(
     }
     var renaming by rememberSaveable(rawId) { mutableStateOf(false) }
     var deleting by rememberSaveable(rawId) { mutableStateOf(false) }
+    var withdrawn by rememberSaveable(rawId) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var note by remember(rawId) { mutableStateOf<String?>(null) }
     val current = publication
+    LaunchedEffect(withdrawn, current?.freshness, outcomes[rawId]) {
+        if (withdrawn && current?.freshness is AndroidLibraryFreshness.Unavailable && outcomes[rawId] == null) {
+            withdrawn = false
+            android.widget.Toast.makeText(context, SharedR.string.playlist_unpublished, android.widget.Toast.LENGTH_SHORT).show()
+            actions.back()
+        }
+    }
     val playlist = current?.header as? AndroidLibraryItem.Playlist
     val editable = playlist?.editable == true
     // The view the person acts on: every entry present, in order. Null while it is not the whole playlist.
@@ -457,7 +465,16 @@ internal fun PlaylistScreen(
                             if (playlist.mayPublish) PhoneMenuItem(
                                 text = { Text(stringResource(if (playlist.inServerLibrary) SharedR.string.playlist_unpublish else SharedR.string.playlist_publish)) },
                                 leadingIcon = { Icon(if (playlist.inServerLibrary) DulcetIcons.Close else DulcetIcons.Add, null) },
-                                onClick = { menu = false; session.playlists.setInServerLibrary(rawId, !playlist.inServerLibrary, ::answered) },
+                                onClick = {
+                                    val removingOthers = playlist.inServerLibrary && !playlist.own
+                                    menu = false
+                                    session.playlists.setInServerLibrary(rawId, !playlist.inServerLibrary) { result ->
+                                        if (removingOthers && (result.record == AndroidPlaylistEditRecord.Pending || result.record == AndroidPlaylistEditRecord.CompactedAway)) {
+                                            withdrawn = true
+                                        }
+                                        answered(result)
+                                    }
+                                },
                                 modifier = Modifier.testTag("playlist.publish"))
                             if (wanted || playlist.mayDelete) HorizontalDivider()
                             if (wanted) PhoneMenuItem(

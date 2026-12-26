@@ -350,8 +350,8 @@ internal data class CachePlaylistRecord(
     val peopleNames: List<PlaylistPerson> = emptyList(),
     /** Someone shared it with this account, which hasn't opened it yet. */
     val isNew: Boolean = false,
-    /** Who put each song in, by the song's id. Null in a response without the songs, which leaves what is known. */
-    val addedBy: Map<String, PlaylistAdder>? = null,
+    /** Entry identities and contributors in playlist order. Null in a response without the songs, which leaves what is known. */
+    val places: PlaylistPlaces? = null,
 )
 
 /** Entities carried by one response, written with it in one transaction. */
@@ -549,6 +549,9 @@ internal class BoundSeenCache internal constructor(
     val discardedPendingChanges: Long = 0,
     private val rowCounts: () -> CacheRowCounts,
 ) {
+    fun fitsAlbumCopy(total: Int): Boolean = total > 0 && total <= ceilings.albums && ceilings.lists > 1
+    var openLists: () -> Set<String> = { emptySet() }
+    var openAlbums: () -> Set<String> = { emptySet() }
     private val queries get() = database.seenCacheQueries
     internal val depthQueries get() = database.libraryDepthQueries
     private val releaseMetadata by lazy {
@@ -886,7 +889,7 @@ internal class BoundSeenCache internal constructor(
                 playlist.comment, playlist.isPublic?.toLong(), playlist.readonly?.toLong(),
                 playlist.ownerName, playlist.inLibrary?.toLong(), playlist.shared?.toLong(),
                 playlist.mayRename?.toLong(), playlist.mayPublish?.toLong(), playlist.mayDelete?.toLong(),
-                playlist.people?.toLong(), playlist.addedBy?.toCacheText(), playlist.peopleNames.toCacheText(), playlist.isNew.toLong(),
+                playlist.people?.toLong(), playlist.places?.toCacheText(), playlist.peopleNames.toCacheText(), playlist.isNew.toLong(),
             )
             return true
         }
@@ -907,7 +910,7 @@ internal class BoundSeenCache internal constructor(
             may_publish = playlist.mayPublish?.toLong(),
             may_delete = playlist.mayDelete?.toLong(),
             people = playlist.people?.toLong(),
-            added_by = playlist.addedBy?.toCacheText(),
+            added_by = playlist.places?.toCacheText(),
             people_names = playlist.peopleNames.toCacheText(),
             // Opened here is opened, whatever a server says that hasn't heard of it.
             is_new = if (playlist.isNew && existing.is_new == PLAYLIST_OPENED) PLAYLIST_OPENED else playlist.isNew.toLong(),
@@ -1185,6 +1188,18 @@ internal class BoundSeenCache internal constructor(
         }
     }
 
+    /** The unpaged artist index can be larger than the device can hold as a second list. */
+    fun writeArtistList(stamp: CacheWriteStamp, state: CachedListState, body: String) = database.transaction {
+        saveListInTransaction(state)
+        queries.deleteListMembers(serverId, state.listKey)
+        var size = 0
+        readArtists(body) { artist ->
+            upsertArtist(stamp, artist)
+            queries.insertListMember(serverId, state.listKey, (size++).toLong(), CacheItemKind.Artist.wireName, artist.rawId)
+        }
+        saveListInTransaction(state.copy(endLoadedOffset = size))
+    }
+
     /** Replaces a whole single-response list (one server read, §16.12) and its entities. */
     fun writeWholeList(
         stamp: CacheWriteStamp,
@@ -1336,9 +1351,8 @@ internal class BoundSeenCache internal constructor(
         }
     }
 
-    /** Who put each song in the playlist, by the song's id, as its songs were last read. */
-    fun playlistAdders(rawId: String): Map<String, PlaylistAdder> =
-        playlistAdders(queries.selectPlaylistAddedBy(serverId, rawId).executeAsOneOrNull()?.added_by)
+    fun cachedPlaces(rawId: String): PlaylistPlaces? =
+        queries.selectPlaylistAddedBy(serverId, rawId).executeAsOneOrNull()?.added_by?.let { playlistPlaces(it) }
 
     fun playlist(rawId: String): CachedPlaylist? =
         queries.selectPlaylist(serverId, rawId).executeAsOneOrNull()?.toCached()
@@ -1460,12 +1474,24 @@ internal class BoundSeenCache internal constructor(
      * kind — a publication's cost must not grow by statements per item (review finding S7). Gone
      * entities are excluded. Credits are the row's primary artist, which is all a list row shows.
      */
-    fun listRows(listKey: String): List<CachedListRow> {
+    fun membersOutsidePage(key: String, members: List<CacheListMember>, start: Int, end: Int): Set<CacheListMember> = buildSet {
+        members.groupBy { it.kind }.forEach { (kind, rows) ->
+            rows.chunked(LISTS_AT_ONCE).forEach { chunk ->
+                queries.membersOutsidePage(serverId, kind.wireName, chunk.map { it.rawId }, key, start.toLong(), end.toLong())
+                    .executeAsList().forEach { add(CacheListMember(kind, it)) }
+            }
+        }
+    }
+
+    fun countMembersInPage(key: String, start: Int, end: Int): Int =
+        queries.countMembersInPage(serverId, key, start.toLong(), end.toLong()).executeAsOne().toInt()
+
+    fun listRows(listKey: String, start: Long = 0, end: Long = Long.MAX_VALUE): List<CachedListRow> {
         val rows = mutableListOf<CachedListRow>()
-        val fallbackArtwork = queries.selectListAlbumArtworkFallbacks(serverId, listKey).executeAsList()
+        val fallbackArtwork = queries.selectListAlbumArtworkFallbacks(serverId, listKey, start, end).executeAsList()
             .mapNotNull { row -> row.artwork_key?.let { row.album_raw_id to it } }
             .toMap()
-        queries.selectListAlbumRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListAlbumRows(serverId, listKey, start, end).executeAsList().forEach {
             val table = it.asTable()
             var album = table.toCached(primaryCredit(CreditRole.AlbumArtist, table.artist_name, table.artist_raw_id))
             if (album.record.artworkKey == null) {
@@ -1475,17 +1501,17 @@ internal class BoundSeenCache internal constructor(
             }
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Album, album = album)
         }
-        queries.selectListArtistRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListArtistRows(serverId, listKey, start, end).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Artist, artist = it.asTable().toCached())
         }
-        queries.selectListTrackRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListTrackRows(serverId, listKey, start, end).executeAsList().forEach {
             val table = it.asTable()
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Track, track = table.toCached(primaryCredit(CreditRole.Artist, table.artist_name, table.artist_raw_id)))
         }
-        queries.selectListPlaylistRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListPlaylistRows(serverId, listKey, start, end).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Playlist, playlist = it.asTable().toCached())
         }
-        queries.selectListGenreRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListGenreRows(serverId, listKey, start, end).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Genre, genre = it.raw_id)
         }
         rows.sortBy { it.position }
@@ -1681,15 +1707,25 @@ internal class BoundSeenCache internal constructor(
 
         fun target(ceiling: Long): Long = ceiling - maxOf(1L, ceiling / 100)
 
-        fun releaseOneList(): Boolean {
-            val key = queries.selectLeastRecentlyAccessedList(serverId).executeAsOneOrNull() ?: return false
+        // A visible window and its members can exceed the soft limits until it closes.
+        val releasable by lazy {
+            val open = openLists()
+            queries.listsByLastAccess(serverId).executeAsList().filterNot { it in open }.toMutableSet()
+        }
+        fun releaseOneList(kind: CacheItemKind? = null): Boolean {
+            if (releasable.isEmpty()) return false
+            val holding = kind?.let { queries.listsHoldingKind(serverId, it.wireName).executeAsList().toSet() }
+            val key = releasable.firstOrNull { holding == null || it in holding } ?: return false
+            releasable.remove(key)
             deleteListInTransaction(key)
             lists += key
             return true
         }
 
+        val shownAlbums by lazy { openAlbums() }
         fun releaseOneDetail(): Boolean {
-            val album = queries.selectReleasableDetails(serverId, 1).executeAsOneOrNull() ?: return false
+            val album = queries.selectReleasableDetails(serverId, 1L + shownAlbums.size).executeAsList()
+                .firstOrNull { it !in shownAlbums } ?: return false
             queries.releaseDetail(serverId, album)
             return true
         }
@@ -1715,7 +1751,10 @@ internal class BoundSeenCache internal constructor(
         reduce(
             count = { known.albums },
             ceiling = ceilings.albums,
-            candidates = { queries.selectEvictableAlbums(serverId, it).executeAsList() },
+            candidates = { limit ->
+                queries.selectEvictableAlbums(serverId, limit + shownAlbums.size).executeAsList()
+                    .asSequence().filterNot(shownAlbums::contains).take(limit.toInt()).toList()
+            },
             delete = { rawId ->
                 queries.deleteCredits(serverId, "album", rawId)
                 queries.deleteAlbum(serverId, rawId)
@@ -1724,7 +1763,7 @@ internal class BoundSeenCache internal constructor(
                 known.albums -= 1
                 albums += rawId
             },
-            release = ::releaseOneList,
+            release = { releaseOneList(CacheItemKind.Album) },
         )
         reduce(
             count = { known.tracks },
@@ -1743,7 +1782,7 @@ internal class BoundSeenCache internal constructor(
                 known.tracks -= 1
                 tracks += rawId
             },
-            release = { releaseOneDetail() || releaseOneList() },
+            release = { releaseOneDetail() || releaseOneList(CacheItemKind.Track) },
         )
         reduce(
             count = { known.artists },
@@ -1757,7 +1796,7 @@ internal class BoundSeenCache internal constructor(
                 known.artists -= 1
                 artists += rawId
             },
-            release = ::releaseOneList,
+            release = { releaseOneList(CacheItemKind.Artist) },
         )
         return EvictionReport(lists, albums, tracks, artists)
     }

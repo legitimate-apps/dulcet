@@ -97,9 +97,11 @@ class WishJobsTest {
             assertTrue(f.ctx.db.read { long("SELECT next_attempt FROM api_wish_job") } - before in minutes * 60_000..minutes * 60_000 + 30_000)
             assertEquals("wanted", f.state(wish)); f.ctx.db.write { execute("UPDATE api_wish_job SET next_attempt=0") }
         }
-        assertEquals("unavailable", f.jobs.finish(me, f.jobs.claim(me, "w", "W")!!.str("id")!!, "failed", null, null)); assertEquals("unavailable", f.state(wish))
-        f.wish(f.ben); assertEquals("wanted", f.state(wish), "someone else asks, so it is tried again for both")
+        assertEquals("unavailable", f.jobs.finish(me, f.jobs.claim(me, "w", "W")!!.str("id")!!, "failed", null, "Out of print")); assertEquals("unavailable", f.state(wish))
+        f.wish(f.ben); assertEquals("unavailable", f.state(wish), "someone else's settled wish stays as it is")
+        assertEquals("Out of print", f.ctx.wishlist.get(f.ann.id, wish.id)!!.note)
         assertEquals("waiting", f.jobs.finish(me, f.jobs.claim(me, "w", "W")!!.str("id")!!, "failed", null, null), "counted from zero")
+        assertEquals("unavailable", f.state(wish)); assertEquals("Out of print", f.ctx.wishlist.get(f.ann.id, wish.id)!!.note)
     } }
 
     @Test fun aWishTakenBackCancelsOnlyWhenNobodyElseWaits() = runBlocking<Unit> { F().use { f ->
