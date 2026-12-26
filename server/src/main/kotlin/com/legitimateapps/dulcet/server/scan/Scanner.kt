@@ -998,9 +998,7 @@ class Scanner(
             }
         }
         retire("artist") { id ->
-            query("""SELECT $CREDIT_COLUMNS FROM track_artist c JOIN track t ON t.id=c.track_id WHERE c.artist_id=?""", id) {
-                it.creditKey()
-            }.toSet()
+            query("SELECT DISTINCT name FROM track_artist WHERE artist_id=?", id) { TrackInfo.artistId(it.string("name")) }.toSet()
         }
         retire("album") { id ->
             query("SELECT t.*,c.inherited FROM track t LEFT JOIN track_album_credit c ON c.track_id=t.id WHERE t.album_id=?", id) { it.albumKey() }.toSet()
@@ -1010,40 +1008,21 @@ class Scanner(
     private fun Db.Session.groupsOutdated() = string("SELECT value FROM meta WHERE key=?", GROUPS) !=
         string("SELECT value FROM meta WHERE key='discover_scan_stamp'").orEmpty()
 
-    private fun Db.Row.credits(album: Boolean): List<Credit> {
-        val names = string("artist").split(TrackInfo.DISPLAY_JOIN)
-        val others = string("album_artist").split(TrackInfo.DISPLAY_JOIN)
-        val ids = stringOrNull("mbz_artist_ids")
-        val first = stringOrNull("mbz_artist_id")
-        val albumIds = stringOrNull("mbz_album_artist_ids")
-        val albumFirst = stringOrNull("mbz_album_artist_id")
-        return if (album) TrackInfo.credits(others, albumIds, albumFirst, names, ids, first)
-        else TrackInfo.credits(names, ids, first, others, albumIds, albumFirst)
-    }
-
-    private fun Db.Row.creditKey(): String {
-        val role = string("role")
-        if (role != "composer") credits(role == "albumartist").getOrNull(int("position"))?.let {
-            if (it.name == string("name")) return it.id
-        }
-        return TrackInfo.artistId(string("name"))
-    }
-
     private fun Db.Row.albumKey(): String = stringOrNull("mbz_album_id")?.takeIf(String::isNotEmpty)?.let { TrackInfo.releaseAlbumId(it) }
         ?: if (bool("compilation") && bool("inherited") || string("album") == UNKNOWN_ALBUM && string("album_artist") == UNKNOWN_ARTIST)
             TrackInfo.folderAlbumId(string("parent_dir"), string("album"))
-        else TrackInfo.namedAlbumId(credits(true), string("album"))
+        else TrackInfo.namedAlbumId(string("album_artist").split(TrackInfo.DISPLAY_JOIN), string("album"))
 
     /** Reuse the catalog's own credits, including the spelling on each song before the old fold.
      * Give the largest part of a divided artist the public id. Whole groups that join another
      * artist or album go through the same user-state and journal moves as a retag. */
     private fun Db.Session.regroupCredits(relationships: Relationships) {
         data class Member(val track: String, val role: String, val position: Int, val old: String, val key: String)
-        val members = query("""SELECT $CREDIT_COLUMNS FROM track_artist c JOIN track t ON t.id=c.track_id
+        val members = query("""SELECT * FROM track_artist c
             WHERE c.artist_id IN (SELECT ca.artist_id FROM track_artist ca JOIN track a ON a.id=ca.track_id
                 WHERE a.mbz_artist_id IS NOT NULL OR a.mbz_album_artist_id IS NOT NULL
                    OR length(CAST(ca.name AS BLOB))<>length(ca.name)) ORDER BY c.track_id,c.role,c.position""") {
-            Member(it.string("track_id"), it.string("role"), it.int("position"), it.string("artist_id"), it.creditKey())
+            Member(it.string("track_id"), it.string("role"), it.int("position"), it.string("artist_id"), TrackInfo.artistId(it.string("name")))
         }
         for ((old, group) in members.groupBy { it.old }) {
             val key = group.groupingBy { it.key }.eachCount().maxBy { it.value }.key
@@ -1128,7 +1107,7 @@ class Scanner(
             val mix = !it.bool("compilation")
             val name = if (mix) VARIOUS_ARTISTS else it.string("artist")
             val key = if (mix) TrackInfo.folderAlbumId(it.string("parent_dir"), it.string("album"))
-                else TrackInfo.namedAlbumId(it.credits(false), it.string("album"))
+                else TrackInfo.namedAlbumId(it.string("artist").split(TrackInfo.DISPLAY_JOIN), it.string("album"))
             val search = fold(listOf(it.string("title"), it.string("album"), it.string("artist"), name).joinToString(" "))
             AlbumChange(it.string("id"), key, name, it.string("artist_id"), mix, search)
         }
@@ -1391,7 +1370,7 @@ class Scanner(
     }
 
     companion object {
-        private const val GROUPS = "credit_groups_v2"
+        private const val GROUPS = "credit_groups_v3"
         private const val MOUNTS = "music_mounts"
         // Keep format-specific baselines separate from keys an older scanner can overwrite
         // during an image rollback. Bump these versions when their identity format changes.
@@ -1422,7 +1401,6 @@ internal fun Db.Session.scanInProgress(): Boolean = string("SELECT value FROM me
 /** While this is so, a song that isn't here may only not have been read yet. */
 internal fun Db.Session.firstImportGoesOn(): Boolean = string("SELECT value FROM meta WHERE key=?", FIRST_IMPORT) != null
 
-private const val CREDIT_COLUMNS = "c.track_id,c.role,c.position,c.artist_id,c.name,t.artist,t.album_artist,t.mbz_artist_ids,t.mbz_artist_id,t.mbz_album_artist_ids,t.mbz_album_artist_id"
 private const val SONG_COLUMNS = "id,path,title,artist,album,album_id,mbz_album_id,track_no,disc_no,duration,created"
 private val SPACES = Regex("\\s+")
 

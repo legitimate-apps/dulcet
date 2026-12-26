@@ -243,29 +243,35 @@ class ScannerTest {
         ctx.scanner.scan(force = false)
     }
 
-    @Test fun artistSpellingIsStricterThanSearchAndPairedIdsDecide() {
-        val first = "11111111-1111-4111-8111-111111111111"
-        val second = "22222222-2222-4222-8222-222222222222"
-        val names = listOf("か", "が", "Å", "A", "А", "A\u030a", "Café", "Cafe", "Same", "Same", "Alias")
-        for ((i, name) in names.withIndex()) {
-            val id = when (i) { 8, 10 -> first; 9 -> second; else -> null }
-            put("$i/song.flac", 0.2, mapOf("artist" to name, "album" to "One") +
-                if (id == null) emptyMap() else mapOf("MUSICBRAINZ_ARTISTID" to id))
+    @Test fun mixedTagsKeepOneArtistAndAlbumInEitherOrder() {
+        for (n in 1..2) {
+            for (tagged in 1..2) {
+                val tags = mapOf("artist" to "Act $tagged", "album" to "One")
+                put("$tagged/$n.flac", 0.2, if (tagged == n) tags + ("MUSICBRAINZ_ARTISTID" to "id-$tagged") else tags)
+            }
+            ctx.scanner.scan()
+            ctx.db.read {
+                assertEquals(listOf(n, n), query("SELECT song_count FROM artist") { it.int("song_count") })
+                assertEquals(listOf(n, n), query("SELECT song_count FROM album") { it.int("song_count") })
+                assertEquals(0L, long("SELECT COUNT(*) FROM track WHERE artist_id<>album_artist_id"))
+            }
         }
+    }
+
+    @Test fun marksFoldOnlyOnLatinLetters() {
+        val names = listOf("か", "が", "か\u3099", "A", "Å", "А", "Peña Band", " PENA   band ", "Björk", "Bjork")
+        for ((i, name) in names.withIndex()) put("$i/song.flac", 0.2, mapOf("artist" to name, "album" to "One"))
         ctx.scanner.scan()
         ctx.db.read {
-            val ids = query("SELECT parent_dir,artist_id,album_artist_id FROM track") {
-                assertEquals(it.string("artist_id"), it.string("album_artist_id"))
-                it.string("parent_dir").toInt() to it.string("artist_id")
-            }.toMap()
-            assertEquals(8, ids.values.toSet().size)
-            assertEquals(8L, long("SELECT COUNT(*) FROM album"))
+            val ids = query("SELECT parent_dir,artist_id FROM track") { it.string("parent_dir").toInt() to it.string("artist_id") }.toMap()
+            assertEquals(6, ids.values.toSet().size)
+            assertEquals(6L, long("SELECT COUNT(*) FROM album"))
             assertEquals(2L, long("SELECT COUNT(*) FROM artist WHERE search='か'"))
-            assertEquals(3, setOf(ids[2], ids[3], ids[4]).size)
-            assertEquals(ids[2], ids[5])
+            assertEquals(ids[1], ids[2])
+            assertEquals(ids[3], ids[4])
+            assertTrue(ids[3] != ids[5])
             assertEquals(ids[6], ids[7])
-            assertTrue(ids[8] != ids[9])
-            assertEquals(ids[8], ids[10])
+            assertEquals(ids[8], ids[9])
         }
     }
 
@@ -278,7 +284,7 @@ class ScannerTest {
             execute("INSERT INTO annotation VALUES (?,'artist',?,123,4,7,456)", user.id, old)
             execute("UPDATE track SET artist='が',album_artist='が' WHERE parent_dir='2'")
             execute("UPDATE track_artist SET name='が' WHERE track_id IN (SELECT id FROM track WHERE parent_dir='2')")
-            execute("DELETE FROM meta WHERE key=?", "credit_groups_v2")
+            execute("DELETE FROM meta WHERE key=?", "credit_groups_v3")
         }
         assertEquals(2, ctx.scanner.scan(false)!!.unchanged)
         ctx.db.read {
@@ -301,7 +307,7 @@ class ScannerTest {
             execute("INSERT INTO annotation VALUES (?,'album',?,123,4,7,456)", user.id, albums.last())
             // An earlier scan stored the two performers as album artists and no tag provenance.
             execute("DELETE FROM track_album_credit")
-            execute("DELETE FROM meta WHERE key='credit_groups_v2'")
+            execute("DELETE FROM meta WHERE key='credit_groups_v3'")
             execute("UPDATE track SET track_no=2 WHERE path='First/2.flac'")
         }
         assertEquals(2, ctx.scanner.scan(false)!!.unchanged)
