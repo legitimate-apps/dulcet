@@ -9044,6 +9044,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25. Apple Watch offline companion (§31).** iPhone manages a watch library over
+WatchConnectivity. The watch has its own player. The iPhone core accepts delayed playback and
+favorite reports through its existing account and outbox rules. The three iOS companion entries
+remain planned pending paired-device evidence.
+
 **2026-12-25 — "Try with Demo Music": a guest account for people without a server (§22.3).** The sign-in page and the
 signed-out Home offer it on iPhone, iPad and Mac. One tap sends `POST /guest` to the project's public demo server
 (`dulcet-demo.legitimateapps.com`), which answers with a name and a password; the app then signs in with them over OpenSubsonic
@@ -19311,3 +19316,82 @@ album is monitored, and searched for again after 1, 2, 4 and 8 days, then every 
 wishes. A worker that says it is finished has only passed the album on.
 
 **A worker learns little.** Its token reaches jobs and nothing else, and a job never says who asked.
+
+## 31. Apple Watch
+
+**Scope and ownership.** The watchOS 26 companion is embedded in each iPhone channel with that
+channel's name, icon and bundle identifier plus `.watchkitapp`. The phone owns credentials and
+server access. The watch holds audio, covers, a JSON library, its queue and unacknowledged actions.
+It runs Swift and AVFoundation without the Kotlin framework or the phone player. It neither signs in
+nor streams. No Atmos mix, subscription track or server credential goes to the watch.
+
+### 31.1 Keeping music
+
+With the companion installed, the iPhone collection menu offers Download to Apple Watch for an
+album, a playlist or Favorites (songs only). Settings shows the selected collections, acknowledged
+bytes, progress, retry, removal and Keep Lossless Originals. Shared songs count once within each
+collection. Removing a selection leaves the phone's downloads alone.
+
+The active account's reader supplies ordered lists and their edits, including repeated songs. A
+WatchConnectivity wake can reconnect a saved account while the phone is locked. These subscriptions
+use the same background revalidation as the car display. A missing or incomplete publication cannot
+evict the old copy. Updates for another saved account wait until it is active again. The core's
+ordinary download requests, network and storage settings apply (§14). The sender reads only completed
+local plans, excludes the streaming cache and pins the file during transfer.
+
+The phone sends a compressed versioned manifest through application context. A receipt for its revision
+lists verified byte counts in first-occurrence order. The phone queues missing files with an opaque
+asset ID, byte count, suffix and available thumbnail. Track details are in the manifest. Delivery is
+opportunistic. Neither proximity nor an iPhone transfer completion proves arrival.
+[Apple's session contract](https://developer.apple.com/documentation/watchconnectivity/wcsession)
+allows background transfers. The [file delegate](https://developer.apple.com/documentation/watchconnectivity/wcsessiondelegate/session(_:didreceive:))
+must move the file before returning. The watch checks length, AVURLAsset playability and AVAudioFile
+opening with positive length and at most two channels. It promotes the file on the same volume and
+atomically saves the library before acknowledging. A Watch Connectivity background task waits for
+pending delivery and validation.
+
+A new collection can play the songs already present. During an edit, Play and Shuffle use the previous
+complete collection until all the requested assets pass. Ready refers to the requested revision.
+Cleanup follows the JSON commit and retains every file in another collection or the playback queue.
+Sign-out retires the account generation and cancels obsolete transfers. On receipt the watch stops
+that account's player, drops its queue, reports and selections and removes its files. A later sign-in
+gets a fresh generation even if the provider ID repeats.
+
+**Formats.** Transfer stereo or mono AAC, MP3, ALAC, FLAC and PCM WAV as received when playable.
+By default iPhone converts lossless files over 10 MiB to AAC at 256 kbit/s. Keep Lossless Originals
+requests the downloaded bytes instead. The watchOS 27 SDK declares `kAudioFormatFLAC` in
+`CoreAudioBaseTypes.h` and exposes AVAudioFile and AVAsset playability on watchOS 26.
+[Apple defines the FLAC format](https://developer.apple.com/documentation/coreaudiotypes/kaudioformatflac)
+without guaranteeing every container or encoding on every watch. A file that fails the local checks
+stays missing. Verify both original and converted playback on hardware.
+
+### 31.2 Playing and reporting
+
+Play, Shuffle and a song tap start a queue. Shuffle fixes one order. Resume restores that order,
+index, start time, accrued media and last saved position, checkpointed on pause, scene changes and
+roughly every ten seconds while playing. AVQueuePlayer keeps the next item ready. Use
+[background audio](https://developer.apple.com/documentation/watchkit/playing-background-audio),
+the playback category with long-form audio and
+[asynchronous activation](https://developer.apple.com/documentation/avfaudio/avaudiosession/activate(options:completionhandler:)).
+Reject the built-in speaker, pause on route loss and honor interruption resume options. MediaPlayer
+supplies metadata and remote commands. The [system Now Playing view](https://developer.apple.com/documentation/watchkit/adding-a-now-playing-view)
+sits with a separate heart. The companion claims no workout session.
+
+For each listen the watch measures advancing media time in half-second samples, discards jumps over
+four seconds and reports cumulative milliseconds, decoded duration, song, account generation and the
+original start time at pause, skip or end. A heart carries its absolute value. Each watch installation
+keeps an ordered report sequence per account. It retains batches until the phone acknowledges a
+committed sequence. No server time is substituted for the original play time by the companion.
+
+The iPhone reader checks the account and identity authority. In one database transaction it applies
+§15's existing threshold or §16's favorite mutation and advances an account-scoped receipt. A gap
+waits for the missing report. A repeated sequence is acknowledged without reapplying it. Keeping the
+last submitted start across pauses prevents a resumed listen counting twice even after delivery.
+Sign-out clears the receipts with the account. Network delivery retains §15's at-least-once contract.
+A server that applied a play but lost its response can still count a network retry.
+
+**Evidence required.** On a paired watch and iPhone transfer 100 MB with the phone locked, edit a
+playlist during transfer, interrupt and retry, play offline for an hour with a workout and the wrist
+down, disconnect headphones, interrupt, restart, reconnect and inspect plays and hearts. Check
+sign-out during playback and a late file after sign-out. Record battery, transfer time and failures.
+[Apple requires paired devices for file delivery](https://developer.apple.com/documentation/watchconnectivity/wcsession/transferfile(_:metadata:)).

@@ -9465,6 +9465,111 @@
           "reason": "A separate floating mini player window is macOS-only; Android TV uses full-screen Now Playing."
         }
       }
+    },
+    {
+      "id": "downloads.apple_watch",
+      "title": "Keep albums, playlists and Favorites on Apple Watch",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#31-apple-watch",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "ios": {
+          "status": "planned",
+          "reason": "Verify installation, background transfers, edits, removal and sign-out on a paired iPhone and watch."
+        },
+        "ipados": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "android": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        }
+      }
+    },
+    {
+      "id": "playback.apple_watch",
+      "title": "Play offline from Apple Watch",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#31-apple-watch",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "ios": {
+          "status": "planned",
+          "reason": "Verify headphones, background playback, interruptions and Resume through a workout without the phone."
+        },
+        "ipados": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "android": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        }
+      }
+    },
+    {
+      "id": "library.apple_watch",
+      "title": "Bring Apple Watch plays and hearts back to the server",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#31-apple-watch",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "ios": {
+          "status": "planned",
+          "reason": "Verify delayed and repeated reports on paired devices against a disposable server."
+        },
+        "ipados": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "android": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "The watch companion pairs with iPhone."
+        }
+      }
     }
   ]
 }
