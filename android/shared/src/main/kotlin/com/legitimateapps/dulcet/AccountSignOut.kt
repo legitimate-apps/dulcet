@@ -187,6 +187,7 @@ public class SignOutCallbacks(
     val stay: () -> Unit,
     val retry: () -> Unit,
     val dismissFailure: () -> Unit,
+    val replacementName: String? = null,
 )
 
 public fun AccountSignOut.callbacks() = SignOutCallbacks(

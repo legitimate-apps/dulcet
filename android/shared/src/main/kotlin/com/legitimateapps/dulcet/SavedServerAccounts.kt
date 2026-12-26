@@ -36,7 +36,7 @@ public class AndroidAccountReplacement(
     // The address now belongs to a different library. Never send the old library's edits there.
     public fun callbacks(offer: AccountReplacementOffer): SignOutCallbacks {
         fun reply(confirmed: Boolean) { if (mutableOffer.value === offer) answer?.complete(confirmed) }
-        return SignOutCallbacks(null, { reply(true) }, { reply(true) }, { reply(false) }, {}, {})
+        return SignOutCallbacks(null, { reply(true) }, { reply(true) }, { reply(false) }, {}, {}, offer.serverName)
     }
 
     private suspend fun ask(offer: AccountReplacementOffer): Boolean {

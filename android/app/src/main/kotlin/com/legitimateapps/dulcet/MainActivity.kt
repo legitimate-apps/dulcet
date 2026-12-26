@@ -131,7 +131,7 @@ internal fun AccountConnectScreen(
         }
         androidx.compose.material3.AlertDialog(onDismissRequest = { viewModel.replacement.answer(false) },
             modifier = Modifier.testTag("account.replacement"),
-            title = { Text(stringResource(SharedR.string.account_replacement_title)) },
+            title = { Text(stringResource(SharedR.string.account_replacement_title, offer.serverName)) },
             text = { Text(stringResource(SharedR.string.account_replacement_body, offer.downloadCount)) },
             confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.replacement.answer(true) },
                 modifier = Modifier.testTag("account.replacement.confirm")) { Text(stringResource(SharedR.string.account_replacement_confirm)) } },

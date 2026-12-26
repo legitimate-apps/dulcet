@@ -77,6 +77,7 @@ internal fun AccountAvatarAction() {
  */
 @Composable
 internal fun SignOutDialogs(state: SignOutState, callbacks: SignOutCallbacks) {
+    val replacement = callbacks.replacementName?.let { stringResource(R.string.account_replacement_title, it) }
     when (state) {
         SignOutState.Idle, SignOutState.Sending, SignOutState.Removing -> Unit
         SignOutState.Checking -> AlertDialog(
@@ -101,9 +102,8 @@ internal fun SignOutDialogs(state: SignOutState, callbacks: SignOutCallbacks) {
             onDismissRequest = callbacks.stay,
             modifier = Modifier.testTag("signout.offer"),
             title = {
-                Text(stringResource(
-                    if (callbacks.send == null) R.string.account_replacement_title
-                    else if (state.afterSend) R.string.account_signout_offer_after_send_title
+                Text(replacement ?: stringResource(
+                    if (state.afterSend) R.string.account_signout_offer_after_send_title
                     else R.string.account_signout_offer_title,
                 ))
             },
@@ -120,7 +120,8 @@ internal fun SignOutDialogs(state: SignOutState, callbacks: SignOutCallbacks) {
                         modifier = Modifier.testTag("signout.pending.edits"),
                     )
                     Text(stringResource(
-                        if (state.afterSend) R.string.account_signout_offer_after_send_body
+                        if (replacement != null) R.string.account_replacement_warning
+                        else if (state.afterSend) R.string.account_signout_offer_after_send_body
                         else R.string.account_signout_offer_body,
                     ))
                 }
@@ -136,7 +137,7 @@ internal fun SignOutDialogs(state: SignOutState, callbacks: SignOutCallbacks) {
                     }
                     StayButton(callbacks)
                     TextButton(onClick = callbacks.signOut, modifier = Modifier.testTag("signout.discard"), colors = destructiveTextButton()) {
-                        Text(stringResource(R.string.account_signout_discard))
+                        Text(stringResource(if (replacement != null) R.string.account_replacement_confirm else R.string.account_signout_discard))
                     }
                 }
             },
@@ -144,12 +145,12 @@ internal fun SignOutDialogs(state: SignOutState, callbacks: SignOutCallbacks) {
         is SignOutState.Unknown -> AlertDialog(
             onDismissRequest = callbacks.stay,
             modifier = Modifier.testTag("signout.unknown"),
-            title = { Text(stringResource(R.string.account_signout_unknown_title)) },
-            text = { Text(stringResource(R.string.account_signout_unknown_body)) },
+            title = { Text(replacement ?: stringResource(R.string.account_signout_unknown_title)) },
+            text = { Text(stringResource(if (replacement != null) R.string.account_replacement_warning else R.string.account_signout_unknown_body)) },
             confirmButton = { StayButton(callbacks) },
             dismissButton = {
                 TextButton(onClick = callbacks.signOutAnyway, modifier = Modifier.testTag("signout.anyway"), colors = destructiveTextButton()) {
-                    Text(stringResource(R.string.account_signout_anyway))
+                    Text(stringResource(if (replacement != null) R.string.account_replacement_confirm else R.string.account_signout_anyway))
                 }
             },
         )

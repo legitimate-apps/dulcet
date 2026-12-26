@@ -101,6 +101,14 @@ public class StreamingServicesSession internal constructor(
         run { services.answer(id, answers, it) }
     }
 
+    private var browserOpened = false
+
+    public fun shouldOpenBrowser(step: StreamingStep): Boolean {
+        if (browserOpened || step.type != "open" || step != mutableState.value.step) return false
+        browserOpened = true
+        return true
+    }
+
     public fun cancel() {
         val id = mutableState.value.step?.id
         end()
@@ -152,6 +160,8 @@ public class StreamingServicesSession internal constructor(
             "failed" -> end(StreamingProblem.Refused(now.error))
             else -> {
                 val previous = mutableState.value.step
+                if (previous?.type != "open" || previous.id != now.id || previous.url != now.url || previous.code != now.code)
+                    browserOpened = false
                 if (previous == null || previous.id != now.id || previous.fields != now.fields) typed.clear()
                 mutableState.value = mutableState.value.copy(step = now, sending = false)
                 return now.type == "form"

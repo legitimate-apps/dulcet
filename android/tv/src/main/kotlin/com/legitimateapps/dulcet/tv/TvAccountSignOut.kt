@@ -195,6 +195,7 @@ internal fun TvSignOutAction(modifier: Modifier = Modifier, enabled: Boolean = t
 @Composable
 internal fun TvSignOutDialogs(state: SignOutState, signOut: SignOutCallbacks) {
     val stay = stringResource(SharedR.string.account_signout_stay)
+    val replacement = signOut.replacementName?.let { stringResource(SharedR.string.account_replacement_title, it) }
     when (state) {
         SignOutState.Idle, SignOutState.Sending, SignOutState.Removing -> Unit
         SignOutState.Checking -> TvMessageDialog(
@@ -221,15 +222,15 @@ internal fun TvSignOutDialogs(state: SignOutState, signOut: SignOutCallbacks) {
                 pluralStringResource(SharedR.plurals.account_signout_pending_plays, plays, plays).takeIf { plays > 0 },
                 pluralStringResource(SharedR.plurals.account_signout_pending_edits, edits, edits).takeIf { edits > 0 },
                 stringResource(
-                    if (state.afterSend) SharedR.string.account_signout_offer_after_send_body
+                    if (replacement != null) SharedR.string.account_replacement_warning
+                    else if (state.afterSend) SharedR.string.account_signout_offer_after_send_body
                     else SharedR.string.account_signout_offer_body,
                 ),
             ).joinToString("\n")
             TvMessageDialog(
                 "signout.offer",
-                stringResource(
-                    if (signOut.send == null) SharedR.string.account_replacement_title
-                    else if (state.afterSend) SharedR.string.account_signout_offer_after_send_title
+                replacement ?: stringResource(
+                    if (state.afterSend) SharedR.string.account_signout_offer_after_send_title
                     else SharedR.string.account_signout_offer_title,
                 ),
                 body,
@@ -241,17 +242,17 @@ internal fun TvSignOutDialogs(state: SignOutState, signOut: SignOutCallbacks) {
                     { signOut.send?.invoke() },
                 )
                 TvDialogButton(stay, "signout.stay", signOut.stay, initialFocus = true)
-                TvDialogButton(stringResource(SharedR.string.account_signout_discard), "signout.discard",
+                TvDialogButton(stringResource(if (replacement != null) SharedR.string.account_replacement_confirm else SharedR.string.account_signout_discard), "signout.discard",
                     signOut.signOut, destructive = true)
             }
         }
         is SignOutState.Unknown -> TvConfirmDialog(
             tag = "signout.unknown",
-            title = stringResource(SharedR.string.account_signout_unknown_title),
-            body = stringResource(SharedR.string.account_signout_unknown_body),
+            title = replacement ?: stringResource(SharedR.string.account_signout_unknown_title),
+            body = stringResource(if (replacement != null) SharedR.string.account_replacement_warning else SharedR.string.account_signout_unknown_body),
             safeLabel = stay,
             safeTag = "signout.stay",
-            destructiveLabel = stringResource(SharedR.string.account_signout_anyway),
+            destructiveLabel = stringResource(if (replacement != null) SharedR.string.account_replacement_confirm else SharedR.string.account_signout_anyway),
             destructiveTag = "signout.anyway",
             onSafe = signOut.stay,
             onDestructive = signOut.signOutAnyway,

@@ -135,7 +135,7 @@ internal fun TvConnectScreen(
         androidx.compose.ui.window.Dialog(onDismissRequest = { replacement.answer(false) }) {
             Surface(Modifier.width(640.dp).testTag("account.replacement")) {
                 Column(Modifier.padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(stringResource(com.legitimateapps.dulcet.shared.R.string.account_replacement_title))
+                    Text(stringResource(com.legitimateapps.dulcet.shared.R.string.account_replacement_title, offer.serverName))
                     Text(stringResource(com.legitimateapps.dulcet.shared.R.string.account_replacement_body, offer.downloadCount))
                     Button(onClick = { replacement.answer(false) }, modifier = Modifier.testTag("account.replacement.cancel")) {
                         Text(stringResource(R.string.tv_cancel)) }

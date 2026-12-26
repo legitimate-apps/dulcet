@@ -370,7 +370,8 @@
     <string name="plain_offer_title">Connect without encryption?</string>
     <string name="plain_offer_body">%1$s has no encrypted connection. Others on this network could listen in and get into your account. Connect only if this is your server at home.</string>
     <string name="plain_offer_confirm">Connect</string>
-    <string name="account_replacement_title">Replace this server?</string>
+    <string name="account_replacement_title">Replace %1$s?</string>
+    <string name="account_replacement_warning">Its unsent plays and changes on this device will be deleted.</string>
     <string name="account_replacement_body">The server at this address has changed. Replacing it removes %1$d downloads from this device, along with its saved library and queue. Cancel keeps your account unchanged.</string>
     <string name="account_replacement_confirm">Replace server</string>
     <string name="account_identity_changed_message">A different server answers at your server’s address. What is on this device stays here.</string>

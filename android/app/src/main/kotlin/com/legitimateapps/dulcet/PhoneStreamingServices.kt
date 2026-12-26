@@ -214,7 +214,7 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
                         services.answer(found.map { StreamingAnswer(it.key, it.value) })
                     }
                 }
-                step.type == "open" -> StreamingOpen(step)
+                step.type == "open" -> StreamingOpen(services, step)
                 else -> StreamingForm(step, ::value) { field, text -> typed[field.key] = text }
             }
         }
@@ -223,9 +223,11 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
 
 /** The service's page, in a tab of the browser the person already uses; the server hears from it how it went. */
 @Composable
-private fun StreamingOpen(step: StreamingStep) {
+private fun StreamingOpen(services: StreamingServicesSession, step: StreamingStep) {
     val context = LocalContext.current
-    LaunchedEffect(step.url) { step.url?.let { openTab(context, it) } }
+    LaunchedEffect(services, step) {
+        step.url?.let { if (services.shouldOpenBrowser(step)) openTab(context, it) }
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l)) {
         step.code?.let { code -> SelectionContainer { Text(code, Modifier.testTag("streaming.code"), style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace) } }
         step.url?.let { url -> Button({ openTab(context, url) }, Modifier.testTag("streaming.open")) { Text(stringResource(R.string.streaming_sign_in)) } }

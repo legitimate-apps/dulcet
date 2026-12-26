@@ -32,14 +32,17 @@ class SavedServerSwitcherUiTest {
     }
 
     @Test fun accountMenuSwitchesSavedServersAndOffersAddWithoutSettingsNavigation() {
-        val a = store.saveAdditional(StoredAccount("", "First Server", "https://first.invalid", "alice", "secret", false))
-        val b = store.saveAdditional(StoredAccount("", "Second Server", "https://second.invalid", "bob", "secret", false))
+        val a = store.saveAdditional(StoredAccount("", "First Server", "https://music.invalid/first", "alice", "secret", false))
+        val b = store.saveAdditional(StoredAccount("", "Second Server", "https://music.invalid/second", "alice", "secret", false))
         var added = false
         var releases = 0
         compose.setContent {
             val scope = rememberCoroutineScope()
-            val actions = AccountActions("Second Server", "bob", savedServers = store.savedAccounts(),
-                selectServer = { id -> scope.launch { selectSavedServer(id, store, PlaybackRelease { releases++; true }) } },
+            var active by remember { mutableStateOf(requireNotNull(store.load())) }
+            val actions = AccountActions(active.serverName, active.username, activeServerId = active.id, savedServers = store.savedAccounts(),
+                selectServer = { id -> scope.launch {
+                    if (selectSavedServer(id, store, PlaybackRelease { releases++; true })) active = requireNotNull(store.load())
+                } },
                 addServer = { added = true }, requestSignOut = {})
             var accountOpen by remember { mutableStateOf(false) }
             CompositionLocalProvider(
@@ -49,13 +52,22 @@ class SavedServerSwitcherUiTest {
                 if (accountOpen) AccountPage(back = { accountOpen = false }) else AccountAvatarAction()
             }
         }
+        fun assertActive(server: StoredAccount) {
+            val active = hasContentDescription(context.getString(R.string.settings_server_active))
+            compose.onAllNodes(active, useUnmergedTree = true).assertCountEquals(1)
+            compose.onNode(active and hasAnyAncestor(hasTestTag("account.server.${server.id}")), useUnmergedTree = true).assertExists()
+            compose.onNodeWithTag("account.server.${server.id}").assertHasNoClickAction()
+        }
         compose.onNodeWithTag("account.open").performClick()
+        assertActive(b)
         compose.onNodeWithTag("account.server.${a.id}").performClick()
         waitOnMain("active account switched to first server", timeoutMillis = 5_000, compose = compose) { store.activeAccountId() == a.id }
+        assertActive(a)
         assertEquals(setOf(a.id, b.id), store.savedAccountIds())
         // The account page stays open where the dialog dismissed: both switches are made in it.
         compose.onNodeWithTag("account.server.${b.id}").performClick()
         waitOnMain("active account switched to second server", timeoutMillis = 5_000, compose = compose) { store.activeAccountId() == b.id }
+        assertActive(b)
         assertEquals(2, releases)
         compose.onNodeWithTag("account.add-server").performScrollTo().performClick()
         assertTrue(added)
