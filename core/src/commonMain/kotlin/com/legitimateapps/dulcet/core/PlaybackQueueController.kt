@@ -204,6 +204,7 @@ internal class PlaybackQueueController(
     private val ownQueues = queues
     private var queues = queues
     private val sharing get() = queues !== ownQueues
+    private var suppliesSharedQueue = false
     private var invitation: QueueState? = null
     private var lastOwn: Pair<QueueEntry, Duration?>? = null
 
@@ -212,6 +213,7 @@ internal class PlaybackQueueController(
         val own = ownQueues.loadActive()
         if (own != null) temporary.activate(own.serverId)
         saveCurrentPosition()
+        suppliesSharedQueue = false
         invitation = own.takeIf { hosts }
         queues = temporary
         return try {
@@ -223,9 +225,13 @@ internal class PlaybackQueueController(
         }
     }
 
-    fun showSharedQueue(state: QueueState, original: List<QueueEntry>, start: Boolean): PlaybackQueueTransition {
+    fun showSharedQueue(state: QueueState, original: List<QueueEntry>, start: Boolean, supplies: Boolean = false): PlaybackQueueTransition {
         check(sharing)
         val selected = state.entries[checkNotNull(state.currentIndex)]
+        if (suppliesSharedQueue != supplies) {
+            suppliesSharedQueue = supplies
+            autoplayGeneration++
+        }
         queues.replaceQueue(state, original, activate = true)
         return if (start) beginSession(selected, replacingQueue = true, allowUnavailableCurrent = true)
         else editedTransition()
@@ -517,7 +523,7 @@ internal class PlaybackQueueController(
         autoplayEnabled = enabled
         autoplayGeneration++
         val serverId = queues.activeServerId() ?: return emptyTransition()
-        if (!enabled) removeUpcomingAutoplay(serverId)
+        if (!enabled && canContinueQueue) removeUpcomingAutoplay(serverId)
         return editedTransition()
     }
 
@@ -746,7 +752,7 @@ internal class PlaybackQueueController(
     }
 
     private val canContinueQueue: Boolean
-        get() = !sharing || (queues === ownQueues && playback.currentSession == null)
+        get() = !sharing || suppliesSharedQueue
 
     private fun QueueState.autoplayIsActive(): Boolean =
         canContinueQueue && station == null && autoplayEnabled && repeatMode == QueueRepeatMode.Off &&

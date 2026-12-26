@@ -2287,7 +2287,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             rows: queue.entries.map { .init(id: $0.id.rawValue, track: $0.track, autoplay: $0.isAutoplay) },
             current: queue.currentEntryIndex.map { queue.entries[$0].id.rawValue },
             session: snapshot.currentSession?.playbackSessionId,
-            plays: listenWaitsForPlay || routePlaybackWanted, shuffled: snapshot.shuffleEnabled
+            plays: listenWaitsForPlay || routePlaybackWanted, shuffled: snapshot.shuffleEnabled,
+            station: snapshot.station.map {
+                DulcetStationQueue(source: $0.source, id: $0.id, title: $0.title, session: $0.session, nextOffset: Int($0.nextOffset))
+            }
         )
     }
 
@@ -2338,15 +2341,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         fillQueueMetadata(afresh: true)
     }
 
-    func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, start: Bool, plays: Bool) {
+    func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, station: DulcetStationQueue?, supplies: Bool, start: Bool, plays: Bool) {
         for row in rows { catalog[row.track.id] = row.track }
         let request = ApplePlaybackQueueRequestDto(
             items: rows.map { Self.queueItem($0.track) }, sourceKind: DulcetPlaybackQueueSourceKind.library.rawValue,
             sourceRawId: nil, sourceDisplayName: DulcetPlaybackStrings.listeningTogether, startIndex: Int32(index),
-            shuffle: original != nil, station: nil
+            shuffle: original != nil, station: station.map {
+                AppleQueueStationDto(source: $0.source, id: $0.id, title: $0.title, session: $0.session, nextOffset: Int32(clamping: $0.nextOffset))
+            }
         )
+        if !supplies { cancelAutoplay(clearRetry: true) }
         let transition = queueClient.showSharedQueue(request: request, ids: rows.map(\.id), original: original,
-            autoplay: rows.filter(\.autoplay).map(\.id), start: start)
+            autoplay: rows.filter(\.autoplay).map(\.id), supplies: supplies, start: start)
         guard transition.errorKind == nil else { return publishFailure() }
         if start {
             queueGeneration += 1
@@ -3312,9 +3318,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// Hands the settings to the queue. AutoPlay switched off removes what it queued; the
     /// crossfade length applies from the next boundary.
     private func applyListeningPreference() {
-        // The inviter keeps the setting for the end of the shared list.
-        if listenLink != nil {
-            applyEdit(queueClient.setCrossfadeSeconds(seconds: 0))
+        if let listenLink {
+            let enabled = listeningSettings?.listeningPreference.autoplayEnabled ?? false
+            let automatic = listenRows?.rows.filter(\.autoplay).map(\.id) ?? []
+            let transition = queueClient.setAutoplay(enabled: enabled)
+            if !enabled && transition.snapshot?.station == nil { cancelAutoplay(clearRetry: false) }
+            let remaining = Set(listenRows?.rows.map(\.id) ?? [])
+            listenLink.queueChanged(removing: automatic.filter { !remaining.contains($0) }, clear: false)
+            applyEdit(transition)
             return
         }
         let preference = listeningSettings?.listeningPreference
@@ -3477,7 +3488,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard hasIdentityAuthority, autoplayToken == nil, let account,
               let transition = queueClient.answerAutoplayFromDevice(serverDidNotAnswer: serverDidNotAnswer) else { return false }
         nameQueueFromDevice(account)
-        return applyEdit(transition)
+        return applyPage(transition)
+    }
+
+    private func applyPage(_ transition: ApplePlaybackQueueTransitionDto) -> Bool {
+        let accepted = applyEdit(transition)
+        if accepted, transition.startDirective == nil { listenLink?.queueChanged(removing: [], clear: false) }
+        return accepted
     }
 
     private func nameQueueFromDevice(_ account: PlaybackEndpointAccount) {
@@ -3576,12 +3593,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // The queue keeps the metadata of the rows it takes, so a relaunch names every one of
         // them from this device, online or offline.
         if let station = outcome.station {
-            applyEdit(queueClient.appendStationPage(key: key, items: tracks.map(Self.queueItem),
+            _ = applyPage(queueClient.appendStationPage(key: key, items: tracks.map(Self.queueItem),
                                                     returned: Int32(clamping: station.returned), session: station.session,
                                                     account: account, tracks: Self.remembered(tracks)))
             return
         }
-        applyEdit(queueClient.appendAutoplay(key: key, items: tracks.map(Self.queueItem), account: account,
+        _ = applyPage(queueClient.appendAutoplay(key: key, items: tracks.map(Self.queueItem), account: account,
                                              tracks: Self.remembered(tracks)))
     }
 

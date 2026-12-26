@@ -18,8 +18,10 @@ public struct DulcetListenRows: Equatable, Sendable {
     public var session: String?
     public var plays: Bool
     public var shuffled = false
+    public var station: DulcetStationQueue?
 
-    public init(rows: [Row], current: String?, session: String?, plays: Bool, shuffled: Bool = false) {
+    public init(rows: [Row], current: String?, session: String?, plays: Bool, shuffled: Bool = false, station: DulcetStationQueue? = nil) {
+        self.station = station
         self.shuffled = shuffled
         self.rows = rows
         self.current = current
@@ -33,7 +35,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     var listenAccount: UUID { get }
     var listenProvider: String? { get }
     var listenRows: DulcetListenRows? { get }
-    func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, start: Bool, plays: Bool)
+    func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, station: DulcetStationQueue?, supplies: Bool, start: Bool, plays: Bool)
     /// Falls silent without stopping the others, until the next jump or start.
     func listenStepOut()
     var listenPreparedName: String? { get }
@@ -105,6 +107,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     private let providerInstanceID: String
     private let candidates: (DulcetListenEntry) async -> [DulcetTrack]?
 
+    var supplies: Bool { queue.state.source?.supplier == queue.me }
     private var remaining: ArraySlice<DulcetListenRows.Row> = []
     private var found: [String: DulcetTrack] = [:]
     private var absent: Set<String> = []
@@ -239,8 +242,8 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
 
     func pickedQueue() {
-        startWithOwnQueue()
-        show()
+        shareAll(player?.listenRows, picked: true)
+        show(force: true)
         onOwnChange?(.changedQueue)
     }
 
@@ -254,7 +257,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         advance(to: entry, plays: true, ended: false)
     }
 
-    private func shareAll(_ rows: DulcetListenRows?) {
+    private func shareAll(_ rows: DulcetListenRows?, picked: Bool = false) {
         guard let rows, let current = rows.current, let now = rows.rows.firstIndex(where: { $0.id == current }) else { return }
         search?.cancel()
         missing = nil
@@ -263,9 +266,19 @@ public enum DulcetListenWait: Equatable, Sendable {
         remaining = rows.rows[end...]
         let first = max(0, now - DulcetListenState.maximumPlayed)
         let songs = rows.rows[first..<end].map(entry)
-        _ = queue.perform(.replace(songs, current: current, shuffled: rows.shuffled, plays: rows.plays))
+        let source = DulcetListenSource(supplier: queue.me, server: token, station: rows.station)
+        _ = queue.perform(.replace(songs, current: current, shuffled: rows.shuffled, plays: picked || rows.plays, source: source))
         shownTurn = queue.state.turn
         onSend?(queue.state)
+    }
+
+    func participantsLeft(_ ids: Set<UUID>) {
+        guard active, var source = queue.state.source, ids.contains(source.supplier),
+              source.station == nil || (!token.isEmpty && source.server == token) else { return }
+        let previous = source.supplier
+        source.supplier = queue.me
+        if let state = queue.perform(.supply(source, replacing: previous)) { onSend?(state) }
+        show(force: true)
     }
 
     func queueChanged(removing ids: [String], clear: Bool = false) {
@@ -286,6 +299,10 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
 
     private func addNewRows(_ rows: DulcetListenRows) {
+        if supplies, var source = queue.state.source, source.station != rows.station {
+            source.station = rows.station
+            _ = queue.perform(.supply(source, replacing: queue.me))
+        }
         let known = Set(queue.state.entries.map(\.id))
         let added = rows.rows.filter { !known.contains($0.id) }
         guard let first = added.first, let index = rows.rows.firstIndex(where: { $0.id == first.id }) else { return }
@@ -328,15 +345,15 @@ public enum DulcetListenWait: Equatable, Sendable {
         let before = queue.state
         let reply = queue.receive(state)
         guard before != queue.state else { return }
-        if before.listID != queue.state.listID { remaining = [] }
+        if before.listID != queue.state.listID || !supplies { remaining = [] }
         let revision = queue.state.revision
         refill()
         if reply != nil || revision != queue.state.revision { onSend?(queue.state) }
-        show()
+        show(force: before.source != queue.state.source)
     }
 
     /// Brings this device's queue to the shared one.
-    private func show(afterGrace: Bool = false, resolved: Bool = false, adopting: Bool = false) {
+    private func show(afterGrace: Bool = false, resolved: Bool = false, adopting: Bool = false, force: Bool = false) {
         let state = queue.state
         guard active, let player, let current = state.current else { return }
         let name = state.audioName(current)
@@ -377,9 +394,10 @@ public enum DulcetListenWait: Equatable, Sendable {
         missing = nil
         waiting = nil
         shownTurn = state.turn
-        guard needsJump || rows?.rows.map(\.id) != here.map(\.id) || rows?.shuffled != (state.original != nil),
+        guard force || adopting || needsJump || rows?.rows.map(\.id) != here.map(\.id) || rows?.shuffled != (state.original != nil),
               let index = here.firstIndex(where: { $0.id == current }) else { return }
-        player.listenShow(here, at: index, original: state.original, start: needsJump && !state.finished, plays: state.playing)
+        player.listenShow(here, at: index, original: state.original, station: state.source?.station,
+                          supplies: supplies, start: needsJump && !state.finished, plays: state.playing)
     }
 
     /// Finds every song on this device's server: at once when the server is the same, otherwise by

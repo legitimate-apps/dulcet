@@ -237,6 +237,7 @@ private struct ListenPart: Codable, Sendable {
     }
 
     private func peopleChanged(from before: Set<Participant>, to now: Set<Participant>, me: UUID) {
+        link?.participantsLeft(Set(before.subtracting(now).map(\.id)))
         listeners = now.count
         Self.log.notice("listeners \(now.count, privacy: .public)")
         // Whoever was here longest by the one order all agree on tells those who just came.

@@ -90,7 +90,7 @@ extension DulcetNowPlaying {
 
 /// The station a queue plays (§29.4): where it comes from and its place in its order. The core
 /// gives it; a shell only carries it from a station's start to the queue.
-public struct DulcetStationQueue: Sendable, Hashable {
+public struct DulcetStationQueue: Codable, Sendable, Hashable {
     public let source: String
     public let id: String
     public let title: String

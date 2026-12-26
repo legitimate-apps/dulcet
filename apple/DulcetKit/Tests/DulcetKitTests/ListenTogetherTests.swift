@@ -305,11 +305,11 @@ import Testing
         var listenPreparedName: String?
         func listenRefreshPreload() {}
         init(rows: DulcetListenRows) { listenRows = rows }
-        func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, start: Bool, plays: Bool) {
+        func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, station: DulcetStationQueue?, supplies: Bool, start: Bool, plays: Bool) {
             if start { starts += 1 }
             let id = rows[index].id
             if own?.rows.contains(where: { $0.id == id }) == true { own?.current = id }
-            listenRows = .init(rows: rows, current: id, session: String(starts), plays: plays, shuffled: original != nil)
+            listenRows = .init(rows: rows, current: id, session: String(starts), plays: plays, shuffled: original != nil, station: station)
         }
         func listenStepOut() { listenRows?.plays = false }
         func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {

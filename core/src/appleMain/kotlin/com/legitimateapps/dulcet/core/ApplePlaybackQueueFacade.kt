@@ -389,6 +389,7 @@ public class ApplePlaybackQueueClient private constructor(
         ids: List<String>,
         original: List<String>?,
         autoplay: List<String>,
+        supplies: Boolean,
         start: Boolean,
     ): ApplePlaybackQueueTransitionDto = runClosed {
         val source = QueueSourceContext(QueueSourceKind.Library, null, request.sourceDisplayName)
@@ -404,7 +405,7 @@ public class ApplePlaybackQueueClient private constructor(
             request.station?.toStation(),
         )
         val byId = entries.associateBy { it.queueEntryId.value }
-        controllerOrThrow().showSharedQueue(state, original?.mapNotNull(byId::get) ?: entries, start)
+        controllerOrThrow().showSharedQueue(state, original?.mapNotNull(byId::get) ?: entries, start, supplies)
     }
 
     public fun finishSharedQueue(attemptId: String): ApplePlaybackQueueTransitionDto = runClosed {

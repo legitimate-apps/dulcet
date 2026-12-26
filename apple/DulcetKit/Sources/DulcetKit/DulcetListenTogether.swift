@@ -81,10 +81,17 @@ public struct DulcetListenEntry: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct DulcetListenSource: Codable, Equatable, Sendable {
+    var supplier: UUID
+    let server: String
+    var station: DulcetStationQueue?
+}
+
 /// One listener's change to the shared queue.
 public enum DulcetListenChange: Equatable, Sendable {
     /// Starts something else for everyone.
-    case replace([DulcetListenEntry], current: String?, shuffled: Bool = false, plays: Bool = true)
+    case replace([DulcetListenEntry], current: String?, shuffled: Bool = false, plays: Bool = true, source: DulcetListenSource? = nil)
+    case supply(DulcetListenSource, replacing: UUID)
     /// Adds after the named song, or at the end when it is nil or gone.
     case add([DulcetListenEntry], after: String?)
     case remove([String])
@@ -116,6 +123,7 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
     /// song that comes round again to the time it had before, so every turn has a name of its own.
     public fileprivate(set) var turn = 0
     fileprivate(set) var listID: String?
+    fileprivate(set) var source: DulcetListenSource?
     public fileprivate(set) var original: [String]?
     public fileprivate(set) var playing = true
     fileprivate(set) var finished = false
@@ -146,7 +154,11 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
 
     fileprivate mutating func apply(_ change: DulcetListenChange) {
         switch change {
-        case let .replace(new, start, shuffled, plays):
+        case let .supply(next, previous):
+            guard source?.supplier == previous else { return }
+            source = next
+        case let .replace(new, start, shuffled, plays, offered):
+            source = offered
             entries = new
             current = new.contains { $0.id == start } ? start : new.first?.id
             turn += 1
@@ -168,8 +180,13 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             finished = true
             playing = false
         case .clearUpcoming:
+            source = nil
             entries = Array(entries.dropLast(upcoming.count))
         case let .shuffle(ids, enabled):
+            if enabled {
+                let automatic = Set(upcoming.filter(\.autoplay).map(\.id))
+                entries.removeAll { automatic.contains($0.id) }
+            }
             // Concurrent additions and songs absent from this library keep their slots.
             let byID = Dictionary(uniqueKeysWithValues: upcoming.map { ($0.id, $0) })
             var order = ids.compactMap { byID[$0] }.makeIterator()
