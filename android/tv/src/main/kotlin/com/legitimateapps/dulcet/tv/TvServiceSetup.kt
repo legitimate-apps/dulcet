@@ -47,6 +47,8 @@ import com.legitimateapps.dulcet.core.StreamingStep
 import com.legitimateapps.dulcet.join.JoinSquare
 import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.shared.R as SharedR
+import com.legitimateapps.dulcet.ui.details
 import com.legitimateapps.dulcet.ui.rememberArtwork
 import com.legitimateapps.dulcet.ui.streamingServiceName
 
@@ -86,7 +88,9 @@ internal fun TvServiceChoices(account: SearchAccount, state: StreamingServicesSe
                              scroll: ScrollState, last: String?, onPhone: () -> Unit, connect: (String) -> Unit) {
     val offered = state.offered
     val more = state.offeredBelow
-    val target = last?.takeIf { it.isEmpty() || it in offered || it in more } ?: offered.firstOrNull() ?: more.firstOrNull()
+    val repairs = state.connections.filter { it.own && !it.working }.map { it.service }
+    val actions = repairs + offered + more
+    val target = last?.takeIf { it.isEmpty() || it in actions } ?: actions.firstOrNull()
     val focus = remember(target) { FocusRequester() }
     FocusWhenWindowFocused(focus)
     ServiceColumns(account, songs, left = {
@@ -97,6 +101,28 @@ internal fun TvServiceChoices(account: SearchAccount, state: StreamingServicesSe
         Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(vertical = TvSpacing.s),
             verticalArrangement = Arrangement.spacedBy(TvSpacing.s)) {
             TvPageHeader(stringResource(R.string.tv_services_title), Modifier.tvInkColumn(), listSpacing = TvSpacing.s)
+            state.connections.forEach { connection ->
+                val service = connection.service
+                val kind = state.kinds[service]
+                val name = kind?.name ?: streamingServiceName(service)
+                val detail = connection.details()
+                if (connection.own && !connection.working) {
+                    TvDialogRow(name, "tv.services.repair.$service",
+                        if (target == service) Modifier.focusRequester(focus) else Modifier,
+                        leading = { ServiceIcon(account, service, kind) },
+                        supporting = (listOf(stringResource(SharedR.string.library_sign_in_again)) + detail).joinToString("\u00a0· ")) { connect(service) }
+                } else {
+                    Row(Modifier.tvInkColumn(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
+                        ServiceIcon(account, service, kind)
+                        Column {
+                            Text(name, style = MaterialTheme.typography.titleMedium)
+                            val status = stringResource(if (connection.working) SharedR.string.streaming_connected else SharedR.string.streaming_not_working)
+                            Text((listOf(status) + detail).joinToString("\u00a0· "), style = MaterialTheme.typography.bodyMedium,
+                                color = if (connection.working) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
             (offered + more).forEachIndexed { index, service ->
                 if (index == offered.size) TvSettingsHeader(stringResource(R.string.tv_services_more))
                 val kind = state.kinds[service]

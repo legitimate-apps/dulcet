@@ -179,6 +179,7 @@ import com.legitimateapps.dulcet.library.LibraryObservation
 import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.library.LibrarySubject
 import com.legitimateapps.dulcet.library.LibrarySurface
 import com.legitimateapps.dulcet.library.MyLibraryAvailability
@@ -457,7 +458,7 @@ internal fun TvLibraryEntry(
                                     top == ROUTE_MY_ARTISTS -> TvMyArtistsGrid(account, session, myLibrarySession, navigator)
                                     top == ROUTE_MY_ALBUMS -> TvMyAlbumsGrid(account, session, myLibrarySession, navigator)
                                     top == ROUTE_MY_SONGS -> TvMySongsList(account, session, myLibrarySession, playback, playingRawId, navigator)
-                                    top == ROUTE_ACCOUNT -> TvAccountScreen(account, navigator)
+                                    top == ROUTE_ACCOUNT -> TvAccountScreen(account, navigator, session.streamingServices)
                                     top == ROUTE_CONNECTIONS -> TvConnectionsScreen()
                                     top == ROUTE_STORAGE -> TvStorageScreen()
                                     top == ROUTE_ADD_DEVICE -> TvAddDeviceScreen(leave = navigator.back)
@@ -755,7 +756,7 @@ internal val LocalTvNavFocus = staticCompositionLocalOf<FocusRequester?> { null 
  * lands unasked.
  */
 @Composable
-internal fun TvAccountScreen(account: SearchAccount, navigator: TvNavigator) {
+internal fun TvAccountScreen(account: SearchAccount, navigator: TvNavigator, services: StreamingServicesSession? = null) {
     EnterRoute()
     val server = runCatching { java.net.URI(account.normalizedBaseUrl).host }.getOrNull()
         ?.takeIf { it.isNotBlank() } ?: account.normalizedBaseUrl
@@ -765,6 +766,10 @@ internal fun TvAccountScreen(account: SearchAccount, navigator: TvNavigator) {
     val canHelp = joinWorks && LocalTvHelping.current != null
     val context = LocalContext.current
     val lists by produceState(false, canHelp) { value = canHelp && listsDevices(context) == true }
+    val streaming = services?.state?.collectAsStateWithLifecycle()?.value
+    var showServices by remember(services) { mutableStateOf(false) }
+    LaunchedEffect(services) { services?.refresh() }
+    if (showServices && services != null) TvConnectService(account, services, emptyList()) { showServices = false }
     // With the remote on Sign out the page rests at its foot, where Add server would sit ghosted in the top fade.
     TvSettingsPage("account.surface", footRoom = 20.dp) {
         item {
@@ -791,6 +796,9 @@ internal fun TvAccountScreen(account: SearchAccount, navigator: TvNavigator) {
                 // Only where the server gives each device a key of its own.
                 if (lists) TvSettingRow(stringResource(SharedR.string.devices_title), "account.devices", chevron = true) { navigator.open(ROUTE_DEVICES) }
             }
+        }
+        if (streaming?.isOffered == true) item {
+            TvSettingRow(stringResource(R.string.tv_services_title), "account.streaming", chevron = true) { showServices = true }
         }
         item { TvStreamingQuality(defaultFocus = !hasServerRows) }
         item {

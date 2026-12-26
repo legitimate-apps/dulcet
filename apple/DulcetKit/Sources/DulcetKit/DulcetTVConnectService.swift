@@ -17,12 +17,14 @@ struct DulcetTVConnectService: View {
 
 private struct TVServices: View {
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
     let services: DulcetStreamingServices
     private enum Row: Hashable { case service(String), phone }
     @FocusState private var focused: Row?
     @State private var last: Row?
     @State private var phone = false
     @State private var covers: [DulcetStationFinds.Song] = []
+
     private func cancel() {
         phone = false
         services.problem = nil
@@ -37,7 +39,7 @@ private struct TVServices: View {
         ZStack {
             if phone {
                 square(DulcetServicesLink.text(for: store), label: DulcetStrings.streamingSquare) {
-                    if let line = DulcetStrings.serviceNames(store.serviceHint.offered, most: 3) {
+                    if let line = DulcetStrings.serviceNames(services.available, most: 3, kinds: services.kinds) {
                         Text(line).font(.headline).dulcetForeground(.secondaryTextOnWindow)
                     }
                 }
@@ -65,20 +67,22 @@ private struct TVServices: View {
             if phone || services.connecting != nil || services.problem != nil {
                 cancel()
             } else {
-                store.serviceHint.isConnecting = false
+                dismiss()
             }
         }
         .task {
             covers = store.serviceHint.songs
             if covers.isEmpty { covers = await services.finds("discovery")?.songs ?? [] }
         }
+        .onChange(of: services.arrivals) { _, _ in phone = false; last = nil }
         .onDisappear { services.cancel(); services.problem = nil }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.services.square")
     }
 
     private var choices: some View {
-        let first = services.offered.first ?? services.offeredBelow.first
+        let repair = services.connections.first { $0.isOwn && !$0.isWorking }
+        let first = repair?.service ?? services.offered.first ?? services.offeredBelow.first
         return columns {
             Button(DulcetStrings.streamingUsePhone) { last = .phone; phone = true }
                 .buttonStyle(DulcetTVActionButtonStyle())
@@ -88,9 +92,21 @@ private struct TVServices: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
                         Text(DulcetStrings.streamingServices).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        DulcetTVFormSection { rows(services.offered) }
+                        DulcetTVFormSection {
+                            ForEach(services.connections) { connection in
+                                if connection.isOwn && !connection.isWorking {
+                                    connectRow(connection.service, repair: connection)
+                                } else {
+                                    serviceLabel(connection.service, detail: connection.detail,
+                                                 status: connection.isWorking ? DulcetStrings.lidarrConnected : DulcetStrings.streamingNotWorking)
+                                }
+                            }
+                            ForEach(services.offered, id: \.self) { connectRow($0) }
+                        }
                         if !services.offeredBelow.isEmpty {
-                            DulcetTVFormSection(title: DulcetStrings.streamingMore) { rows(services.offeredBelow) }
+                            DulcetTVFormSection(title: DulcetStrings.streamingMore) {
+                                ForEach(services.offeredBelow, id: \.self) { connectRow($0) }
+                            }
                         }
                     }
                     .padding(DulcetTVDetailMetrics.liftRoom)
@@ -108,51 +124,52 @@ private struct TVServices: View {
         .task { if !services.isOffered { await services.refresh() } }
     }
 
-    private func rows(_ offered: [String]) -> some View {
-        ForEach(offered, id: \.self) { service in
-            Button {
-                last = .service(service)
-                services.connect(service)
-            } label: {
-                HStack(spacing: DulcetSpacing.md) {
-                    DulcetStreamingServiceIcon(service: service, kind: services.kinds[service])
-                    VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                        Text(name(service)).font(.callout).dulcetForeground(.primaryTextOnWindow)
-                        if let needs = services.kinds[service]?.needs {
-                            Text(needs).font(.caption).dulcetForeground(.secondaryTextOnWindow)
-                        }
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.forward").font(.caption).accessibilityHidden(true)
-                }
-                .padding(.vertical, DulcetSpacing.xs)
-            }
-            .focused($focused, equals: .service(service))
-            .id(service)
+    private func connectRow(_ service: String, repair: DulcetStreamingConnection? = nil) -> some View {
+        Button {
+            last = .service(service)
+            services.connect(service)
+        } label: {
+            serviceLabel(service, detail: repair?.detail ?? services.kinds[service]?.needs,
+                         status: repair == nil ? nil : DulcetStrings.streamingSignInAgain)
         }
+        .focused($focused, equals: .service(service))
+        .id(service)
     }
 
-    private func name(_ service: String) -> String {
-        services.kinds[service]?.name ?? DulcetStreamedSong.name(of: service)
+    private func serviceLabel(_ service: String, detail: String?, status: String?) -> some View {
+        HStack(spacing: DulcetSpacing.md) {
+            DulcetStreamingServiceIcon(service: service, kind: services.kinds[service])
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                Text(services.name(of: service)).font(.callout).dulcetForeground(.primaryTextOnWindow)
+                if let detail { Text(detail).font(.caption).dulcetForeground(.secondaryTextOnWindow) }
+            }
+            Spacer()
+            if let status {
+                Text(status).font(.caption.weight(.semibold))
+            } else {
+                Image(systemName: "chevron.forward").font(.caption).accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, DulcetSpacing.xs)
     }
 
     private func heading(_ service: String) -> some View {
         HStack(spacing: DulcetSpacing.md) {
             DulcetStreamingServiceIcon(service: service, kind: services.kinds[service])
-            Text(name(service)).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Text(services.name(of: service)).font(.title2.bold()).accessibilityAddTraits(.isHeader)
         }
     }
 
     @ViewBuilder private func setup(_ service: String) -> some View {
         let step = services.step
         if let step, step.kind == .open, let url = step.shortURL, !url.absoluteString.isEmpty {
-            let title = (step.personName ?? services.personName).map { DulcetStrings.streamingFor(name(service), $0) }
+            let title = (step.personName ?? services.personName).map { DulcetStrings.streamingFor(services.name(of: service), $0) }
             square(url.absoluteString, label: DulcetStrings.streamingScan, title: title, code: step.code) { heading(service) }
         } else if step?.kind == .open || step?.isSignIn == true {
             // A camera can't return the cookies of a sign-in page to the television.
             ProgressView().task { phone = true; services.cancel() }
         } else if let step, step.kind == .form {
-            TVServiceForm(services: services, step: step, name: name(service)).id(step)
+            TVServiceForm(services: services, step: step, name: services.name(of: service)).id(step)
         } else {
             VStack(spacing: DulcetSpacing.lg) {
                 heading(service)

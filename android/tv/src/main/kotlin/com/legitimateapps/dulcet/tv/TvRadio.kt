@@ -125,8 +125,8 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
     }
 
     fun actions(station: AndroidRadioStation): TvStationActions {
-        if (station.id == DISCOVERY_PLACE) return TvStationActions(null, streaming.connections.isNotEmpty()) {
-            if (services.state.value.connections.isEmpty()) connecting = true
+        if (station.id == DISCOVERY_PLACE) return TvStationActions(null, streaming.canPlay) {
+            if (!services.state.value.canPlay) connecting = true
         }
         val playing = playbackState.playWhenReady.takeIf { playbackState.hasSession && playbackState.station?.key == station.key }
         return TvStationActions(playing, starting == station.key) {

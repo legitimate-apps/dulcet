@@ -233,7 +233,7 @@ public final class DulcetStreamingServices {
     func name(of service: String) -> String { kinds[service]?.name ?? DulcetStreamedSong.name(of: service) }
 
     /// Empty where the server plays from no service: nothing about them is shown then.
-    public var isOffered: Bool { !available.isEmpty }
+    public var isOffered: Bool { !available.isEmpty || !more.isEmpty || !connections.isEmpty }
     /// Those not connected yet.
     public var offered: [String] { unconnected(available) }
     /// Those nobody has tried yet, for a place of their own.
@@ -325,8 +325,8 @@ public final class DulcetStreamingServices {
 
     private func take(_ page: DulcetStreamingPage?) {
         guard let page else { return }
-        if page.connections.isEmpty { arriving?.cancel(); arriving = nil; isArriving = false }
-        if hasRead, !Set(page.connections.filter(\.isWorking).map(\.id)).subtracting(connections.map(\.id)).isEmpty {
+        if !page.connections.contains(where: \.isWorking) { arriving?.cancel(); arriving = nil; isArriving = false }
+        if hasRead, !Set(page.connections.filter(\.isWorking).map(\.id)).subtracting(connections.filter(\.isWorking).map(\.id)).isEmpty {
             arriving?.cancel()
             isArriving = true; arrivals += 1
             arriving = Task { [weak self] in

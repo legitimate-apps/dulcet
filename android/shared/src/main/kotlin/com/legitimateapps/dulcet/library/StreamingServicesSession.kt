@@ -87,6 +87,8 @@ public class StreamingServicesSession internal constructor(
         val person: String? = null,
         val personName: String? = null,
     ) {
+        val canPlay: Boolean get() = connections.any { it.working }
+        val isOffered: Boolean get() = available.isNotEmpty() || more.isNotEmpty() || connections.isNotEmpty()
         /** Those this person has not connected. */
         val offered: List<String> get() = unconnected(available)
         /** Those nobody has tried yet, for a place of their own. */
@@ -171,7 +173,7 @@ public class StreamingServicesSession internal constructor(
         hasRead = true; readAt = SystemClock.elapsedRealtime()
         mutableState.value = mutableState.value.copy(person = page.person, personName = page.personName,
             arrivals = mutableState.value.arrivals + if (came) 1 else 0, connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
-        if (page.service.isEmpty()) endArriving() else if (came) awaitNewSongs()
+        if (!mutableState.value.canPlay) endArriving() else if (came) awaitNewSongs()
     }
 
     private suspend fun read(starting: Boolean = false, call: ((AndroidStreamingStepOutcome) -> Unit) -> Unit): StreamingStep? =

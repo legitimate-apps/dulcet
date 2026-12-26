@@ -85,7 +85,7 @@ public const val DISCOVERY_PLACE = "place:discovery"
 public fun withDiscovery(sections: List<AndroidRadioSection>, services: StreamingServicesSession.State): List<AndroidRadioSection> {
     val title = stringResource(R.string.radio_discovery)
     val yours = stringResource(R.string.radio_made_for_you)
-    if (sections.isEmpty() || services.available.isEmpty() || services.connections.isNotEmpty() && !services.arriving ||
+    if (sections.isEmpty() || !services.isOffered || services.canPlay && !services.arriving ||
         sections.any { section -> section.stations.any { it.kind == "discovery" } }) return sections
     val place = AndroidRadioStation(id = DISCOVERY_PLACE, title = title, kind = "discovery", source = "")
     val first = sections.first()

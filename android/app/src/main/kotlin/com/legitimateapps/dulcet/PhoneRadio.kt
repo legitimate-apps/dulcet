@@ -160,7 +160,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
                             itemsIndexed(section.stations, key = { _, station -> "${section.id}:${station.id}" }) { index, station ->
                                 StationRow(station, actions(station), Modifier.testTag("radio.${section.id}.$index"))
                             }
-                        } else item(section.id) { StationShelf(account, section, services.connections.isNotEmpty(), ::actions) }
+                        } else item(section.id) { StationShelf(account, section, services.canPlay, ::actions) }
                     }
                 }
             }

@@ -67,7 +67,7 @@ import SwiftUI
         guard looking == nil, !hasAnswer, let station, let services, isDue() else { return }
         looking = Task { [weak self] in
             await services.refresh()
-            let finds = !Task.isCancelled && services.isOffered && services.connections.isEmpty ? await services.finds(station.id) : nil
+            let finds = !Task.isCancelled && services.isOffered && !services.canPlay ? await services.finds(station.id) : nil
             guard !Task.isCancelled, let self else { return }
             self.looking = nil
             guard let finds else { return }
@@ -77,7 +77,7 @@ import SwiftUI
     }
 
     private func show() {
-        guard brings, isDue(), services?.isOffered == true, services?.connections.isEmpty == true, isInFront() else { return }
+        guard brings, isDue(), services?.isOffered == true, services?.canPlay == false, isInFront() else { return }
         isShown = true; seen = 0; seenSince = .now
         keep { $0.shown = .now }
     }

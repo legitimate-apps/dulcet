@@ -172,7 +172,8 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
         } else leave()
     }
     DisposableEffect(services) { onDispose { services.cancel() } }
-    LaunchedEffect(state.connections) { if (state.connections.any { it.working }) leave() }
+    val arrivals = remember(services) { state.arrivals }
+    LaunchedEffect(state.arrivals) { if (state.arrivals > arrivals) leave() }
     Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         KeepScreenOn()
         Surface(Modifier.fillMaxSize()) {
