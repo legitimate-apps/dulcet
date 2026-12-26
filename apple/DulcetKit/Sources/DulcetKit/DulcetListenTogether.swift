@@ -241,8 +241,7 @@ public struct DulcetListenQueue: Sendable {
         return state
     }
 
-    /// The one device that does what must happen once: AutoPlay's next songs, and sending the
-    /// queue to someone who has just joined.
+    /// Who sends the queue to someone who has just joined.
     public static func speaker(among participants: some Sequence<UUID>) -> UUID? {
         participants.min { $0.uuidString < $1.uuidString }
     }

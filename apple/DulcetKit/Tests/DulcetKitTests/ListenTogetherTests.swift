@@ -156,6 +156,18 @@ import Testing
         #expect(player.setAside == [true])
     }
 
+    @MainActor @Test func aGuestKeepsAskingWithoutOfferingTheirQueue() {
+        let player = Player(rows: .init(rows: [.init(id: "own", track: track("Mine"))], current: "own", session: "1", plays: true))
+        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        link.onSend = { _ in Issue.record("Shared the private queue") }
+        for _ in 0..<20 {
+            link.queueChanged()
+            #expect(link.needsQueue)
+        }
+        link.receive(started([song("Together")], [Self.b])[0].state)
+        #expect(!link.needsQueue)
+    }
+
     @MainActor private final class Player: DulcetListenPlaying {
         var listenRows: DulcetListenRows?
         var setAside: [Bool] = []

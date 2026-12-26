@@ -112,13 +112,10 @@ public struct DulcetListenRows: Equatable, Sendable {
 
     // MARK: From here to the others
 
-    /// Offers this device's queue to everyone. `reopens`: its song was opened in the session already,
-    /// under a name the others don't know.
-    func startWithOwnQueue(reopens: Bool = false) {
+    var needsQueue: Bool { queue.state.turn == 0 }
+
+    func startWithOwnQueue() {
         shareAll(player?.listenRows)
-        if reopens, let rows = last, let current = rows.current {
-            change { player?.listenJump(to: current, plays: rows.plays) }
-        }
     }
 
     /// What someone who joins now needs: whether music sounds at this moment, not when the song began.

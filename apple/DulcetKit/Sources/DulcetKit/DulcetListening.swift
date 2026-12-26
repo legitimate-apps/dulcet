@@ -61,8 +61,6 @@ struct DulcetListenQuestion: Codable, Sendable {}
 #endif
 
     private static let host = UUID()
-    /// How often someone who joins asks for the others' queue, a second apart, before offering their own.
-    private static let questions = 8
     private nonisolated static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "Listening")
 
     public init(player: any DulcetListenPlaying,
@@ -172,22 +170,11 @@ struct DulcetListenQuestion: Codable, Sendable {}
                     self.send(link.stateForNewcomers, to: .only(context.source))
                 }
             },
-            Task { [weak self, weak link] in
-                // What the others send when someone appears can come before this device listens, and is
-                // lost then. So it asks. Only people left without the one who invited, and not somebody
-                // alone, start with a queue of their own.
-                var asked = 0
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: asked == 0 ? .milliseconds(300) : .seconds(1))
-                    guard !Task.isCancelled, let self, let link, link.queue.state.turn == 0 else { return }
-                    let here = self.session?.activeParticipants.map(\.id) ?? []
-                    guard here.count > 1 else { asked = 0; continue }
-                    if asked < Self.questions {
-                        asked += 1
-                        messenger.send(DulcetListenQuestion(), to: .all) { @Sendable _ in }
-                    } else if DulcetListenQueue.speaker(among: here) == me {
-                        link.startWithOwnQueue(reopens: true)
-                    }
+            Task { [weak link] in
+                try? await Task.sleep(for: .milliseconds(300))
+                while !Task.isCancelled, link?.needsQueue == true {
+                    messenger.send(DulcetListenQuestion(), to: .all) { @Sendable _ in }
+                    try? await Task.sleep(for: .seconds(1))
                 }
             },
         ]
