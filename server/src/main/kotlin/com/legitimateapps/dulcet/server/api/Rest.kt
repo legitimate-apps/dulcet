@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.api
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.SERVER_VERSION
 import com.legitimateapps.dulcet.server.auth.AccountGuesses
@@ -295,7 +296,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             // become a second, XML response (and the peer may already have gone away).
             if (call.response.isCommitted) throw error
             // Never echo the request (its query carries credentials); the method name is enough.
-            log.error("{} failed: {}", method, error.javaClass.simpleName)
+            log.error("{} failed: {}", method, error.plain())
             Envelope.error(0, "Internal server error")
         }
         call.respondCompressed(Envelope.render(reply, format, callback))

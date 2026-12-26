@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.playlists
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.Ids
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.api.libraryShows
@@ -32,7 +33,7 @@ class SmartPlaylists(private val ctx: ServerContext) : AutoCloseable {
     fun start() {
         Thread({
             while (!closed) {
-                runCatching { Thread.sleep(LOOK); work() }.onFailure { if (!closed) log.warn("Smart playlists wait: {}", it.javaClass.simpleName) }
+                runCatching { Thread.sleep(LOOK); work() }.onFailure { if (!closed) log.warn("Smart playlists wait: {}", it.plain()) }
             }
         }, "smart-playlists").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
     }
@@ -46,14 +47,14 @@ class SmartPlaylists(private val ctx: ServerContext) : AutoCloseable {
         }
         for (id in ids) {
             if (closed || ctx.scanner.isScanning) return
-            runCatching { renew(id) }.onFailure { log.warn("A smart playlist stays as it is for now: {}", it.javaClass.simpleName) }
+            runCatching { renew(id) }.onFailure { log.warn("A smart playlist stays as it is for now: {}", it.plain()) }
         }
     }
 
     /** For somebody who opens it: what they did a moment ago is in it. */
     fun bringUpToDate(id: String) {
         if (db.read { long("SELECT COUNT(*) FROM api_playlist_due WHERE playlist_id=?", id) } == 0L || ctx.scanner.isScanning) return
-        fun now() { runCatching { renew(id) }.onFailure { log.warn("A smart playlist is shown as it was: {}", it.javaClass.simpleName) } }
+        fun now() { runCatching { renew(id) }.onFailure { log.warn("A smart playlist is shown as it was: {}", it.plain()) } }
         RequestFiles.current?.aside("renew" to id, ::now) ?: now()
     }
 

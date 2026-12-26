@@ -177,7 +177,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
                 while ((ctx.scanner.isScanning || ctx.transcoder.active || ctx.waiting.any()) && System.nanoTime() - from < GIVE_WAY_NANOS) Thread.sleep(500)
                 library(user, current = true)
             } catch (error: Exception) {
-                log.warn("the stations' library was not read ahead: {}", error.javaClass.simpleName)
+                log.warn("the stations' library was not read ahead: {}", error.plain())
             } finally { synchronized(ahead) { ahead.remove(visible) } }
         }, "radio-library").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
     }

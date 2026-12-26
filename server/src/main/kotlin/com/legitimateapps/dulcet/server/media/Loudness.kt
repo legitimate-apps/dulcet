@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.media
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.Config
 import com.legitimateapps.dulcet.server.db.Db
 import org.slf4j.LoggerFactory
@@ -75,7 +76,7 @@ internal class Loudness(
                 if (saturated) 0L else db.read {
                     long("SELECT coalesce(min(r.due),0) FROM loudness_retry r JOIN track t ON t.id=r.track_id WHERE t.measured_track_gain IS NULL AND t.measured_album_gain IS NULL")
                 }
-            }.onFailure { if (!closed) log.warn("Loudness pass interrupted: {}", it.javaClass.simpleName) }.getOrDefault(0L)
+            }.onFailure { if (!closed) log.warn("Loudness pass interrupted: {}", it.plain()) }.getOrDefault(0L)
             synchronized(wake) {
                 // Avoid reading the catalog repeatedly during a prolonged mount outage.
                 if (saturated && !closed) {

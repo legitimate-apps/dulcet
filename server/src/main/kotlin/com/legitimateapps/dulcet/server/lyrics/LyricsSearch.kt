@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.lyrics
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.fold
@@ -46,7 +47,7 @@ internal class LyricsSearch(private val db: Db, private val root: Path, private 
                     }
                     pending = false
                 }
-                failure = runCatching { build() }.onFailure { log.warn("Lyrics indexing interrupted: {}", it.javaClass.simpleName) }.exceptionOrNull()
+                failure = runCatching { build() }.onFailure { log.warn("Lyrics indexing interrupted: {}", it.plain()) }.exceptionOrNull()
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.v1
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.db.Db
 import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
@@ -40,7 +41,7 @@ class Journal(private val db: Db, dataFolder: Path) {
         rebuildOvergrown()
         // On every start: one cut off after the rebuild still gives the space back on the next, and a
         // disk with no room for it costs only the space.
-        runCatching { db.releaseUnusedSpace() }.onFailure { log.warn("could not shrink the database file: {}", it.javaClass.simpleName) }
+        runCatching { db.releaseUnusedSpace() }.onFailure { log.warn("could not shrink the database file: {}", it.plain()) }
         val (identity, existed) = db.write {
             string("SELECT value FROM meta WHERE key='api_database_id'")?.let { it to true }
                 ?: UUID.randomUUID().toString().also { execute("INSERT INTO meta VALUES('api_database_id',?)", it) } to false

@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.scan
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.db.Schema
 import com.legitimateapps.dulcet.server.musicFile
@@ -31,7 +32,7 @@ internal class FirstYears(
 
     fun start() {
         if (db.read { string("SELECT value FROM meta WHERE key=?", DONE) } != null) return
-        Thread({ runCatching { run() }.onFailure { if (!closed) log.warn("Reading first years stopped, it goes on at the next start: {}", it.javaClass.simpleName) } }, "first-years-all").apply { isDaemon = true }.start()
+        Thread({ runCatching { run() }.onFailure { if (!closed) log.warn("Reading first years stopped, it goes on at the next start: {}", it.plain()) } }, "first-years-all").apply { isDaemon = true }.start()
     }
 
     override fun close() { closed = true; threads.shutdownNow() }

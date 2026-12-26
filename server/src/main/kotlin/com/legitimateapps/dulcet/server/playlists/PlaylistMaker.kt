@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.playlists
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PlaylistAction
 import com.legitimateapps.dulcet.server.auth.User
@@ -47,7 +48,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     fun start() {
         // What a job was given lives in memory, so nobody can go on with one from before a restart.
         db.write { execute("UPDATE api_playlist_job SET state='waiting' WHERE state='working'") }
-        scope.launch { while (isActive) { delay(LOOK_EVERY); runCatching { tidy() }.onFailure { log.warn("Looking after playlist jobs failed: {}", it.javaClass.simpleName) } } }
+        scope.launch { while (isActive) { delay(LOOK_EVERY); runCatching { tidy() }.onFailure { log.warn("Looking after playlist jobs failed: {}", it.plain()) } } }
     }
     override fun close() { scope.cancel() }
 
@@ -292,7 +293,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
             execute("UPDATE api_playlist_job SET state='working',started=?,attempts=attempts+1 WHERE id=?", clock(), next)
             single("SELECT * FROM api_playlist_job WHERE id=?", next, map = ::job)?.also { if (it.kind != "ideas") { execute("DELETE FROM api_playlist_run WHERE at<=?", clock() - DAY); execute("INSERT INTO api_playlist_run(user_id,at) VALUES(?,?)", user.id, clock()) } }
         } ?: return null
-        val ready = try { begin(user, job, allowed) } catch (e: Exception) { log.warn("Preparing a playlist job failed: {}", e.javaClass.simpleName); release(job.id, "server-error"); throw e }
+        val ready = try { begin(user, job, allowed) } catch (e: Exception) { log.warn("Preparing a playlist job failed: {}", e.plain()); release(job.id, "server-error"); throw e }
         return db.write {
             if (string("SELECT state FROM api_playlist_job WHERE id=?", job.id) != "working") { sessions.remove(job.id); null } else { job.recipe?.let { tell(user.id, it) }; ready }
         }
@@ -461,7 +462,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         for (session in sessions.values) runCatching {
             if (clock() - session.alive > SILENT_AFTER || clock() - session.began > LONGEST) { val user = ctx.users.byId(session.user); if (session.tools?.draft != null && user != null) finish(user, session.job, true, "") else release(session.job, "maker-stopped") }
             else if (session.untold && clock() - session.told >= TELL_EVERY) tellLater(session)
-        }.onFailure { log.warn("Looking after a playlist job failed: {}", it.javaClass.simpleName) }
+        }.onFailure { log.warn("Looking after a playlist job failed: {}", it.plain()) }
         synchronized(held) { held.values.removeIf { clock() - it.used > KEEP_LIBRARY } }
         if (scanned > 0 && clock() - scanned >= SETTLE) { scanned = 0; countNow() }
     }

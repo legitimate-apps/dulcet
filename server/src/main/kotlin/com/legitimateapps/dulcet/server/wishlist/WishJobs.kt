@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.wishlist
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.scan.firstImportGoesOn
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PasswordVault
@@ -224,7 +225,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
                 }
             } catch (e: CancellationException) { throw e }
               catch (_: UpstreamUnavailable) { passed += next.id; continue }
-              catch (e: Exception) { log.warn("Passing over wish job {}: {}", next.id, e.javaClass.simpleName); passed += next.id; continue }
+              catch (e: Exception) { log.warn("Passing over wish job {}: {}", next.id, e.plain()); passed += next.id; continue }
             val taken = try {
                 db.write {
                     val worker = asking.live(ctx)
@@ -234,7 +235,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
                 }
             } catch (e: ApiProblem) { throw e }
               catch (e: CancellationException) { throw e }
-              catch (e: Exception) { log.warn("Passing over wish job {}: {}", next.id, e.javaClass.simpleName); null }
+              catch (e: Exception) { log.warn("Passing over wish job {}: {}", next.id, e.plain()); null }
             if (taken != null) return taken
             passed += next.id
         }
@@ -302,7 +303,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         val worker = asking.live(ctx)
         val rows = if (state != null) query("SELECT * FROM api_wish_job WHERE state=? ORDER BY created DESC,id", state, map = ::job) else query("SELECT * FROM api_wish_job WHERE state NOT IN ('done','cancelled') ORDER BY created DESC,id", map = ::job)
         j("items" to rows.filter { visible(worker, it) }.take(500).mapNotNull { row ->
-            try { json(this, row, worker.seesAll) } catch (e: Exception) { log.warn("Omitting unreadable wish job {}: {}", row.id, e.javaClass.simpleName); null }
+            try { json(this, row, worker.seesAll) } catch (e: Exception) { log.warn("Omitting unreadable wish job {}: {}", row.id, e.plain()); null }
         })
     }
 

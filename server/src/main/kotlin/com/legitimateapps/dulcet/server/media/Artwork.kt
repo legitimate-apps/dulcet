@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.media
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.v1.hash
 import java.awt.Color
@@ -450,7 +451,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             Files.newDirectoryStream(folder).use(visit)
         } catch (error: Exception) {
             if (error !is IOException && error !is DirectoryIteratorException && error !is SecurityException) throw error
-            log.warn("Skipping artwork cache directory {}: {}", folder, error.javaClass.simpleName)
+            log.warn("Skipping artwork cache directory {}: {}", folder, error.plain())
         }
     }
 

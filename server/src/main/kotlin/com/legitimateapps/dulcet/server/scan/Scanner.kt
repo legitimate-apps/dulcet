@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.scan
 
+import com.legitimateapps.dulcet.server.plain
 import com.legitimateapps.dulcet.server.api.markLibraryChanged
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.media.artworkFileIdentity
@@ -306,7 +307,7 @@ class Scanner(
                     } catch (error: Exception) {
                         failures.incrementAndGet()
                         if (error is FfprobeException && !error.isLate && stillThere()) broken.add(file.relative)
-                        log.warn("could not read tags of a file ({}): {}", file.name, error.javaClass.simpleName)
+                        log.warn("could not read tags of a file ({}): {}", file.name, error.plain())
                         null
                     } finally {
                         progress.incrementAndGet()

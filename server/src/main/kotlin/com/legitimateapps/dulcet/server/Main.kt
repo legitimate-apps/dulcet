@@ -323,9 +323,9 @@ fun Application.dulcetModule(ctx: ServerContext) {
         while (isActive) {
             delay(60_000)
             // A pass that fails must not end the ones after it; one that the closing server cuts short is no failure.
-            runCatching { ctx.apiAuth.maintenance() }.onFailure { if (isActive) log.warn("sign-in maintenance failed: {}", it.javaClass.simpleName) }
-            runCatching { ctx.apiEvents.maintenance() }.onFailure { if (isActive) log.warn("event maintenance failed: {}", it.javaClass.simpleName) }
-            runCatching { ctx.journal.prune() }.onFailure { if (isActive) log.warn("change journal maintenance failed: {}", it.javaClass.simpleName) }
+            runCatching { ctx.apiAuth.maintenance() }.onFailure { if (isActive) log.warn("sign-in maintenance failed: {}", it.plain()) }
+            runCatching { ctx.apiEvents.maintenance() }.onFailure { if (isActive) log.warn("event maintenance failed: {}", it.plain()) }
+            runCatching { ctx.journal.prune() }.onFailure { if (isActive) log.warn("change journal maintenance failed: {}", it.plain()) }
         }
     }
     val api = ctx.restApi()
@@ -337,10 +337,10 @@ fun Application.dulcetModule(ctx: ServerContext) {
             throw cancelled
         } catch (error: Exception) {
             if (call.response.isCommitted) {
-                if (error !is IOException) log.warn("Response interrupted: {}", error.javaClass.simpleName)
+                if (error !is IOException) log.warn("Response interrupted: {}", error.plain())
                 throw kotlinx.coroutines.CancellationException("Response interrupted")
             }
-            log.error("Request failed: {}", error.javaClass.simpleName)
+            log.error("Request failed: {}", error.plain())
             call.respond(io.ktor.http.HttpStatusCode.InternalServerError)
         }
     }
@@ -513,7 +513,7 @@ internal fun runCli(
         2
     } catch (error: SQLException) {
         val busy = error is org.sqlite.SQLiteException && (error.resultCode.code and 0xff) in setOf(5, 6)
-        err.println(if (busy) "Database is busy after waiting ${busyTimeoutMillis / 1000} seconds; try again once the current server operation finishes." else "Database error (code ${error.errorCode}).")
+        err.println(if (busy) "Database is busy after waiting ${busyTimeoutMillis / 1000} seconds; try again once the current server operation finishes." else "Database error: ${error.plain()}")
         1
     } catch (error: IOException) {
         err.println(describeIo(error))
@@ -559,7 +559,7 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         try {
             while (!Thread.currentThread().isInterrupted) {
                 runCatching { ctx.mp3Cache.sweep(ctx.transcodeCache) }
-                    .onFailure { log.warn("transcode sweep failed: {}", it.javaClass.simpleName) }
+                    .onFailure { log.warn("transcode sweep failed: {}", it.plain()) }
                 Thread.sleep(5 * 60_000L)
             }
         } catch (_: InterruptedException) {}
@@ -582,7 +582,7 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         Thread({
             while (true) {
                 Thread.sleep(ctx.config.watchSeconds * 1000)
-                runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.javaClass.simpleName) }
+                runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.plain()) }
             }
         }, "rescan").apply { isDaemon = true }.start()
     }
@@ -590,7 +590,7 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         try {
             Thread.sleep(5 * 60_000L)
             while (!Thread.currentThread().isInterrupted) {
-                runCatching { ctx.artwork.sweep() }.onFailure { log.warn("artwork sweep failed: {}", it.javaClass.simpleName) }
+                runCatching { ctx.artwork.sweep() }.onFailure { log.warn("artwork sweep failed: {}", it.plain()) }
                 Thread.sleep(86_400_000L)
             }
         } catch (_: InterruptedException) {}
