@@ -28,8 +28,8 @@ public enum DulcetPlaylistEdit: Sendable, Hashable {
     case rename(playlistID: String, name: String)
     case append(playlistID: String, songs: [String])
     case appendAlbum(playlistID: String, albumID: String)
-    case remove(playlistID: String, indices: [Int], expected: [String])
-    case restore(playlistID: String, indices: [Int], original: [String])
+    case remove(playlistID: String, indices: [Int], expected: [String], original: [String]? = nil)
+    case restore(playlistID: String, indices: [Int], original: [String], entryKeys: [String]? = nil)
     case move(playlistID: String, from: Int, to: Int, expected: [String])
     case delete(playlistID: String)
     /// Puts it in the Server Library, where everyone on the server has it, or takes it out. It stays the same playlist.
@@ -297,8 +297,8 @@ public enum DulcetPlaylistPresentation {
         guard result.error == nil, result.record == .deleted else { return nil }
         let playlistID: String
         switch edit {
-        case let .rename(id, _), let .append(id, _), let .appendAlbum(id, _), let .remove(id, _, _),
-             let .restore(id, _, _), let .move(id, _, _, _), let .delete(id), let .publish(id, _):
+        case let .rename(id, _), let .append(id, _), let .appendAlbum(id, _), let .remove(id, _, _, _),
+             let .restore(id, _, _, _), let .move(id, _, _, _), let .delete(id), let .publish(id, _):
             playlistID = id
         case .create, .createFromAlbum, .withdraw, .chooseCreated:
             return nil
@@ -624,11 +624,12 @@ public final class DulcetPlaylistEditor {
             guard let self, !closed, result.error == nil, result.record == .pending || result.record == .compactedAway else {
                 return completion(false)
             }
-            if case let .remove(id, indices, original) = edit, let undoManager {
+            if case let .remove(id, indices, expected, original) = edit, let undoManager {
                 self.undoManager = undoManager
                 undoManager.registerUndo(withTarget: self) { editor in
                     MainActor.assumeIsolated {
-                        editor.perform(.restore(playlistID: editor.resolvedID(id), indices: indices, original: original))
+                        editor.perform(.restore(playlistID: editor.resolvedID(id), indices: indices,
+                                                original: original ?? expected, entryKeys: original == nil ? nil : expected))
                     }
                 }
                 undoManager.setActionName(DulcetStrings.playlistRemove)

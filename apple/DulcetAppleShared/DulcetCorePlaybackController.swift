@@ -5849,7 +5849,8 @@ extension DulcetReaderItem {
             ) : nil,
             covers: DulcetReaderItem.covers(ofSongs: item.covers, on: item.providerInstanceId),
             addedBy: item.addedByMe || !item.addedByName.isEmpty
-                ? DulcetPerson(id: item.addedById, name: item.addedByName, isMe: item.addedByMe) : nil
+                ? DulcetPerson(id: item.addedById, name: item.addedByName, isMe: item.addedByMe) : nil,
+            playlistEntryKey: item.playlistEntryKey
         )
     }
 

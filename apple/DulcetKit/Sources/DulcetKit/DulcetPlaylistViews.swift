@@ -918,6 +918,7 @@ private struct DulcetPlaylistEditIdentity: View {
 struct DulcetPlaylistEditContext: Equatable {
     let playlistID: String
     let expected: [String]
+    private let original: [String]?
 
     init?(window: DulcetLibraryWindow, id: DulcetProviderItemID) {
         guard let header = window.header, header.isEditable,
@@ -928,15 +929,16 @@ struct DulcetPlaylistEditContext: Equatable {
         case .loading, .unavailable: return nil
         }
         playlistID = id.rawID
-        expected = window.items.map(\.id.rawID)
+        expected = window.items.map { $0.playlistEntryKey ?? $0.id.rawID }
+        original = window.items.contains { $0.playlistEntryKey != nil } ? window.items.map(\.id.rawID) : nil
     }
 
     func remove(_ index: Int) -> DulcetPlaylistEdit {
-        .remove(playlistID: playlistID, indices: [index], expected: expected)
+        .remove(playlistID: playlistID, indices: [index], expected: expected, original: original)
     }
 
     func remove(_ offsets: IndexSet) -> DulcetPlaylistEdit {
-        .remove(playlistID: playlistID, indices: Array(offsets), expected: expected)
+        .remove(playlistID: playlistID, indices: Array(offsets), expected: expected, original: original)
     }
 
     func move(_ from: Int, to: Int) -> DulcetPlaylistEdit {

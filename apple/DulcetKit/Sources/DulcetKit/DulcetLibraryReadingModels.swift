@@ -294,6 +294,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
     public let streamed: DulcetStreamedSong?
     /// Only for a song of a playlist several people share: who put it in, where the server knows.
     public let addedBy: DulcetPerson?
+    public let playlistEntryKey: String?
     /// Folders only: how many playlists are in it and in its own folders.
     public let playlistCount: Int?
 
@@ -341,6 +342,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         standing: DulcetPlaylistStanding? = nil,
         covers: [DulcetArtwork] = [],
         addedBy: DulcetPerson? = nil,
+        playlistEntryKey: String? = nil,
         playlistCount: Int? = nil
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
@@ -384,6 +386,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         self.standing = standing ?? .init(isOwn: self.editable, mayRename: self.editable, mayDelete: self.editable)
         self.covers = covers
         self.addedBy = addedBy
+        self.playlistEntryKey = playlistEntryKey
         self.playlistCount = playlistCount
     }
 

@@ -107,9 +107,11 @@ class PlaylistEditingTest {
         advanceUntilIdle()
         fun people() = detail.last.items.map { (it as LibraryItem.Track).addedBy?.name }
         assertEquals(listOf("0", "1"), people())
-        session.playlists.move(p.id, 0, 1, detail.last.items.map { it.rawId })
+        val before = detail.last.playlistEditKeys()
+        session.playlists.move(p.id, 0, 1, before)
+        assertEquals(PlaylistEditRecord.StaleView, session.playlists.remove(p.id, setOf(0), before))
         assertEquals(listOf("1", "0"), people())
-        session.playlists.remove(p.id, setOf(1), detail.last.items.map { it.rawId })
+        session.playlists.remove(p.id, setOf(1), detail.last.playlistEditKeys())
         assertEquals(listOf("1"), people())
         advanceUntilIdle()
         assertEquals("place-0", env.server.writes().single().one("dulcetEntryIdToRemove"))
@@ -124,7 +126,7 @@ class PlaylistEditingTest {
         val session = env.session()
         val detail = env.open(session, LibraryQuery.Playlist(p.id))
         advanceUntilIdle()
-        session.playlists.remove(p.id, setOf(0), detail.last.items.map { it.rawId })
+        session.playlists.remove(p.id, setOf(0), detail.last.playlistEditKeys())
         advanceUntilIdle()
         assertTrue(p.entries.isEmpty())
         assertEquals(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries), env.outcomes.last())
@@ -763,7 +765,7 @@ class PlaylistEditingTest {
         advanceUntilIdle()
         assertEquals(listOf("song-1", "song-2"), p.entries)
         session.setOnline(false)
-        session.playlists.remove(p.id, setOf(1), detail.last.items.map { it.rawId })
+        session.playlists.remove(p.id, setOf(1), detail.last.playlistEditKeys())
         session.playlists.append(p.id, listOf("song-3"))
         env.server.applyThenLose.clear()
         session.setOnline(true)
@@ -778,14 +780,15 @@ class PlaylistEditingTest {
         val original = listOf("song-1", "song-2")
         val p = env.server.add("Mix", original)
         val session = env.session()
-        env.open(session, LibraryQuery.Playlist(p.id))
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
         advanceUntilIdle()
         env.server.applyThenLose += "updatePlaylist"
-        session.playlists.remove(p.id, setOf(1), original)
+        val keys = detail.last.playlistEditKeys()
+        session.playlists.remove(p.id, setOf(1), keys)
         advanceUntilIdle()
         assertEquals(listOf("song-1"), p.entries)
         session.setOnline(false)
-        session.playlists.restore(p.id, setOf(1), original)
+        session.playlists.restore(p.id, setOf(1), original, keys)
         session.playlists.append(p.id, listOf("song-3"))
         env.server.applyThenLose.clear()
         session.setOnline(true)
@@ -806,7 +809,7 @@ class PlaylistEditingTest {
         session.setOnline(false)
         val editor = session.playlists
         repeat(300) { step ->
-            val view = songs.toList()
+            val view = detail.last.playlistEditKeys()
             val at = if (songs.isEmpty()) 0 else random.nextInt(songs.size)
             val song = "song-${random.nextInt(1, 8)}"
             when (if (songs.isEmpty()) 0 else random.nextInt(5)) {
@@ -829,6 +832,7 @@ class PlaylistEditingTest {
                 }
             }
             assertEquals(songs, detail.last.items.map { it.rawId }, "edit $step")
+            val keys = detail.last.playlistEditKeys()
             val loss = if (step == 299) 0 else random.nextInt(5)
             if (loss == 4) return@repeat
             for (endpoint in listOf("createPlaylist", "updatePlaylist")) {
@@ -841,7 +845,13 @@ class PlaylistEditingTest {
             session.setOnline(false)
             env.server.failWithError.clear()
             env.server.applyThenLose.clear()
-            if (loss != 1) assertEquals(songs, p.entries, "send $step")
+            if (loss != 1) {
+                assertEquals(songs, p.entries, "send $step")
+                val actual = p.entryIds
+                keys.forEachIndexed { i, key ->
+                    if (key.startsWith("entry:")) assertEquals(key, "entry:${actual[i]}", "copy $i at $step")
+                }
+            }
             if (loss == 0 || loss == 3) assertEquals(0L, editor.pendingCount(), "reconnect $step")
         }
         assertEquals(songs, p.entries)

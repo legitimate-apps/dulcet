@@ -2580,6 +2580,7 @@ internal sealed interface LibraryItem {
         val mayPreload: Boolean = false,
         /** Only on the page of a playlist that several people share: who put it in. */
         val addedBy: PlaylistAdder? = null,
+        val playlistEntryKey: String? = null,
         /** The artist this song is filed under in Downloaded, which can differ from the performer. */
         val downloadedArtistRawId: String? = null,
     ) : LibraryItem

@@ -109,7 +109,7 @@ public fun Resources.playlistPendingLine(playlist: AndroidLibraryItem.Playlist):
  */
 public fun AndroidLibraryPublication.playlistView(): List<String>? {
     if (header !is AndroidLibraryItem.Playlist || itemsState != AndroidLibraryItemsState.Present) return null
-    return items.map { it.rawId }
+    return items.map { (it as? AndroidLibraryItem.Track)?.playlistEntryKey ?: it.rawId }
 }
 
 /** A playlist queue: its tracks, in the playlist's order, and the index to start at. */

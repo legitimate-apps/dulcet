@@ -6654,9 +6654,10 @@ removes index 0, and a removal of index 2 — aimed at `c` — removes `d`.
 
 **The strategy — chosen for the smallest risk of removing the wrong song:**
 
-1. **An entry edit names the view it was made on.** The shell passes the entry ids of the
-   publication the person acted on; if that is not the view the core now publishes, the edit is
-   refused at the tap (`StaleView`) and the shell re-renders. Indices outside the view, and a move
+1. **An entry edit names the view it was made on.** The shell returns each track's
+   `playlistEntryKey` in display order, falling back to the song id on servers without entry ids.
+   The key follows a copy through pending moves. If the sequence differs from the one the core now
+   publishes, the edit is refused at the tap (`StaleView`) and the shell re-renders. Indices outside the view, and a move
    onto itself, are `Invalid`.
 2. **Entry edits of one playlist compact into one outbox row**: the server's entries when the first
    edit was made (`base`) and the entries the person now wants (`target`). An edit that returns the

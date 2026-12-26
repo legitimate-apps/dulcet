@@ -291,7 +291,7 @@ public object PlaylistConformanceContract {
         env.cleanup += id
         val detail = env.open(LibraryQuery.Playlist(id))
         env.awaitLive(detail)
-        fun view() = detail().items.map { it.rawId }
+        fun view() = detail().playlistEditKeys()
         step("rename", listOf(songs[0], songs[1], songs[0]), "CONF-89 renamed|made here|public", { id }) { env.session.playlists.rename(id, "CONF-89 renamed") }
         step("comment", listOf(songs[0], songs[1], songs[0]), "CONF-89 renamed|changed|public", { id }) { env.session.playlists.setComment(id, "changed") }
         step("private", listOf(songs[0], songs[1], songs[0]), "CONF-89 renamed|changed|private", { id }) { env.session.playlists.setPublic(id, false) }
@@ -311,7 +311,7 @@ public object PlaylistConformanceContract {
         env.session.playlists.move(id, 0, 3, view())
         env.session.playlists.remove(id, setOf(0), view())
         env.session.playlists.append(id, listOf(songs[4]))
-        val offlineView = view()
+        val offlineView = detail().items.map { it.rawId }
         val publishedOffline = env.requests.size == requestsBefore && offlineView == listOf(songs[1], songs[2], songs[2], songs[4])
         val writesBefore = env.writes.size
         env.outcomes.clear()
@@ -335,7 +335,7 @@ public object PlaylistConformanceContract {
         env.cleanup += id
         val detail = env.open(LibraryQuery.Playlist(id))
         env.awaitLive(detail)
-        fun view() = detail().items.map { it.rawId }
+        fun view() = detail().playlistEditKeys()
         suspend fun step(edit: String, expected: List<String>, act: () -> Unit): PlaylistEditObservation {
             val before = env.writes.size
             env.outcomes.clear()
@@ -347,7 +347,7 @@ public object PlaylistConformanceContract {
             )
         }
         val removeAt = view().indices.filter { it % 6 != 0 }.toSet()
-        val kept = view().filterIndexed { index, _ -> index !in removeAt }
+        val kept = detail().items.map { it.rawId }.filterIndexed { index, _ -> index !in removeAt }
         val removal = step("remove", kept) { env.session.playlists.remove(id, removeAt, view()) }
         val added = scrambled(songs.reversed(), QUERY_STRING_APPEND_SIZE)
         val append = step("append", kept + added) { env.session.playlists.append(id, added) }
@@ -504,7 +504,7 @@ public object PlaylistConformanceContract {
         env.awaitLive(detail)
         env.session.setOnline(false)
         val view = detail().items.map { it.rawId }
-        env.session.playlists.remove(id, setOf(view.indexOf(songs[2])), view)
+        env.session.playlists.remove(id, setOf(view.indexOf(songs[2])), detail().playlistEditKeys())
         env.raw.write("updatePlaylist", listOf("playlistId" to id, "songIndexToRemove" to "0"))
         val afterConcurrent = env.raw.entries(id).orEmpty()
         val writesBefore = env.writes.size
@@ -526,7 +526,7 @@ public object PlaylistConformanceContract {
         env.awaitLive(controlDetail)
         val controlView = controlDetail().items.map { it.rawId }
         env.outcomes.clear()
-        env.session.playlists.remove(control, setOf(controlView.indexOf(songs[2])), controlView)
+        env.session.playlists.remove(control, setOf(controlView.indexOf(songs[2])), controlDetail().playlistEditKeys())
         env.session.playlists.flush()
         PlaylistStaleIndexResult(
             rawStaleRemovalRemovedTheWrongSong = rawWrong,

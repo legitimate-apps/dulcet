@@ -949,9 +949,11 @@ internal class PlaylistEditor(
         }
 
     /** Match surviving copies in order. Each removed run follows its nearest surviving predecessor. */
-    fun restore(playlistId: String, indices: Set<Int>, original: List<String>): PlaylistEditRecord {
+    fun restore(playlistId: String, indices: Set<Int>, original: List<String>, entryKeys: List<String>? = null): PlaylistEditRecord {
+        if (entryKeys != null && entryKeys.size != original.size) return PlaylistEditRecord.Invalid
         if (indices.isEmpty() || indices.any { it !in original.indices || original[it].isBlank() }) return PlaylistEditRecord.Invalid
-        return positional(playlistId, null, indices.sorted().map(original::get)) { view ->
+        val sorted = indices.sorted()
+        return positional(playlistId, null, sorted.map(original::get), entryKeys?.let { keys -> sorted.map(keys::get) }) { view ->
             val positions = view.indices.groupBy { view[it] }.mapValues { it.value.iterator() }
             val after = mutableMapOf<Int, MutableList<Int>>()
             var anchor = -1
@@ -960,7 +962,7 @@ internal class PlaylistEditor(
                 if (index in indices) {
                     after.getOrPut(anchor) { mutableListOf() }.add(--restored)
                 } else {
-                    val copies = positions[song]
+                    val copies = positions[entryKeys?.get(index) ?: song]
                     if (copies != null && copies.hasNext()) anchor = copies.next()
                 }
             }
@@ -1058,6 +1060,7 @@ internal class PlaylistEditor(
         /** Null for songs put back: they find their places in whatever the list is now. */
         expectedEntries: List<String>?,
         inserted: List<String> = emptyList(),
+        restoredKeys: List<String>? = null,
         /** The places of the entries that stay, in their new order; `-1 - n` for the nth of [inserted]. */
         edit: (List<String>) -> List<Int>?,
     ): PlaylistEditRecord {
@@ -1077,9 +1080,6 @@ internal class PlaylistEditor(
                         val existing = outbox.find(target.id, PlaylistRowKind.Entries) as PendingPlaylistRow.Entries?
                         val cachedEntries = target.cachedEntries
                         val view = viewOf(existing, cachedEntries) ?: return@transactionWithResult PlaylistEditRecord.NotCached
-                        if (expectedEntries != null && view != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
-                        val indices = edit(view) ?: return@transactionWithResult PlaylistEditRecord.Invalid
-                        val next = indices.map { if (it < 0) inserted[-1 - it] else view[it] }
                         val base = existing?.base ?: cachedEntries!!
                         val attempted = existing?.attempted ?: false
                         val prior = when {
@@ -1087,16 +1087,27 @@ internal class PlaylistEditor(
                             existing == null || existing.appendOnly -> appendPositions(base.size, view.size)
                             else -> originalPositions(base, view) ?: return@transactionWithResult PlaylistEditRecord.StaleView
                         }
+                        val places = existing?.places ?: cache.cachedPlaces(target.id)
+                        val keys = when {
+                            places?.ids == null || (expectedEntries == null && restoredKeys == null) -> view
+                            else -> prior.mapIndexed { at, position ->
+                                places.entryKey(position, view[at]) ?: return@transactionWithResult PlaylistEditRecord.StaleView
+                            }
+                        }
+                        if (expectedEntries != null && keys != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
+                        val indices = edit(keys) ?: return@transactionWithResult PlaylistEditRecord.Invalid
+                        val next = indices.map { if (it < 0) inserted[-1 - it] else view[it] }
                         val new = prior.newPlaces(inserted.size, existing?.sentOrder).toMutableList()
                         // Songs put back before their removal was sent are the same entries again.
                         if (expectedEntries == null) {
                             val removed = base.indices.minus(prior.toSet()).toMutableList()
                             inserted.forEachIndexed { at, song ->
-                                removed.firstOrNull { base[it] == song }?.let { new[at] = it; removed -= it }
+                                removed.firstOrNull {
+                                    base[it] == song && (restoredKeys == null || places.entryKey(it, song) == restoredKeys[at])
+                                }?.let { new[at] = it; removed -= it }
                             }
                         }
                         val order = indices.map { if (it < 0) new[-1 - it] else prior[it] }
-                        val places = existing?.places ?: cache.cachedPlaces(target.id)
                         if (next == base && !attempted && order.indices.all { order[it] == it }) {
                             outbox.remove(target.id, PlaylistRowKind.Entries)
                             PlaylistEditRecord.CompactedAway
@@ -1281,26 +1292,32 @@ internal class PlaylistEditor(
         if (create != null) return PlaylistOverlayView(localHeader(create), trackItems(create.songs), deletedLocally = false)
         val pendingEntries = entriesAfter(rawId, rows)
         val shownEntries = pendingEntries?.let(::trackItems) ?: entries
-        return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, withAdders(rawId, header, shownEntries, rows.filterIsInstance<PendingPlaylistRow.Entries>().firstOrNull()), deletedLocally = false)
+        return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, withPlaces(rawId, header, shownEntries, rows.filterIsInstance<PendingPlaylistRow.Entries>().firstOrNull()), deletedLocally = false)
     }
 
-    /** A playlist several people share says who put each song in. One added here that the server has not answered for is one's own. */
-    private fun withAdders(
+    private fun PlaylistPlaces?.entryKey(position: Int, song: String): String? {
+        val ids = this?.ids ?: return null
+        return if (position < 0) "local:$position:$song" else ids.getOrNull(position)?.let { "entry:$it" }
+    }
+
+    private fun withPlaces(
         rawId: String, header: LibraryItem.Playlist?, entries: List<LibraryItem>?, pending: PendingPlaylistRow.Entries?,
     ): List<LibraryItem>? {
-        if (entries == null || header?.people == null) return entries
+        if (entries == null) return null
         val places = pending?.places ?: guarded(null) { cache.cachedPlaces(rawId) }
+        if (places?.ids == null && header?.people == null) return entries
         val originalSize = pending?.base?.size ?: (entries.size - pending?.suffix.orEmpty().size)
         return entries.mapIndexed { at, item ->
             if (item !is LibraryItem.Track) return@mapIndexed item
-            val position = pending?.order?.get(at) ?: at
+            val position = pending?.order?.get(at) ?: appendPosition(originalSize, at)
             val who = when {
-                position !in 0 until originalSize -> PlaylistAdder.Me
+                header?.people == null -> null
+                position < 0 -> PlaylistAdder.Me
                 places == null -> null
                 places.bySong -> places.adders[item.rawId]
                 else -> places.adders[position.toString()]
             }
-            item.copy(addedBy = who)
+            item.copy(addedBy = who, playlistEntryKey = places.entryKey(position, item.rawId))
         }
     }
 
@@ -2481,7 +2498,11 @@ internal fun droppedOnly(server: List<String>, sent: List<String>, introduced: S
  */
 private class PlaylistWriteAfterReadFailure(error: DomainError, mayHaveArrived: Boolean) : LibraryRequestFailure(error, mayHaveArrived)
 
-private fun appendPositions(baseSize: Int, size: Int) = List(size) { if (it < baseSize) it else baseSize - it - 1 }
+internal fun LibraryPublication.playlistEditKeys() = items.map { (it as? LibraryItem.Track)?.playlistEntryKey ?: it.rawId }
+
+private fun appendPosition(baseSize: Int, at: Int) = if (at < baseSize) at else baseSize - at - 1
+
+private fun appendPositions(baseSize: Int, size: Int) = List(size) { appendPosition(baseSize, it) }
 
 private fun List<Int>.newPlaces(count: Int, sent: List<Int>?): List<Int> {
     val start = minOf(minOrNull() ?: 0, sent?.minOrNull() ?: 0, 0)

@@ -32,18 +32,19 @@ extension DulcetCoreLibraryReader: DulcetPlaylistEditing {
             _ = playlists.append(playlistId: playlistID, songRawIds: songs, completion: done)
         case let .appendAlbum(playlistID, albumID):
             _ = playlists.appendAlbum(playlistId: playlistID, albumRawId: albumID, completion: done)
-        case let .remove(playlistID, indices, expected):
+        case let .remove(playlistID, indices, expected, _):
             _ = playlists.remove(
                 playlistId: playlistID,
                 indices: indices.map { KotlinInt(value: Int32(clamping: $0)) },
                 expectedEntries: expected,
                 completion: done
             )
-        case let .restore(playlistID, indices, original):
+        case let .restore(playlistID, indices, original, entryKeys):
             _ = playlists.restore(
                 playlistId: playlistID,
                 indices: indices.map { KotlinInt(value: Int32(clamping: $0)) },
                 original: original,
+                entryKeys: entryKeys,
                 completion: done
             )
         case let .move(playlistID, from, to, expected):

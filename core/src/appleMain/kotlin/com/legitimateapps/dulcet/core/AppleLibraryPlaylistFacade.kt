@@ -106,8 +106,9 @@ public class AppleLibraryPlaylistClient(private val reader: AppleLibraryReaderCl
         playlistId: String,
         indices: List<Int>,
         original: List<String>,
+        entryKeys: List<String>? = null,
         completion: (AppleLibraryPlaylistEditResult) -> Unit,
-    ): AppleLibraryReaderOperation = record(completion) { it.restore(playlistId, indices.toSet(), original) }
+    ): AppleLibraryReaderOperation = record(completion) { it.restore(playlistId, indices.toSet(), original, entryKeys) }
 
     /** Moves the entry at [from] to [to], both positions in [expectedEntries]. */
     public fun move(

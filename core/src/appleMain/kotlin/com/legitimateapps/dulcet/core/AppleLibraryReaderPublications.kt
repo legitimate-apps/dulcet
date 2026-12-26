@@ -138,6 +138,7 @@ public class AppleLibraryReaderItem internal constructor(
     public val addedById: String get() = track?.addedBy?.id.orEmpty()
     /** The person signed in put it in. */
     public val addedByMe: Boolean get() = track?.addedBy?.me == true
+    public val playlistEntryKey: String? get() = track?.playlistEntryKey
     /** A playlist only: the songs whose covers make its picture, as track id, album id and artwork key in turn, each empty where unknown. */
     public val covers: List<String> get() = playlist?.covers.orEmpty().flatMap { listOf(it.trackRawId, it.albumRawId.orEmpty(), it.artworkKey.orEmpty()) }
     public val releaseTypes: String get() = album?.releaseTypes?.joinToString(",").orEmpty()

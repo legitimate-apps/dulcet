@@ -28,6 +28,7 @@ struct DulcetMacPlaylistRow: Identifiable {
     struct ID: Hashable {
         let song: DulcetProviderItemID
         let copy: Int
+        var entryKey: String? = nil
     }
 
     let id: ID
@@ -39,7 +40,8 @@ struct DulcetMacPlaylistRow: Identifiable {
         return items.enumerated().map { index, item in
             let copy = copies[item.id, default: 0]
             copies[item.id] = copy + 1
-            return DulcetMacPlaylistRow(id: ID(song: item.id, copy: copy), index: index, item: item)
+            return DulcetMacPlaylistRow(id: ID(song: item.id, copy: item.playlistEntryKey == nil ? copy : 0,
+                                                entryKey: item.playlistEntryKey), index: index, item: item)
         }
     }
 
