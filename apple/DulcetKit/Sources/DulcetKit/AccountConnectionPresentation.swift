@@ -1263,7 +1263,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               (credentialStore as? any DulcetProviderInstanceCredentialStoring)?.providerInstanceID == account.providerInstanceID,
               let saved = try? credentialStore.load() else { return }
         cancelReconnectRetry()
-        submit(saved, inPlace: true, automatic: false)
+        submitActive(saved)
+    }
+
+    private func submitActive(_ saved: DulcetAccountConnectRequest, automatic: Bool = false, quiet: Bool = false) {
+        guard pendingConnection == nil else { return }
+        addingServer = false
+        switchingToServerID = nil
+        submit(saved, inPlace: true, automatic: automatic, quiet: quiet)
     }
 
     private func requestSavedReconnect(quietly: Bool = false) {
@@ -1289,7 +1296,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                   // Not over something that was typed meanwhile.
                   savedSignIn(for: currentSnapshot.accountForm) == saved else { return }
             savedReconnectEnabled = true
-            submit(saved, inPlace: true, automatic: true, quiet: true)
+            submitActive(saved, automatic: true, quiet: true)
         }
     }
 
@@ -1627,7 +1634,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         // Signing in once more tells whether this device was removed or only has to sign in again.
         if canCheck, let saved {
             keyChecked = .now
-            submit(saved, inPlace: true)
+            submitActive(saved)
             return
         }
         let failure = DulcetAccountErrorPresenter.presentation(for: .init(
@@ -2018,6 +2025,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let originalID = providerInstanceID
         let originalRequest = try? credentialStore?.load()
         var targetID = switchingToServerID
+        if targetID == nil, !addingServer, originalRequest == request { targetID = originalID }
         if targetID == nil, let multi {
             targetID = multi.savedProviderInstanceIDs.first { id in
                 guard let old = savedRecord(id, in: multi).request
@@ -2025,13 +2033,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 return identityPolicy.samePrincipal(old.serverURL, old.username, saved.serverURL, saved.username)
             }
         }
+        if targetID == nil, !addingServer { targetID = originalID }
         // Exact saved-credential proof may establish a server-confirmed canonical alias.
         let aliasProof = proof.map {
-            $0.request.username == request.username && $0.request.password == request.password &&
+            $0.providerInstanceID == targetID && $0.request.username == request.username && $0.request.password == request.password &&
             identityPolicy.samePrincipal($0.request.serverURL, saved.username, saved.serverURL, saved.username)
         } ?? false
-        if targetID == nil, !addingServer, aliasProof { targetID = originalID }
-        if targetID == nil, !addingServer { targetID = originalID }
         let record = targetID.flatMap { id in multi.map { savedRecord(id, in: $0) } }
         if case .unreadable = record {
             publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
@@ -3803,7 +3810,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               // Somebody is typing the password for a new server.
               !savedAddressHasAnotherServer || currentSnapshot.accountForm.password.isEmpty,
               let saved = try? credentialStore?.load() else { return }
-        submit(saved, inPlace: true)
+        submitActive(saved)
     }
 
     private func configurePlayback(

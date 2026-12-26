@@ -664,6 +664,25 @@ func unknownDurationWaitsForTheDecoderWithoutInventingTime() throws {
 // MARK: - The session
 
 @Test @MainActor
+func externalPlaybackAfterARefusedSwitchUsesTheReadersAccount() throws {
+    let first = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "first", password: "one", allowLocalHTTP: false)
+    let second = DulcetAccountConnectRequest(serverURL: first.serverURL, username: "second", password: "two", allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(second, providerInstanceID: "b", serverIdentity: "home")
+    try credentials.save(first, providerInstanceID: "a", serverIdentity: "home")
+    let connector = ControlledAccountConnector()
+    let session = DulcetLibrarySession(factory: RecordingReaderFactory(), reachability: ManualReachability())
+    let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials, librarySession: session)
+    source.selectSavedServer("b")
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .invalidCredentials, serverName: "Music"))))
+    source.prepareForExternalPlayback()
+    #expect(connector.requests.last == first && connector.savedIdentities.last == "home")
+    connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: first.serverURL, canonicalUsername: first.username, serverIdentity: "home")))
+    #expect(credentials.providerInstanceID == "a")
+    #expect(try credentials.load(providerInstanceID: "b") == second)
+}
+
+@Test @MainActor
 func aSavedAccountIsReadFromTheDeviceBeforeAnyScreenSubscribes() throws {
     let factory = RecordingReaderFactory()
     let reachability = ManualReachability()
