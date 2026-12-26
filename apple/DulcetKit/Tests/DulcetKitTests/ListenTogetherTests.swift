@@ -308,6 +308,18 @@ import Testing
         #expect(link.queue.state.turn == turn + 1 && link.waiting == nil && player.listenRows?.plays == true)
     }
 
+    @MainActor @Test func addingWhileSittingOutKeepsThePlayingSongAndTheRestOfTheList() {
+        let player = Player(rows: .init(rows: [], current: nil, plays: false))
+        let link = DulcetListenLink(me: Self.b, player: player, token: "other", providerInstanceID: "p") { _ in [] }
+        var host = started([song("A"), song("B")], [Self.a])[0]
+        link.receive(host.state)
+        link.onSend = { _ = host.receive($0) }
+        #expect(link.add([track("Last")], next: false))
+        #expect(link.add([track("Next")], next: true))
+        #expect(host.state.entries.map(\.title) == ["A", "Next", "B", "Last"])
+        #expect(host.state.turn == 1 && player.starts == 0)
+    }
+
     @MainActor @Test func bothSkipButtonsCountTheMissingSong() async throws {
         let player = Player(rows: .init(rows: [], current: nil, plays: false))
         let link = DulcetListenLink(me: Self.b, player: player, token: "t", providerInstanceID: "p") { _ in [] }

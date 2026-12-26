@@ -64,6 +64,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     func replay(plays: Bool)
     func pickedQueue()
     func pickedEntry()
+    func add(_ tracks: [DulcetTrack], next: Bool) -> Bool
     func queueChanged(removing ids: [String], clear: Bool, page: Bool)
     func moved(_ ids: [String])
     func shuffled()
@@ -239,6 +240,18 @@ public enum DulcetListenWait: Equatable, Sendable {
         shareAll(player?.listenRows, picked: true)
         show(force: true)
         onOwnChange?(.changedQueue)
+    }
+
+    func add(_ tracks: [DulcetTrack], next: Bool) -> Bool {
+        guard active, let current = queue.state.current, let first = tracks.first else { return false }
+        // Local rows can omit the playing song or the last songs in the shared order.
+        let anchor = next ? current : queue.state.upcoming.prefix { !$0.autoplay }.last?.id ?? current
+        let songs = tracks.map { entry(.init(id: UUID().uuidString, track: $0)) }
+        guard let state = queue.perform(.add(songs, after: anchor)) else { return false }
+        onSend?(state)
+        onOwnChange?(next ? .playsNext(first.title) : .added(first.title))
+        show()
+        return true
     }
 
     func pickedEntry() {

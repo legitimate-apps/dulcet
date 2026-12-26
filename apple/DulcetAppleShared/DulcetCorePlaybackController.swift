@@ -2127,6 +2127,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     @discardableResult
     func edit(_ intent: DulcetQueueEditIntent) -> Bool {
+        if let listenLink {
+            switch intent {
+            case let .playNext(addition): return listenLink.add(addition.tracks, next: true)
+            case let .playLater(addition): return listenLink.add(addition.tracks, next: false)
+            default: break
+            }
+        }
         guard applyQueueIntent(intent) else { return false }
         switch intent {
         case .jump: break
