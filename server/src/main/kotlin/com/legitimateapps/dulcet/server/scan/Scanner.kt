@@ -57,8 +57,6 @@ class Scanner(
     private val progress = AtomicInteger(0)
     private val lifecycle = Any()
     private var rescanForce: Boolean? = null
-    /** Whether the last [scanOnce] left songs for the next one. Only the running scan touches it. */
-    private var partial = false
     private var active: Run? = null
 
     /** One scan operation, including any rescan requested by the legacy scanner interface. */
@@ -139,107 +137,151 @@ class Scanner(
      */
     private fun scanInParts(force: Boolean): ScanResult {
         progress.set(0)
-        var part = firstPart
-        val tried = HashSet<String>()
-        var before = ScanResult(added = 0, updated = 0, removed = 0, unchanged = 0, failed = 0)
-        while (true) {
-            val result = scanOnce(force, part, tried, before.failed)
-            val whole = result.copy(added = before.added + result.added, updated = before.updated + result.updated, removed = before.removed + result.removed,
-                unchanged = (result.unchanged - before.added).coerceAtLeast(0), failed = before.failed + result.failed)
-            if (!partial || result.refused != null) return whole
-            before = whole
-            part = maxOf(part, minOf(part * 2, rehearsedChanges))
+        var limit = if (rehearsedChanges > 0) minOf(firstPart, rehearsedChanges) else firstPart
+        // A song already published can move while we are reading the next folder. Only then
+        // start over with the committed catalog, so the ordinary move rules apply.
+        repeat(WALKS) {
+            try { return Scan(force).run(limit) }
+            catch (changed: LibraryChanged) { limit = changed.limit }
         }
+        throw java.io.IOException("Songs come and go while the music folder is read")
     }
 
-    /** [tried] holds the files an earlier part of the same import has read, or could not read. */
-    private fun scanOnce(force: Boolean, part: Int, tried: MutableSet<String>, earlierFailures: Int): ScanResult {
-        partial = false
+    private class LibraryChanged(val limit: Int) : Exception()
+
+    private class Existing(val id: String, val mtime: Long, val size: Long, val sidecar: String?, val created: Long)
+
+    private inner class Scan(val force: Boolean) {
         val started = clock()
         val root = musicFolder.toRealPath()
-        val files = ArrayList<FileEntry>()
         val folderArt = HashMap<String, String>()
         val mixesRoot = atmosFolder?.let { runCatching { it.toRealPath() }.getOrDefault(it) }
         val missing = MissingSongs(root, mixesRoot, deviceOf)
-        walk(root, root, files, folderArt, mixesRoot, missing)
+        fun entries() = walk(root, root, folderArt, mixesRoot, missing)
 
-        data class Existing(val id: String, val mtime: Long, val size: Long, val sidecar: String?, val created: Long)
         val existing = db.read {
             query("SELECT id, path, mtime, size, lyrics_sidecar, created FROM track") { row ->
                 row.string("path") to Existing(row.string("id"), row.long("mtime"), row.long("size"), row.stringOrNull("lyrics_sidecar"), row.long("created"))
             }.toMap()
         }
-        // What a walk did not find is looked for once more, and walked for again if it is there.
-        fun missed() = existing.keys - files.mapTo(HashSet()) { it.relative }
-        var walks = 1
-        while (files.isNotEmpty() && !missing.areGone(missed())) {
-            if (walks++ == WALKS) throw java.io.IOException("Songs come and go while the music folder is read")
-            files.clear(); folderArt.clear()
-            walk(root, root, files, folderArt, mixesRoot, missing)
+        // With no history there are no moves to match. Start showing albums while the walk
+        // is still going, retaining only the next part and one file of lookahead.
+        val fresh = existing.isEmpty() && db.read {
+            long("SELECT EXISTS(SELECT 1 FROM track_identity) OR EXISTS(SELECT 1 FROM track_unreadable_v1) OR EXISTS(SELECT 1 FROM track_vanished_v1)") == 0L
         }
         val previousMounts = db.read { sourceStamps(MOUNTS).keys }
-        val mounted = missing.mounts()
-        val away = if (force) emptySet() else previousMounts - mounted
-        fun onMissingDrive(path: String) = away.any { path.startsWith("$it/") }
-        files.removeAll { onMissingDrive(it.relative) }
-        val mounts = mounted + away
-        if (files.isEmpty() && existing.isNotEmpty()) {
-            log.warn("scan refused: no music files found; catalog retained")
-            return ScanResult(0, 0, 0, 0, 1, "No music files found; catalog retained")
-        }
-        val present = files.associateBy { it.relative }
-        val removed = existing.keys.filter { it !in present && !onMissingDrive(it) }
-        // Migration seeds old ids without fingerprints; fill them before an unchanged file moves.
-        val missingFingerprints = db.read { query("SELECT path FROM track_identity WHERE fingerprint IS NULL OR fingerprint NOT LIKE 'packet-sha256:%'") { it.string("path") }.toSet() }
-        // Versioned and separate from track rows: older scanners cannot overwrite the baseline.
-        // Adopt an existing unchanged file without probing on upgrade. Edits hidden by the old
-        // size/mtime predicate before adoption remain undetectable until its next identity change.
-        val previousIdentities = db.read {
-            query("SELECT path,identity FROM track_file_identity_v2") { it.string("path") to it.string("identity") }.toMap()
-        }
+        var mounts = emptySet<String>()
+        val present = HashMap<String, FileEntry>()
+        var unchanged = 0
+        var waiting = 0
         val identities = HashMap<String, String>()
         val withoutChangeTime = HashSet<String>()
         fun identity(relative: String): String = identities.getOrPut(relative) {
             com.legitimateapps.dulcet.server.musicFile(root, root.resolve(relative))?.let { file ->
                 // Embedded artwork source maps use the same metadata-only audio stamp: routing
                 // them through the image digest fallback would still read every embedded track.
-                if (relative in present) trackFileIdentity(file).also {
+                if (relative in present || fresh && relative.substringAfterLast('.').lowercase() in TrackInfo.AUDIO_SUFFIXES) trackFileIdentity(file).also {
                     if (!it.hasChangeTime) withoutChangeTime.add(relative)
                 }.stamp else artworkFileIdentity(file)
             } ?: "missing"
         }
         // A broken file fails the same way every time, and until it is replaced there is nothing new to read in it.
         val unreadable = db.read { query("SELECT path,identity,failures,due FROM track_unreadable_v1") { it.string("path") to Unreadable(it.string("identity"),it.int("failures"),it.long("due")) }.toMap() }
-        val differing = files.filter { file ->
-            val old = existing[file.relative]
-            val currentIdentity = identity(file.relative)
-            old == null || file.relative in missingFingerprints || old.mtime != file.mtime || old.size != file.size || old.sidecar != file.sidecar ||
-                (file.relative !in withoutChangeTime && previousIdentities[file.relative]
-                    ?.takeUnless { it.startsWith("metadata-only:") }?.let { it != currentIdentity } == true)
-        }
-        val (waiting, due) = differing.partition { file -> unreadable[file.relative]?.let { it.identity == file.stamp(identity(file.relative)) && started < it.due } == true }
+        val adopted = ArrayList<List<String>>()
+        val saveStamp = "INSERT INTO track_file_identity_v2(path,identity,legacy_cache) VALUES(?,?,0) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity"
         val importing = existing.isEmpty() || db.read { firstImportGoesOn() }
-        // What a scan found is written in one go, and everybody else who writes waits for that.
-        val inParts = importing || rehearsedChanges > 0 && due.size > rehearsedChanges
-        val changed = if (inParts) {
-            val most = if (importing) part else (rehearsedChanges / 2).coerceAtLeast(1)
-            // Changed paths can exchange recordings. See them together, along with possible moves.
-            val gone = removed.mapTo(HashSet()) { existing.getValue(it).size }
-            val (together, arrivals) = due.filter { it.relative !in tried }.partition { it.relative in existing || it.size in gone }
-            partial = arrivals.isNotEmpty() && together.size + arrivals.size > most
-            if (partial) together + arrivals.take(endOfPart(arrivals, (most - together.size).coerceAtLeast(0))) else together + arrivals
-        } else due
-        if (inParts) changed.mapTo(tried) { it.relative }
-        val taken = changed.mapTo(HashSet()) { it.relative }
-        val waitingPaths = (waiting + due.filter { it.relative !in taken }).map { it.relative }.toSet()
-        val unchanged = files.size - differing.size
-        val changedPaths = changed.map { it.relative }.toSet()
-        fun Db.Session.saveIdentities(successful: Set<String>, removed: List<String>) {
-            val eligible = files.filter { it.relative !in waitingPaths && (it.relative !in changedPaths || it.relative in successful) }
-            batch("INSERT INTO track_file_identity_v2(path,identity,legacy_cache) VALUES(?,?,0) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity",
-                eligible.filter { previousIdentities[it.relative] != identities.getValue(it.relative) }.map { listOf(it.relative,identities.getValue(it.relative)) })
-            removed.forEach { execute("DELETE FROM track_file_identity_v2 WHERE path=?",it) }
+
+        fun run(first: Int): ScanResult {
+            val files = ArrayList<FileEntry>()
+            val incoming = if (fresh) entries().iterator() else null
+            if (!fresh) entries().toCollection(files)
+            // What a walk did not find is looked for once more, and walked for again if it is there.
+            fun missed() = existing.keys - files.mapTo(HashSet()) { it.relative }
+            var walks = 1
+            while (files.isNotEmpty() && !missing.areGone(missed())) {
+                if (walks++ == WALKS) throw java.io.IOException("Songs come and go while the music folder is read")
+                files.clear(); folderArt.clear()
+                entries().toCollection(files)
+            }
+            val mounted = missing.mounts()
+            val away = if (force) emptySet() else previousMounts - mounted
+            fun onMissingDrive(path: String) = away.any { path.startsWith("$it/") }
+            files.removeAll { onMissingDrive(it.relative) }
+            mounts = mounted + away
+            if (files.isEmpty() && existing.isNotEmpty()) {
+                log.warn("scan refused: no music files found; catalog retained")
+                return ScanResult(0, 0, 0, 0, 1, "No music files found; catalog retained")
+            }
+            files.associateByTo(present) { it.relative }
+            val absent = existing.keys.filter { it !in present && !onMissingDrive(it) }
+            // Migration seeds old ids without fingerprints; fill them before an unchanged file moves.
+            val missingFingerprints = db.read { query("SELECT path FROM track_identity WHERE fingerprint IS NULL OR fingerprint NOT LIKE 'packet-sha256:%'") { it.string("path") }.toSet() }
+            // Versioned and separate from track rows: older scanners cannot overwrite the baseline.
+            // Adopt an existing unchanged file without probing on upgrade. Edits hidden by the old
+            // size/mtime predicate before adoption remain undetectable until its next identity change.
+            val previousIdentities = db.read {
+                query("SELECT path,identity FROM track_file_identity_v2") { it.string("path") to it.string("identity") }.toMap()
+            }
+            // Changed paths can trade recordings. Keep them with possible moves.
+            val goneSizes = absent.mapTo(HashSet()) { existing.getValue(it).size }
+            val together = ArrayList<FileEntry>()
+            val arrivals = ArrayList<FileEntry>()
+            for (file in files) {
+                val path = file.relative
+                val old = existing[path]
+                val retry = unreadable[path]
+                if (old == null && retry == null) {
+                    (if (file.size in goneSizes) together else arrivals).add(file)
+                    continue
+                }
+                val stamp = identity(path)
+                val previous = previousIdentities[path]
+                if (old != null && path !in missingFingerprints && old.mtime == file.mtime && old.size == file.size && old.sidecar == file.sidecar &&
+                    (path in withoutChangeTime || previous == null || previous.startsWith("metadata-only:") || previous == stamp)) {
+                    unchanged++
+                    if (previous != stamp) adopted.add(listOf(path, stamp))
+                } else if (retry != null && retry.identity == file.stamp(stamp) && started < retry.due) waiting++
+                else (if (old != null || file.size in goneSizes) together else arrivals).add(file)
+            }
+            files.clear()
+            var removals = absent
+            var offset = 0
+            var limit = first
+            var total = ScanResult(0, 0, 0, unchanged, 0)
+            do {
+                val most = when {
+                    importing -> limit
+                    rehearsedChanges > 0 && together.size + arrivals.size - offset > rehearsedChanges -> (rehearsedChanges / 2).coerceAtLeast(1)
+                    else -> Int.MAX_VALUE
+                }
+                if (incoming != null) {
+                    while (arrivals.size <= most && incoming.hasNext()) arrivals.add(incoming.next())
+                    mounts = missing.mounts() + away
+                }
+                val rest = arrivals.subList(offset, arrivals.size)
+                val count = if (rest.size + together.size <= most) rest.size else endOfPart(rest, (most - together.size).coerceAtLeast(0))
+                val partial = count < rest.size
+                val changed = together + rest.take(count)
+                if (fresh) {
+                    present.clear()
+                    changed.associateByTo(present) { it.relative }
+                }
+
+                val result = part(changed, removals, partial, total.failed, limit)
+                total = result.copy(added = total.added + result.added, updated = total.updated + result.updated,
+                    removed = total.removed + result.removed, failed = total.failed + result.failed)
+                if (!partial || result.refused != null) break
+                removals = emptyList()
+                together.clear()
+                if (fresh) arrivals.subList(0, count).clear() else offset += count
+                limit = nextLimit(limit)
+            } while (true)
+            log.info("scan finished in {} ms: {}", clock() - started, total)
+            return total
         }
+    }
+
+    private fun Scan.part(changed: List<FileEntry>, removed: List<String>, partial: Boolean, earlierFailures: Int, limit: Int): ScanResult {
         val artStamp = folderArt.toSortedMap().entries.joinToString("\n") { (dir,name) ->
             "$dir/$name:${if (name.isEmpty()) "none" else identity(if (dir.isEmpty()) name else "$dir/$name")}"
         }.let { java.security.MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { byte -> "%02x".format(byte) } }
@@ -254,20 +296,28 @@ class Scanner(
         val changedPictures: (String) -> Boolean =
             if (!artChanged) { _ -> false }
             else db.read { sourceStamps(FOLDER_ART_SOURCES) }.let { previous -> { dir -> previous[dir] != folderPictures[dir] } }
-        val artworkChanged = picturesKnown && db.read {
+        val artworkChanged = !partial && !force && changed.isEmpty() && picturesKnown && db.read {
             sourceStamps(EMBEDDED_ART_SOURCES) != embeddedArtSources(::identity) ||
                 sourceStamps(ARTIST_ART_SOURCES) != artistArtSources(root, ::identity)
         }
         // All of that folder is read at once, so the last part of a first import does it.
         val mixes = if (partial) null else AtmosScan.read(db, atmosFolder, probe)
         // Adopting pictures goes the long way once: an album may have gained or lost its cover since the last scan.
-        if (!force && mounts == previousMounts && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
-            if (files.any { it.relative !in waitingPaths && previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet(), removed) }
+        if (!partial && !force && mounts == previousMounts && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
+            if (adopted.isNotEmpty()) db.write { batch(saveStamp, adopted) }
             if (mixes != null && mixes.hasChanges) rehearsed(changes = 0) { mixes.attach(this, clock()) }
             if (db.read { scanInProgress() }) db.write { finishScan() }
             afterLyricsScan()
-            log.info("scan unchanged in {} ms: tracks={} tags_read=0 unreadable={} identities_adopted={}", clock()-started, unchanged, waiting.size, files.count { it.relative !in previousIdentities })
+            log.info("scan unchanged in {} ms: tracks={} tags_read=0 unreadable={} identities_adopted={}", clock()-started, unchanged, waiting, adopted.size)
             return ScanResult(added = 0, updated = 0, removed = 0, unchanged = unchanged, failed = 0)
+        }
+        // The walk can be hours ahead of this part. Use today's size and time, and
+        // never store a stamp for a different file from the one we actually probed.
+        val stamps = java.util.concurrent.ConcurrentHashMap<String, String>()
+        fun stillThere(relative: String): Boolean {
+            val stamp = stamps[relative] ?: return false
+            return com.legitimateapps.dulcet.server.musicFile(root, root.resolve(relative))
+                ?.let { runCatching { trackFileIdentity(it).stamp }.getOrNull() } == stamp
         }
         // ffprobe is a process per file; a few in parallel keep a first scan short.
         val pool = java.util.concurrent.Executors.newFixedThreadPool(PROBE_THREADS)
@@ -281,18 +331,19 @@ class Scanner(
             changed.map { file ->
                 pool.submit<TrackInfo?> {
                     fun read(): TrackInfo {
-                        val tags = probe.probe(com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative)) ?: error("File outside music folder or missing"))
+                        val path = com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative)) ?: error("Missing file")
+                        val before = trackFileIdentity(path)
+                        stamps[file.relative] = before.stamp
+                        val tags = probe.probe(path)
                         val source = com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative)) ?: error("Missing file")
                         allFingerprints[file.relative] = probe.fingerprint(source,tags.sampleRate,tags.channels)
-                        return TrackInfo.from(file.relative, file.parent, file.name, file.mtime, file.size, tags, file.sidecar)
+                        return TrackInfo.from(file.relative, file.parent, file.name, before.modified.toMillis(), before.size, tags, file.sidecar)
                     }
-                    fun stillThere() = com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative))
-                        ?.let { runCatching { trackFileIdentity(it).stamp }.getOrNull() } == identities.getValue(file.relative)
                     try {
-                        try { read() } catch (error: FfprobeException) { if (stillThere()) read() else throw error }
+                        try { read() } catch (error: FfprobeException) { if (stillThere(file.relative)) read() else throw error }
                     } catch (error: Exception) {
                         failures.incrementAndGet()
-                        if (error is FfprobeException && !error.isLate && stillThere()) broken.add(file.relative)
+                        if (error is FfprobeException && !error.isLate && stillThere(file.relative)) broken.add(file.relative)
                         log.warn("could not read tags of a file ({}): {}", file.name, error.message)
                         null
                     } finally {
@@ -305,18 +356,28 @@ class Scanner(
         }
         val failed = failures.get()
         val read = probed.mapTo(HashSet()) { it.path }
-        rememberUnreadable(changed.filter { it.relative in broken }.map { it.relative to it.stamp(identity(it.relative)) }, unreadable, present.keys, read)
+        identities.putAll(stamps)
+        rememberUnreadable(changed.filter { it.relative in broken }.map { it.relative to it.stamp(identity(it.relative)) }, unreadable, if (fresh) unreadable.keys else present.keys, read)
         if (existing.isNotEmpty() && removed.size == existing.size && probed.isEmpty()) {
             log.warn("scan refused: no usable music files found; catalog retained")
             return ScanResult(0, 0, 0, unchanged, failed, "No usable music files found; catalog retained")
         }
-        if (!partial) progress.set(files.size)
-        fun writePart(probed: List<TrackInfo>, removed: List<String>, last: Boolean) = rehearsed(probed.size + removed.size) {
+        if (!partial && !fresh) progress.set(present.size)
+        fun writePart(probed: List<TrackInfo>, removed: List<String>, last: Boolean) = rehearsed(
+            probed.size + removed.size, probed.takeIf { fresh && mixes == null },
+            validate = {
+                if (probed.any { !stillThere(it.path) } || removed.isNotEmpty() && !missing.areGone(removed)) throw LibraryChanged(limit)
+            },
+        ) {
             val now = clock()
             val finishing = last && !partial
             val fingerprints = if (probed.size == allFingerprints.size) allFingerprints else probed.associate { it.path to allFingerprints.getValue(it.path) }
             // Persist only successful probes and unchanged adoptions. Failed reads must retry.
-            live { saveIdentities(probed.map { it.path }.toSet(), removed) }
+            live {
+                batch(saveStamp, probed.map { listOf(it.path, stamps.getValue(it.path)) })
+                if (finishing) batch(saveStamp, adopted)
+                removed.forEach { execute("DELETE FROM track_file_identity_v2 WHERE path=?", it) }
+            }
             execute("INSERT OR IGNORE INTO api_album_issued(id) SELECT id FROM album ORDER BY created,rowid")
             fun issued(id: String): Long = long("SELECT ordinal FROM api_album_issued WHERE id=?",id)
             // Seed legacy group ids unchanged before minting any new random identities.
@@ -364,15 +425,17 @@ class Scanner(
             // Songs that went in an earlier scan, read only when a file could bring one back.
             val remembered = if (probed.isEmpty()) emptyList() else
                 query("SELECT $SONG_COLUMNS FROM track_vanished_v1 WHERE gone >= ? AND id NOT IN (SELECT id FROM track)", now - REMEMBER_VANISHED_MILLIS, map = ::knownSong)
-            val replacements = replacements(gone, remembered, arrivals, fingerprints, existing.filterKeys { it in present && it !in swappedSources }.values.mapTo(HashSet()) { it.id },
+            val existingIds = oldGroups.mapTo(HashSet()) { it.first }
+            val replacements = replacements(gone, remembered, arrivals, fingerprints, existingIds -
+                (removed + swappedSources).map { existing.getValue(it).id }.toSet(),
                 staying = { folder -> songsIn(folder).filter { it.path in present }.mapNotNullTo(HashSet()) { it.key } },
                 owners = { audio -> query("SELECT track_id FROM track_identity WHERE fingerprint = ?", audio) { it.string("track_id") } })
             val vanished = (remembered + gone).associateBy { it.id }
             val overwritten = ArrayList<KnownSong>()
             // Songs that kept their id on a file of another release: their old album's id is not for the new one.
             val otherRelease = HashSet<String>()
-            val existingById = existing.values.associateBy { it.id }
-            val existingIds = existingById.keys
+            val existingById = swappedSources.map { existing.getValue(it) }.associateBy { it.id }
+
             // Audio another known file held before this scan: songs swapped between paths, not a better copy.
             val heldElsewhere = probed.filter { file ->
                 file.path in existing && long("SELECT COUNT(*) FROM track_identity WHERE fingerprint=? AND path<>?", fingerprints.getValue(file.path), file.path) > 0
@@ -555,7 +618,7 @@ class Scanner(
                 if(next.size == 1) { remapUserItem("artist",oldId,next.single()); recordReplacement("artist",oldId,next,"merged",now) }
                 else if(next.size > 1) recordReplacement("artist",oldId,next,"split",now)
             }
-            if (finishing && earlierFailures == 0 && failed == 0 && waitingPaths.isEmpty()) retireUnusedKeys()
+            if (finishing && earlierFailures == 0 && failed == 0 && waiting == 0) retireUnusedKeys()
             val scanId=java.util.UUID.randomUUID().toString()
             val paths=probed.map { it.path }.toSet()
             // A removal, split or merge changes the album measurement even for unchanged files.
@@ -615,11 +678,12 @@ class Scanner(
                 parts.forEachIndexed { index, paths -> writePart(emptyList(), paths, index == parts.lastIndex) }
             }
         }
-        val result = ScanResult(added = probed.count { existing[it.path] == null }, updated = probed.count { existing[it.path] != null }, removed = removed.size, unchanged = unchanged, failed = failed)
-        log.info("scan work: tracks={} tags_read={} unreadable={} identities_adopted={}", files.size, changed.size, waiting.size, files.count { it.relative !in previousIdentities })
-        log.info("scan finished in {} ms: {}", clock() - started, result)
-        return result
+        if (partial && probed.any { !Files.exists(root.resolve(it.path)) }) throw LibraryChanged(nextLimit(limit))
+        if (fresh) { identities.clear(); withoutChangeTime.clear() }
+        return ScanResult(probed.count { it.path !in existing }, probed.count { it.path in existing }, removed.size, unchanged, failed)
     }
+
+    private fun nextLimit(limit: Int) = maxOf(limit, minOf(limit * 2, rehearsedChanges))
 
     /** A new song has no source, a move goes with its one source. Swaps, retags and ambiguous
      * copies still need to be considered together, even when the files are all the same size. */
@@ -664,17 +728,19 @@ class Scanner(
      * A first import or another one that touches most songs is written directly: worked out before,
      * all of it would have to be held in memory. Reading goes on either way.
      */
-    private fun <T> rehearsed(changes: Int, work: Db.Session.() -> T): T {
+    private fun <T> rehearsed(changes: Int, additions: List<TrackInfo>? = null, validate: () -> Unit = {}, work: Db.Session.() -> T): T {
         if (changes <= rehearsedChanges) {
             val started = System.nanoTime()
-            val rehearsal = Rehearsal.of(db, work)
+            val rehearsal = Rehearsal.of(db, additions, work)
             val ready = System.nanoTime()
+            validate()
             if (db.write { rehearsal.perform(this) }) {
                 log.info("scan changes worked out in {} ms and written in {} ms: {} steps", (ready - started) / 1_000_000, (System.nanoTime() - ready) / 1_000_000, rehearsal.size)
                 return rehearsal.result
             }
             log.warn("the catalog changed while the scan was being worked out; doing it again in place")
         }
+        validate()
         return db.write(work)
     }
 
@@ -945,40 +1011,38 @@ class Scanner(
         execute("INSERT INTO api_journal(type,id,op,at,reason,replaced_by) VALUES(?,?,'delete',?,?,?)",type,id,at,reason,replacements)
     }
 
-    private data class FileEntry(val relative: String, val parent: String, val name: String, val mtime: Long, val size: Long, val sidecar: String?)
+    private class FileEntry(val relative: String, val parent: String, val mtime: Long, val size: Long, val sidecar: String?) {
+        val name get() = relative.substringAfterLast('/')
+    }
 
-    private fun walk(root: Path, directory: Path, files: MutableList<FileEntry>, folderArt: MutableMap<String, String>, mixesRoot: Path?, missing: MissingSongs) {
+    private fun walk(root: Path, directory: Path, folderArt: MutableMap<String, String>, mixesRoot: Path?, missing: MissingSongs): Sequence<FileEntry> = sequence {
         missing.entering(directory)
-        val children = Files.list(directory).use { stream -> stream.toList() }
+        val children = Files.list(directory).use { stream -> stream.map { it.name }.sorted().toList() }
         val relativeDir = root.relativize(directory).toString().replace('\\', '/')
-        val names = children.filter { com.legitimateapps.dulcet.server.musicFile(root, it) != null }.associateBy { it.name.lowercase() }
-        ART_NAMES.firstNotNullOfOrNull { names[it] }?.let { folderArt[relativeDir] = it.name }
-            ?: run { folderArt.putIfAbsent(relativeDir, "") }
-        for (child in children.sortedBy { it.name }) {
-            if (child.name.startsWith(".")) continue
+        val names = HashMap<String, String>()
+        for (name in children) {
+            val lower = name.lowercase()
+            if ((lower in ART_NAMES || lower.substringAfterLast('.') in LYRICS_SIDECARS) &&
+                com.legitimateapps.dulcet.server.musicFile(root, directory.resolve(name)) != null) names[lower] = name
+        }
+        folderArt[relativeDir] = ART_NAMES.firstNotNullOfOrNull { names[it] }.orEmpty()
+        fun relative(name: String) = if (relativeDir.isEmpty()) name else "$relativeDir/$name"
+        for (name in children) {
+            if (name.startsWith(".")) continue
+            val child = directory.resolve(name)
             if (child.isDirectory()) {
-                if (!Files.isSymbolicLink(child) && child != mixesRoot) walk(root, child, files, folderArt, mixesRoot, missing)
+                if (!Files.isSymbolicLink(child) && child != mixesRoot) yieldAll(walk(root, child, folderArt, mixesRoot, missing))
                 continue
             }
-            val suffix = child.name.substringAfterLast('.', "").lowercase()
-            if (suffix !in TrackInfo.AUDIO_SUFFIXES) continue
+            if (name.substringAfterLast('.', "").lowercase() !in TrackInfo.AUDIO_SUFFIXES) continue
             val attributes = try {
                 Files.readAttributes(com.legitimateapps.dulcet.server.musicFile(root, child) ?: continue, java.nio.file.attribute.BasicFileAttributes::class.java)
             } catch (_: Exception) {
                 continue
             }
-            val base = child.name.substringBeforeLast('.').lowercase()
-            val sidecar = LYRICS_SIDECARS.firstNotNullOfOrNull { names["$base.$it"] }?.let { root.relativize(it).toString().replace('\\', '/') }
-            files.add(
-                FileEntry(
-                    relative = root.relativize(child).toString().replace('\\', '/'),
-                    parent = relativeDir,
-                    name = child.name,
-                    mtime = attributes.lastModifiedTime().toMillis(),
-                    size = attributes.size(),
-                    sidecar = sidecar,
-                ),
-            )
+            val base = name.substringBeforeLast('.').lowercase()
+            val sidecar = LYRICS_SIDECARS.firstNotNullOfOrNull { names["$base.$it"] }?.let(::relative)
+            yield(FileEntry(relative(name), relativeDir, attributes.lastModifiedTime().toMillis(), attributes.size(), sidecar))
         }
     }
 
@@ -1064,6 +1128,13 @@ class Scanner(
         // Artists are everyone credited as an album artist or a track artist.
         data class ArtistAcc(val id: String, var name: String, var mbz: String?, val albums: MutableSet<String>, var songs: Int)
         val artists = LinkedHashMap<String, ArtistAcc>()
+        val adding = long("SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name='other_credits')") != 0L
+        val outside = HashMap<String, Int>()
+        if (adding) query("SELECT * FROM other_credits WHERE songs>0 OR albums>0") {
+            val id = it.string("id")
+            artists[id] = ArtistAcc(id, it.string("name"), it.stringOrNull("mbz_artist_id"), HashSet(), it.int("songs"))
+            outside[id] = it.int("albums")
+        }
         // An artist takes a MusicBrainz id only from a tag that pairs ids with credits one to one (TrackInfo.creditMbid).
         query("""SELECT ta.artist_id, ta.name, ta.role, ta.position, t.album_id, t.id AS track_id, t.mbz_artist_id, t.mbz_album_artist_id,
             t.mbz_artist_ids, t.mbz_album_artist_ids, (SELECT COUNT(*) FROM track_artist c WHERE c.track_id = ta.track_id AND c.role = ta.role) AS credits
@@ -1081,7 +1152,7 @@ class Scanner(
         for (artist in artists.values) {
             val artistSort = sortName(artist.name)
             if (upsert("artist", listOf("id","name","sort_name","name_order","mbz_artist_id","album_count","song_count","search"), listOf(
-                artist.id, artist.name, artistSort, catalogSortKey(artistSort), artist.mbz, artist.albums.size, artist.songs, fold(artist.name),
+                artist.id, artist.name, artistSort, catalogSortKey(artistSort), artist.mbz, artist.albums.size + (outside[artist.id] ?: 0), artist.songs, fold(artist.name),
             ))) changedArtists.add(artist.id)
         }
         batch("DELETE FROM artist WHERE id=?", query("SELECT id FROM artist") { it.string("id") }.filter { it !in artists }.map { listOf(it) })
@@ -1102,8 +1173,8 @@ class Scanner(
             .filter { it.second in repicturedAlbums }.map { it.first }
         for (id in changedEmbedded + repicturedTracks)
             execute("INSERT INTO api_journal(type,id,op,at) VALUES('track',?,'upsert',?)",id,now)
-        saveSourceStamps(EMBEDDED_ART_SOURCES, embeddedSources)
-        saveSourceStamps(ARTIST_ART_SOURCES, artistSources)
+        saveSourceStamps(EMBEDDED_ART_SOURCES, if (adding) sourceStampsBeforeEmbedded + embeddedSources else embeddedSources)
+        saveSourceStamps(ARTIST_ART_SOURCES, if (adding) sourceStampsBeforeArtist + artistSources else artistSources)
         // Scalar upserts already journal themselves. Membership and artwork changes still need
         // one upsert, without synthetic tombstones.
         for ((type, id) in ((embeddedAlbums + relationships.changedAlbums()).filter { it in albums } - changedAlbums).map { "album" to it } +

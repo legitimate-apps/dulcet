@@ -75,6 +75,30 @@ class ScannerTest {
         assertEquals(listOf(7L), shown, "later additions come at once")
     }
 
+    @Test fun aFlatFirstImportListsTheFolderOnceAndReadsEachPartAsItIsNow() {
+        val template = music.resolve("00.flac")
+        Fixtures.track(template, 0.2, mapOf("album" to "First", "artist" to "One"))
+        for (n in 1..19) Files.copy(template, music.resolve(n.toString().padStart(2, '0') + ".flac"))
+        var walks = 0
+        val sizes = mutableListOf<Int>()
+        val scanner = com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe),
+            firstPart = 2, rehearsedChanges = 5, deviceOf = { walks++; null }, afterCatalogCommit = {
+                sizes.add(it.trackIds.size)
+                if (sizes.size == 1) {
+                    Fixtures.track(music.resolve("02.flac"), 0.4, mapOf("album" to "Second", "artist" to "One"))
+                    Files.delete(music.resolve("19.flac"))
+                }
+            })
+        assertEquals(19, scanner.scan()!!.added)
+        assertEquals(1, walks)
+        assertEquals(listOf(2, 4, 5, 5, 3), sizes)
+        ctx.db.read {
+            assertEquals("Second", string("SELECT album FROM track WHERE path='02.flac'"))
+            assertEquals(19L, long("SELECT song_count FROM artist WHERE name='One'"))
+            assertEquals(2L, long("SELECT album_count FROM artist WHERE name='One'"))
+        }
+    }
+
     @Test
     fun moreNewSongsThanOneWriteTakesComeInParts() {
         Fixtures.track(music.resolve("First/01.mp3"), tags = mapOf("title" to "First", "album" to "First"))

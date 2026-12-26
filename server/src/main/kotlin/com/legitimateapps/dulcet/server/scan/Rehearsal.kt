@@ -33,7 +33,27 @@ internal class Rehearsal<T> private constructor(val result: T, private val steps
 
         private fun Db.Session.basis() = string("SELECT value FROM meta WHERE key='discover_scan_stamp'")
 
-        fun <T> of(db: Db, work: Db.Session.() -> T): Rehearsal<T> = db.scratch { scratch, live ->
+        // A clean first import can only add to albums. There is no old audio to match,
+        // and copying every earlier part into memory would dwarf the part being written.
+        private fun Db.Session.additions(live: String, tracks: List<TrackInfo>): Map<String, String> {
+            execute("CREATE TEMP TABLE wanted(type TEXT,key TEXT,PRIMARY KEY(type,key))")
+            batch("INSERT OR IGNORE INTO wanted VALUES(?,?)", tracks.flatMap { t ->
+                listOf(listOf("album", t.albumId)) + (t.artists + t.albumArtists + t.composers).map { listOf("artist", it.id) }
+            })
+            execute("""INSERT INTO api_group_identity SELECT g.* FROM wanted w CROSS JOIN $live.api_group_identity g
+                WHERE g.type=w.type AND g.key=w.key""")
+            val albums = "SELECT id FROM api_group_identity WHERE type='album'"
+            val songs = " WHERE track_id IN (SELECT id FROM main.track)"
+            val album = " WHERE id IN ($albums)"
+            return mapOf(
+                "track" to " WHERE album_id IN ($albums)", "track_artist" to songs, "track_genre" to songs,
+                "album" to album, "album_artist" to " WHERE album_id IN ($albums)", "api_album_issued" to album,
+                "artist" to " WHERE id IN (SELECT id FROM api_group_identity WHERE type='artist' UNION SELECT artist_id FROM main.track_artist)",
+                "meta" to "",
+            )
+        }
+
+        fun <T> of(db: Db, additions: List<TrackInfo>?, work: Db.Session.() -> T): Rehearsal<T> = db.scratch { scratch, live ->
             val started = System.nanoTime()
             val steps = ArrayList<Db.Step>()
             val copy = Db.Session(scratch)
@@ -43,15 +63,25 @@ internal class Rehearsal<T> private constructor(val result: T, private val steps
             }
             // Tables, rows, then indexes: a filled table is indexed faster than an indexed one is filled.
             definitions.filter { it.first == "table" }.forEach { copy.execute(it.third) }
+            val filters = additions?.let { copy.additions(live, it) }
             for (table in TABLES) {
+                val filter = if (filters == null) "" else filters[table] ?: continue
                 val columns = copy.query("PRAGMA main.table_info($table)") { it.string("name") }
-                copy.execute("INSERT INTO main.$table(${columns.joinToString()}) SELECT ${columns.joinToString { if (it in NOT_COPIED) "NULL" else it }} FROM $live.$table")
+                copy.execute("INSERT INTO main.$table(${columns.joinToString()}) SELECT ${columns.joinToString { if (it in NOT_COPIED) "NULL" else it }} FROM $live.$table$filter")
             }
-            copy.execute("INSERT INTO main.api_identity SELECT * FROM $live.api_identity WHERE type='album' AND reason IN ('merged','split')")
+            if (filters != null) definitions.filter { it.first == "index" }.forEach { copy.execute(it.third) }
+            if (filters != null) {
+                copy.execute("""INSERT OR IGNORE INTO api_group_identity SELECT * FROM $live.api_group_identity
+                    WHERE type='artist' AND id IN (SELECT id FROM main.artist)""")
+                // Keep just the counts from the artist's albums outside this part.
+                copy.execute("""CREATE TEMP TABLE other_credits AS SELECT id,name,mbz_artist_id,
+                    song_count-(SELECT COUNT(*) FROM track_artist WHERE artist_id=a.id AND role='artist') AS songs,
+                    album_count-(SELECT COUNT(*) FROM album_artist WHERE artist_id=a.id) AS albums FROM artist a""")
+            } else copy.execute("INSERT INTO main.api_identity SELECT * FROM $live.api_identity WHERE type='album' AND reason IN ('merged','split')")
             val basis = copy.basis()
             // An open snapshot would keep the write-ahead log from being folded back while the work goes on.
             scratch.commit()
-            definitions.filter { it.first == "index" }.forEach { copy.execute(it.third) }
+            if (filters == null) definitions.filter { it.first == "index" }.forEach { copy.execute(it.third) }
             LoggerFactory.getLogger(Rehearsal::class.java).debug("catalog copied in {} ms", (System.nanoTime() - started) / 1_000_000)
             Rehearsal(Db.Session(scratch, steps = steps).work(), steps, basis)
         }
