@@ -552,16 +552,33 @@ public class AppleDownloadClient(
     public fun nextDownloadWork(): Long = try {
         requireReconciled()
         requireNotNull(database).database.downloadsQueries.nextDownloadWork(account.providerInstanceId)
-            .executeAsOneOrNull()?.let { it.retry_not_before_wall_clock ?: 0L } ?: Long.MAX_VALUE
+            .executeAsOneOrNull()?.let { maxOf(serverNotBefore, it.retry_not_before_wall_clock ?: 0L) } ?: Long.MAX_VALUE
     } catch (_: Throwable) { Long.MAX_VALUE }
 
     public var serverNotBefore: Long = 0
         private set
 
-    private fun rememberWait(error: DomainError?) {
-        val delay = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds ?: return
+    private var unavailableAttempts = 0
+    private var identityUnavailable = false
+
+    public fun checkServerNow() {
+        serverNotBefore = 0
+    }
+
+    private fun waitForServer(error: DomainError) {
         val now = wallClockNow()
-        serverNotBefore = maxOf(serverNotBefore, now + minOf(delay, Long.MAX_VALUE - now))
+        // Several transfers can report the same outage before the next probe.
+        if (now >= serverNotBefore) unavailableAttempts++
+        else if (error !is DomainError.Server.Busy || error.retryAfter == null) return
+        val next = serverRetryAt(now, unavailableAttempts, error).coerceAtMost(now + 900_000L)
+        serverNotBefore = maxOf(serverNotBefore, next)
+        verifiedIdentityConnection = null
+    }
+
+    private fun serverAnswered() {
+        identityUnavailable = false
+        unavailableAttempts = 0
+        serverNotBefore = 0
     }
 
     /** Authenticated shared gate, used before resuming OS tasks or promoting their deliveries. */
@@ -582,11 +599,16 @@ public class AppleDownloadClient(
         val validator = identityValidator
         val error = if (validator != null) validator() else ServerIdentityGate(requireNotNull(database).database, account.providerInstanceId,
             AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
-        rememberWait(error)
         currentCoroutineContext().ensureActive()
         if (error == DomainError.Protocol.ServerIdentityChanged) identityRejected = true
         // A probe suspended before a newer rejection cannot reopen the old client.
         val resolved = if (identityRejected) DomainError.Protocol.ServerIdentityChanged else error
+        if (resolved != null && resolved != DomainError.Protocol.ServerIdentityChanged && !resolved.isDownloadRefusal()) {
+            waitForServer(resolved)
+            identityUnavailable = true
+        } else if (resolved == null && identityUnavailable) {
+            serverAnswered()
+        }
         verifiedIdentityConnection = if (resolved == null && currentIdentityConnection() == connection) connection else null
         return resolved
     }
@@ -595,6 +617,8 @@ public class AppleDownloadClient(
         if (identityRejected) return DomainError.Protocol.ServerIdentityChanged
         check(!closed && !initializationFailed)
         val current = currentIdentityConnection()
+        val remaining = serverNotBefore - wallClockNow()
+        if (remaining > 0) return DomainError.Server.Busy(remaining.milliseconds)
         if (verifiedIdentityConnection == current && current.authorizationToken != null) return null
         return validateServerIdentity()
     }
@@ -951,8 +975,14 @@ public class AppleDownloadClient(
         if (identityRejected) return AppleDownloadPromotionOutcomeDto("interrupted", -1, "serverIdentityChanged")
         val policy = requireNotNull(engine)
         val downloadId = DownloadId(downloadIdentifier)
+        fun unavailable(error: DomainError): AppleDownloadPromotionOutcomeDto {
+            waitForServer(error)
+            policy.pauseForUnmeteredNetwork(downloadId, null, wallClockMilliseconds)
+            return AppleDownloadPromotionOutcomeDto("queued", -1, error.appleDownloadKind())
+        }
         // What a cut had left is used up by this delivery: asked for again it would be refused again, or its damage added to.
         fun notKept(error: DomainError, kind: String = error.appleDownloadKind()): AppleDownloadPromotionOutcomeDto {
+            if (serverNotBefore <= wallClockNow()) serverAnswered()
             policy.clearResumeData(downloadId)
             val exhausted = policy.recordFailure(downloadId, error, wallClockMilliseconds)?.exhausted == true
             return AppleDownloadPromotionOutcomeDto(
@@ -975,7 +1005,9 @@ public class AppleDownloadClient(
                 )
                 else -> DomainError.Server.Unknown(statusCode)
             }
-            rememberWait(failure)
+            if (failure.isServerAway() || statusCode in 300..399) {
+                return unavailable(failure)
+            }
             return notKept(failure)
         }
         when (
@@ -989,14 +1021,22 @@ public class AppleDownloadClient(
             )
         ) {
             is DownloadPromotionResult.Promoted -> {
+                serverAnswered()
                 clearMeteredOverride(downloadId)
                 AppleDownloadPromotionOutcomeDto("downloaded", promoted.record.exactByteLength ?: -1, null)
             }
             is DownloadPromotionResult.AlreadyPromoted -> {
+                serverAnswered()
                 clearMeteredOverride(downloadId)
                 AppleDownloadPromotionOutcomeDto("downloaded", promoted.record.exactByteLength ?: -1, null)
             }
-            is DownloadPromotionResult.Rejected -> notKept(promoted.error)
+            is DownloadPromotionResult.Rejected -> {
+                val error = promoted.error
+                if (error == DomainError.Protocol.MalformedEnvelope ||
+                    error is DomainError.Protocol.UnexpectedContentType && error.actual == ObservedPlaybackContentType.Other &&
+                    !contentType.orEmpty().startsWith("audio/", ignoreCase = true)
+                ) unavailable(error) else notKept(error)
+            }
             DownloadPromotionResult.MissingTemporaryFile ->
                 notKept(DomainError.Transport.Unreachable, "missingTemporaryFile")
             DownloadPromotionResult.UnknownDownload ->
@@ -1004,6 +1044,25 @@ public class AppleDownloadClient(
         }
     } catch (_: Throwable) {
         AppleDownloadPromotionOutcomeDto("interrupted", -1, "persistence")
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    public fun recordServerAway(
+        downloadIdentifier: String,
+        resumeData: NSData?,
+        routeBaseUrl: String?,
+        receivedBytes: Long,
+        wallClockMilliseconds: Long,
+    ): AppleDownloadStatusOutcomeDto = try {
+        requireReconciled()
+        val policy = requireNotNull(engine)
+        val id = DownloadId(downloadIdentifier)
+        val bytes = if (connectionsEnrolled && routeBaseUrl == null) null else resumeData?.toDownloadByteArray()
+        policy.pauseForUnmeteredNetwork(id, bytes, wallClockMilliseconds, receivedBytes, routeBaseUrl ?: account.normalizedBaseUrl)
+        waitForServer(DomainError.Transport.Unreachable)
+        AppleDownloadStatusOutcomeDto("queued", null, serverNotBefore)
+    } catch (_: Throwable) {
+        AppleDownloadStatusOutcomeDto("queued", "persistence", null)
     }
 
     /** A try that left nothing to go on from. */
@@ -1875,24 +1934,7 @@ public class AppleDownloadClient(
         }
         val identityFailure = validateServerIdentityForPreparation()
         requireReconciled()
-        if (identityFailure == DomainError.Protocol.ServerIdentityChanged) {
-            // Not this download's failure: it waits for the account's answer with its attempts left.
-            requireNotNull(engine).pauseForUnmeteredNetwork(row.downloadId, null, failureWallClockMilliseconds)
-            return AppleDownloadPreparationOutcomeDto(null, "interrupted", identityFailure.appleDownloadKind(), null,
-                failedRawId = row.identity.rawId)
-        }
-        if (identityFailure != null) {
-            val retry = requireNotNull(engine).recordFailure(row.downloadId, identityFailure, failureWallClockMilliseconds)
-            val exhausted = retry?.exhausted == true
-            return AppleDownloadPreparationOutcomeDto(
-                null,
-                if (exhausted) "failed" else "interrupted",
-                identityFailure.appleDownloadKind(),
-                retry?.retryAtWallClock,
-                retryExhausted = exhausted,
-                failedRawId = row.identity.rawId,
-            )
-        }
+        if (identityFailure != null) return preparationFailed(row, identityFailure, failureWallClockMilliseconds)
         val sessionId = PlaybackSessionId("download-session:${secureRandomBytes(16).toLowerHex()}")
         val attemptId = AttemptId("download-attempt:${secureRandomBytes(16).toLowerHex()}")
         val activeQuality = downloadQuality
@@ -1917,21 +1959,8 @@ public class AppleDownloadClient(
         requireReconciled() // The network suspension may have outlived this account binding.
         if (identityRejected) return AppleDownloadPreparationOutcomeDto(null, "interrupted", "serverIdentityChanged", null)
         if (resolution is PlaybackResolutionResult.Failed) {
-            rememberWait(resolution.error)
-            val retry = requireNotNull(engine).recordFailure(
-                row.downloadId,
-                resolution.error,
-                failureWallClockMilliseconds,
-            )
-            val exhausted = retry?.exhausted == true
-            return AppleDownloadPreparationOutcomeDto(
-                null,
-                if (exhausted) "failed" else "interrupted",
-                resolution.error.appleDownloadKind(),
-                retry?.retryAtWallClock,
-                retryExhausted = exhausted,
-                failedRawId = row.identity.rawId,
-            )
+            if (resolution.error.isServerAway()) waitForServer(resolution.error)
+            return preparationFailed(row, resolution.error, failureWallClockMilliseconds)
         }
         val resolvedPlan = (resolution as PlaybackResolutionResult.Resolved).plan
         val isTranscoded = resolvedPlan.isTranscoded()
@@ -1978,12 +2007,27 @@ public class AppleDownloadClient(
         )
     }
 
+    private fun preparationFailed(row: DownloadRecord, error: DomainError, now: Long): AppleDownloadPreparationOutcomeDto {
+        val policy = requireNotNull(engine)
+        if (error == DomainError.Protocol.ServerIdentityChanged || serverNotBefore > wallClockNow()) {
+            policy.pauseForUnmeteredNetwork(row.downloadId, null, now)
+            return AppleDownloadPreparationOutcomeDto(null, "queued", error.appleDownloadKind(),
+                serverNotBefore.takeIf { it > 0 }, failedRawId = row.identity.rawId)
+        }
+        val retry = policy.recordFailure(row.downloadId, error, now)
+        val exhausted = retry?.exhausted == true
+        return AppleDownloadPreparationOutcomeDto(null, if (exhausted) "failed" else "interrupted",
+            error.appleDownloadKind(), retry?.retryAtWallClock, retryExhausted = exhausted, failedRawId = row.identity.rawId)
+    }
+
     private suspend fun prepareScheduled(
         policy: DownloadPolicyEngine,
         context: DownloadSchedulingContext,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean = { true },
         prioritize: (DownloadRecord) -> Boolean = { false },
-    ): AppleDownloadPreparationOutcomeDto = when (val scheduled = policy.schedule(context, eligibleOnCurrentNetwork, prioritize)) {
+    ): AppleDownloadPreparationOutcomeDto = if (serverNotBefore > wallClockNow()) {
+        AppleDownloadPreparationOutcomeDto(null, "queued", "serverBusy", serverNotBefore)
+    } else when (val scheduled = policy.schedule(context, eligibleOnCurrentNetwork, prioritize)) {
         is DownloadScheduleResult.Start -> prepare(scheduled, context.wallClockMilliseconds)
         DownloadScheduleResult.NothingQueued -> AppleDownloadPreparationOutcomeDto(
             null,
@@ -2060,6 +2104,19 @@ private fun DownloadState?.appleState(): String = when (this) {
     DownloadState.Interrupted -> "interrupted"
     DownloadState.Complete -> "downloaded"
     DownloadState.Stale -> "stale"
+}
+
+private fun DomainError.isDownloadRefusal(): Boolean =
+    this is DomainError.Auth && this !is DomainError.Auth.CrossOriginRedirectRejected &&
+        this != DomainError.Auth.UnsupportedAuthenticationChallenge
+
+private fun DomainError.isServerAway(): Boolean = when (this) {
+    is DomainError.Transport, is DomainError.Security, is DomainError.Server.Busy -> true
+    is DomainError.Protocol -> this != DomainError.Protocol.ServerIdentityChanged
+    is DomainError.Auth -> !isDownloadRefusal()
+    is DomainError.Server.HttpStatus -> status in 500..599 || status == 408
+    is DomainError.Server.Unknown -> code in 500..599 || code == 408
+    else -> false
 }
 
 private fun DomainError.appleDownloadKind(): String = when (this) {

@@ -31,7 +31,8 @@ refusal = ''
 if has_wifi_gate:
     bodies += '\n' + method('taskMatchesNetworkPolicy')
     refusal_start = source.index('        if let urlError = error as? URLError,', source.index('private func finishInterruptedTask'))
-    refusal_end = source.index('        if rejectedResumeData {', refusal_start)
+    refusal_end = source.index('        if end.serverUnavailable {' if 'if end.serverUnavailable {' in source
+                               else '        if rejectedResumeData {', refusal_start)
     refusal = source[refusal_start:refusal_end].replace('return false', 'return')
 strict = (ROOT / 'apple/DulcetKit/Sources/DulcetKit/DulcetStrictMediaTransport.swift').read_text()
 a = strict.index('        let parameters: NWParameters\n')
@@ -58,6 +59,7 @@ struct ApplePreparedDownloadDto {
     var allowsResume = true
 }
 @MainActor final class Client {
+    var serverNotBefore: Int64 = 0
     var useResumeData = false
     var discardedResumeData = false
     var acceptedServerIdentity: String? = "server-identity"

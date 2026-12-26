@@ -1007,6 +1007,13 @@ class DownloadPolicyTest {
     }
 
     @Test
+    fun serverWaitsGrowToFifteenMinutes() {
+        val error = DomainError.Transport.Timeout
+        assertEquals(listOf(5L, 10L, 20L, 640L, 900L, 900L),
+            listOf(1, 2, 3, 8, 9, 100).map { (serverRetryAt(NOW, it, error) - NOW) / 1000 })
+    }
+
+    @Test
     fun busyAndServiceUnavailableResponsesWaitWithoutSpendingRetries() = withFixture { fixture ->
         fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
         val row = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "busy-track", "original")))

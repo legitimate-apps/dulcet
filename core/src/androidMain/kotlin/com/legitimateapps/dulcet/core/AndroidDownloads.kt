@@ -1014,11 +1014,7 @@ public class AndroidDownloadController internal constructor(
         val row = engine.record(id) ?: return false
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return false
         unreachableAttempts += 1
-        val exponent = (unreachableAttempts - 1).coerceAtMost(8)
-        val baseDelayMs = (5_000L * (1L shl exponent)).coerceAtMost(UNREACHABLE_BACKOFF_CAP_MS)
-        val retryAfterMs = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds ?: 0L
-        val delayMs = maxOf(baseDelayMs, retryAfterMs)
-        val retryAt = if (delayMs > Long.MAX_VALUE - now) Long.MAX_VALUE else now + delayMs
+        val retryAt = serverRetryAt(now, unreachableAttempts, error)
         serverAwayUntil = retryAt
         store.database.transaction {
             store.database.downloadsQueries.updateDownloadRetry(
@@ -1814,7 +1810,6 @@ public class AndroidDownloadController internal constructor(
         const val COVER_WAIT_MILLISECONDS = 30_000L
         const val PROGRESS_STEP_BYTES = 256L * 1024
         const val STORED_FILES_VERIFICATION_INTERVAL_MS = 10L * 60_000L
-        const val UNREACHABLE_BACKOFF_CAP_MS = 15L * 60_000L
         private const val METERED_DOWNLOAD_CATEGORY = "download.meteredOverride"
 
         /** Free bytes on [root]'s volume, or null when the filesystem can't say. */

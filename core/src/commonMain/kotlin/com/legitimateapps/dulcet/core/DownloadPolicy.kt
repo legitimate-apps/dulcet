@@ -1982,6 +1982,11 @@ internal const val MAX_AUTOMATIC_RETRY_ATTEMPTS = 5L
 
 private val MAX_BUSY_RETRY_WAIT_MILLISECONDS = 5.minutes.inWholeMilliseconds
 
+internal fun serverRetryAt(now: Long, attempt: Int, error: DomainError): Long {
+    val requested = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds ?: 0L
+    return now.saturatingAdd(maxOf(retryBackoffMilliseconds(attempt.toLong()), requested))
+}
+
 private fun retryBackoffMilliseconds(attempt: Long): Long {
     require(attempt > 0)
     val exponent = (attempt - 1).coerceAtMost(8).toInt()
