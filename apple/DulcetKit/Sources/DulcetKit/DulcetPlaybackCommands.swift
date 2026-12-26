@@ -102,13 +102,20 @@ private struct DulcetSongMenuItems: View {
     /// The menu bar keeps the items it has made; these make it ask for them again.
     private struct Shown: Hashable {
         let song: DulcetProviderItemID
-        let others: Set<DulcetMacSongSelection.Row>
+        var others: Set<DulcetMacSongSelection.Row> = []
+        var inQueue: [DulcetQueueEntryID] = []
         let isFavorite: Bool?
         let downloads: Int
     }
 
     var body: some View {
-        if let row = store.songSelection.selected, let menu = store.songSelection.menu {
+        if let queue = store.songSelection.inQueue {
+            queue.menu()
+                .id(Shown(song: queue.song, inQueue: queue.rows, isFavorite: store.librarySession?.isFavourite(queue.song, published: nil),
+                          downloads: store.downloadStateRevision))
+                .environment(store)
+                .environment(\.dulcetSongShareHost, store.songSelection.shareHost)
+        } else if let row = store.songSelection.selected, let menu = store.songSelection.menu {
             menu()
                 .id(Shown(song: row.song, others: store.songSelection.others, isFavorite: store.librarySession?.isFavourite(row.song, published: nil),
                           downloads: store.downloadStateRevision))

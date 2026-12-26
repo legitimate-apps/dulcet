@@ -749,7 +749,10 @@ public struct DulcetUpNextList: View {
     /// The rows chosen, as in Music's Playing Next: a click chooses one, Shift and Command several.
     @State private var selection: Set<DulcetQueueEntryID> = []
     @FocusState private var hasKeyboard: Bool
+    @State private var listID = UUID()
     @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.dulcetShowsLibrary) private var showsLibrary
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
 #endif
 
     public init(
@@ -845,10 +848,13 @@ public struct DulcetUpNextList: View {
     private var list: some View {
         let model = DulcetUpNextModel(nowPlaying: nowPlaying)
         let entries = model.upcoming + model.autoplay + model.recentHistory
+        let picked = chosen.hasKeyboard ? entries.filter { selection.contains($0.id) } : []
         return List(selection: $selection) { sections }
             .listStyle(.plain)
             .background { DulcetMacListKeepsOwnFill() }
             .focused($hasKeyboard)
+            .onChange(of: picked.map(\.id), initial: true) { tellSongMenu(picked, removes: !picked.contains(where: model.history.contains)) }
+            .onDisappear { store?.songSelection.leaveQueue(listID) }
             .contextMenu(forSelectionType: DulcetQueueEntryID.self) { ids in
                 let chosen = entries.filter { ids.contains($0.id) }
                 if !chosen.isEmpty {
@@ -866,6 +872,14 @@ public struct DulcetUpNextList: View {
             }
             .onChange(of: entries.map(\.id)) { _, ids in selection.formIntersection(ids) }
             .accessibilityIdentifier("dulcet.upNext")
+    }
+
+    private func tellSongMenu(_ picked: [DulcetQueueEntry], removes: Bool) {
+        guard let store else { return }
+        guard let first = picked.first else { return store.songSelection.leaveQueue(listID) }
+        store.songSelection.choose(inQueue: .init(list: listID, rows: picked.map(\.id), song: first.track.id) { [onEdit, showsLibrary] in
+            AnyView(DulcetMacQueueMenu(entries: picked, removes: removes, onEdit: onEdit).environment(\.dulcetShowsLibrary, showsLibrary))
+        })
     }
 
     private var chosen: DulcetMacQueueChoice {

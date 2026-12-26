@@ -69,6 +69,19 @@ final class DulcetMacSongSelection {
     private(set) var menu: (() -> AnyView)?
     /// Where Share Song in the menu bar opens its window.
     @ObservationIgnored var shareHost: Namespace.ID?
+    /// What is chosen in the queue the keyboard is in. The Song menu is about that, not about the page's selection.
+    struct InQueue {
+        let list: UUID
+        let rows: [DulcetQueueEntryID]
+        let song: DulcetProviderItemID
+        let menu: () -> AnyView
+    }
+    private(set) var inQueue: InQueue?
+
+    func choose(inQueue chosen: InQueue) { inQueue = chosen }
+
+    /// Another window's queue may have taken over by now.
+    func leaveQueue(_ list: UUID) { if inQueue?.list == list { inQueue = nil } }
     @ObservationIgnored private let anchors = NSHashTable<DulcetMacSongRowAnchorView>.weakObjects()
 
     func select(_ row: Row, in list: DulcetMacSongList? = nil, menu: @escaping () -> AnyView, play: @escaping () -> Void) {
