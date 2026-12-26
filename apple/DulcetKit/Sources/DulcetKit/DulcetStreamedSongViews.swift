@@ -14,6 +14,7 @@ extension View {
 }
 
 private struct DulcetSongRequestWatch: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(DulcetPresentationStore.self) private var store
     let songs: [DulcetTrack]
     @State private var requests = DulcetSongRequests()
@@ -21,17 +22,19 @@ private struct DulcetSongRequestWatch: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(requests)
-            .task(id: songs.isEmpty ? nil : store.librarySession?.account?.providerInstanceID) {
-                guard !songs.isEmpty, let session = store.librarySession, let reader = session.songRequests else { return }
+            .task(id: !songs.isEmpty && scenePhase == .active ? store.librarySession?.account?.providerInstanceID : nil) {
+                guard !songs.isEmpty, scenePhase == .active, let session = store.librarySession, let reader = session.songRequests else { return }
                 let model = DulcetDiscoverModel(reader: reader, initialPublication: session.discoverPublication)
                 model.open()
                 requests.model = model
+                reader.openWishlist()
                 defer {
                     model.close()
+                    reader.closeWishlist()
                     if requests.model === model { requests.model = nil }
                 }
                 reader.refreshWishlist(.init())
-                while (try? await Task.sleep(for: .seconds(30))) != nil {
+                while scenePhase == .active, (try? await Task.sleep(for: .seconds(30))) != nil {
                     // A request changes by itself until its music is there, also after it once said there is none.
                     if model.publication?.wishes.contains(where: { !$0.isRefused && $0.wish?.state != "fulfilled" }) == true {
                         reader.refreshWishlist(.init())

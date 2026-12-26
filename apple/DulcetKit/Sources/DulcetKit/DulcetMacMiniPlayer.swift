@@ -43,6 +43,7 @@ public struct DulcetMacMiniPlayer: View {
             if let panel {
                 Divider()
                 DulcetMacPanelContent(store: store, panel: panel)
+                    .environment(\.dulcetShowsLibrary, showMainWindow)
                     .frame(height: DulcetMetrics.macMiniPlayerPanelHeight)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("\(Self.identifier).panel.\(panel.rawValue)")

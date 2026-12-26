@@ -226,7 +226,7 @@ public class AndroidLibraryReader internal constructor(
                 made.session.reader.reconnectObserver = { outcome ->
                     serverAvailableForPlayback = when (outcome) {
                         is ReaderConnectionOutcome.Read -> true
-                        is ReaderConnectionOutcome.Failed -> if (outcome.error == DomainError.Transport.Unreachable) false else serverAvailableForPlayback
+                        is ReaderConnectionOutcome.Failed -> if (outcome.error.forReaderDisplay() == DomainError.Transport.Unreachable) false else serverAvailableForPlayback
                         else -> serverAvailableForPlayback
                     }
                     automaticDownloadsMayStart = outcome is ReaderConnectionOutcome.Read
@@ -1187,7 +1187,7 @@ private fun LibraryReaderSession.connection(outcome: ReaderConnectionOutcome, di
             readerOnline = reader.online,
         )
         is ReaderConnectionOutcome.Failed -> AndroidLibraryConnection(
-            false, false, discarded, outcome.error, internalFailure = false, closed = false, readerOnline = reader.online,
+            false, false, discarded, outcome.error.forReaderDisplay(), internalFailure = false, closed = false, readerOnline = reader.online,
         )
         ReaderConnectionOutcome.InternalFailure -> AndroidLibraryConnection(
             false, false, discarded, null, internalFailure = true, closed = false, readerOnline = reader.online,

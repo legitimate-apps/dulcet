@@ -221,7 +221,9 @@ struct DulcetMacAllArtistsPage: View {
         return DulcetAlbumsHeader(title: artist?.displayTitle ?? album.artistName ?? "", identifier: "dulcet.artists.all",
                                   isEmpty: album.artistID == nil) { shuffle in
             guard let id = album.artistID else { return }
+            let stillWanted = store.beginReaderPlay()
             store.librarySession?.resolveTracks(of: .artist(rawID: id.rawID)) { _, window in
+                guard stillWanted() else { return }
                 store.playArtist(id: id, name: window.header?.displayTitle ?? album.artistName ?? "", topSongs: [],
                                  albums: window.items.filter { $0.kind == .album }, shuffle: shuffle)
             }

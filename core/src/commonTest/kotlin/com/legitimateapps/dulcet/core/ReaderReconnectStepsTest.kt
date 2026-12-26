@@ -444,9 +444,9 @@ class ReaderReconnectStepsTest {
         val session = primed(env)
         val pubs = Recorder<LibraryPublication>(env.server)
         session.reader.open(grid, pubs)
-        session.reader.open(LibraryQuery.Artists()) {}
         advanceUntilIdle()
         session.setOnline(false)
+        session.reader.open(LibraryQuery.Artists()) {}
         advanceUntilIdle()
         env.server.base.holdMatching = { it.endpoint == "getArtists" }
         val from = pubs.all.size
@@ -468,8 +468,8 @@ class ReaderReconnectStepsTest {
     }
 
     /**
-     * A whole (unpaged) list is re-read by every reconnect, however fresh: at the transition it says
-     * `revalidating` — never `live` — until that read lands.
+     * A whole (unpaged) list due a re-read at the transition says `revalidating`, never `live`,
+     * until that read lands.
      */
     @Test
     fun aWholeListAtTheTransitionSaysRevalidatingUntilItsReadLands() = sessionTest { env ->
@@ -480,6 +480,7 @@ class ReaderReconnectStepsTest {
         assertEquals(LibraryFreshness.Live, pubs.last.freshness, "fixture: the list is fresh")
         session.setOnline(false)
         advanceUntilIdle()
+        env.clock.now += LibraryReaderConfig().revalidateWithinMillis + 1
         val mark = env.server.log.size
         val from = pubs.all.size
         session.setOnline(true)
@@ -661,5 +662,93 @@ class ReaderReconnectStepsTest {
         advanceUntilIdle()
         assertTrue(session.reader.online)
         assertEquals(listOf("getScanStatus", "getMusicFolders"), env.server.endpoints().drop(mark).take(2))
+    }
+
+    /**
+     * After a network change with the phone's screens not in front, pending writes still go out at
+     * once and only car screens are re-read; phone pages are marked stale until the app returns to
+     * the foreground, where the 60-second rule applies to unpaged lists and open details too.
+     */
+    @Test
+    fun backgroundNetworkChangeReadsOnlyCarScreensAndAppliesFreshnessToUnpagedAndDetails() = sessionTest { env ->
+        val session = primed(env)
+        val phonePlaylists = Recorder<LibraryPublication>(env.server)
+        val phoneDetail = Recorder<LibraryPublication>(env.server)
+        val carRecent = Recorder<LibraryPublication>(env.server)
+        var surfaceRevalidations = 0
+        session.reader.addVisibleSurface { surfaceRevalidations += 1 }
+        session.reader.open(LibraryQuery.Playlists, phonePlaylists)
+        session.reader.open(LibraryQuery.Playlist("playlist-1"), phoneDetail)
+        session.reader.open(LibraryQuery.AlbumList(AlbumListType.Recent), forCar = true, carRecent)
+        advanceUntilIdle()
+        assertEquals(LibraryFreshness.Live, phonePlaylists.last.freshness)
+        assertEquals(LibraryFreshness.Live, phoneDetail.last.freshness)
+        assertEquals(LibraryFreshness.Live, carRecent.last.freshness)
+
+        // Go offline, queue a change, age past 60s, then recover on a new path in the background.
+        session.setOnline(false)
+        session.favourites.setFavourite(album3, true)
+        advanceUntilIdle()
+        env.clock.now += LibraryReaderConfig().revalidateWithinMillis + 1
+        val mark = env.server.log.size
+        surfaceRevalidations = 0
+        session.reader.setOnline(true, newPath = true, onlyCar = true)
+        assertIs<ReaderConnectionOutcome.Read>(session.reader.reconnect(onlyCar = true))
+        advanceUntilIdle()
+
+        val duringBackground = env.server.endpoints().drop(mark)
+        assertTrue("star" in duringBackground, "pending writes go out at once: $duringBackground")
+        assertTrue("getAlbumList2" in duringBackground, "the car screen is re-read: $duringBackground")
+        assertFalse("getPlaylists" in duringBackground, "phone unpaged list waits for foreground: $duringBackground")
+        assertFalse("getPlaylist" in duringBackground, "phone detail waits for foreground: $duringBackground")
+        assertEquals(0, surfaceRevalidations, "phone surfaces wait for foreground")
+        assertEquals(LibraryFreshness.Live, carRecent.last.freshness)
+        assertEquals("cached(Stale)", phonePlaylists.last.freshness.label())
+        assertEquals("cached(Stale)", phoneDetail.last.freshness.label())
+
+        // Returning to the foreground reads the deferred phone pages and surfaces.
+        val beforeForeground = env.server.log.size
+        assertIs<ReaderConnectionOutcome.Read>(session.reader.reconnect(onlyCar = false))
+        advanceUntilIdle()
+        val atForeground = env.server.endpoints().drop(beforeForeground)
+        assertTrue("getPlaylists" in atForeground, "phone unpaged list is read in foreground: $atForeground")
+        assertTrue("getPlaylist" in atForeground, "phone detail is read in foreground: $atForeground")
+        assertEquals(1, surfaceRevalidations, "phone surfaces are revalidated in foreground")
+        assertEquals(LibraryFreshness.Live, phonePlaylists.last.freshness)
+        assertEquals(LibraryFreshness.Live, phoneDetail.last.freshness)
+
+        // Within 60 seconds under the same epoch, unpaged lists and open details are spared.
+        val beforeFresh = env.server.log.size
+        assertIs<ReaderConnectionOutcome.Read>(session.reader.reconnect(onlyCar = false))
+        advanceUntilIdle()
+        val atFresh = env.server.endpoints().drop(beforeFresh)
+        assertEquals(listOf("getScanStatus", "getMusicFolders"), atFresh, "60s rule spares fresh unpaged lists and details")
+    }
+
+    @Test
+    fun aWindowOpenedAfterACarReconnectIsLive() = sessionTest { env ->
+        val session = primed(env)
+        val existing = Recorder<LibraryPublication>(env.server)
+        val window = session.reader.open(grid, existing)
+        advanceUntilIdle()
+        assertIs<ReaderConnectionOutcome.Read>(session.reader.reconnect(onlyCar = true))
+        val opened = Recorder<LibraryPublication>(env.server)
+        session.reader.open(LibraryQuery.Playlists, opened)
+        advanceUntilIdle()
+        assertEquals(LibraryFreshness.Live, opened.last.freshness)
+        assertEquals("cached(Stale)", existing.last.freshness.label())
+        window.refresh()
+        advanceUntilIdle()
+        assertEquals(LibraryFreshness.Live, existing.last.freshness)
+    }
+    @Test
+    fun aCarReconnectUpdatesLocalPlayability() = sessionTest { env ->
+        val session = primed(env)
+        session.setOnline(false)
+        advanceUntilIdle()
+        var canStream = false
+        session.reader.localCollectionsChanged = { canStream = session.reader.songsCanStream }
+        assertIs<ReaderConnectionOutcome.Read>(session.reader.reconnect(onlyCar = true))
+        assertTrue(canStream)
     }
 }

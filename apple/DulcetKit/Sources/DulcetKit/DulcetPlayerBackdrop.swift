@@ -20,9 +20,11 @@ struct DulcetPlayerBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(DulcetPresentationStore.self) private var store
     @State private var colours: [Color] = []
     @State private var operation: (any DulcetArtworkFetchOperation)?
+    @State private var deferTask: Task<Void, Never>?
     @State private var generation = 0
 
     var body: some View {
@@ -52,8 +54,11 @@ struct DulcetPlayerBackdrop: View {
         .onAppear(perform: load)
         .onChange(of: artwork) { _, _ in load() }
         .onChange(of: store.artworkRevision) { _, _ in load() }
+        .onChange(of: defersRemoteLoad) { _, deferred in if !deferred { load() } }
         .onDisappear {
             generation += 1
+            deferTask?.cancel()
+            deferTask = nil
             operation?.cancel()
             operation = nil
         }
@@ -71,9 +76,15 @@ struct DulcetPlayerBackdrop: View {
             }
     }
 
+    private var defersRemoteLoad: Bool {
+        scenePhase == .background && store.librarySession?.isMeteredNetwork == true
+    }
+
     private func load() {
         generation += 1
         let requestedGeneration = generation
+        deferTask?.cancel()
+        deferTask = nil
         operation?.cancel()
         operation = nil
         // Keep drawing the player's opaque field until the next palette is available.
@@ -91,14 +102,25 @@ struct DulcetPlayerBackdrop: View {
             withTransaction(transaction) { colours = Self.sample(image) }
             return
         }
-        operation = store.loadArtwork(reference, sizeBucket: bucket) { result in
-            guard requestedGeneration == generation else { return }
-            operation = nil
-            if let data = result.imageData,
-               let image = DulcetArtworkMemoryCache.decode(data, maximumPixelSize: 64) {
+        guard !defersRemoteLoad else { return }
+        // Yield one turn so a sibling view's larger cover request registers in the coalescer first.
+        deferTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, requestedGeneration == generation else { return }
+            deferTask = nil
+            if let image = store.cachedArtwork(reference, sizeBucket: bucket) {
                 colours = Self.sample(image)
-            } else {
-                colours = []
+                return
+            }
+            operation = store.loadArtwork(reference, sizeBucket: bucket) { result in
+                guard requestedGeneration == generation else { return }
+                operation = nil
+                if let data = result.imageData,
+                   let image = DulcetArtworkMemoryCache.decode(data, maximumPixelSize: 64) {
+                    colours = Self.sample(image)
+                } else {
+                    colours = []
+                }
             }
         }
     }

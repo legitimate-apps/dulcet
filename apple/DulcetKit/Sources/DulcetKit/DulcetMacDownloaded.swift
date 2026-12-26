@@ -9,7 +9,7 @@ struct DulcetMacDownloadedPage: View {
     @State private var text = ""
     private static let category = "downloaded"
     private var title: String { DulcetStrings.libraryDownloaded }
-    private var lacksSpace: Bool { store.offlineLibraryStorage?.lacksSpace == true }
+    private var lacksSpace: Bool { store.downloadsLackSpace }
 
     var body: some View {
         DulcetReaderScreen(query: .downloaded) { songs in
