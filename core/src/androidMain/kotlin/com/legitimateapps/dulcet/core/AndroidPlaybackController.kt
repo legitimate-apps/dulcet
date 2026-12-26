@@ -3242,14 +3242,22 @@ public class AndroidPlaybackController internal constructor(
         answerAutoplay()
     }
 
+    private fun nextSongLacksBeginning(): Boolean {
+        val next = preloadAttempt?.let(prefetchResources::get) ?: return false
+        return preloadPumpJob?.isActive == true && !next.isComplete && next.contiguousBytes < DATA_SAVER_BEGINNING_BYTES
+    }
+
     /** The song opens, has run dry or has little sound in hand; then the line is its own until it has plenty. */
     private fun songNeedsLine(): Boolean {
         if (closed || !wantsPlay || failure != null || needsReconnect || !ownsActiveQueue()) return false
         val session = queue.snapshot().currentSession ?: return false
+        // A call silences the song without a word to anybody until it ends.
+        if (routeRecoveryInterrupted) return false
         val plan = activePlan ?: return true
-        if (plan is AndroidLocalPlaybackPlan || plan.androidAttemptId?.let { prefetchResources[it]?.isComplete } == true) return false
+        if (plan is AndroidLocalPlaybackPlan || plan.androidAttemptId?.let { prefetchResources[it]?.isComplete } == true) return nextSongLacksBeginning()
         val real = exo.asRealExoPlayer() ?: return false
-        if (real.duration != C.TIME_UNSET && real.duration > 0 && real.bufferedPosition >= real.duration - 500L) return false
+        if (real.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
+        if (real.duration != C.TIME_UNSET && real.duration > 0 && real.bufferedPosition >= real.duration - 500L) return nextSongLacksBeginning()
         if (progressedAttempt != session.currentAttempt.attemptId || real.playbackState != Player.STATE_READY) return true
         val headroom = (real.bufferedPosition - real.currentPosition).coerceAtLeast(0L)
         if (!real.isLoading && headroom >= PRELOAD_IDLE_HEADROOM_MS) return false

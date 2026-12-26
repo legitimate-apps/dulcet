@@ -13,10 +13,15 @@ internal object AndroidSongLine {
     private val players = mutableSetOf<Any>()
     private val mutableIsNeeded = MutableStateFlow(false)
     val isNeeded: StateFlow<Boolean> = mutableIsNeeded.asStateFlow()
+    private val mutableTimesFreed = MutableStateFlow(0L)
+    /** Counts, because a state that goes on and off again while its reader is busy looks unchanged. */
+    val timesFreed: StateFlow<Long> = mutableTimesFreed.asStateFlow()
 
     @Synchronized fun set(player: Any, needsLine: Boolean) {
         if (needsLine) players += player else players -= player
+        val wasNeeded = mutableIsNeeded.value
         mutableIsNeeded.value = players.isNotEmpty()
+        if (wasNeeded && players.isEmpty()) mutableTimesFreed.value++
     }
 
     @Synchronized fun isNeededBy(player: Any): Boolean = player in players

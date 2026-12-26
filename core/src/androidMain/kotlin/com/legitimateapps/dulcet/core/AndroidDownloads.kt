@@ -336,7 +336,7 @@ public class AndroidDownloadController internal constructor(
         // its reconciliation fails quietly and it runs and schedules nothing.
         runBlocking(database) { if (engine.isMediaBindingCurrent()) cache() }
         instances += this
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { AndroidSongLine.isNeeded.drop(1).collect { needed -> if (!needed) scheduleNext() } }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { AndroidSongLine.timesFreed.drop(1).collect { scheduleNext() } }
         mediaBinding.purgedDownloadIds.forEach { tasks.cancel(it.value) }
         scope.launch {
             var missingOnReconcile = emptySet<String>()
@@ -705,11 +705,15 @@ public class AndroidDownloadController internal constructor(
             val eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean = { row ->
                 (allowAll || row.downloadId.value in overrides) && !comesByItself(row)
             }
-            // When the song has enough it asks again; the late wake is for a process that ended meanwhile.
-            val waiting = rows.filter { allowAll && !engine.isCacheOnly(it.identity) && eligibleForSchedule(it, now) }
-            if (waiting.isNotEmpty() && waiting.all(comesByItself)) {
-                updateHold(null)
-                return@whileBound Schedule.Wake(now + SONG_LINE_WAKE_MS, allowMetered = allowMobileData, wakeUnmetered = false)
+            if (allowAll && AndroidSongLine.isNeeded.value) {
+                val (standingBack, asked) = rows.filter {
+                    it.state in setOf(DownloadState.Queued, DownloadState.Interrupted) && !engine.isRetryExhausted(it) && !engine.isCacheOnly(it.identity)
+                }.partition(comesByItself)
+                if (standingBack.isNotEmpty() && asked.none { eligibleForSchedule(it, now) }) {
+                    // When the song has enough it asks again; the late wake is for a process that ended meanwhile.
+                    val wake = asked.mapNotNull { it.retryNotBeforeWallClock }.plus(now + SONG_LINE_WAKE_MS).min()
+                    return@whileBound Schedule.Wake(wake, allowMetered = allowMobileData || overrides.isNotEmpty(), wakeUnmetered = false)
+                }
             }
             val noSpaceUntil = enospcHoldUntil
             if (noSpaceUntil != null && now < noSpaceUntil && rows.any {
@@ -790,10 +794,22 @@ public class AndroidDownloadController internal constructor(
         }
     }
 
-    /** A song on its way that nobody asked for lets the playing one go first; its bytes stay for later. */
-    private suspend fun letSongGoFirst(row: DownloadRecord) {
-        if (!AndroidSongLine.isNeeded.value || withContext(database) { !comesByItselfLocked()(row) }) return
-        withTimeoutOrNull(SONG_LINE_PATIENCE_MS) { AndroidSongLine.isNeeded.first { !it } } ?: throw PauseForSongException()
+    /** A download that nobody asked for lets the playing song go first: it stops reading, and after a while it hangs up. */
+    private inner class SongGoesFirst(private val row: DownloadRecord) {
+        private var asked = false
+        /** Without a way to go on from its bytes it would start from zero, so it holds the line longer. */
+        var canGoOnLater = true
+
+        /** True when it waited: the server may have hung up meanwhile. */
+        suspend fun wait(): Boolean {
+            if (asked || !AndroidSongLine.isNeeded.value) return false
+            asked = withContext(database) { !comesByItselfLocked()(row) }
+            if (asked) return false
+            withTimeoutOrNull(if (canGoOnLater) SONG_LINE_PATIENCE_MS else SONG_LINE_LONG_PATIENCE_MS) {
+                AndroidSongLine.isNeeded.first { !it }
+            } ?: throw PauseForSongException()
+            return true
+        }
     }
 
     private fun eligibleForSchedule(row: DownloadRecord, now: Long): Boolean =
@@ -929,7 +945,7 @@ public class AndroidDownloadController internal constructor(
         activeTransfers[downloadId] = active
         val outcome = try {
             if (!allowDownloadsOnCurrentNetwork && !active.allowMetered) throw PauseForWiFiException()
-            letSongGoFirst(row)
+            SongGoesFirst(row).wait()
             val transferred = withContext(transferJob) {
                 transfer(row, temporary, authorization, active)
             }
@@ -1409,6 +1425,10 @@ public class AndroidDownloadController internal constructor(
                     temporary.parentFile?.mkdirs()
                     FileOutputStream(temporary, continuing)
                 } }
+                val songGoesFirst = SongGoesFirst(row).apply {
+                    canGoOnLater = supportsByteRanges && exact != null && exact > 0 &&
+                        !ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)
+                }
                 output.use {
                     try {
                         val buffer = ByteArray(64 * 1024)
@@ -1418,11 +1438,16 @@ public class AndroidDownloadController internal constructor(
                             ensureServerNotRejected(authorization)
                             if (closed) throw CancellationException("download controller closed")
                             if (row.downloadId.value in pausedForWiFi) throw PauseForWiFiException()
-                            letSongGoFirst(row)
+                            val waited = songGoesFirst.wait()
                             response.authorizeRead()
-                            val count = response.input.read(buffer)
+                            val count = try { response.input.read(buffer) } catch (failure: IOException) {
+                                throw if (waited) PauseForSongException() else failure
+                            }
                             response.authorizeRead()
-                            if (count < 0) break
+                            if (count < 0) {
+                                if (waited && exact != null && written < exact) throw PauseForSongException()
+                                break
+                            }
                             ensureServerNotRejected(authorization)
                             if (closed) throw CancellationException("download controller closed")
                             if (row.downloadId.value in pausedForWiFi) throw PauseForWiFiException()
@@ -1824,7 +1849,8 @@ public class AndroidDownloadController internal constructor(
         const val AUTOMATIC_FREE_FLOOR_BYTES = 2L * 1024 * 1024 * 1024
         const val SPACE_RECHECK_INTERVAL_MS = 60_000L
         /** A song that opens quickly doesn't cost a download its connection. */
-        const val SONG_LINE_PATIENCE_MS = 2_000L
+        const val SONG_LINE_PATIENCE_MS = 5_000L
+        const val SONG_LINE_LONG_PATIENCE_MS = 60_000L
         const val SONG_LINE_WAKE_MS = 15L * 60_000L
         /** The size the offline policy pins for a downloaded song (spec §28, revision 104). */
         const val PINNED_COVER_PIXELS = 256
