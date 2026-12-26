@@ -1092,11 +1092,14 @@ struct DulcetAccountConnectionView: View {
                     Label(DulcetStrings.demoName, systemImage: "music.note").font(.headline).accessibilityIdentifier("dulcet.account-connect.title")
                     Group {
                         if isConnecting {
-                            ProgressView(DulcetStrings.connecting).controlSize(.small).dulcetForeground(.secondaryTextOnWindow)
+                            HStack(spacing: DulcetSpacing.sm) {
+                                ProgressView().controlSize(.small).accessibilityHidden(true)
+                                Text(DulcetStrings.connecting).dulcetForeground(.secondaryTextOnWindow)
+                            }
                             Button(DulcetStrings.cancel) { store.cancelAccountConnection(); store.emptyDemoFields() }
                         } else {
                             // A guest's name works for some months; then there is nothing to try again.
-                            if !isRefused { Button(DulcetStrings.tryAgain) { store.submitAccountConnection() } }
+                            if !isRefused { Button(DulcetStrings.tryAgain) { store.submitAccountConnection() }.keyboardShortcut(.defaultAction) }
                             DulcetDemoEndButton(store: store)
                         }
                     }
