@@ -203,7 +203,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private var hasActiveFramingVerifications: Bool {
         pendingFramingValidations > 0 || !framingVerificationSessions.isEmpty
-            || (!pendingFramingDownloads.isEmpty && (validatingRemoteAccess || !reconciled))
+            || (!pendingFramingDownloads.isEmpty && (validatingRemoteAccess || awaitingInitialMembership || !reconciled))
     }
 
     private var isAppActive: Bool {
@@ -218,6 +218,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             cancelMixes()
             cancelDownloadedAssetsSync()
             cancelRemoteValidation()
+            awaitingInitialMembership = false
             myLibraryPlan?.cancel()
             myLibraryPlan = nil
             myLibraryPlanAgain = false
@@ -225,6 +226,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
     // My Library's reconcile, decided off the main thread (requestMyLibraryReconcile).
+    private var awaitingInitialMembership = false
     private var myLibraryPlan: (any AppleDownloadOperation)?
     private var myLibraryPlanAgain = false
     private var automaticDownloadDetails: AppleOfflineLibraryHydrationDto?
@@ -788,7 +790,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pendingMissingNoticeRawIDs.remove(track.id.rawID)
         stoppedNoticeRawIDs.remove(track.id.rawID)
         probe("download-requested item=\(track.id.rawID)")
-        guard reconciled else {
+        guard reconciled, !awaitingInitialMembership else {
             if let index = pendingTracks.firstIndex(where: { $0.track.id == track.id }) {
                 if downloadNow { pendingTracks[index].downloadNow = true }
             } else {
@@ -1420,6 +1422,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 // arrivals used to be what retried a stalled preparation; a plan with nothing to
                 // change keeps that nudge. Preparing runs off the main thread.
                 if plan.needsReconcile { self.reconcileMyLibrary() } else { self.scheduleNextDownload() }
+                if self.awaitingInitialMembership {
+                    self.awaitingInitialMembership = false
+                    self.resumeAfterInitialMembership()
+                }
                 // A plan that could not read (no binding held yet, no settings row) says nothing
                 // about the warm-up; ask the policy directly, as before plans existed.
                 let details = plan.hydration
@@ -2030,6 +2036,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             notifyDownloadStateChanged()
             return
         }
+        // Settle ownership before a restored task can resume or a queued request can replace it.
+        awaitingInitialMembership = true
         refreshArtworkBudget()
         // Remove orphaned secured deliveries before new membership can enqueue work.
         processSecuredDownloads()
@@ -2038,12 +2046,15 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         for end in ends where end.task.downloadIdentifier.map(settled.contains) == false {
             finishInterruptedTask(task: end.task, error: end.error)
         }
-        reconcileMyLibrary()
+        requestMyLibraryReconcile()
         probe("reconciled outstanding=\(identifiers.isEmpty ? "none" : identifiers.joined(separator: ",")) cancelled=\(cancel.count)")
         notifyDownloadStateChanged()
         if !newlyMissingOnReconcile.isEmpty {
             pendingMissingNoticeRawIDs.formUnion(newlyMissingOnReconcile)
         }
+    }
+
+    private func resumeAfterInitialMembership() {
         let queued = pendingTracks
         pendingTracks = []
         queued.forEach { requestDownload($0.track, downloadNow: $0.downloadNow) }
@@ -2063,7 +2074,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func beginRemoteValidation() {
-        guard reconciled, networkReachable, !identityRejected, !validatingRemoteAccess else { return }
+        guard reconciled, !awaitingInitialMembership, networkReachable, !identityRejected, !validatingRemoteAccess else { return }
         validatingRemoteAccess = true
         validateRemoteAccess { [weak self] valid in
             guard let self else { return }
