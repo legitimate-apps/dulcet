@@ -658,10 +658,14 @@ public final class DulcetPresentationStore {
             listenTogether?.onUpdateNeeded = { [weak self] in
                 self?.librarySession?.post(String(localized: "Update Dulcet on both devices to listen together."))
             }
-            listenTogether?.onParticipation = { [weak self] together, keepsQueue in
+            listenTogether?.feeder = queueFeeder
+            listenTogether?.onTakeOver = { [weak self] data, songs in
+                guard let self, let session = librarySession else { return }
+                queueFeeder.takeOver(data, songs: songs, in: session)
+            }
+            listenTogether?.onParticipation = { [weak self] together, hosts in
                 guard let self else { return }
-                queueFeeder.temporaryQueue = !keepsQueue
-                queueFeeder.suspended = together
+                queueFeeder.participate(together, hosts: hosts)
                 // A Play still reading its list belongs to the queue on which it was asked.
                 notePlaybackChoice()
                 (source as? DulcetAccountDataSource)?.cancelLibraryPlayReads()

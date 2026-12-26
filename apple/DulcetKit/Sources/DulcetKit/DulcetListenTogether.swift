@@ -85,6 +85,7 @@ public struct DulcetListenSource: Codable, Equatable, Sendable {
     var supplier: UUID
     let server: String
     var station: DulcetStationQueue?
+    var feed: Data?
 }
 
 /// One listener's change to the shared queue.

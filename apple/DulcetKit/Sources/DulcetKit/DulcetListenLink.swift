@@ -57,6 +57,7 @@ public enum DulcetListenWait: Equatable, Sendable {
 
 /// What the player tells the session while one is on.
 @MainActor public protocol DulcetListenObserving: AnyObject {
+    var supplies: Bool { get }
     var waiting: DulcetListenWait? { get }
     func accountEnding()
     var hasNext: Bool { get }
@@ -107,6 +108,8 @@ public enum DulcetListenWait: Equatable, Sendable {
     private let providerInstanceID: String
     private let candidates: (DulcetListenEntry) async -> [DulcetTrack]?
 
+    weak var feeder: DulcetQueueFeeder?
+    var onTakeOver: ((Data, [String]) -> Void)?
     var supplies: Bool { queue.state.source?.supplier == queue.me }
     private var remaining: ArraySlice<DulcetListenRows.Row> = []
     private var found: [String: DulcetTrack] = [:]
@@ -266,7 +269,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         remaining = rows.rows[end...]
         let first = max(0, now - DulcetListenState.maximumPlayed)
         let songs = rows.rows[first..<end].map(entry)
-        let source = DulcetListenSource(supplier: queue.me, server: token, station: rows.station)
+        let source = DulcetListenSource(supplier: queue.me, server: token, station: rows.station, feed: feeder?.encoded())
         _ = queue.perform(.replace(songs, current: current, shuffled: rows.shuffled, plays: picked || rows.plays, source: source))
         shownTurn = queue.state.turn
         onSend?(queue.state)
@@ -274,7 +277,10 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     func participantsLeft(_ ids: Set<UUID>) {
         guard active, var source = queue.state.source, ids.contains(source.supplier),
-              source.station == nil || (!token.isEmpty && source.server == token) else { return }
+              (source.station == nil && source.feed == nil) || (!token.isEmpty && source.server == token) else { return }
+        if let data = source.feed {
+            onTakeOver?(data, queue.state.entries.filter { $0.serverToken == token }.map(\.songID))
+        }
         let previous = source.supplier
         source.supplier = queue.me
         if let state = queue.perform(.supply(source, replacing: previous)) { onSend?(state) }
@@ -294,13 +300,14 @@ public enum DulcetListenWait: Equatable, Sendable {
         refill()
         if queue.state.revision != revision {
             onSend?(queue.state)
-            show()
+            show(force: clear)
         }
     }
 
     private func addNewRows(_ rows: DulcetListenRows) {
-        if supplies, var source = queue.state.source, source.station != rows.station {
+        if supplies, var source = queue.state.source {
             source.station = rows.station
+            source.feed = feeder?.encoded()
             _ = queue.perform(.supply(source, replacing: queue.me))
         }
         let known = Set(queue.state.entries.map(\.id))
@@ -345,7 +352,10 @@ public enum DulcetListenWait: Equatable, Sendable {
         let before = queue.state
         let reply = queue.receive(state)
         guard before != queue.state else { return }
-        if before.listID != queue.state.listID || !supplies { remaining = [] }
+        if before.listID != queue.state.listID || !supplies {
+            feeder?.stop()
+            remaining = []
+        }
         let revision = queue.state.revision
         refill()
         if reply != nil || revision != queue.state.revision { onSend?(queue.state) }

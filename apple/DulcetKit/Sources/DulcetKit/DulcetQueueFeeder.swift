@@ -101,9 +101,16 @@ final class DulcetQueueFeeder {
     private var landing: String?
     private var defaults: UserDefaults?
 
-    var temporaryQueue = false
-    var suspended = false {
-        didSet { if suspended { endRead() } }
+    private var personal: Feed?
+    private var sharing = false
+    var onBegin: (() -> Void)?
+
+    func participate(_ together: Bool, hosts: Bool) {
+        endRead()
+        if together { personal = feed }
+        sharing = together
+        feed = together && !hosts ? nil : personal
+        if !together { personal = nil }
     }
 
     var isFeeding: Bool { feed.map { !$0.ended } ?? false }
@@ -112,17 +119,16 @@ final class DulcetQueueFeeder {
     /// Called after the queue was handed `tracks`, which end at `place` in their list.
     func begin(_ source: Source, named name: String, queued tracks: [DulcetTrack], endingAt place: Place = Place(),
                inOrder order: [String] = [], in session: DulcetLibrarySession) {
-        guard !temporaryQueue else { return }
         stop()
         guard !tracks.isEmpty, let account = session.account else { return }
         let ids = tracks.map(\.id.rawID)
         feed = Feed(source: source, name: name, provider: account.providerInstanceID, username: account.username,
                     place: place, lastBatch: Set(ids), drawn: source.remembersDraws ? ids : [], order: order)
+        if sharing { onBegin?() }
     }
 
     /// Another queue was started, this one was cleared, or its account is being removed.
     func stop() {
-        guard !temporaryQueue else { return }
         endRead()
         feed = nil
         queue = Queue(songs: [], playing: 0)
@@ -130,7 +136,6 @@ final class DulcetQueueFeeder {
 
     /// The queue changed; `goOn` adds songs to it, and is not called before this returns.
     func queueChanged(_ queue: Queue, in session: DulcetLibrarySession, goOn: @escaping GoOn) {
-        guard !suspended else { return }
         self.queue = queue
         guard let feed, let account = session.account else { return }
         guard account.providerInstanceID == feed.provider, account.username == feed.username else { return stop() }
@@ -337,8 +342,13 @@ extension DulcetQueueFeeder {
     }
 
     private func save() {
-        guard let defaults else { return }
-        guard let feed else { return defaults.removeObject(forKey: Self.key) }
+        guard !sharing, let defaults else { return }
+        guard let data = encoded() else { return defaults.removeObject(forKey: Self.key) }
+        defaults.set(data, forKey: Self.key)
+    }
+
+    func encoded() -> Data? {
+        guard let feed, !sharing || !feed.ended else { return nil }
         var stored = Stored(kind: "shuffle", name: feed.name, provider: feed.provider, username: feed.username, place: feed.place,
                             lastBatch: feed.lastBatch.sorted(), drawn: feed.drawn.suffix(Self.storedDraws), ended: feed.ended)
         switch feed.source {
@@ -358,10 +368,22 @@ extension DulcetQueueFeeder {
             stored.detail = query.request.listType ?? query.request.genre
         }
         // A list that can't be named again is fed until the app closes.
-        guard Self.source(stored) == feed.source, let data = try? JSONEncoder().encode(stored) else {
-            return defaults.removeObject(forKey: Self.key)
+        guard Self.source(stored) == feed.source else { return nil }
+        if sharing {
+            stored.username = ""
+            stored.provider = ""
+            stored.order = nil
+            stored.drawn = []
+            stored.lastBatch = []
         }
-        defaults.set(data, forKey: Self.key)
+        return try? JSONEncoder().encode(stored)
+    }
+
+    func takeOver(_ data: Data, songs: [String], in session: DulcetLibrarySession) {
+        guard sharing, let account = session.account,
+              let stored = try? JSONDecoder().decode(Stored.self, from: data), let source = Self.source(stored) else { return }
+        feed = Feed(source: source, name: stored.name, provider: account.providerInstanceID, username: account.username,
+                    place: stored.place, lastBatch: Set(songs), drawn: source.remembersDraws ? songs : [])
     }
 
     private static func source(_ stored: Stored) -> Source? {

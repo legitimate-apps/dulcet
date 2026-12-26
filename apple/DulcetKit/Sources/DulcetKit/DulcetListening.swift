@@ -59,7 +59,9 @@ private struct ListenPart: Codable, Sendable {
 
 /// Listening to the same queue at the same moment with people in a Messages conversation or a call.
 @MainActor @Observable public final class DulcetListening {
-    @ObservationIgnored var onParticipation: ((_ together: Bool, _ keepsQueue: Bool) -> Void)?
+    @ObservationIgnored weak var feeder: DulcetQueueFeeder?
+    @ObservationIgnored var onTakeOver: ((Data, [String]) -> Void)?
+    @ObservationIgnored var onParticipation: ((_ together: Bool, _ hosts: Bool) -> Void)?
     /// A session is on. Alone in it until someone accepts.
     public private(set) var isOn = false
     public private(set) var listeners = 0
@@ -165,7 +167,10 @@ private struct ListenPart: Codable, Sendable {
         self.link = link
         let hosts = session.activity.host == player.listenAccount && hosted.insert(session.id).inserted
         isOn = true
-        onParticipation?(true, false)
+        onParticipation?(true, hosts)
+        link.feeder = feeder
+        link.onTakeOver = onTakeOver
+        feeder?.onBegin = { [weak link] in link?.queueChanged(removing: []) }
         link.onAccountEnd = { [weak self, weak link] in
             guard let self, let link, self.link === link else { return }
             self.leave()
@@ -288,7 +293,7 @@ private struct ListenPart: Codable, Sendable {
         messenger = nil
         link = nil
         isOn = false
-        onParticipation?(false, true)
+        onParticipation?(false, false)
         waiting = nil
         listeners = 0
         missingTitle = nil

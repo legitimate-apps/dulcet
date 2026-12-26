@@ -2147,7 +2147,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return enqueue(addition, mode: "playLater")
         case let .goOn(addition, keptHeard):
             // A queue that is gone by now is not started again.
-            guard listenLink == nil, let account, let queued = queueClient.snapshot().snapshot, !addition.tracks.isEmpty,
+            guard listenLink?.supplies != false, let account, let queued = queueClient.snapshot().snapshot, !addition.tracks.isEmpty,
                   queued.entries.first?.providerInstanceId == account.providerInstanceId else { return false }
             catalog.merge(addition.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             return applyEdit(queueClient.goOn(insertion: ApplePlaybackQueueInsertionDto(
