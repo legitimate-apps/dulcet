@@ -224,8 +224,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var isSounding = false {
         didSet {
             guard isSounding != oldValue else { return }
-            // After the last song nobody needs the line. One that is paused while it opens still does.
-            if !isSounding, pendingStarts.isEmpty { artworkFetchGate?.endAll() }
+            // After the last song, or one paused while it opens, nobody needs the line.
+            if !isSounding { artworkFetchGate?.endAll() }
             onSoundingChange?(isSounding)
         }
     }
@@ -4150,7 +4150,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // nothing is opening there: Pause is not a hold, and a failure stays presented.
         guard pendingStarts[session.attemptId] != nil,
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return false }
-        artworkFetchGate?.end(id: session.attemptId)
+        artworkFetchGate?.endAll()
         pendingStarts[session.attemptId]?.shouldAutoPlay = false
         if pendingStarts[session.attemptId]?.engineAutoplays == true {
             // A handed-over skip is already starting in the engine: it stops there too, and the
@@ -4174,6 +4174,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard pendingStarts[session.attemptId] != nil,
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return false }
         pendingStarts[session.attemptId]?.shouldAutoPlay = true
+        artworkFetchGate?.beginOpening(id: session.attemptId)
         engine.setWaitingSelectionPlaying(true)
         restoredPausedSessions.remove(session.playbackSessionId)
         publishPreparing()

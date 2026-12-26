@@ -237,6 +237,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
     private var reconciliationGeneration = 0 {
         didSet {
+            endHandOver()
             cancelMixes()
             cancelDownloadedAssetsSync()
             cancelRemoteValidation()
@@ -2011,8 +2012,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             (task.state == .running || task.state == .suspended) && task.downloadIdentifier.map(cancel.contains) == false
         }
         let own = Set(kept.filter { $0.downloadIdentifier.map(client.ownsDownloadTask) == true }.map(\.taskIdentifier))
-        // Another account was used in between; these are this one's again.
-        removedTaskIdentifiers.subtract(own)
+        // Another account was used in between, or is this time: what of its songs still arrives is kept for it.
+        removedTaskIdentifiers.subtract(kept.map(\.taskIdentifier))
         othersTaskIdentifiers = Set(kept.map(\.taskIdentifier)).subtracting(own)
         automaticIdentifiers = nil
         earlyEnds = []
@@ -2816,6 +2817,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         if client.fileTarget(downloadIdentifier: identifier).errorKind == "unknownDownload" {
             return removeSecuredDownload(secured)
         }
+        // It arrived while another account is in use, and stays until its own is back.
+        guard client.ownsDownloadTask(downloadIdentifier: identifier) else { return false }
         guard !identityRejected, secured.identityRejected != true else { return false }
         if client.connectionsEnrolled {
             if let latest = latestDeliveryTokens[identifier], latest != secured.deliveryToken {
