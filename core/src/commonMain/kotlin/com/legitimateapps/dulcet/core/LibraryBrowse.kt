@@ -815,12 +815,12 @@ private fun JsonObject.credit(providerInstanceId: String, role: CreditRole): Lis
     val artists = (get("artists") as? JsonArray).orEmpty().mapNotNull { entry ->
         val artist = entry as? JsonObject ?: return@mapNotNull null
         val id = (artist["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-        val display = artist.string("name")?.takeIf(String::isNotBlank) ?: name ?: return@mapNotNull null
+        val display = artist.string("name")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
         Credit(role, display, ProviderItemId(providerInstanceId, id))
     }
     val primary = name?.let { Credit(role, it, optionalOpaqueId("artistId")?.let { id -> ProviderItemId(providerInstanceId, id) }) }
-    return if (artists.isEmpty()) listOfNotNull(primary)
-    else (listOfNotNull(primary?.takeIf { it.id != null }) + artists).distinctBy { it.id }
+    if (artists.isEmpty()) return listOfNotNull(primary)
+    return artists.distinctBy { it.id }
 }
 
 private fun JsonObject.duration(): Duration = optionalDuration() ?: Duration.ZERO
