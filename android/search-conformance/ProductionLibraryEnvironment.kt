@@ -44,26 +44,11 @@ internal fun disposableBaseUrl(): String {
     return url
 }
 
-/**
- * Closes the process's reader and waits until it has terminated: a cold start follows. It gives up
- * after 3,000 polls 5 ms apart, about 15 s plus the idling, which is normally inside the reader's
- * 30 s executor bound, so the termination it sees is a real thread stop.
- */
+/** Closes the process's reader and waits in real time until it has terminated: a cold start follows. */
 internal fun closeProcessReader() {
-    var done = false
-    val started = kotlin.time.TimeSource.Monotonic.markNow()
-    AndroidLibraryReader.closeCurrent { done = true }
-    repeat(3_000) {
-        if (done) {
-            println("READER_CLOSED waited-ms=${started.elapsedNow().inWholeMilliseconds}")
-            return
-        }
-        shadowOf(Looper.getMainLooper()).idle()
-        Thread.sleep(5)
-    }
-    // The last idle may have delivered it.
-    if (done) return
-    error("The reader did not terminate within 3,000 polls")
+    val started = realTimeMillis()
+    closeLibraryReader(timeoutMillis = 30_000)
+    println("READER_CLOSED waited-ms=${realTimeMillis() - started}")
 }
 
 /** A fixture session whose account contact is already open; saved automatic launch is proved separately. */

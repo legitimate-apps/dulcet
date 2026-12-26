@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.playback
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
@@ -26,6 +27,7 @@ import com.legitimateapps.dulcet.CredentialStoreException
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.library.SavedAccountConnection
+import com.legitimateapps.dulcet.library.way
 import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,39 +59,57 @@ class PlaybackService : MediaLibraryService() {
      * Follows the default network's cost into the controller (spec §12.5). Only capabilities are
      * read: a default network's arrival always reports them, and a change of metering does too.
      */
-    private var routeCapabilities: Pair<Network, NetworkCapabilities>? = null
-    private var routeLink: Pair<Network, LinkProperties>? = null
+    private var activeNetwork: Network? = null
+    private var routeCapabilities: Pair<Network, List<Boolean>>? = null
+    private var routeLink: Pair<Network, List<Any?>>? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             ConnectionNetworkEvents.topologyChanged()
-            val changed = !networkAvailable
+            val wasAvailable = networkAvailable
+            val switched = activeNetwork != null && activeNetwork != network
+            activeNetwork = network
             networkAvailable = true
             playback?.setNetworkAvailable(true)
-            libraryCallback?.notifyNetworkChanged(available = true, changed = changed)
+            if (wasAvailable) playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
+            libraryCallback?.notifyNetworkChanged(available = true, changed = !wasAvailable)
         }
         override fun onLost(network: Network) {
-            val next = getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
+            val current = getSystemService(ConnectivityManager::class.java)?.activeNetwork
+            val next = current != null
             val changed = next != networkAvailable
+            val switched = next && activeNetwork == network && current != network
+            if (activeNetwork == network) activeNetwork = current
             networkAvailable = next
             playback?.setNetworkAvailable(networkAvailable)
+            if (switched) {
+                ConnectionNetworkEvents.topologyChanged()
+                playback?.notifyNetworkTopologyChanged(networkSwitched = true)
+            }
             if (changed) libraryCallback?.notifyNetworkChanged(available = next, changed = true)
         }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            val next = network to NetworkCapabilities(capabilities)
+            val next = network to capabilities.way()
             if (routeCapabilities != next) {
                 routeCapabilities = next
                 ConnectionNetworkEvents.topologyChanged()
             }
+            val switched = activeNetwork != null && activeNetwork != network
+            activeNetwork = network
+            // A better signal alone is reason enough to try again what waits.
+            playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
             val cost = capabilities.costClass()
             networkCost = cost
             playback?.setNetworkCostClass(cost)
         }
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            val next = network to linkProperties
+            val next = network to linkProperties.way()
             if (routeLink != next) {
                 routeLink = next
                 ConnectionNetworkEvents.topologyChanged()
+                val switched = activeNetwork != null && activeNetwork != network
+                activeNetwork = network
+                playback?.notifyNetworkTopologyChanged(networkSwitched = switched)
             }
         }
     }
@@ -98,11 +118,14 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val settings = StreamingQualitySettings.get(this)
+        val soundCheck = SoundCheckSettings.get(this)
         serviceScope.launch { settings.preference.collect { playback?.setStreamingQuality(it) } }
+        serviceScope.launch { soundCheck.enabled.collect { playback?.setSoundCheck(it) } }
         val connectivity = getSystemService(ConnectivityManager::class.java)
         // Read now, not only when the callback first reports: the callback is posted to the main
         // looper, so without this the first song resolves before any network is classified.
-        networkAvailable = connectivity?.activeNetwork != null
+        activeNetwork = connectivity?.activeNetwork
+        networkAvailable = activeNetwork != null
         networkCost = runCatching {
             connectivity?.let { it.getNetworkCapabilities(it.activeNetwork)?.costClass() }
         }.getOrNull()
@@ -148,6 +171,7 @@ class PlaybackService : MediaLibraryService() {
     fun ensurePlayback(): AndroidPlaybackController? {
         val store = AndroidAccountCredentialStore(this)
         val activeId = store.activeAccountId()
+        if (activeId != null && AndroidAccountData.removalInProgress(activeId)) return null
         val account = try { store.load() }
         catch (_: CredentialStoreException) {
             if (playback != null) releasePlayback()
@@ -206,13 +230,14 @@ class PlaybackService : MediaLibraryService() {
             SavedAccountConnection.contact(account.id))
         // The quality for the next item: the person's choice for the network last reported.
         controller.setStreamingQuality(StreamingQualitySettings.get(this).preference.value)
+        controller.setSoundCheck(SoundCheckSettings.get(this).enabled.value)
         controller.setNetworkAvailable(networkAvailable)
         networkCost?.let(controller::setNetworkCostClass)
         playback = controller
         playbackAccountId = account.id
         playbackEndpointAccount = endpoint
         lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
-        val surface = SessionSurfacePlayer(applicationContext, controller).also { surfacePlayer = it }
+        val surface = SessionSurfacePlayer(applicationContext, controller, ::openConnectionForSystemPlay).also { surfacePlayer = it }
         widgetMetadataListener = object : Player.Listener {
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 val bytes = mediaMetadata.artworkData
@@ -346,11 +371,37 @@ class PlaybackService : MediaLibraryService() {
         teardownPlayback(stopController = true)
     }
 
+    private var rejectMediaButtonSession = false
+
+    private fun openConnectionForSystemPlay() {
+        val controller = playback ?: return
+        libraryCallback?.openConnectionForPlayback(controller)
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            val controller = ensurePlayback()
+            val accountId = playbackAccountId
+            val blockedBySignIn = accountId != null && accountId in SavedAccountConnection.waitingForReconnect.value
+            val canStart = controller != null && controller.canStartFromMediaButton() &&
+                (!blockedBySignIn || controller.state.value.playingDownload)
+            if (!canStart && !isPlaybackOngoing) {
+                if (session != null) teardownPlayback(stopController = false)
+                rejectMediaButtonSession = true
+                try { return super.onStartCommand(intent, flags, startId) }
+                finally { rejectMediaButtonSession = false }
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onBind(intent: Intent?): IBinder? =
         if (intent?.action == LOCAL_BIND) LocalBinder() else super.onBind(intent)
 
     @OptIn(UnstableApi::class)
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        if (rejectMediaButtonSession) return null
         ensurePlayback()
         return session ?: createSession(
             object : SimpleBasePlayer(Looper.getMainLooper()) { override fun getState(): State = State.Builder().build() },
@@ -369,6 +420,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        fun showWidgetPaused(context: Context) = PlaybackWidgetState.markStopped(context)
+
         const val LOCAL_BIND = "com.legitimateapps.dulcet.playback.BIND"
         const val ACTION_TOGGLE_FAVOURITE = "com.legitimateapps.dulcet.action.TOGGLE_FAVOURITE"
         const val ACTION_TOGGLE_SHUFFLE = "com.legitimateapps.dulcet.action.TOGGLE_SHUFFLE"

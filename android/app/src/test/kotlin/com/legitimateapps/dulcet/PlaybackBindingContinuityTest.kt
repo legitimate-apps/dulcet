@@ -10,6 +10,7 @@ import com.legitimateapps.dulcet.core.AudioContainer
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.library.SavedAccountConnection
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlinx.coroutines.*
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -124,12 +125,7 @@ class PlaybackBindingContinuityTest {
     }
 
     private fun settle(description: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!condition()) {
-            check(System.currentTimeMillis() < deadline) { "Timed out waiting for $description" }
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        waitOnMain(description, timeoutMillis = 10_000, pollMillis = 5, condition = condition)
     }
 
     private fun preservesPlayback(replacement: (StoredAccount) -> StoredAccount) {

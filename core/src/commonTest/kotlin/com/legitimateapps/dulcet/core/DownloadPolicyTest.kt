@@ -1031,7 +1031,11 @@ class DownloadPolicyTest {
 
             // Deferred explicit removal of a currently playing track deletes unpinned lyrics once playback releases it.
             val playingIdentity = DownloadIdentity(SERVER_ID, "lyrics-track-playing", "original")
-            fixture.engine.enqueue(request(identity = playingIdentity))
+            val playing = fixture.engine.enqueue(request(identity = playingIdentity))
+            fixture.engine.writeCompletedTemporaryFile(playing.downloadId, MP3_BYTES)
+            assertIs<DownloadPromotionResult.Promoted>(
+                fixture.engine.promote(playing.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))),
+            )
             seedLyrics("lyrics-track-playing")
             policy.setProtectedIdentities(setOf(playingIdentity))
             val removal = policy.releaseExplicitDownloads(SERVER_ID, listOf("lyrics-track-playing"))

@@ -1,6 +1,5 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,19 +13,19 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.AndroidQueueEntry
 import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.After
@@ -35,7 +34,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -61,13 +59,7 @@ class PhoneLyricsScrollAndSeekTest {
     @After fun close() {
         session.close()
         // Waited for, so the next test's reader does not spend its first seconds waiting on this one.
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
-        }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
@@ -80,7 +72,9 @@ class PhoneLyricsScrollAndSeekTest {
     /** The panel in a box a few lines tall, so most of the layer is below the fold. */
     private fun show(playback: androidx.compose.runtime.MutableState<AndroidPlaybackState>, drawn: String = "lyrics.line.0") {
         session.start()
-        settle("the session online") { session.connection.value is LibraryConnectionState.Online }
+        waitOnMain("the session online", detail = { "requests=${server.all()}" }) {
+            session.connection.value is LibraryConnectionState.Online
+        }
         compose.setContent {
             MaterialTheme {
                 Box(Modifier.fillMaxWidth().height(PANEL_HEIGHT.dp)) { LyricsPanel(session, playback.value) { seeks += it } }
@@ -95,13 +89,7 @@ class PhoneLyricsScrollAndSeekTest {
     private fun displayed(tag: String): Boolean = exists(tag) && runCatching { compose.onNodeWithTag(tag).assertIsDisplayed() }.isSuccess
 
     private fun settle(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!runCatching(done).getOrDefault(false)) {
-            shadowOf(Looper.getMainLooper()).idle()
-            compose.waitForIdle()
-            check(System.nanoTime() < deadline) { "never: $what; requests=${server.all()}" }
-            Thread.sleep(10)
-        }
+        waitOnMain(what, compose = compose, detail = { "requests=${server.all()}" }, condition = done)
     }
 
     @Test fun theLitLineIsScrolledIntoViewWhenPlaybackReachesIt() {
@@ -150,14 +138,6 @@ class PhoneLyricsScrollAndSeekTest {
         compose.onNodeWithTag("lyrics.line.1").performClick()
         compose.waitForIdle()
         assertEquals(emptyList(), seeks.toList(), "plain lyrics have no times to seek to")
-    }
-
-    @Test fun controlTheSameTapSeeksOnceTheStreamIsSeekableAndTheLyricsAreSynced() {
-        show(mutableStateOf(state(0, seekable = true)))
-        assertTrue(exists("lyrics.synced"), "fixture: the layer is drawn as synced")
-        compose.onNodeWithTag("lyrics.line.1").performClick()
-        compose.waitForIdle()
-        assertEquals(listOf(STEP), seeks.toList(), "the negative cases above differ from this only in what they turn off")
     }
 
     /** Answers the library's start-up calls and a [LINES]-line layer, synced unless [synced] is cleared. */

@@ -1,13 +1,10 @@
 package com.legitimateapps.dulcet.search.conformance
 
-import android.os.Looper
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.search.SearchAccount
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 /** Production Reconnect handler used by phone and TV, real identity negotiation and durable outbox. */
@@ -25,12 +22,13 @@ class SavedIdentityReconnectScenarios : AutoCloseable {
     }
 
     private fun await(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
-        while (!done()) {
-            shadowOf(Looper.getMainLooper()).idle()
-            check(System.nanoTime() < deadline) { "$what; connection=${session.connection.value}; requests=${server.endpoints()}" }
-            Thread.sleep(5)
-        }
+        waitOnMain(
+            what,
+            timeoutMillis = 15_000,
+            pollMillis = 5,
+            detail = { "connection=${session.connection.value}; requests=${server.endpoints()}" },
+            condition = done,
+        )
     }
 
     private fun reconnect() {

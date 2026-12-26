@@ -915,9 +915,10 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         try await waitUntil(timeout: .seconds(10), failureMessage: "automatic download did not enter waitingForWiFi") {
             controller.status(for: autoTrack.id) == .waitingForWiFi
         }
-        // Reconfigure while offline so remoteEligible is guaranteed false (as after a real LTE validation failure).
-        // Keep automatic contact off during the offline reconfigure so the synthetic automatic row isn't pruned by My Library sync.
+        // Open the account again while offline, so its check of the server fails (as after a real LTE validation failure).
+        // Keep automatic contact off so the synthetic automatic row isn't pruned by My Library sync.
         controller.setAutomaticDownloadContactPermitted(false)
+        controller.disconnect()
         controller.configure(account: account)
         try await waitUntil(timeout: .seconds(5), failureMessage: "offline validation did not hit server") {
             server.requestPaths.filter { $0.contains("ping") }.count >= 2 &&
@@ -2329,17 +2330,17 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
             try? FileManager.default.removeItem(at: root)
             removeAdapterTestDatabase(databaseName)
         }
-        var reconciled = false
-        controller.setStateRefreshHandler { reconciled = true }
+        let trackID = DulcetProviderItemID(providerInstanceID: serverID, rawID: "refused-song")
         controller.networkPathChanged(reachable: false, restricted: false)
         controller.configure(account: playbackAccount)
-        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile") { reconciled }
+        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile") {
+            controller.status(for: trackID) == .queued
+        }
 
         // Place the row in downloading state as if an in-flight transfer had just delivered.
         XCTAssertEqual(sqlite3_open(databaseFile.path, &db), SQLITE_OK)
         XCTAssertEqual(sqlite3_exec(db, "UPDATE download SET state = 'downloading' WHERE download_id = '\(downloadID)'", nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
-        let trackID = DulcetProviderItemID(providerInstanceID: serverID, rawID: "refused-song")
         XCTAssertEqual(controller.status(for: trackID), .downloading)
 
         let task = session.downloadTask(with: URL(string: "https://other.example.invalid/music/rest/stream.view")!)

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.assertIsFocused
@@ -69,6 +70,24 @@ class TvConnectScreenTest {
         assertEquals("listener", saved.username)
         assertEquals("tv-password-canary", saved.password)
         assertTrue(saved.allowLocalHttp)
+    }
+
+    @Test fun aHomeServerWithoutEncryptionIsAskedAboutAndThenSignedInAt() {
+        val requests = mutableListOf<AccountConnectionRequest>()
+        var connected = 0
+        compose.setContent {
+            TvConnectScreen({
+                requests += it
+                if (it.allowLocalHttp) connectedResult() else AccountConnectionResult.Failed(DomainError.Transport.Unreachable, "http://nas:4533")
+            }, MemoryStore()) { connected++ }
+        }
+        fill()
+        press("tv.connect.submit")
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("tv.connect.plainOffer.connect").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, requests.size)
+        press("tv.connect.plainOffer.connect")
+        compose.waitUntil(5_000) { connected == 1 }
+        assertEquals("http://nas:4533" to true, requests.last().let { it.serverUrl to it.allowLocalHttp })
     }
 
     @Test fun aRejectedAccountIsNotSavedAndSaysWhy() {

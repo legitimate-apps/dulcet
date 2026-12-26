@@ -256,6 +256,13 @@ class JoinHelping internal constructor(
     }
 
     /** From this page's camera. */
+    /** From a link: whoever is being let in right now comes first. */
+    fun read(text: String) {
+        if (handingOver || current != null || steps.value is Step.Showing) return
+        back()
+        scan(text)
+    }
+
     fun scan(text: String) {
         if (current != null || steps.value != Step.Looking) return
         val ticket = JoinTicket.parse(text)

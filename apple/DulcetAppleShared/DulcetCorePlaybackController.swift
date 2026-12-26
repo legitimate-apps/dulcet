@@ -4688,12 +4688,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // the spinner they produced could never resolve.
         switch session.phase {
         case "Failed":
-            if heldRouteFailureAttempt == session.attemptId,
-               pausedRouteAttempt == session.attemptId || (routeRecoveryTask != nil && routePlaybackWanted) {
-                publishPreparing()
-            } else {
-                publishFailure()
-            }
+            let waitsForRoute = heldRouteFailureAttempt == session.attemptId &&
+                (pausedRouteAttempt == session.attemptId || (routeRecoveryTask != nil && routePlaybackWanted))
+            waitsForRoute ? publishPreparing() : publishFailure()
             return
         case "Created", "Preparing":
             publishPreparing()

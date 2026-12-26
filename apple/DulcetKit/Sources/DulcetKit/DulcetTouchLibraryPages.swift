@@ -93,7 +93,8 @@ struct DulcetDownloadedRoot: View {
             DulcetReaderScreen(query: .downloaded) { songs in
                 GeometryReader { geometry in
                     List {
-                        if isEmpty(songs.window) {
+                        // The songs' list has a filter of its own; the albums tell whether anything is here.
+                        if isEmpty(songs.window), isEmpty(albums.window) {
                             let state = DulcetDownloadedPage.emptyState(lacksSpace: lacksSpace)
                             DulcetStateMessage(symbol: state.systemImage, title: state.title, message: state.hint)
                                 .embeddedInList(pageHeight: geometry.size.height)

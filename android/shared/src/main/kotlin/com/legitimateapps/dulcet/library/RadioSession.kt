@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.library
 
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
+import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidRadio
 import com.legitimateapps.dulcet.core.AndroidRadioSection
 import com.legitimateapps.dulcet.core.AndroidRadioStation
@@ -55,12 +56,12 @@ public class RadioSession internal constructor(reader: AndroidLibraryReader) : A
     public fun start(station: AndroidRadioStation, playback: PlaybackBinding, first: AndroidTrack? = null, ended: (RadioStartFailure) -> Unit) {
         if (closed) return
         val mine = ++starts
-        val choice = playback.choices
+        val choice = AndroidPlaybackController.choosePlayback()
         mutableStarting.value = station.key
         radio.start(station, FIRST_PAGE, first) { outcome ->
             if (closed || mine != starts) return@start
             mutableStarting.value = null
-            if (playback.choices != choice) return@start
+            if (AndroidPlaybackController.playbackChoice != choice) return@start
             val start = outcome.start
             when {
                 start == null -> ended(RadioStartFailure.Unread)

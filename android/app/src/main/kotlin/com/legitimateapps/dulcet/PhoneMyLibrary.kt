@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -204,10 +206,11 @@ internal fun MyLibraryCollection(account: SearchAccount, session: LibrarySession
         }
         return
     }
+    val alphabetical = controls.sort != "recentlyAdded"
     when (route) {
-        "myLibraryAlbums" -> MyLibraryAlbums(account, myLibrary, current, actions, header)
-        "myLibraryArtists" -> MyLibraryArtists(account, myLibrary, current, actions, header)
-        else -> MyLibrarySongs(account, myLibrary, current, actions, playingRawId, header)
+        "myLibraryAlbums" -> MyLibraryAlbums(account, myLibrary, current, actions, alphabetical, header)
+        "myLibraryArtists" -> MyLibraryArtists(account, myLibrary, current, actions, alphabetical, header)
+        else -> MyLibrarySongs(account, myLibrary, current, actions, playingRawId, alphabetical, header)
     }
 }
 
@@ -226,41 +229,51 @@ private fun MyLibraryEmpty(category: String, openServer: () -> Unit) {
 private const val RECENT_COUNT = 20
 
 @Composable
-private fun MyLibraryArtists(account: SearchAccount, myLibrary: MyLibrarySession, publication: MyLibraryPublication, actions: PhoneActions, header: @Composable () -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().testTag("mylibrary.artists")) {
-        item { header() }
-        itemsIndexed(publication.artists, key = { _, artist -> artist.rawId }) { position, artist ->
-            MyLibraryArtistRow(account, myLibrary, artist, "mylibrary.artists.$position") {
-                actions.openArtist(artist.rawId)
+private fun MyLibraryArtists(account: SearchAccount, myLibrary: MyLibrarySession, publication: MyLibraryPublication, actions: PhoneActions, alphabetical: Boolean, header: @Composable () -> Unit) {
+    val list = rememberLazyListState()
+    val names = remember(publication.artists) { publication.artists.map { it.name } }
+    IndexedListFrame(list, names, alphabetical, skipsArticle = true) { listModifier ->
+        LazyColumn(listModifier.testTag("mylibrary.artists"), state = list) {
+            item { header() }
+            itemsIndexed(publication.artists, key = { _, artist -> artist.rawId }) { position, artist ->
+                MyLibraryArtistRow(account, myLibrary, artist, "mylibrary.artists.$position") { actions.openArtist(artist.rawId) }
             }
         }
     }
 }
 
 @Composable
-private fun MyLibraryAlbums(account: SearchAccount, myLibrary: MyLibrarySession, publication: MyLibraryPublication, actions: PhoneActions, header: @Composable () -> Unit) {
-    LazyVerticalGrid(GridCells.Adaptive(DulcetSizes.gridMinCell), Modifier.fillMaxSize().testTag("mylibrary.albums"),
-        contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
-        horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
-        item(span = { GridItemSpan(maxLineSpan) }) { Column(Modifier.bleedKeyline()) { header() } }
-        itemsIndexed(publication.albums, key = { _, album -> album.rawId }) { position, album ->
-            MyLibraryAlbumCard(account, myLibrary, album, "mylibrary.albums.$position") { actions.openAlbum(album.rawId) }
+private fun MyLibraryAlbums(account: SearchAccount, myLibrary: MyLibrarySession, publication: MyLibraryPublication, actions: PhoneActions, alphabetical: Boolean, header: @Composable () -> Unit) {
+    val grid = rememberLazyGridState()
+    val names = remember(publication.albums) { publication.albums.map { it.title } }
+    IndexedGridFrame(grid, names, alphabetical, skipsArticle = true) { listModifier ->
+        LazyVerticalGrid(GridCells.Adaptive(DulcetSizes.gridMinCell), listModifier.testTag("mylibrary.albums"), state = grid,
+            contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
+            horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
+            item(span = { GridItemSpan(maxLineSpan) }) { Column(Modifier.bleedKeyline()) { header() } }
+            itemsIndexed(publication.albums, key = { _, album -> album.rawId }) { position, album ->
+                MyLibraryAlbumCard(account, myLibrary, album, "mylibrary.albums.$position") { actions.openAlbum(album.rawId) }
+            }
         }
     }
 }
 
 @Composable
-private fun MyLibrarySongs(account: SearchAccount, myLibrary: MyLibrarySession, publication: MyLibraryPublication, actions: PhoneActions, playingRawId: String?, header: @Composable () -> Unit) {
+private fun MyLibrarySongs(account: SearchAccount, myLibrary: MyLibrarySession, publication: MyLibraryPublication, actions: PhoneActions, playingRawId: String?, alphabetical: Boolean, header: @Composable () -> Unit) {
     val tracks = publication.songs.map(MyLibrarySong::toTrack)
-    LazyColumn(Modifier.fillMaxSize().testTag("mylibrary.songs")) {
-        item {
-            header()
-            val source = stringResource(SharedR.string.search_my_library)
-            TextButton(onClick = { actions.playTracksFrom(tracks, null, source, true) }, enabled = tracks.any { it.canBeQueued() },
-                modifier = Modifier.testTag("mylibrary.songs.shuffleAll")) { Text(stringResource(SharedR.string.library_shuffle_all)) }
-        }
-        itemsIndexed(publication.songs, key = { _, song -> song.rawId }) { position, song ->
-            MyLibraryTrackRow(account, myLibrary, song, tracks, position, "mylibrary.songs.$position", playingRawId, actions)
+    val list = rememberLazyListState()
+    val names = remember(publication.songs) { publication.songs.map { it.title } }
+    IndexedListFrame(list, names, alphabetical, skipsArticle = false) { listModifier ->
+        LazyColumn(listModifier.testTag("mylibrary.songs"), state = list) {
+            item {
+                header()
+                val source = stringResource(SharedR.string.search_my_library)
+                TextButton(onClick = { actions.playTracksFrom(tracks, null, source, true) }, enabled = tracks.any { it.canBeQueued() },
+                    modifier = Modifier.testTag("mylibrary.songs.shuffleAll")) { Text(stringResource(SharedR.string.library_shuffle_all)) }
+            }
+            itemsIndexed(publication.songs, key = { _, song -> song.rawId }) { position, song ->
+                MyLibraryTrackRow(account, myLibrary, song, tracks, position, "mylibrary.songs.$position", playingRawId, actions)
+            }
         }
     }
 }
@@ -319,6 +332,18 @@ private fun MyLibraryAlbumCard(account: SearchAccount, myLibrary: MyLibrarySessi
     AlbumCard(account, album.toLibraryItem(), modifier.testTag(tag), library = MembershipAction(membership == MyLibraryMembership.Added, tag) {
         myLibrary.toggleMembership(target, membership)
     }, onClick = onClick)
+}
+
+/** The same on a cover, where the disc keeps it legible on any picture. */
+@Composable
+internal fun CoverMembershipButton(library: MembershipAction) {
+    IconButton(library.toggle, Modifier.testTag(library.tag + ".cover").semantics { selected = library.added }) {
+        CoverDisc {
+            Icon(if (library.added) DulcetIcons.Check else DulcetIcons.Add,
+                stringResource(if (library.added) SharedR.string.library_remove_from_library else SharedR.string.library_add_to_library),
+                Modifier.size(DulcetSizes.coverMark), tint = if (library.added) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        }
+    }
 }
 
 /**
