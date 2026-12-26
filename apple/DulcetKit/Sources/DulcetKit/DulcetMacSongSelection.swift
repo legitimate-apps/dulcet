@@ -59,7 +59,8 @@ final class DulcetMacSongSelection {
     @ObservationIgnored private var lead: Row?
     @ObservationIgnored private var list: DulcetMacSongList?
     /// The song Go to Current Song asked for. The first row that shows it takes the selection.
-    private(set) var songToReveal: DulcetProviderItemID?
+    private(set) var rowToReveal: DulcetMacPlaylistRow.ID?
+    var songToReveal: DulcetProviderItemID? { rowToReveal?.song }
     /// Whether the Songs table is on screen and has read this song.
     @ObservationIgnored var tableHolds: ((DulcetProviderItemID) -> Bool)?
     @ObservationIgnored private var play: (() -> Void)?
@@ -76,7 +77,7 @@ final class DulcetMacSongSelection {
         self.list = list
         lead = row
         if !others.isEmpty { others = [] }
-        if songToReveal != nil { songToReveal = nil }
+        if rowToReveal != nil { rowToReveal = nil }
         if selected != row { selected = row }
     }
 
@@ -105,7 +106,7 @@ final class DulcetMacSongSelection {
         lead = nil
         if !others.isEmpty { others = [] }
         if menu != nil { menu = nil }
-        if songToReveal != nil { songToReveal = nil }
+        if rowToReveal != nil { rowToReveal = nil }
         if selected != nil { selected = nil }
     }
 
@@ -119,7 +120,16 @@ final class DulcetMacSongSelection {
         if selected == nil || selected == row && others.isEmpty { playRow() } else { playSelected() }
     }
 
-    func reveal(_ song: DulcetProviderItemID) { songToReveal = song }
+    func reveal(_ playing: DulcetNowPlaying) {
+        let song = playing.current.id
+        let index = playing.currentEntryIndex ?? playing.currentIndex
+        var copy = playing.source?.playlistCopy ?? 0
+        if playing.source?.kind == .playlist, playing.source?.playlistCopy == nil, !playing.shuffleEnabled,
+           playing.queue.indices.contains(index), playing.queue[index].id == song {
+            copy = playing.queue.prefix(index).count { $0.id == song }
+        }
+        rowToReveal = .init(song: song, copy: copy)
+    }
 
     // MARK: Several songs
 

@@ -101,7 +101,26 @@ internal data class QueueStation(
     }
 }
 
-internal data class QueueOrder(val serverId: ServerId, val entries: List<QueueEntry>) {
+/** Copy numbers belong to the source order, even when playback starts shuffled. */
+internal fun List<QueueEntry>.playlistCopies(): Map<QueueEntryId, Int> {
+    if (none { it.sourceContext.kind == QueueSourceKind.Playlist }) return emptyMap()
+    val counts = mutableMapOf<Pair<ProviderItemId?, ProviderItemId>, Int>()
+    return buildMap {
+        for (entry in this@playlistCopies) {
+            if (entry.sourceContext.kind != QueueSourceKind.Playlist || entry.addedBy != QueueAddedBy.PlayNow) continue
+            val key = entry.sourceContext.sourceId to entry.providerItemId
+            val copy = counts[key] ?: 0
+            if (copy > 0) put(entry.queueEntryId, copy)
+            counts[key] = copy + 1
+        }
+    }
+}
+
+internal data class QueueOrder(
+    val serverId: ServerId,
+    val entries: List<QueueEntry>,
+    val playlistCopies: Map<QueueEntryId, Int> = emptyMap(),
+) {
     val positions = entries.withIndex().associate { it.value.queueEntryId to it.index }
 
     init {
@@ -438,7 +457,7 @@ internal class PersistentQueueStore(
             val removed = queueEntryIds.filterTo(mutableSetOf()) { it != current && it in state.order.positions }
             if (removed.isEmpty()) return@transactionWithResult null
 
-            val order = QueueOrder(serverId, state.entries.filterNot { it.queueEntryId in removed })
+            val order = state.order.copy(entries = state.entries.filterNot { it.queueEntryId in removed })
             val updated = state.copy(order = order, currentIndex = current?.let { order.positions.getValue(it) })
             val originalIds = if (state.shuffleState == QueueShuffleState.Enabled) {
                 database.queueQueries.selectOriginalQueueOrder(serverId.value).executeAsList()
@@ -678,11 +697,13 @@ internal class PersistentQueueStore(
         } else {
             selectByPlaybackPosition(serverId)
         }
-        check(stored.map(StoredQueueEntry::originalPosition).sorted() == stored.indices.map(Int::toLong))
+        val original = if (shuffled) stored.sortedBy(StoredQueueEntry::originalPosition) else stored
+        check(original.indices.all { original[it].originalPosition == it.toLong() })
         check(stored.map(StoredQueueEntry::playbackPosition).sorted() == stored.indices.map(Int::toLong))
+        val entries = stored.map(StoredQueueEntry::entry)
+        val copies = if (shuffled) original.map(StoredQueueEntry::entry).playlistCopies() else entries.playlistCopies()
         return QueueState(
-            serverId = serverId,
-            entries = stored.map(StoredQueueEntry::entry),
+            order = QueueOrder(serverId, entries, copies),
             currentIndex = metadata.current_position?.toInt(),
             repeatMode = queueRepeatMode(metadata.repeat_mode),
             shuffleState = if (shuffled) QueueShuffleState.Enabled else QueueShuffleState.Disabled,

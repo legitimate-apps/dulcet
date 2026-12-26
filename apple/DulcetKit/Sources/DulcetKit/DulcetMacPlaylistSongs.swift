@@ -43,6 +43,10 @@ struct DulcetMacPlaylistRow: Identifiable {
         }
     }
 
+    static func matching(_ id: ID, in rows: [DulcetMacPlaylistRow]) -> DulcetMacPlaylistRow? {
+        rows.first { $0.id == id } ?? rows.first { $0.id.song == id.song }
+    }
+
     /// The songs still chosen once the list went from `old` to `new`. With one copy more or fewer a count
     /// names another copy, and Delete must never take one that nobody chose.
     static func chosen(_ chosen: Set<ID>, from old: [ID], to new: [ID]) -> Set<ID> {
@@ -174,8 +178,8 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     if store.songSelection.selected != nil { tellSelection(in: rows) }
                     if items.map(\.id) == arranged?.map(\.id) { arranged = nil }
                 }
-                .task(id: Reveal(song: store.songSelection.songToReveal, finds: !words.isEmpty)) {
-                    await reveal(store.songSelection.songToReveal, in: rows, of: all, proxy)
+                .task(id: Reveal(row: store.songSelection.rowToReveal, finds: !words.isEmpty, count: all.count)) {
+                    reveal(store.songSelection.rowToReveal, in: rows, of: all, proxy)
                 }
             }
         }
@@ -292,20 +296,22 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
     }
 
     private struct Reveal: Hashable {
-        let song: DulcetProviderItemID?
+        let row: Row.ID?
         let finds: Bool
+        let count: Int
     }
 
     /// Go to Current Song. A song that Find leaves out is shown once Find is empty again.
-    private func reveal(_ song: DulcetProviderItemID?, in rows: [Row], of all: [Row], _ proxy: ScrollViewProxy) async {
-        guard let song else { return }
-        guard let row = rows.first(where: { $0.item.id == song }) else {
-            if all.contains(where: { $0.item.id == song }) { typed = "" }
+    private func reveal(_ id: Row.ID?, in rows: [Row], of all: [Row], _ proxy: ScrollViewProxy) {
+        guard !Task.isCancelled, let id, let row = Row.matching(id, in: all) else { return }
+        guard rows.contains(where: { $0.id == row.id }) else {
+            typed = ""
             return
         }
         proxy.scrollTo(row.id, anchor: .center)
         hasKeyboard = true
         selection = [row.id]
+        tellSelection(in: rows)
     }
 }
 

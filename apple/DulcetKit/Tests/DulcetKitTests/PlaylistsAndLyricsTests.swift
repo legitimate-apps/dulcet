@@ -655,6 +655,22 @@ func songsOnTheMacWaitsForItsRowsAsTheTable() {
     #expect(!DulcetMacSongsPage.shows(playlistWindow(header: nil, tracks: [], freshness: .unavailable(.notCachedOffline))))
 }
 
+@Test @MainActor
+func goToCurrentSongRevealsThePlayingCopyEvenAfterAnotherSongWasInserted() throws {
+    typealias Row = DulcetMacPlaylistRow
+    let songs = ["a", "b", "c", "b", "d"].map { track($0) }
+    let queue = songs.compactMap(\.playableTrack)
+    let playing = DulcetNowPlaying(
+        current: queue[3], queue: queue, currentIndex: 3, source: .init(kind: .playlist, id: playlistID),
+        elapsed: .zero, isPlaying: true, outputName: "", volume: 1, audioFormat: .init(codec: "", sampleRateKilohertz: 0)
+    )
+    let selection = DulcetMacSongSelection()
+    selection.reveal(playing)
+    let id = try #require(selection.rowToReveal)
+    #expect(Row.matching(id, in: Row.rows(of: [track("x")] + songs))?.index == 4)
+    #expect(Row.matching(id, in: Row.rows(of: Array(songs.prefix(3))))?.index == 1)
+}
+
 /// Delete takes what is chosen, so a second one must find nothing chosen that the listener did not choose.
 @Test
 func aPlaylistsOtherCopyOfASongIsNeverChosenByAnEdit() {

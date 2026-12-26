@@ -4750,11 +4750,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// that owns the entry, so its id borrows the entry's provider instance.
     static func source(of entry: ApplePlaybackQueueEntryDto) -> DulcetPlaybackSource? {
         guard let kind = DulcetPlaybackQueueSourceKind(rawValue: entry.sourceKind) else { return nil }
+#if os(macOS)
+        let copy = kind == .playlist ? Int(entry.playlistCopy) : nil
+#else
+        let copy: Int? = nil
+#endif
         return DulcetPlaybackSource(
             kind: kind,
             id: entry.sourceRawId.map {
                 DulcetProviderItemID(providerInstanceID: entry.providerInstanceId, rawID: $0)
-            }
+            },
+            playlistCopy: copy
         )
     }
 

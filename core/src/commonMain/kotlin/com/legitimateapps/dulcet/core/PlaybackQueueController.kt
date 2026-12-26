@@ -66,6 +66,7 @@ internal data class PlaybackQueueEntrySnapshot(
     val sourceRawId: String?,
     /** AutoPlay added this entry when the person's own queue ran low; Up Next lists it apart. */
     val isAutoplay: Boolean = false,
+    val playlistCopy: Int = 0,
 )
 
 internal data class PlaybackQueueSnapshot(
@@ -357,8 +358,7 @@ internal class PlaybackQueueController(
             else -> request.items.take(selectedOriginalIndex).count { canPlayItem(it.itemId) }
         }
         val state = QueueState(
-            serverId = serverId,
-            entries = ordered,
+            order = QueueOrder(serverId, ordered, entries.playlistCopies()),
             currentIndex = currentIndex,
             repeatMode = repeatMode,
             shuffleState = if (request.shuffle) QueueShuffleState.Enabled else QueueShuffleState.Disabled,
@@ -1708,7 +1708,7 @@ internal class PlaybackQueueController(
      * snapshot, about twice a second, and a queue may hold thousands of entries: the shells compare
      * the object and copy nothing that did not change.
      */
-    private fun entrySnapshots(entries: List<QueueEntry>): List<PlaybackQueueEntrySnapshot> {
+    private fun QueueState.entrySnapshots(): List<PlaybackQueueEntrySnapshot> {
         entrySnapshots?.takeIf { it.of === entries }?.let { return it.snapshots }
         val snapshots = entries.map {
             PlaybackQueueEntrySnapshot(
@@ -1718,6 +1718,7 @@ internal class PlaybackQueueController(
                 it.sourceContext.kind,
                 it.sourceContext.sourceId?.rawId,
                 isAutoplay = it.addedBy == QueueAddedBy.Autoplay,
+                playlistCopy = order.playlistCopies[it.queueEntryId] ?: 0,
             )
         }
         entrySnapshots = EntrySnapshots(entries, snapshots)
@@ -1725,7 +1726,7 @@ internal class PlaybackQueueController(
     }
 
     private fun QueueState.snapshot() = PlaybackQueueSnapshot(
-        entries = entrySnapshots(entries),
+        entries = entrySnapshots(),
         currentIndex = currentIndex,
         repeatMode = repeatMode,
         shuffleState = shuffleState,

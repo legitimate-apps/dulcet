@@ -1414,7 +1414,7 @@ public final class DulcetPresentationStore {
     func showPlayingSong() {
         guard let playing = snapshot.nowPlaying else { return }
         if playing.source?.kind == .library, songSelection.tableHolds?(playing.current.id) == true {
-            songSelection.reveal(playing.current.id)
+            songSelection.reveal(playing)
             return
         }
         let route: DulcetReaderRoute
@@ -1427,7 +1427,7 @@ public final class DulcetPresentationStore {
             return
         }
         if !isReaderDestination || readerPath.last != route { showReaderPage(route) }
-        songSelection.reveal(playing.current.id)
+        songSelection.reveal(playing)
     }
 #endif
 
