@@ -3146,6 +3146,26 @@ func aViewThatReadsIsOnlineRedrawsWhenOnlyTheNetworkChanges() throws {
 }
 
 
+@Test @MainActor
+func aTimerRetryKeepsTheNewPasswordOrKey() throws {
+    let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "sam", password: "old", allowLocalHTTP: false)
+    for password in ["new", "dulcet_dk_2.key@home"] {
+        let credentials = SavedServerMemoryCredentials(), connector = ControlledAccountConnector(), delays = ManualDelays()
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "home")
+        let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials, reconnectDelays: delays)
+        source.onKeyDropped = { _ in Issue.record("The new key is still in use") }
+        let store = DulcetPresentationStore(source: source)
+        store.cancelAccountConnection()
+        let new = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: saved.username, password: password, allowLocalHTTP: false)
+        if new.holdsDeviceKey { store.signIn(.init(new, savedID: "here")) }
+        else { store.accountPassword = password; store.submitAccountConnection() }
+        connector.complete(.failed(.init(kind: .knownServerError, serverName: "Music", title: "", message: "", recovery: "", automaticRetryFloor: .zero)))
+        delays.advance(by: .seconds(2))
+        #expect(connector.requests == [saved, new, new])
+        #expect(connector.savedIdentities == ["home", "", ""])
+    }
+}
+
 /// Launch negotiation is shared by automatic and manual triggers. Its transient backoff never
 /// reads on a tight loop, and it stops in the background or on loss of the network.
 @Test @MainActor
