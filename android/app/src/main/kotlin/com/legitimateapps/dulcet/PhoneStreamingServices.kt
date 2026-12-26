@@ -91,6 +91,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     var leaving by remember { mutableStateOf<StreamingConnection?>(null) }
     fun name(service: String) = state.kinds[service]?.name ?: streamingServiceName(service)
     var query by remember(services) { mutableStateOf("") }
+    val scroll = rememberScrollState()
     val step = state.step
     if (step != null) {
         // Even the fields' own state must stay out of the activity bundle.
@@ -120,7 +121,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
             }
         }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+        Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(scroll).navigationBarsPadding()) {
             if (text.isNotEmpty() && connections.isEmpty() && offers.isEmpty() && more.isEmpty()) {
                 Text(stringResource(R.string.streaming_no_matches), Modifier.padding(DulcetSpacing.pageGutter), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
