@@ -265,6 +265,10 @@ import Testing
         #expect(player.listenRows?.current == "B" && link.waiting == nil)
         link.songFailed()
         #expect(link.queue.state.current == "B" && link.waiting == .missing("B"))
+        link.onSend = nil
+        let turn = link.queue.state.turn
+        link.replay(plays: true)
+        #expect(link.queue.state.turn == turn + 1 && link.waiting == nil && player.listenRows?.plays == true)
     }
 
     @MainActor @Test func bothSkipButtonsCountTheMissingSong() async throws {

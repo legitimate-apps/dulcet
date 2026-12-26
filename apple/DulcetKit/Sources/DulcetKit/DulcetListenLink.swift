@@ -216,7 +216,8 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
 
     func replay(plays: Bool) {
-        guard active, waiting == nil, let current = queue.state.entries.first(where: { $0.id == queue.state.current }) else { return }
+        guard active, waiting == nil || (!hasNext && failed?.turn == queue.state.turn),
+              let current = queue.state.entries.first(where: { $0.id == queue.state.current }) else { return }
         advance(to: current, plays: plays, ended: false)
     }
 

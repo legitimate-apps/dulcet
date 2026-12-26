@@ -1773,7 +1773,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 listenLink.step(forward: intent == .next, plays: skipKeepsPlaying)
                 return
             }
-            if listenLink.waiting != nil { return }
+            if listenLink.waiting != nil {
+                if intent == .play || intent == .retry || intent == .toggle {
+                    listenWaitsForPlay = false
+                    listenLink.replay(plays: true)
+                }
+                return
+            }
         }
         // A failed offline setup leaves no account, even if the core retains an old session.
         guard account != nil else { return publishFailure() }
