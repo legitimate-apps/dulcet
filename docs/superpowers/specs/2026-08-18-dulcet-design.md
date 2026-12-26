@@ -9058,7 +9058,8 @@ import writes its songs in parts for hours before it sets one. A `count` that st
 the iPhone app with the server gone: an artist opened from the player for the first time said "Can't reach your server" under no
 name, while the Albums list on the same device held that artist's albums, and a genre did the same. Both now show what other pages
 brought, with coverage `open`, until the server's answer is here. While it is asked for the first time they are held back, so that
-its answer moves nothing under a finger.
+its answer moves nothing under a finger. On the iPhone and iPad, too, the albums now wait up to half a second for the artist's Top
+Songs, as on the Mac; songs that take longer join softly, only while the page rests and their place above the albums is on the screen.
 
 **2026-12-25 — Opened from the car with the phone locked, the app signs in; a song waits for the network as long as
 recovery tries (§12.9, §12.10, §16.14).** Only the phone's own window said that the app is in front. Started from the car
