@@ -723,7 +723,7 @@ public final class DulcetLibrarySession {
         made.observeServerAnswers { [weak self] in
             guard let self, self.readerGeneration == generation, !self.serverIdentityRejected else { return }
             // The reconnect's own answer comes once every open screen has been read again.
-            self.onServerConnectionChanged?(true)
+            self.noteFreshServerAnswer(notifyAlways: true)
             self.smartPlaylists?.look()
         }
         serverIsAway = false
@@ -987,7 +987,7 @@ public final class DulcetLibrarySession {
         let surfaceFailure = surfaceFailureRevision
         _ = start { [weak self] connection in
             if let self, self.readerGeneration == generation, self.connectionAttempt == attempt,
-               connection.error?.isTransportFailure != true || self.serverAnswerRevision == serverAnswer {
+               (connection.error?.isTransportFailure != true && connection.error != .serverBusy) || self.serverAnswerRevision == serverAnswer {
                 self.receive(connection, surfaceFailedDuringAttempt: self.surfaceFailureRevision != surfaceFailure)
             }
             completion?(connection)
@@ -1210,13 +1210,11 @@ public final class DulcetLibrarySession {
         failingSurfaces = [:]
     }
 
-    /// A new server answer retires transport failures from older connection attempts.
-    func noteFreshServerAnswer() {
+    func noteFreshServerAnswer(notifyAlways: Bool = false) {
         serverAnswerRevision += 1
-        if connectionFailure?.isTransportFailure == true {
-            connectionFailure = nil
-            onServerConnectionChanged?(true)
-        }
+        let recovered = connectionFailure?.isTransportFailure == true || connectionFailure == .serverBusy
+        if recovered { connectionFailure = nil }
+        if recovered || notifyAlways { onServerConnectionChanged?(true) }
     }
 
     private func canRetryConnection() -> Bool {

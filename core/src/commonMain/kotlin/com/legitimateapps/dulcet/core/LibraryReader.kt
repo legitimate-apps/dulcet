@@ -554,6 +554,7 @@ internal class LibraryReader(
      * none is pending.
      */
     private var reconnectRetry: Job? = null
+    private var reconnectAfter: ComparableTimeMark? = null
 
     /**
      * The wait before the next such retry: [LibraryReaderConfig.reconnectRetryInitialMillis],
@@ -827,6 +828,9 @@ internal class LibraryReader(
         reconnectRetry = null
         inFlightReconnectOnlyCar = onlyCar
         val run = scope.async(start = CoroutineStart.LAZY) {
+            // Returning to the foreground or changing paths must not shorten Retry-After.
+            reconnectAfter?.let { delay(-it.elapsedNow()) }
+            reconnectAfter = null
             performReconnect(onlyCar).also { outcome ->
                 try { reconnectObserver?.invoke(outcome) } catch (failure: Throwable) { uncaughtFailures += failure }
             }
@@ -982,7 +986,8 @@ internal class LibraryReader(
         if (!reachable) return
         val floor = error.automaticRetryFloorMillis()
         // Before the first epoch the reader starts online, but there is no successful read to refresh.
-        if (online && sessionEpoch == null && floor != null) goOffline()
+        if (error is DomainError.Server.Busy && floor != null) reconnectAfter = config.monotonic.markNow() + floor.milliseconds
+        if (online && floor != null && (sessionEpoch == null || error is DomainError.Server.Busy)) goOffline()
         if (online) return
         if (floor == null) {
             settle(ReaderStandstill.Failed(error))
