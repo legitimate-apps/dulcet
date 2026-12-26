@@ -141,6 +141,29 @@ class ApiIntegrationTest {
         assertEquals(HttpStatusCode.BadRequest,feed("start=now&limit=invalid").status)
         ctx.db.close()
     }
+    @Test fun `a signed stream uses the first supported target and starts at the requested millisecond`() = testApplication {
+        val ctx=fixture()
+        val user=ctx.users.create("listener","password",false)
+        val token=ctx.apiAuth.bootstrapPersonal(user,setOf("media:read"))
+        val id=ctx.db.read { string("SELECT id FROM track LIMIT 1")!! }
+        application { dulcetModule(ctx) }
+        val profile=j("directPlay" to listOf(j("container" to "flac","codec" to "flac")),"maxBitrate" to 96_000,
+            "transcodeTargets" to listOf(j("container" to "mp4","codec" to "unknown"),j("container" to "mp4","codec" to "aac")))
+        val plan=client.post("/dulcet/v1/playback/decisions") {
+            bearerAuth(token);contentType(ContentType.Application.Json);setBody(j("trackId" to id,"startMs" to 375,"profile" to profile).toString())
+        }.obj()
+        assertEquals(JsonPrimitive("transcode"),plan["mode"])
+        assertEquals(96_000,plan.getValue("bitrate").jsonPrimitive.int)
+        assertEquals(625,plan.getValue("streamDurationMs").jsonPrimitive.int)
+        val url=plan.getValue("url").jsonPrimitive.content
+        val part=client.get(url) { header("Range","bytes=4-7") }
+        assertEquals(HttpStatusCode.PartialContent,part.status)
+        assertEquals("ftyp",part.readRawBytes().decodeToString())
+        ctx.db.write { execute("UPDATE api_grant SET scopes='' WHERE user_id=?",user.id) }
+        assertEquals(HttpStatusCode.Forbidden,client.get(url).status)
+        ctx.db.close()
+    }
+
     @Test fun `signed original and artwork grants range integrity and revocation`() = testApplication {
         val ctx=fixture();val u=ctx.users.create("media","password",false)
         val token=ctx.apiAuth.bootstrapPersonal(u,setOf("catalog:read","media:read","account"));val p=ctx.apiAuth.authenticate("Bearer $token")!!

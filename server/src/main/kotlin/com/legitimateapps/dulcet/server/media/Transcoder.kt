@@ -243,6 +243,7 @@ class Transcoder(private val ffmpeg: String) {
     internal suspend fun convert(
         source: Path, target: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?,
         prefetch: Boolean = false, nice: Boolean = false, timeoutMillis: Long = SONG_TIMEOUT_MILLIS,
+        startMs: Long = 0, sampleRate: Int? = null, bitDepth: Int? = null,
         identity: SourceIdentity = SourceIdentity.read(source), holdSource: () -> AutoCloseable? = { null },
     ) {
         share(target) {
@@ -251,7 +252,7 @@ class Transcoder(private val ffmpeg: String) {
                 currentCoroutineContext().ensureActive()
                 val part = Files.createTempFile(target.parent, target.fileName.toString().substringBefore('.'), ".part")
                 try {
-                    val process = start(source, format, bitrateKbps, channels, 0, prefetch, file = part, live = false, nice = nice)
+                    val process = start(source, format, bitrateKbps, channels, 0, prefetch, file = part, live = false, nice = nice, startMs = startMs, sampleRate = sampleRate, bitDepth = bitDepth)
                     val limit = timeoutMillis.takeIf { it in 1..SONG_TIMEOUT_MILLIS } ?: SONG_TIMEOUT_MILLIS
                     val exit = try {
                         withTimeoutOrNull(limit) { process.onExit().await().exitValue() }
@@ -268,14 +269,17 @@ class Transcoder(private val ffmpeg: String) {
      * its header, which ffmpeg can fill in at the end of a file and never in what has already been sent.
      */
     fun start(source: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, offsetSeconds: Int, prefetch: Boolean = false,
-              file: Path? = null, live: Boolean = true, nice: Boolean = false): Process {
+              file: Path? = null, live: Boolean = true, nice: Boolean = false,
+              startMs: Long = offsetSeconds * 1000L, sampleRate: Int? = null, bitDepth: Int? = null): Process {
         val command = buildList {
             if (nice) { add("nice"); add("-n"); add("19") }
             add(ffmpeg); add("-hide_banner"); add("-loglevel"); add("error"); add("-nostdin")
-            if (offsetSeconds > 0) { add("-ss"); add(offsetSeconds.toString()) }
+            if (startMs > 0) { add("-ss"); add("${startMs}ms") }
             addAll(AUDIO_INPUT_ARGS)
             add("-i"); add(source.toString())
             addAll(format.ffmpegArgs(bitrateKbps, channels))
+            if (sampleRate != null) addAll(listOf("-ar", sampleRate.toString()))
+            if (bitDepth == 16) addAll(listOf("-sample_fmt", "s16"))
             add("-f")
             when {
                 file == null -> { add(format.muxer); add("-") }
