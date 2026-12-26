@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // A recreated activity has already acted on its launch intent; only a fresh one reads it.
         if (savedInstanceState == null) {
-            requests.accept(intent)
+            requests.accept(intent)?.start(this)
             follow(intent)
         }
         setContent {
@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        requests.accept(intent)
+        requests.accept(intent)?.start(this)
         follow(intent)
     }
 

@@ -62,12 +62,13 @@ class AndroidPlaybackEntryTest {
         fun request(component: String) = PlaybackIntents.playTrack(app, "provider::opaque", "song::opaque", "Track")
             .setClassName(app, component)
         val external = PhonePlaybackRequests()
-        external.accept(request("com.legitimateapps.dulcet.MainActivity"))
-        assertEquals(null, external.pending.value, "An explicit intent to the exported activity must not start playback")
+        assertEquals(null, external.accept(request("com.legitimateapps.dulcet.MainActivity")),
+            "An explicit intent to the exported activity must not start playback")
         assertEquals(0, external.show.value)
         val internal = PhonePlaybackRequests()
-        internal.accept(request(PLAYBACK_ENTRY_ALIAS))
-        assertEquals("song::opaque", internal.pending.value?.rawId, "The control requires the alias path to be accepted")
+        assertEquals("song::opaque", internal.accept(request(PLAYBACK_ENTRY_ALIAS))?.rawId, "The control requires the alias path to be accepted")
         assertEquals(1, internal.show.value)
+        assertEquals(null, internal.accept(request(PLAYBACK_ENTRY_ALIAS).putExtra(PlaybackIntents.ALREADY_REQUESTED, true)))
+        assertEquals(2, internal.show.value, "A song already requested opens the player without starting twice")
     }
 }

@@ -108,11 +108,9 @@ import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.AndroidPlaybackStorage
-import com.legitimateapps.dulcet.playback.PlayRequest
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.ui.DroppedAdditionsNotice
 import com.legitimateapps.dulcet.ui.WatchSongRequests
-import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
 import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchAccount
@@ -127,7 +125,6 @@ import com.legitimateapps.dulcet.ui.ArtworkEntity
  * this activity while it has focus.
  */
 class TvPlaybackActivity : ComponentActivity() {
-    private val pending = MutableStateFlow<PlayRequest?>(null)
     private var loaded by mutableStateOf<Result<SearchAccount?>?>(null)
     private var controller: AndroidPlaybackController? = null
 
@@ -139,13 +136,6 @@ class TvPlaybackActivity : ComponentActivity() {
                 val active = (loaded ?: return@TvTheme).getOrNull()
                 val playback = key(active?.providerInstanceId) { rememberPlaybackController() }
                 controller = playback
-                val request by pending.collectAsStateWithLifecycle()
-                val plays = rememberPlaybackBinding(playback)
-                LaunchedEffect(request) {
-                    val next = request ?: return@LaunchedEffect
-                    pending.value = null
-                    plays.play(next.provider, next.title) { it.playSong(next.provider, next.rawId, next.title) }
-                }
                 val state by key(playback) { remember { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
                     .collectAsStateWithLifecycle() }
                 // Whether anything plays is known once playback answers; until then the page says nothing.
@@ -180,10 +170,8 @@ class TvPlaybackActivity : ComponentActivity() {
     }
 
     private fun accept(intent: Intent?) {
-        if (intent == null) return
-        pending.value = PlaybackIntents.playRequest(intent)?.takeUnless {
-            intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false)
-        }
+        if (intent == null || intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false)) return
+        PlaybackIntents.playRequest(intent)?.start(this)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =

@@ -91,16 +91,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Play and show-player requests delivered to the activity by intent. Consumed once each. */
 internal class PhonePlaybackRequests {
-    val pending = MutableStateFlow<PlayRequest?>(null)
     val show = MutableStateFlow(0)
 
-    fun accept(intent: Intent?) {
+    fun accept(intent: Intent?): PlayRequest? {
         // The launcher activity is exported; the playback alias is not. An explicit intent from
         // another application can name the activity but never the alias, so only the alias counts.
-        if (intent?.component?.className != PLAYBACK_ENTRY_ALIAS) return
+        if (intent?.component?.className != PLAYBACK_ENTRY_ALIAS) return null
         val request = PlaybackIntents.playRequest(intent)
-        if (request != null) pending.value = request.takeUnless { intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false) }
-        if (request != null || intent?.action == PlaybackIntents.ACTION_SHOW_NOW_PLAYING) show.value += 1
+        if (request != null || intent.action == PlaybackIntents.ACTION_SHOW_NOW_PLAYING) show.value += 1
+        return request?.takeUnless { intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false) }
     }
 }
 
@@ -173,12 +172,6 @@ internal fun PhoneApp(
     val seenArrivals = remember(account) { mutableSetOf<String>() }
     LaunchedEffect(arrivals, split) {
         if (split && seenArrivals.addAll(arrivals)) myLibrarySession.refresh()
-    }
-    val pending by requests.pending.collectAsState()
-    LaunchedEffect(pending) {
-        val request = pending ?: return@LaunchedEffect
-        requests.pending.value = null
-        plays.play(request.provider, request.title) { it.playSong(request.provider, request.rawId, request.title) }
     }
     val showRequests by requests.show.collectAsState()
     LaunchedEffect(showRequests) { if (showRequests > 0) playerOpen = true }

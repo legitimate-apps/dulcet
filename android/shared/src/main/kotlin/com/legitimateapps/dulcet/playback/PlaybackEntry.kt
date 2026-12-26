@@ -52,7 +52,12 @@ public object PlaybackIntents {
     }
 }
 
-public data class PlayRequest(val provider: String, val rawId: String, val title: String)
+public data class PlayRequest(val provider: String, val rawId: String, val title: String) {
+    /** The service holds the choice even if the screen is recreated before the account opens. */
+    public fun start(context: Context) {
+        PlaybackBinding(context).play(provider, title) { it.playSong(provider, rawId, title) }
+    }
+}
 
 /** The service's controller while this composition is started; null before binding or without an account. */
 @Composable
