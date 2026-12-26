@@ -122,7 +122,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Signs on at Music Assistant. It fetches the players' descriptions at once, so this server has to be listening. */
     fun start() {
         val players = players ?: return
-        services!!.changed = { userId -> finder!!.again(userId); lookup!!.forget(userId) }
+        services!!.changed = { userId ->
+            // What did not start came from services as they were before.
+            quietUntil.remove(userId); failures.remove(userId)
+            finder!!.again(userId); lookup!!.forget(userId)
+        }
         scope.launch {
             var said = ""
             while (isActive) {
@@ -450,7 +454,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Notes that song [id] did not start. When another one does not either, the station goes on without new ones for a while. */
     private fun missed(userId: String, id: String, error: Exception): SubsonicError {
         log.warn("a song did not start: {}", reason(error))
-        if (failures.merge(userId, setOf(id), Set<String>::plus)!!.size >= 2) { quietUntil[userId] = System.nanoTime() + QUIET_NANOS; failures.remove(userId) }
+        if (failures.merge(userId, setOf(id), Set<String>::plus)!!.size >= 2) {
+            quietUntil[userId] = System.nanoTime() + QUIET_NANOS; failures.remove(userId)
+            val instance = find(userId, id)?.instance
+            if (instance != null) scope.launch { try { services?.check(userId, instance) } catch (error: CancellationException) { throw error } catch (error: Exception) { log.info("a service was not checked: {}", reason(error)) } }
+        }
         return SubsonicError.notFound("Song")
     }
 

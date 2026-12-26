@@ -179,6 +179,16 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     /** Whether songs can come from a connection at this moment. */
     internal suspend fun works(instance: String): Boolean = (admin.call("config/providers/get") { put("instance_id", instance) } as? JsonObject)?.let(::working) == true
 
+    /**
+     * Has a connection sign in anew, after songs from it did not start: Music Assistant takes a sign-in for good until it
+     * has to use it, and a service that ended one answers as if the songs were gone. Whoever has to sign in again then sees it.
+     */
+    internal suspend fun check(userId: String, instance: String) {
+        if (of(userId).none { it.instance == instance && it.own }) return
+        if (works(instance)) try { admin.call("config/providers/reload") { put("instance_id", instance) } } catch (error: MusicAssistantFailure) { log.info("a service did not take its sign-in: {}", reason(error)) }
+        look()
+    }
+
     /** Switched on, loaded, and its sign-in taken. */
     private fun working(source: JsonObject) = source.text("enabled") == "true" && source.text("status").let { it == null || it == "loaded" } && source["last_error"].let { it == null || it is JsonNull }
 
