@@ -33,6 +33,57 @@ class AndroidPlaybackControllerTest {
     @Before fun dispatcher() { Dispatchers.setMain(UnconfinedTestDispatcher(mainScheduler)) }
     @After fun resetDispatcher() { Dispatchers.resetMain() }
 
+    @Test fun aFailedWriteHoldsLaterEditsUntilTheWholeChangeCanBeSaved() = kotlinx.coroutines.runBlocking {
+        val saved = mutableListOf<Int>()
+        var full = true
+        AndroidPlaybackStorage.submit {
+            check(!full)
+            saved += 1
+        }
+        AndroidPlaybackStorage.submit { saved += 2 }
+        assertFalse(AndroidPlaybackStorage.drain())
+        assertTrue(saved.isEmpty())
+        full = false
+        assertTrue(AndroidPlaybackStorage.drain())
+        assertEquals(listOf(1, 2), saved)
+    }
+
+    @Test fun interruptionWhileClearingTheNextSongRestoresOnlyACompleteTransition() = kotlinx.coroutines.runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val account = PlaybackEndpointAccount(OWNER, "https://example.org", "u", "p", false)
+        val storage = AndroidPlaybackStorage.read(context, account)
+        val db = storage.store.database
+        val second = ProviderItemId(OWNER, "second")
+        val saved = PersistentResumePositionStore(db)
+        val queue = PlaybackQueueController(storage.queues, storage.resumes,
+            PlaybackIdentitySource { "$it:${java.util.UUID.randomUUID()}" })
+        queue.replaceAndStart(PlaybackQueueRequest(listOf("first", "second").map {
+            PlaybackQueueItem(ProviderItemId(OWNER, it), 900.seconds)
+        }, QueueSourceContext(QueueSourceKind.Search, null, "Search"), 0, false))
+        storage.commit()
+        storage.awaitCommit()
+        saved.save(second, 720.seconds)
+        storage.store.driver.execute(null, "CREATE TRIGGER interrupt BEFORE DELETE ON resume_position " +
+            "BEGIN SELECT RAISE(ABORT, 'interrupted'); END", 0)
+        try {
+            val next = queue.next()
+            next.effects.filterIsInstance<PlaybackCoreEffect.ClearResumePosition>().forEach { storage.resumes.clear(it.itemId) }
+            storage.commit()
+            assertFalse(AndroidPlaybackStorage.drain())
+            assertEquals(0, PersistentQueueStore(db).loadActive()?.currentIndex)
+            assertEquals(720.seconds, saved.restore(second))
+        } finally {
+            storage.store.driver.execute(null, "DROP TRIGGER interrupt", 0)
+            storage.close()
+            assertTrue(AndroidPlaybackStorage.drain())
+        }
+        AndroidPlaybackStorage.read(context, account).use { reopened ->
+            assertEquals(1, reopened.queues.loadActive()?.currentIndex)
+            assertNull(reopened.resumes.restore(second))
+        }
+        assertTrue(AndroidPlaybackStorage.drain())
+    }
+
     @Test fun aPlayChosenDuringIdentityValidationResumesOnlyWhenTheSameServerIsVerified() {
         for (verified in listOf(true, false)) {
             val release = kotlinx.coroutines.CompletableDeferred<Unit>()

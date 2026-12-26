@@ -2,6 +2,8 @@
 
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.search.conformance.ensurePlayback
+
 import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
@@ -80,6 +82,31 @@ class AndroidAutoAndSystemControlsTest {
         waitOnMain(what, timeoutMillis = timeoutMs, advanceMainByMillis = stepMs, condition = done)
     }
 
+    @Test fun playDuringRestoreStartsTheSavedSongOnce() = duringRestore(pause = false)
+    @Test fun pauseDuringRestoreCancelsPlay() = duringRestore(pause = true)
+
+    private fun duringRestore(pause: Boolean) {
+        val account = AndroidAccountCredentialStore(context).save("Car", server.url, "u", "p", true)
+        com.legitimateapps.dulcet.search.conformance.leaveEarlierRun(context, account.id, server.url, listOf("good-2"), emptyList())
+        val service = Robolectric.buildService(PlaybackService::class.java).create().also { serviceController = it }.get()
+        val info = androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            context.packageName, 12345, 12345, 1, 1, true, android.os.Bundle.EMPTY, false)
+        val session = assertNotNull(service.onGetSession(info))
+        session.player.play()
+        val choice = AndroidPlaybackController.playbackChoice
+        session.player.play()
+        assertEquals(choice, AndroidPlaybackController.playbackChoice)
+        if (pause) session.player.pause()
+        assertNull(service.playback)
+        await("saved song") { service.playback != null }
+        val player = assertNotNull(service.playback)
+        assertEquals("good-2", player.state.value.queue.single().track.rawId)
+        assertSame(session, service.sessions.single())
+        if (!pause) await("saved Play") { player.state.value.playWhenReady }
+        assertEquals(!pause, player.state.value.playWhenReady)
+        assertEquals(if (pause) choice + 1 else choice, AndroidPlaybackController.playbackChoice)
+    }
+
     @Test fun pauseCancelsTheCarsPendingPlayAndItsNextSong() {
         val (service, client) = startCar()
         val player = assertNotNull(service.playback)
@@ -99,12 +126,31 @@ class AndroidAutoAndSystemControlsTest {
         assertEquals(1, player.state.value.droppedAdditions?.trackCount)
     }
 
+    @Test fun preparingInTheCarStaysSilentAndPauseOvertakesTheLookup() {
+        val (service, client) = startCar()
+        val player = assertNotNull(service.playback)
+        val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
+        await("open contact") { warm.isDone }
+        client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        client.prepare()
+        await("held lookup") { server.songRequested }
+        assertFalse(service.sessions.single().player.playWhenReady)
+        assertFalse(PlaybackService.opening(player.providerInstanceId))
+        client.play()
+        await("pending Play") { service.sessions.single().player.playWhenReady }
+        client.pause()
+        await("Pause before the answer", timeoutMs = 2_000) { player.loadingChoice == null }
+        assertFalse(service.sessions.single().player.playWhenReady)
+        assertFalse(player.state.value.playWhenReady)
+    }
+
     @Test fun aColdCarChoiceOutlivesTheBrowserUntilPause() {
         val (service, client) = startCar()
         val player = assertNotNull(service.playback)
         val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
         await("open contact") { warm.isDone }
         client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        client.play()
         await("song lookup") { server.songRequested }
         client.release()
         browser = null
@@ -152,6 +198,18 @@ class AndroidAutoAndSystemControlsTest {
         assertEquals("good-2", player.state.value.queue.first().track.rawId)
     }
 
+    @Test fun theCarGetsOnlyTheRequestedPageOfRootFolders() {
+        val (_, client) = startCar()
+        fun folders(page: Int): List<String> {
+            val result = client.getChildren(SystemMediaLibrary.ROOT, page, 2, null)
+            await("root folders") { result.isDone }
+            return assertNotNull(result.get().value).map { it.mediaId }
+        }
+        assertEquals(listOf(SystemMediaLibrary.LIBRARY, SystemMediaLibrary.PLAYLISTS), folders(0))
+        assertEquals(listOf(SystemMediaLibrary.RADIO, SystemMediaLibrary.RECENT), folders(1))
+        assertTrue(folders(2).isEmpty())
+    }
+
     @Test fun silentServerStillReturnsAnErrorToTheCar() {
         server.silent = true
         val (_, client) = startCar()
@@ -190,6 +248,7 @@ class AndroidAutoAndSystemControlsTest {
             assertNull(service.playback)
             service.releasePlayback()
         } finally { PlaybackService.releaseBindings.decrementAndGet() }
+        kotlinx.coroutines.runBlocking { PlaybackWidgetState.drain() }
         val prefs = context.getSharedPreferences("dulcet.widget", Context.MODE_PRIVATE)
         assertFalse(prefs.getBoolean("hasSession", true))
         assertNotEquals("Last Song", prefs.getString("title", null))

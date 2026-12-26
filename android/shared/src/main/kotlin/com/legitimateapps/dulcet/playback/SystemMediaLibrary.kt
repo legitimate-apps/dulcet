@@ -11,7 +11,7 @@ import androidx.media3.session.*
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.*
-import com.legitimateapps.dulcet.AndroidAccountCredentialStore
+import com.legitimateapps.dulcet.StoredAccount
 import com.legitimateapps.dulcet.CredentialStoreException
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.*
@@ -37,9 +37,12 @@ internal class SystemMediaLibrary(
     private val playback: () -> AndroidPlaybackController?,
     private val isNetworkAvailable: () -> Boolean,
     private val toggleCurrentFavourite: () -> Boolean,
+    private val awaitPlayback: suspend () -> AndroidPlaybackController?,
+    private val saved: () -> StoredAccount?,
+    private val awaitAccount: suspend () -> Unit = {},
 ) : MediaLibrarySession.Callback {
     constructor(context: Context, scope: CoroutineScope, playback: () -> AndroidPlaybackController?) :
-        this(context, scope, playback, { true }, { false })
+        this(context, scope, playback, { true }, { false }, { playback() }, { null })
 
     private class PlaylistPosition(val publication: AndroidLibraryPublication, val index: Int)
 
@@ -63,7 +66,8 @@ internal class SystemMediaLibrary(
     private val listed = mutableMapOf<String, Listed>()
     private val openParents = LinkedHashSet<String>()
     private var accountId: String? = null
-    private var lastSearch: Pair<String, List<MediaItem>>? = null
+    private class SearchResult(val items: List<MediaItem> = emptyList(), val error: SessionError? = null)
+    private val searches = mutableMapOf<Pair<MediaSession.ControllerInfo, String>, SearchResult>()
     private var session: MediaLibrarySession? = null
     private var reconnectWatch: AutoCloseable? = null
     private var watchedReader: AndroidLibraryReader? = null
@@ -79,7 +83,6 @@ internal class SystemMediaLibrary(
     }
 
     fun notifyNetworkChanged(available: Boolean, changed: Boolean) {
-        lastSearch = null
         if (!available) lastReachable = false
         if (changed) notifyOpenLists()
         if (songWaits()) stopReconnectLoop()
@@ -166,8 +169,18 @@ internal class SystemMediaLibrary(
         controller: MediaSession.ControllerInfo,
         isForPlayback: Boolean,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-        val player = playback()
-            ?: return Futures.immediateFailedFuture(IllegalStateException(context.getString(R.string.car_error_sign_in)))
+        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        val job = scope.launch {
+            val player = awaitPlayback()
+            if (player == null || session !== mediaSession)
+                future.setException(IllegalStateException(context.getString(R.string.car_error_sign_in)))
+            else if (!future.isCancelled) future.setFuture(resumption(player, isForPlayback))
+        }
+        job.invokeOnCompletion { if (it != null) future.cancel(false) }
+        return future
+    }
+
+    private fun resumption(player: AndroidPlaybackController, isForPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         val state = player.state.value
         val entry = (state.currentIndex ?: state.queue.lastIndex.takeIf { it >= 0 })?.let(state.queue::getOrNull)
             ?: return Futures.immediateFailedFuture(IllegalStateException(context.getString(R.string.car_error_nothing_playable)))
@@ -218,22 +231,28 @@ internal class SystemMediaLibrary(
         )
     }
 
+    private fun List<MediaItem>.page(page: Int, size: Int): List<MediaItem> {
+        if (page < 0 || size <= 0) return emptyList()
+        val start = page.toLong() * size
+        if (start >= this.size) return emptyList()
+        return subList(start.toInt(), minOf(start + size, this.size.toLong()).toInt())
+    }
+
     override fun onGetChildren(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String,
         page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture(params) {
+        fun result(items: List<MediaItem>) = LibraryResult.ofItemList(items.page(page, pageSize), params)
         trackParent(parentId)
-        if (parentId == ROOT) {
-            if (!hasSavedAccount()) return@libraryFuture errorResult(signInError(), params)
-            return@libraryFuture LibraryResult.ofItemList(listOf(LIBRARY, PLAYLISTS, RADIO, RECENT).map(::builtInItem), params)
-        }
+        if (parentId == ROOT) return@libraryFuture result(listOf(LIBRARY, PLAYLISTS, RADIO, RECENT).map(::builtInItem))
+        if (parentId == DOWNLOADED) return@libraryFuture result(
+            listOf(SHUFFLE_DOWNLOADED, DOWNLOADED_ALBUMS, DOWNLOADED_ARTISTS, DOWNLOADED_PLAYLISTS, DOWNLOADED_SONGS).map(::builtInItem))
+        awaitAccount()
         val reader = reader() ?: return@libraryFuture errorResult(signInError(), params)
-        if (parentId == LIBRARY) return@libraryFuture LibraryResult.ofItemList(library(reader), params)
-        if (parentId == RADIO) return@libraryFuture LibraryResult.ofItemList(radio(reader), params)
-        if (parentId == DOWNLOADED) return@libraryFuture LibraryResult.ofItemList(
-            listOf(SHUFFLE_DOWNLOADED, DOWNLOADED_ALBUMS, DOWNLOADED_ARTISTS, DOWNLOADED_PLAYLISTS, DOWNLOADED_SONGS).map(::builtInItem), params)
-        if (parentId == PLAYLISTS) return@libraryFuture LibraryResult.ofItemList(playlistsInFolder(reader, null), params)
-        (issued[parentId] as? Issued.PlaylistFolder)?.let { return@libraryFuture LibraryResult.ofItemList(playlistsInFolder(reader, it.folderId), params) }
+        if (parentId == LIBRARY) return@libraryFuture result(library(reader))
+        if (parentId == RADIO) return@libraryFuture result(radio(reader))
+        if (parentId == PLAYLISTS) return@libraryFuture result(playlistsInFolder(reader, null))
+        (issued[parentId] as? Issued.PlaylistFolder)?.let { return@libraryFuture result(playlistsInFolder(reader, it.folderId)) }
 
         val cont = pages[parentId]
         val offset = cont?.offset ?: 0
@@ -278,7 +297,7 @@ internal class SystemMediaLibrary(
             pages[next] = BrowsePage(source, offset + PAGE_SIZE, effectiveParent)
             children += itemRow(next, "More…", browsable = true, singleStyle = STYLE_LIST)
         }
-        LibraryResult.ofItemList(children, params)
+        result(children)
     }
 
     private fun queryFor(id: String): AndroidLibraryQuery? = when (id) {
@@ -389,6 +408,7 @@ internal class SystemMediaLibrary(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String,
     ): ListenableFuture<LibraryResult<MediaItem>> = libraryFuture(null) {
         if (mediaId in BUILT_IN || mediaId in SHUFFLE_IDS) return@libraryFuture LibraryResult.ofItem(builtInItem(mediaId), null)
+        awaitAccount()
         stations[mediaId]?.let { s ->
             return@libraryFuture LibraryResult.ofItem(itemRow(mediaId, s.title, browsable = false,
                 artworkUri = SystemArtworkProvider.stationUri(context, accountId, s), mediaType = MediaMetadata.MEDIA_TYPE_RADIO_STATION), null)
@@ -404,30 +424,53 @@ internal class SystemMediaLibrary(
         }
     }
 
+    override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+        searches.keys.removeAll { it.first == controller }
+    }
+
+    private suspend fun search(query: String): SearchResult = try {
+        awaitAccount()
+        val reader = reader() ?: throw CarError(signInError())
+        SearchResult(searchItems(reader, query))
+    } catch (error: Exception) {
+        currentCoroutineContext().ensureActive()
+        SearchResult(error = classifyError(error))
+    }
+
     override fun onSearch(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<Void>> = libraryFuture(params) {
-        val reader = reader() ?: return@libraryFuture errorResult(signInError(), params)
-        val results = searchItems(reader, query)
-        lastSearch = query to results
-        session.notifySearchResultChanged(browser, query, results.size, params)
-        LibraryResult.ofVoid(params)
+        val result = search(query)
+        if (this.session === session) {
+            // Legacy browsers ignore this future and fetch the result only after notification.
+            searches[browser to query] = result
+            session.notifySearchResultChanged(browser, query, result.items.size, params)
+        }
+        result.error?.let { errorResult<Void>(it, params) } ?: LibraryResult.ofVoid(params)
     }
 
     override fun onGetSearchResult(
         session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String,
         page: Int, pageSize: Int, params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture(params) {
-        val reader = reader() ?: return@libraryFuture errorResult(signInError(), params)
-        val all = lastSearch?.takeIf { it.first == query }?.second ?: searchItems(reader, query).also { lastSearch = query to it }
-        LibraryResult.ofItemList(if (page >= 0 && pageSize > 0) all.drop(page * pageSize).take(pageSize) else all, params)
+        val result = searches[browser to query] ?: search(query)
+        result.error?.let { return@libraryFuture errorResult(it, params) }
+        LibraryResult.ofItemList(result.items.page(page, pageSize), params)
     }
 
-    // The selection starts playback itself. Its companion Play must never target the
-    // previous queue, even if the selection failed before the controller sent Play.
+    // Even a rejected selection must consume its companion Play, or it resumes the old queue.
+    private var preparing: PlaybackStart? = null
     private var selecting: MediaSession.ControllerInfo? = null
 
     fun selectingMusic(): Boolean = selecting != null && session?.controllerForCurrentRequest == selecting
+
+    fun playSelection(): Boolean {
+        val start = preparing?.takeIf { it.job.isActive && it.generation == AndroidPlaybackController.playbackChoice }
+            ?: return selectingMusic()
+        PlaybackService.takeOver(start)
+        AndroidPlaybackController.playChoice(start.job)
+        return true
+    }
 
     override fun onPlayerInteractionFinished(
         session: MediaSession, controllerInfo: MediaSession.ControllerInfo, playerCommands: Player.Commands,
@@ -440,20 +483,19 @@ internal class SystemMediaLibrary(
         startIndex: Int, startPositionMs: Long,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         selecting = controller
-        // Media3 queues this controller's Pause behind the returned future. The choice
-        // owns the lookup and starts playback itself, independently of that command queue.
+        // Media3 queues Pause behind the returned future. Resolve independently of it.
         scope.launch {
             val requested = mediaItems.getOrNull(if (startIndex == C.INDEX_UNSET) 0 else startIndex)
-            val start = PlaybackStart(context, AndroidAccountCredentialStore(context).activeAccountId().orEmpty(),
-                requested?.mediaMetadata?.title?.toString().orEmpty(), coroutineContext.job)
+            val start = PlaybackStart(context, saved()?.id.orEmpty(),
+                requested?.mediaMetadata?.title?.toString().orEmpty(), coroutineContext.job, play = false)
+            preparing = start
             fun current() = start.generation == AndroidPlaybackController.playbackChoice &&
-                AndroidAccountCredentialStore(context).activeAccountId().orEmpty() == start.accountId
+                (start.accountId.isEmpty() || saved()?.id == start.accountId)
             try {
                 ensureActive()
-                val player = playback() ?: throw CarError(signInError())
                 if (requested == null) throw CarError(badValueError())
-                PlaybackService.takeOver(start)
-                ensureActive()
+                val player = awaitPlayback() ?: throw CarError(signInError())
+                if (this@SystemMediaLibrary.session !== session || !start.bind(player)) return@launch
                 val finished = withTimeoutOrNull(OPENING_TIMEOUT_MS) {
                     player.openQueue {
                         val reader = reader() ?: throw CarError(signInError())
@@ -469,6 +511,7 @@ internal class SystemMediaLibrary(
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
                 if (current() && isActive) session.sendError(controller, classifyError(error))
             } finally {
+                if (preparing === start) preparing = null
                 AndroidPlaybackController.finishChoice(start.job)
                 PlaybackService.finish(start)
             }
@@ -505,9 +548,15 @@ internal class SystemMediaLibrary(
         return play(reader, entry.item, entry.downloadedOnly, shuffle = false, mediaId = requested.mediaId)
     }
 
+    private fun resumeCurrent(player: AndroidPlaybackController) {
+        // A valid request for the current queue can finish before Media3 sends its Play.
+        selecting = null
+        if (!player.state.value.playWhenReady) player.play()
+    }
+
     private suspend fun playStation(reader: AndroidLibraryReader, player: AndroidPlaybackController, station: AndroidRadioStation): CarPlay {
         val current = player.state.value
-        if (current.hasSession && current.station?.key == station.key) return { if (!current.playWhenReady) it.play() }
+        if (current.hasSession && current.station?.key == station.key) return ::resumeCurrent
         if (!isNetworkAvailable()) throw CarError(networkError())
         val answer = CompletableDeferred<AndroidStationStartOutcome>()
         AndroidRadio(reader).start(station, STATION_SONGS) { answer.complete(it) }
@@ -597,7 +646,7 @@ internal class SystemMediaLibrary(
 
     private suspend fun playFromVoiceSearch(reader: AndroidLibraryReader, player: AndroidPlaybackController, rawQuery: String, extras: Bundle?): CarPlay {
         val query = rawQuery.trim()
-        if (query.isEmpty()) return if (player.state.value.hasSession) AndroidPlaybackController::play else playShuffle(reader, SHUFFLE_SERVER)
+        if (query.isEmpty()) return if (player.state.value.hasSession) ::resumeCurrent else playShuffle(reader, SHUFFLE_SERVER)
         val online = isOnline(reader)
         val focus = extras?.getString(MediaStore.EXTRA_MEDIA_FOCUS)
         if (focus == FOCUS_PLAYLIST) {
@@ -651,14 +700,12 @@ internal class SystemMediaLibrary(
             ?: if (exactOnly) null else items.firstOrNull { foldLibraryName(it.name()).contains(foldLibraryName(query)) }
     }
 
-    private fun hasSavedAccount(): Boolean = runCatching { AndroidAccountCredentialStore(context).load() }.getOrNull() != null
-    private fun verifiedAccountId(): String = accountId?.takeIf { AndroidAccountCredentialStore(context).activeAccountId() == it } ?: throw CarError(signInError())
+    private fun verifiedAccountId(): String = accountId?.takeIf { saved()?.id == it } ?: throw CarError(signInError())
     private fun isOnline(reader: AndroidLibraryReader): Boolean = isNetworkAvailable() && reader.isServerReachable
 
     /** Asks the server for a song that Play wants while no screen of the app is open. */
     internal fun openConnectionForPlayback(player: AndroidPlaybackController): Boolean {
-        if (accountId?.let(SavedAccountConnection::isConnected) == true) return true
-        val account = try { AndroidAccountCredentialStore(context).load() } catch (_: CredentialStoreException) { return false } ?: return false
+        val account = saved() ?: return false
         if (account.id in SavedAccountConnection.waitingForReconnect.value) return false
         if (SavedAccountConnection.isConnected(account.id)) return true
         waitingPlayer = player
@@ -670,9 +717,9 @@ internal class SystemMediaLibrary(
     }
 
     private fun reader(): AndroidLibraryReader? {
-        val account = try { AndroidAccountCredentialStore(context).load() } catch (_: CredentialStoreException) { return null } ?: return null
+        val account = saved() ?: return null
         if (accountId != account.id) {
-            issued.clear(); pages.clear(); stations.clear(); listed.clear(); lastSearch = null
+            issued.clear(); pages.clear(); stations.clear(); listed.clear(); searches.clear()
             stopReconnectLoop(); reconnectWatch?.close(); reconnectWatch = null; watchedReader = null
             lastReachable = null; accountId = account.id
         }
@@ -916,7 +963,9 @@ internal class SystemMediaLibrary(
     ): ListenableFuture<LibraryResult<T>> {
         val future = SettableFuture.create<LibraryResult<T>>()
         val job = scope.launch {
-            try { future.set(block()) }
+            try {
+                future.set(block())
+            }
             catch (timeout: TimeoutCancellationException) { future.set(errorResult(classifyError(timeout), params)) }
             catch (cancelled: CancellationException) { future.cancel(false); throw cancelled }
             catch (error: Exception) { future.set(errorResult(classifyError(error), params)) }

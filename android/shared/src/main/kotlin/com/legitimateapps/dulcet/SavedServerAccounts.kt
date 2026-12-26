@@ -79,37 +79,49 @@ public class AndroidAccountReplacement(
             if (!warn(now, true)) return false
             seen = now
         }
-        if (!stillWanted() || account !in credentials.savedAccounts()) return false
-        if (!journal.begin(account.id)) throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
-        if (!journal.keyLeft(account.id)) {
-            journal.end(account.id)
-            throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
-        }
-        try {
-            credentials.remove(account.id)
-            journal.keyDeleted(account.id)
-        } catch (failure: CredentialStoreException) {
-            if (failure.reason != CredentialStoreException.Reason.SecureStorageUnavailable) {
+        if (!stillWanted()) return false
+        val removed = credentials.onStorage {
+            if (account !in credentials.savedAccounts()) return@onStorage false
+            if (!journal.begin(account.id)) throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
+            if (!journal.keyLeft(account.id)) {
                 journal.end(account.id)
-                journal.keyDeleted(account.id)
-                throw failure
+                throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
             }
-            // The encrypted record is gone; keep its failed key deletion for the launch retry.
+            try {
+                credentials.remove(account.id)
+                journal.keyDeleted(account.id)
+            } catch (failure: CredentialStoreException) {
+                if (failure.reason != CredentialStoreException.Reason.SecureStorageUnavailable) {
+                    journal.end(account.id)
+                    journal.keyDeleted(account.id)
+                    throw failure
+                }
+                // The encrypted record is gone; keep its failed key deletion for the launch retry.
+            }
+            true
         }
+        if (!removed) return false
         // A failed removal retains its journal. The new namespace can never read the old rows.
         try { data.removeAccountData(account.id) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed, failure) }
-        journal.end(account.id)
+        credentials.onStorage { journal.end(account.id) }
         return true
     }
 }
 
 /** Selection keeps every server's persisted state. Only its installed OS playback is retired. */
 public suspend fun selectSavedServer(id: String, store: AccountCredentialStore, playback: PlaybackRelease): Boolean {
-    if (id == store.activeAccountId()) return true
-    if (id !in store.savedAccountIds()) return false
-    if (!playback.release()) return false
-    com.legitimateapps.dulcet.core.AndroidServerIdentity.requireValidation(id)
-    return store.activate(id) != null
+    return try {
+        val previous = store.activeAccountId()
+        if (id == previous) return true
+        val version = (store as? AndroidAccountCredentialStore)?.version(id)
+        if (!store.onStorage { id in store.savedAccountIds() } || !playback.release()) return false
+        store.onStorage {
+            if (previous != store.activeAccountId() || version != (store as? AndroidAccountCredentialStore)?.version(id) ||
+                AndroidAccountData.removalInProgress(id)) return@onStorage false
+            com.legitimateapps.dulcet.core.AndroidServerIdentity.requireValidation(id)
+            store.activate(id) != null
+        }
+    } catch (_: CredentialStoreException) { false }
 }

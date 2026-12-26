@@ -171,8 +171,10 @@ internal fun TvConnectScreen(
     val colors = MaterialTheme.colorScheme
     // Read again whenever the saved-account flag changes, so signing out clears the notice.
     val accountActions = LocalTvAccountActions.current
-    val unreadable = remember(accountActions?.saved) {
-        runCatching { store.load() }.exceptionOrNull() is CredentialStoreException
+    val unreadable by androidx.compose.runtime.produceState(false, accountActions?.saved) {
+        value = kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) {
+            runCatching { store.load() }.exceptionOrNull() is CredentialStoreException
+        }
     }
 
     // A connector that returns after the screen leaves must never save an abandoned attempt.
@@ -196,7 +198,10 @@ internal fun TvConnectScreen(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val outcome = connectAndSaveAccount(request, connect, store, stillWanted = { mine == generation },
                 replacement = replacement, joined = joined, endKey = { com.legitimateapps.dulcet.endKeyLater(context, it) })
-            if (mine != generation) return@launch
+            if (mine != generation) {
+                if (outcome is AccountConnectOutcome.Connected) onConnected()
+                return@launch
+            }
             finishAttempt()
             when (outcome) {
                 is AccountConnectOutcome.Connected -> onConnected()

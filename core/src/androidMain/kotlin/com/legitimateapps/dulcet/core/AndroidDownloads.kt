@@ -168,6 +168,7 @@ public class AndroidDownloadController internal constructor(
     initialDownloadQuality: DownloadQuality = DownloadQuality.Original,
     /** Free bytes on the download volume, or null when the filesystem can't say. */
     private val readAvailableBytes: () -> Long? = { null },
+    playbackPrepared: Boolean = false,
 ) : AutoCloseable {
     init { require(MediaBindingIdentity.isValidAccount(account)) { "Invalid media binding" } }
 
@@ -178,6 +179,7 @@ public class AndroidDownloadController internal constructor(
         initialAllowMobileData: Boolean = false,
         initialNetworkMetered: Boolean = false,
         initialDownloadQuality: DownloadQuality = DownloadQuality.Original,
+        playbackPrepared: Boolean = false,
     ) : this(
         account = account,
         openStore = { DulcetDriverFactory(context.applicationContext).openDulcetDatabase() },
@@ -190,6 +192,7 @@ public class AndroidDownloadController internal constructor(
         artworkRoot = AndroidAccountData.artworkRootFor(context.applicationContext, account.providerInstanceId),
         validateIdentityBeforeTransfer = true,
         keepCover = { account, key -> AndroidArtworkRepository(context.applicationContext, account).load(key, PINNED_COVER_PIXELS) },
+        playbackPrepared = playbackPrepared,
         initialAllowMobileData = initialAllowMobileData,
         initialNetworkMetered = initialNetworkMetered,
         initialDownloadQuality = initialDownloadQuality,
@@ -222,7 +225,6 @@ public class AndroidDownloadController internal constructor(
     public fun refreshAccount(expected: PlaybackEndpointAccount): Boolean {
         if (!MediaBindingIdentity.isValidAccount(expected) ||
             !runBlocking(database) { acceptMediaAccount(expected) }) return false
-        AndroidPlaybackController.prepareForMediaBinding(expected)
         return runBlocking(database) {
             if (!acceptMediaAccount(expected)) return@runBlocking false
             if (account == expected) return@runBlocking true
@@ -269,7 +271,7 @@ public class AndroidDownloadController internal constructor(
     )
     private val mediaBinding = run {
         // Release on Main before entering the database executor: lease release reenters it.
-        AndroidPlaybackController.prepareForMediaBinding(account)
+        if (!playbackPrepared) AndroidPlaybackController.prepareForMediaBinding(account)
         runBlocking(database) {
             // Retire a different binding before acquiring its epoch, including direct constructors.
             instances.filter { it.providerInstanceId == account.providerInstanceId &&
@@ -1162,8 +1164,12 @@ public class AndroidDownloadController internal constructor(
                         private val released = java.util.concurrent.atomic.AtomicBoolean(false)
                         override fun close() {
                             if (!released.compareAndSet(false, true) || closed) return
-                            runBlocking(database) { if (!closed && engine.isMediaBindingCurrent()) { localLeases.remove(token); refreshProtection() } }
-                            scope.launch { reconcileMyLibrary(allowExpansion = false) }
+                            scope.launch(database) {
+                                if (closed || !engine.isMediaBindingCurrent()) return@launch
+                                localLeases.remove(token)
+                                refreshProtection()
+                                scope.launch { reconcileMyLibrary(allowExpansion = false) }
+                            }
                         }
                     }.also { acquired = it }
                 } else null
@@ -1189,15 +1195,23 @@ public class AndroidDownloadController internal constructor(
      * metadata yet. Read from the device alone, so the player names a downloaded song — restored
      * after a relaunch, or played offline — with no request.
      */
-    public suspend fun localTrack(rawId: String): AndroidTrack? {
-        if (!awaitReconciled()) return null
+    public suspend fun localTrack(rawId: String): AndroidTrack? = localTracks(setOf(rawId)).singleOrNull()
+
+    public suspend fun localTracks(rawIds: Set<String>): List<AndroidTrack> {
+        if (!awaitReconciled()) return emptyList()
         return withContext(database) {
-            if (closed || !engine.isMediaBindingCurrent() || engine.records(account.providerInstanceId).none { it.identity.rawId == rawId }) return@withContext null
-            val record = cache().track(rawId)?.record ?: return@withContext null
-            AndroidTrack(account.providerInstanceId, rawId, record.title, record.credits.firstOrNull()?.name,
-                record.albumTitle, record.durationMilliseconds, record.artworkKey, albumRawId = record.albumRawId,
-                artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
-                trackGainDb = record.trackGainDb, trackPeak = record.trackPeak)
+            if (closed || !engine.isMediaBindingCurrent()) return@withContext emptyList()
+            val present = engine.records(account.providerInstanceId).mapTo(mutableSetOf()) { it.identity.rawId }
+            if (present.isEmpty()) return@withContext emptyList()
+            val cache = cache()
+            rawIds.mapNotNull { rawId ->
+                if (rawId !in present) return@mapNotNull null
+                val record = cache.track(rawId)?.record ?: return@mapNotNull null
+                AndroidTrack(account.providerInstanceId, rawId, record.title, record.credits.firstOrNull()?.name,
+                    record.albumTitle, record.durationMilliseconds, record.artworkKey, albumRawId = record.albumRawId,
+                    artistRawId = record.credits.firstNotNullOfOrNull { it.artistRawId },
+                    trackGainDb = record.trackGainDb, trackPeak = record.trackPeak)
+            }
         }
     }
 
@@ -1224,8 +1238,9 @@ public class AndroidDownloadController internal constructor(
         instances -= this
         scope.cancel()
         closeNetworkAccess()
-        // The store is released on the database thread, after anything already queued there.
         CoroutineScope(database).launch {
+            scope.coroutineContext[Job]?.join()
+            runningTasks.first { it == 0 }
             try {
                 localLeases.clear()
                 refreshProtection()
@@ -1662,16 +1677,17 @@ public class AndroidDownloadController internal constructor(
 
     /** Protect current and next prepared files from cache eviction or Clear Cache. */
     public fun setProtectedRawIds(rawIds: Set<String>) {
-        if (closed || rawIds == protectedRawIds) return
-        val released = protectedRawIds - rawIds
-        runBlocking(database) {
-            protectedRawIds = rawIds.toSet()
+        if (closed) return
+        val next = rawIds.toSet()
+        scope.launch(database) {
+            if (closed || next == protectedRawIds) return@launch
+            val released = protectedRawIds - next
+            protectedRawIds = next
             refreshProtection()
-        }
-        // What Clear can free moves with what is protected.
-        scope.launch {
-            publish()
-            if (released.isNotEmpty()) reconcileMyLibrary(allowExpansion = false)
+            scope.launch {
+                publish()
+                if (released.isNotEmpty()) reconcileMyLibrary(allowExpansion = false)
+            }
         }
     }
 

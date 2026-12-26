@@ -93,3 +93,9 @@ fun closeLibraryReader(timeoutMillis: Long = 60_000) {
     AndroidLibraryReader.closeCurrent { closed = true }
     waitOnMain("library reader to close", timeoutMillis = timeoutMillis, pollMillis = 5) { closed }
 }
+
+fun com.legitimateapps.dulcet.playback.PlaybackService.ensurePlayback(): com.legitimateapps.dulcet.core.AndroidPlaybackController? {
+    val loading = preparePlayback()
+    waitOnMain("the saved playback account") { loading.isCompleted }
+    return kotlinx.coroutines.runBlocking { loading.await() }
+}

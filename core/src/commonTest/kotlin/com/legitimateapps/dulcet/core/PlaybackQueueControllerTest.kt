@@ -792,6 +792,23 @@ class PlaybackQueueControllerTest {
         } finally { fixture.driver.close() }
     }
 
+    @Test fun interruptedReplacementRestoresTheWholePreviousQueueAndSong() {
+        val fixture = fixture()
+        try {
+            fixture.controller.replaceAndStart(request(listOf("a", "b"), startIndex = 1))
+            fixture.driver.execute(null, "CREATE TRIGGER interrupt BEFORE UPDATE ON queue_state " +
+                "WHEN NEW.current_position = 2 BEGIN SELECT RAISE(ABORT, 'interrupted'); END", 0)
+            kotlin.test.assertFails {
+                fixture.controller.replaceAndStart(request(listOf("c", "d", "e"), startIndex = 2))
+            }
+            val db = DulcetDatabaseStore.open(fixture.driver).database
+            val restored = PlaybackQueueController(PersistentQueueStore(db), PersistentResumePositionStore(db),
+                PlaybackIdentitySource { it }).restoreCurrentPaused()
+            assertEquals(listOf("a", "b"), restored.snapshot.rawIds())
+            assertEquals("b", restored.startDirective?.itemId?.rawId)
+        } finally { fixture.driver.close() }
+    }
+
     private fun fixture(shuffleSeed: Int = 1): Fixture {
         val driver = createTestDriver()
         val database = DulcetDatabaseStore.open(driver).database

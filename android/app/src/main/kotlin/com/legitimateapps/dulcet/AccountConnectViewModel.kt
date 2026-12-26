@@ -9,6 +9,8 @@ import com.legitimateapps.dulcet.core.AccountConnector
 import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.library.StreamingServicesOwner
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import com.legitimateapps.dulcet.core.AndroidPlaybackStorage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,12 +68,14 @@ internal class AccountConnectViewModel internal constructor(
     accountData: AccountDataGateway = CoreAccountDataGateway(application),
     private val playbackRelease: PlaybackRelease = ServicePlaybackRelease(application),
     removalJournal: AccountRemovalJournal = AccountRemovalJournal(application),
+    private val accountDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Main.immediate,
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(
         application = application,
         gateway = CoreAccountConnectionGateway(),
         credentialStore = AndroidAccountCredentialStore(application),
         defaults = ActiveChannelDefaults,
+        accountDispatcher = AndroidPlaybackStorage.dispatcher,
     )
 
     val streaming = StreamingServicesOwner()
@@ -93,7 +97,9 @@ internal class AccountConnectViewModel internal constructor(
     private var joined: AccountConnectionRequest? = null
     /** The account whose saved password stands in the form, until somebody types one. */
     private var restored: StoredAccount? = null
-    fun savedAccounts(): List<StoredAccount> = runCatching { credentialStore.savedAccounts() }.getOrDefault(emptyList())
+    class Accounts(val active: StoredAccount?, val servers: List<StoredAccount>, val unreadable: Boolean)
+    val accounts = MutableStateFlow<Accounts?>(null)
+    private var accountRead: Job? = null
     fun addServer() {
         mutableAdding.value = true
         mutableState.value = AccountConnectUiState()
@@ -101,7 +107,7 @@ internal class AccountConnectViewModel internal constructor(
 
     /** The same page for the account that is open: its address and name stand there, and whoever gets in keeps what is here. */
     fun signInAgain() {
-        val saved = runCatching { credentialStore.load() }.getOrNull() ?: return
+        val saved = accounts.value?.active ?: return
         mutableAdding.value = true
         mutableState.value = AccountConnectUiState(saved.serverUrl, saved.username, allowLocalHttp = saved.allowLocalHttp)
     }
@@ -132,11 +138,7 @@ internal class AccountConnectViewModel internal constructor(
     )
 
     init {
-        // Before anything is restored: a credential whose sign-out the previous process began is
-        // deleted here, synchronously, so no screen reads it. The rest of that removal, and the sweep
-        // of other accounts' data, run in the background (AccountSignOut.resumeInterrupted).
-        signOut.resumeInterrupted()
-        restoreSavedAccount()
+        restoreSavedAccount(launching = true)
     }
 
     /**
@@ -193,7 +195,9 @@ internal class AccountConnectViewModel internal constructor(
                 ),
                 { request ->
                     if (untouched == null) gateway.connect(request)
-                    else gateway.connectAgain(request, runCatching { credentialStore.acceptedServerIdentity(untouched) }.getOrDefault(untouched.serverIdentity))
+                    else gateway.connectAgain(request, withContext(accountDispatcher) {
+                        runCatching { credentialStore.acceptedServerIdentity(untouched) }.getOrDefault(untouched.serverIdentity)
+                    })
                 },
                 credentialStore,
                 stillWanted = { submittedGeneration == connectionGeneration },
@@ -201,13 +205,17 @@ internal class AccountConnectViewModel internal constructor(
                 joined = joined,
                 endKey = { endKeyLater(getApplication(), it) },
             )
-            if (submittedGeneration != connectionGeneration) return@launch
+            if (submittedGeneration != connectionGeneration) {
+                if (outcome is AccountConnectOutcome.Connected) restoreSavedAccount()
+                return@launch
+            }
             if (outcome == AccountConnectOutcome.Superseded) {
                 mutableState.update { it.copy(status = AccountConnectStatus.Idle) }
                 connectionJob = null
                 return@launch
             }
             if (outcome is AccountConnectOutcome.Connected) {
+                restoreSavedAccount(fillForm = false)
                 mutableAdding.value = false
                 if (isDeviceKey(submitted.password)) musicStaysAt.value = staysAt
                 staysAt = null
@@ -239,19 +247,32 @@ internal class AccountConnectViewModel internal constructor(
         }
     }
 
-    private fun restoreSavedAccount() {
-        try {
-            val saved = credentialStore.load() ?: return
-            restored = saved.takeUnless { it.holdsDeviceKey }
-            mutableState.value = AccountConnectUiState(
-                serverUrl = saved.serverUrl,
-                username = saved.username,
-                password = if (saved.holdsDeviceKey) "" else saved.password,
-                allowLocalHttp = saved.allowLocalHttp,
-                status = AccountConnectStatus.Saved(saved.serverName),
-            )
-        } catch (_: CredentialStoreException) {
-            mutableState.update { it.copy(status = AccountConnectStatus.Unreadable) }
+    private fun restoreSavedAccount(launching: Boolean = false, fillForm: Boolean = true) {
+        accountRead?.cancel()
+        accounts.value = null
+        accountRead = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            val snapshot = withContext(accountDispatcher) {
+                if (launching) {
+                    signOut.resumeInterrupted()
+                    getApplication<Application>().getSharedPreferences("dulcet.ui", 0).all
+                }
+                val active = runCatching { credentialStore.load() }
+                val servers = if (active.getOrNull() == null) emptyList()
+                    else runCatching { credentialStore.savedAccounts() }.getOrDefault(emptyList())
+                Accounts(active.getOrNull(), servers, active.exceptionOrNull() is CredentialStoreException)
+            }
+            val saved = snapshot.active
+            if (fillForm && saved != null) {
+                restored = saved.takeUnless { it.holdsDeviceKey }
+                mutableState.value = AccountConnectUiState(
+                    serverUrl = saved.serverUrl,
+                    username = saved.username,
+                    password = if (saved.holdsDeviceKey) "" else saved.password,
+                    allowLocalHttp = saved.allowLocalHttp,
+                    status = AccountConnectStatus.Saved(saved.serverName),
+                )
+            } else if (snapshot.unreadable) mutableState.update { it.copy(status = AccountConnectStatus.Unreadable) }
+            accounts.value = snapshot
         }
     }
 

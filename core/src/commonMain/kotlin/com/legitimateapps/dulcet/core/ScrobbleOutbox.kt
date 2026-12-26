@@ -368,6 +368,8 @@ internal class ScrobbleOutboxDeliveryWorker(
                     entry.toSubmittedPlay()
                 }
                 val sent = sender.send(ScrobbleEndpointRequest(event))
+                // Shutdown joins this worker before closing the store. Acknowledge a confirmed
+                // send even during cancellation so the next owner won't submit it again.
                 if (sent is ScrobbleSendResult.Failed) currentCoroutineContext().ensureActive()
                 when (sent) {
                     is ScrobbleSendResult.Sent -> {
@@ -379,6 +381,7 @@ internal class ScrobbleOutboxDeliveryWorker(
                         delivered += 1
                         nextRetryAt = null
                         nextRetryIsTransportOnly = false
+                        currentCoroutineContext().ensureActive()
                     }
                     is ScrobbleSendResult.Failed -> {
                         val failed = outbox.recordFailedAttempt(entry)

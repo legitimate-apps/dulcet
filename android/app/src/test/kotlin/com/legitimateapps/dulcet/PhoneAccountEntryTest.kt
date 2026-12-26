@@ -2,10 +2,12 @@ package com.legitimateapps.dulcet
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import org.junit.Before
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -21,6 +23,11 @@ import kotlin.test.Test
 @Config(application = AndroidSearchTestApplication::class)
 class PhoneAccountEntryTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    /** The saved account is read behind the first frame. */
+    @Before fun theAppHasOpened() = compose.waitUntil(10_000) {
+        compose.onAllNodesWithTag("search.open").fetchSemanticsNodes().isNotEmpty()
+    }
 
     @Test fun theSearchRootKeepsTheAccountEntry() {
         compose.onNodeWithTag("search.open").performClick()

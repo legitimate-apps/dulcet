@@ -7,6 +7,10 @@ import com.legitimateapps.dulcet.library.SavedAccountConnection
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 internal object AccountEnrollment {
@@ -60,10 +64,16 @@ public suspend fun connectAndSaveAccount(
 ): AccountConnectOutcome {
     // Preserve the selection snapshot across authentication. The confirmed canonical principal,
     // origin and server identity decide continuity; typed case and password refresh do not.
-    val previousActive = try { store.load() } catch (_: CredentialStoreException) { null }
-    val savedAccounts = try { store.savedAccounts() } catch (_: CredentialStoreException) { emptyList() }
+    val (previousActive, savedAccounts) = withContext(NonCancellable) {
+        store.onStorage {
+            val active = try { store.load() } catch (_: CredentialStoreException) { null }
+            val accounts = try { store.savedAccounts() } catch (_: CredentialStoreException) { emptyList() }
+            active to accounts
+        }
+    }
     var outcome: AccountConnectOutcome? = null
     try {
+        if (!stillWanted()) return AccountConnectOutcome.Superseded
         return connectAndSave(request, connect, store, stillWanted, replacement, checkLibrary, previousActive, savedAccounts).also { outcome = it }
     } finally {
         // The key just saved is held. The server may also just be out of reach; then it is tried again from the form.
@@ -127,10 +137,12 @@ private suspend fun connectAndSave(
                     identity.canonicalServerUrl(it.serverUrl) == identity.canonicalServerUrl(result.account.normalizedBaseUrl) &&
                         (it.username == username || (it == previousActive && it.username == request.username && it.password == request.password))
                 }
-                if (store.load() != previousActive) return AccountConnectOutcome.Superseded
-                var previousIdentity = previous?.let(store::acceptedServerIdentity).orEmpty()
+                if (store.onStorage { store.load() } != previousActive) return AccountConnectOutcome.Superseded
+                var previousIdentity = store.onStorage { previous?.let(store::acceptedServerIdentity).orEmpty() }
                 if (previous != null && policy.mayHoldTheSameLibrary(previousIdentity, result.account.serverIdentity)) {
-                    val error = checkLibrary(previous, request.copy(serverUrl = previous.serverUrl), result.account.serverIdentity)
+                    val error = store.onStorage {
+                        checkLibrary(previous, request.copy(serverUrl = previous.serverUrl), result.account.serverIdentity)
+                    }
                     if (!stillWanted()) return AccountConnectOutcome.Superseded
                     if (error == null) previousIdentity = result.account.serverIdentity
                     else if (error != DomainError.Protocol.ServerIdentityChanged) return AccountConnectOutcome.Failed(error)
@@ -157,17 +169,28 @@ private suspend fun connectAndSave(
                 if (!stillWanted()) return AccountConnectOutcome.Superseded
                 val enroll = 1 in result.account.capabilities.extensions["dulcetRoutes"].orEmpty() &&
                     confirmed.serverUrl.startsWith("https://")
-                val continued = if (continuesSaved) {
-                    store.saveAuthenticatedContinuation(requireNotNull(previous), confirmed, enroll)
-                } else null
-                val saved = if (continued != null) {
-                    if (continued.id != store.activeAccountId() && store.activate(continued.id) == null)
-                        return AccountConnectOutcome.PersistenceFailed
-                    continued
-                } else store.saveAdditional(confirmed, enroll)
-                // The person chose Connect: the library this opens reads the server (spec §13.1).
+                val attempt = currentCoroutineContext().job
+                // Cancellation can withdraw a queued save. Once committed, deliver its result even
+                // if Cancel arrived during the write or on the way back to the form.
+                val saved = withContext(NonCancellable) {
+                    store.onStorage {
+                        if (!attempt.isActive) return@onStorage null
+                        if ((previous == null || continuesSaved || previous != previousActive) &&
+                            store.load() != previousActive) return@onStorage null
+                        val continued = if (continuesSaved)
+                            store.saveAuthenticatedContinuation(requireNotNull(previous), confirmed, enroll) else null
+                        if (continued == null) store.saveAdditional(confirmed, enroll)
+                        else {
+                            if (continued.id != store.activeAccountId() && store.activate(continued.id) == null)
+                                throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
+                            continued
+                        }
+                    }
+                } ?: return AccountConnectOutcome.Superseded
                 SavedAccountConnection.connectedOnTheForm(saved.id)
-                if (continued != null && store is AndroidAccountCredentialStore) store.resumeDownloads(saved.id)
+                if (continuesSaved && store is AndroidAccountCredentialStore) {
+                    afterwards.launch(Dispatchers.IO) { runCatching { store.resumeDownloads(saved.id) } }
+                }
                 if (enroll) AccountEnrollment.start(store, saved.id, request)
                 AccountConnectOutcome.Connected(serverName, result.account.normalizedBaseUrl)
             } catch (_: CredentialStoreException) {

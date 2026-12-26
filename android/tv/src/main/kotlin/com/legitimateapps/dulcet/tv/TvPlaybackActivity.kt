@@ -129,9 +129,14 @@ class TvPlaybackActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) accept(intent)
-        val account = runCatching { ProductionSearchHostDependencies.loadAccount(this) }.getOrNull()
         setContent {
             TvTheme {
+                val loaded by androidx.compose.runtime.produceState<Result<SearchAccount?>?>(null) {
+                    value = kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) {
+                        runCatching { ProductionSearchHostDependencies.loadAccount(this@TvPlaybackActivity) }
+                    }
+                }
+                val account = (loaded ?: return@TvTheme).getOrNull()
                 val playback = rememberPlaybackController()
                 controller = playback
                 val request by pending.collectAsStateWithLifecycle()

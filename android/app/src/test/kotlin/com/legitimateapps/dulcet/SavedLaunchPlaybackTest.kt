@@ -85,6 +85,7 @@ class SavedLaunchPlaybackTest {
     private fun launch(account: SearchAccount): AndroidPlaybackController {
         val controller = Robolectric.buildService(PlaybackService::class.java).create().also { service = it }
         controller.get().onBind(Intent(PlaybackService.LOCAL_BIND))
+        waitOnMain("the saved queue") { controller.get().playback != null }
         val playback = assertNotNull(controller.get().playback, "the service builds the saved account's controller")
         val dependencies = object : SearchHostDependencies {
             override fun loadAccount(context: Context): SearchAccount = account

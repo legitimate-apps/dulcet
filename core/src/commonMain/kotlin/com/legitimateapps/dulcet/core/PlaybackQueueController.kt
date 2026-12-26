@@ -358,7 +358,7 @@ internal class PlaybackQueueController(
             else -> request.items.take(selectedOriginalIndex).count { canPlayItem(it.itemId) }
         }
         val state = QueueState(
-            order = QueueOrder(serverId, ordered, entries.playlistCopies()),
+            order = QueueOrder(serverId, ordered, entries),
             currentIndex = currentIndex,
             repeatMode = repeatMode,
             shuffleState = if (request.shuffle) QueueShuffleState.Enabled else QueueShuffleState.Disabled,
@@ -451,7 +451,7 @@ internal class PlaybackQueueController(
         autoplayEnabled = enabled
         autoplayGeneration++
         val serverId = queues.activeServerId() ?: return emptyTransition()
-        if (!enabled) removeUpcomingAutoplay(serverId)
+        if (!enabled) queues.removeUpcomingAutoplay(serverId)
         return editedTransition()
     }
 
@@ -460,10 +460,11 @@ internal class PlaybackQueueController(
      * once: the owner answers it with [appendAutoplay], and a request that found nothing is not
      * repeated until the queue changes at its end.
      */
-    fun takeAutoplayRequest(): PlaybackAutoplayRequest? {
+    fun takeAutoplayRequest(deviceOnly: Boolean = false): PlaybackAutoplayRequest? {
         // Asked on every publication: read the queue only when it was written since the last read.
         val state = queues.loadActive() ?: return null
         val key = state.autoplayKey() ?: return null
+        if (deviceOnly && (state.station != null || key == emptyDeviceAutoplayKey)) return null
         if (key == takenAutoplayKey && key != retryableAutoplayKey) return null
         takenAutoplayKey = key
         retryableAutoplayKey = null
@@ -547,8 +548,19 @@ internal class PlaybackQueueController(
             return null
         }
         val request = takeAutoplayRequest() ?: return null
+        return finishDeviceAutoplay(request, songs)
+    }
+
+    fun finishDeviceAutoplay(request: PlaybackAutoplayRequest, songs: List<DeviceSong>): DeviceAutoplayAnswer? {
+        val state = queues.loadActive() ?: return null
+        if (!state.awaitsAnswer(request.key)) return null
+        if (songs.isEmpty()) {
+            releaseAutoplayRequest(request.key)
+            emptyDeviceAutoplayKey = retryableAutoplayKey
+            return null
+        }
         val items = songs.map {
-            PlaybackQueueItem(ProviderItemId(serverId, it.rawId), it.durationMilliseconds?.milliseconds, it.albumRawId)
+            PlaybackQueueItem(ProviderItemId(request.seed.providerInstanceId, it.rawId), it.durationMilliseconds?.milliseconds, it.albumRawId)
         }
         return DeviceAutoplayAnswer(appendAutoplay(request.key, items), songs)
     }
@@ -704,15 +716,6 @@ internal class PlaybackQueueController(
         val station = station ?: return null
         if (stopPoint == PlaybackStopPoint.EndOfQueue || currentIndex == null) return null
         return "$autoplayGeneration:station:${station.session}:${station.nextOffset}"
-    }
-
-    private fun removeUpcomingAutoplay(serverId: ServerId) {
-        val state = queues.load(serverId)
-        val current = state.currentIndex ?: -1
-        val removed = state.entries.drop(current + 1)
-            .filter { it.addedBy == QueueAddedBy.Autoplay }
-            .mapTo(mutableSetOf(), QueueEntry::queueEntryId)
-        if (removed.isNotEmpty()) queues.removeAll(serverId, removed)
     }
 
     /** Moves an entry to [toIndex] in the listener-visible order. The current session continues. */
@@ -1159,7 +1162,6 @@ internal class PlaybackQueueController(
         autoplayGeneration++
         if (enabled) {
             // A shuffled queue says what plays after it; AutoPlay's own picks do not belong in it.
-            removeUpcomingAutoplay(serverId)
             queues.enableShuffle(serverId, shuffleRandom)
         } else {
             queues.disableShuffle(serverId)
@@ -1177,10 +1179,9 @@ internal class PlaybackQueueController(
             QueueRepeatMode.All -> QueueRepeatMode.One
             QueueRepeatMode.One -> QueueRepeatMode.Off
         }
-        queues.setRepeatMode(serverId, next)
+        if (next == QueueRepeatMode.Off) queues.setRepeatMode(serverId, next)
+        else queues.removeUpcomingAutoplay(serverId, repeat = next)
         autoplayGeneration++
-        // Repeat already says what plays after the queue, so AutoPlay's picks leave it.
-        if (next != QueueRepeatMode.Off) removeUpcomingAutoplay(serverId)
         return editedTransition()
     }
 
