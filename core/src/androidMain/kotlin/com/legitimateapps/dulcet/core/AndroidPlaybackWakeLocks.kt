@@ -171,8 +171,10 @@ internal class AndroidPlaybackOutputGuard(
             .setAudioAttributes(PlatformAudioAttributes.Builder().setUsage(PlatformAudioAttributes.USAGE_MEDIA)
                 .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC).build())
             .setOnAudioFocusChangeListener(focusListener, main).build()
-        if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        // AudioManager registers the listener even when the system refuses focus.
         focusRequest = request
-        return true
+        if (manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return true
+        release()
+        return false
     }
 }
