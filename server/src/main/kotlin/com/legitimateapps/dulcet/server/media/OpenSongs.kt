@@ -45,8 +45,16 @@ internal class OpenSongs(
         }
     }
 
-    inner class Song internal constructor(private val key: Key, private val entry: Entry) : AutoCloseable {
+    inner class Song internal constructor(internal val key: Key, private val entry: Entry) : AutoCloseable {
         private var closed = false
+
+        fun share(): Song = synchronized(entries) {
+            entry.readers++
+            entry.turn++
+            Song(key, entry)
+        }
+
+        fun hasOtherReaders(): Boolean = synchronized(entries) { entry.readers > 1 }
 
         fun read(buffer: ByteBuffer, position: Long): Int {
             val at = buffer.position()

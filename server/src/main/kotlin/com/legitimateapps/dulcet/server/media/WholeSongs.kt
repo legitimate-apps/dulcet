@@ -5,10 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -19,35 +17,46 @@ import java.nio.file.Path
 internal class WholeSongs(private val songs: OpenSongs) {
     private val scope = CoroutineScope(Dispatchers.IO)
     private val turns = Semaphore(4)
-    private val lately = LinkedHashMap<Path, Long>()
+    private val lately = LinkedHashMap<OpenSongs.Key, Long>()
 
-    /** Comes back once the song is open: ffmpeg, which opens it for itself, must not do so at the same moment ([OpenSongs]). */
-    suspend fun read(path: Path) = withContext(Dispatchers.IO) {
-        // A song that can't be opened is told by whoever answers the request.
-        val song = try { songs.open(path) } catch (_: IOException) { return@withContext }
-        val now = System.nanoTime()
-        val first = synchronized(lately) {
-            lately.values.removeIf { now - it > LATELY_NANOS }
-            lately.putIfAbsent(path, now) == null
+    /** A converter opens its own input. Hold a reader for it only once a cache miss needs encoding. */
+    inner class Conversion(private val path: Path) : AutoCloseable {
+        private var reader: OpenSongs.Song? = null
+
+        fun start() {
+            if (reader == null) reader = try { open(path) } catch (_: IOException) { null }
         }
-        if (!first) return@withContext song.close()
+
+        override fun close() { reader?.close() }
+    }
+
+    fun open(path: Path, ahead: Boolean = true): OpenSongs.Song {
+        val reader = songs.open(path)
+        if (!ahead || reader.key.size > MOST) return reader
+        val now = System.nanoTime()
+        synchronized(lately) {
+            lately.values.removeIf { now - it > LATELY_NANOS }
+            if (lately.putIfAbsent(reader.key, now) != null) return reader
+        }
+        val song = reader.share()
         scope.launch {
             song.use {
                 turns.withPermit {
-                    runCatching {
-                        if (Files.size(path) > MOST) return@runCatching
+                    val complete = runCatching {
                         val piece = ByteBuffer.allocate(1 shl 20)
                         var position = 0L
-                        while (true) {
+                        while (position < song.key.size && song.hasOtherReaders()) {
                             val read = song.read(piece.clear(), position)
                             if (read < 0) break
                             position += read
                         }
-                    }.onFailure { synchronized(lately) { lately.remove(path) } }
+                        position == song.key.size
+                    }.getOrDefault(false)
+                    if (!complete) synchronized(lately) { lately.remove(song.key, now) }
                 }
             }
         }
-        Unit
+        return reader
     }
 
     private companion object {

@@ -227,7 +227,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder, scanner).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val transcodeCache: Path = config.dataFolder.resolve("cache").resolve("transcode")
-    internal val openSongs = com.legitimateapps.dulcet.server.media.OpenSongs()
+    private val openSongs = com.legitimateapps.dulcet.server.media.OpenSongs()
     internal val wholeSongs = com.legitimateapps.dulcet.server.media.WholeSongs(openSongs)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
     private var loudness: com.legitimateapps.dulcet.server.media.Loudness? = null
