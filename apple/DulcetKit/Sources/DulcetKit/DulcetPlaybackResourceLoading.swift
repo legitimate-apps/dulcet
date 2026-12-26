@@ -1849,9 +1849,7 @@ private struct PlaybackCapacity: Sendable {
     let generation: UInt64
 
     func deferIfBusy(_ start: @escaping @Sendable () -> Void) -> Bool {
-        guard let deadline = owner?.retryNotBefore else { return false }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline, execute: start)
-        return true
+        owner?.deferIfBusy(generation: generation, start) ?? true
     }
 
     func record(_ response: HTTPURLResponse, confirmed: Bool) {
@@ -1900,7 +1898,17 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         return remaining > 0 ? .now() + remaining : nil
     }
 
-    var retryNotBefore: DispatchTime? { lock.withLock { capacityDeadline } }
+    func deferIfBusy(generation: UInt64, _ start: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            guard !cancelled, completion != nil, generation == attemptGeneration || generation == beside?.generation else { return true }
+            // A parallel refusal can arrive after the retry was scheduled, even during authorization.
+            let deadline = capacityDeadline
+            guard waitFitsLocked(deadline, generation: generation) else { return true }
+            guard let deadline else { return false }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline, execute: start)
+            return true
+        }
+    }
 
     func clearRefusal(generation: UInt64) {
         lock.withLock { refusals[generation] = nil }
@@ -2139,19 +2147,23 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         }
     }
 
-    private func scheduleLocked(deadline: DispatchTime, generation: UInt64, _ work: @escaping @Sendable () -> Void) {
-        // The policy checked the ordinary delay. The later of that and every refusal must
-        // fit, including on Play after firstLoss has been adjusted for the pause.
+    private func waitFitsLocked(_ deadline: DispatchTime?, generation: UInt64) -> Bool {
+        guard let firstLoss, let until = refusals.values.max() else { return true }
         let now = ProcessInfo.processInfo.systemUptime
-        if let firstLoss, let until = refusals.values.max(), until > now, until - min(now, firstLoss) > budget {
-            let remaining = (until - now).rounded(.up)
-            // Play can be holding the resource lock that completion takes.
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.completeAttempt(.failed(error: .serverBusy(retryAfter: remaining), refreshReason: nil),
-                                      generation: generation)
-            }
-            return
+        let elapsed = max(0, (pausedAt ?? now) - firstLoss)
+        let remaining = max(0, until - now)
+        let wait = deadline.map { max(0, Double($0.uptimeNanoseconds) - Double(DispatchTime.now().uptimeNanoseconds)) / 1e9 } ?? 0
+        guard elapsed + max(remaining, wait) > budget else { return true }
+        // Play can be holding the resource lock that completion takes.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.completeAttempt(.failed(error: .serverBusy(retryAfter: remaining.rounded(.up)), refreshReason: nil),
+                                  generation: generation)
         }
+        return false
+    }
+
+    private func scheduleLocked(deadline: DispatchTime, generation: UInt64, _ work: @escaping @Sendable () -> Void) {
+        guard waitFitsLocked(deadline, generation: generation) else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lock.lock()
