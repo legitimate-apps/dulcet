@@ -414,6 +414,7 @@ public class AndroidPlaybackController internal constructor(
     private val startWakeLock = AndroidPlaybackStartWakeLock(playbackContext)
     private val waitingGuard: AndroidPlaybackWaitingGuard = AndroidPlaybackWaitingGuard(playbackContext, startWakeLock,
         onPause = { if (!closed) pause() },
+        onDuck = ::setDucked,
         onInterrupted = { interrupted ->
             if (closed) return@AndroidPlaybackWaitingGuard
             if (interrupted) {
@@ -460,6 +461,7 @@ public class AndroidPlaybackController internal constructor(
         }
     private val sessionBridge = if (boundaries?.player == null) AndroidSwitchingSessionPlayer(initialPlayer) else null
     private val exo: Player get() = engine.player
+    private fun setDucked(ducked: Boolean) { if (!closed) engine.setDucked(ducked) }
     private fun activeReadAheadBytes(): Long = when {
         !wantsPlay -> 0L
         isAndroidDataSaverActive(playbackContext) -> BEGINNING_PREFETCH_BYTES

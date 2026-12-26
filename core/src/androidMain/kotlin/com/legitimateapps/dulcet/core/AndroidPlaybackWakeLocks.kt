@@ -66,6 +66,7 @@ internal class AndroidPlaybackWaitingGuard(
     private val context: Context,
     private val wakeLock: AndroidPlaybackStartWakeLock,
     private val onPause: () -> Unit,
+    private val onDuck: (Boolean) -> Unit,
     private val onInterrupted: (Boolean) -> Unit,
 ) {
     private var wakeHold: Long? = null
@@ -81,6 +82,8 @@ internal class AndroidPlaybackWaitingGuard(
         val guard = opening ?: AndroidPlaybackOutputGuard(context, onPause)
         output = guard
         guard.onPause = onPause
+        guard.onDuck = onDuck
+        if (guard.isDucked) onDuck(true)
         guard.onInterrupted = { interrupted ->
             updateWakeLock()
             onInterrupted(interrupted)
@@ -118,6 +121,13 @@ internal class AndroidPlaybackOutputGuard(
     var onPause: () -> Unit,
 ) {
     var onInterrupted: (Boolean) -> Unit = {}
+    var onDuck: (Boolean) -> Unit = {}
+    var isDucked = false
+        private set(value) {
+            if (field == value) return
+            field = value
+            onDuck(value)
+        }
     var isInterrupted = false
         private set(value) {
             if (field == value) return
@@ -139,8 +149,12 @@ internal class AndroidPlaybackOutputGuard(
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (active) when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> onPause()
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> isInterrupted = true
-            AudioManager.AUDIOFOCUS_GAIN -> isInterrupted = false
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> isInterrupted = true
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> isDucked = true
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                isDucked = false
+                isInterrupted = false
+            }
         }
     }
 
@@ -159,6 +173,7 @@ internal class AndroidPlaybackOutputGuard(
     fun release() {
         if (!active) return
         active = false
+        isDucked = false
         if (noisyRegistered) { noisyRegistered = false; runCatching { appContext.unregisterReceiver(noisyReceiver) } }
         focusRequest?.let { runCatching { audioManager?.abandonAudioFocusRequest(it) } }
         focusRequest = null

@@ -50,6 +50,7 @@ internal class AndroidMedia3Engine(
         gaplessPreloaded?.attemptId == attemptId && !terminal && !released
     private var fadeStarted = 0L
     private var fadeLength = 0L
+    private var focusGain = 1.0
     private var sleepGain = 1.0
     private var userVolume = 1.0
     // Smooth the overlap independently of the slower core progress/reporting sampler.
@@ -68,12 +69,14 @@ internal class AndroidMedia3Engine(
         }
     }
     internal fun setCrossfade(milliseconds: Long) { overlapMilliseconds = milliseconds.coerceIn(0, 12_000) }
+    internal fun setDucked(ducked: Boolean) { focusGain = if (ducked) 0.2 else 1.0; applyGains() }
     internal fun setSleepGain(gain: Double) { sleepGain = gain.coerceIn(0.0, 1.0); applyGains() }
     private fun applyGains() {
         val fraction = if (tail == null || fadeLength == 0L) 1.0 else
             ((monotonicMillis() - fadeStarted).toDouble() / fadeLength).coerceIn(0.0, 1.0)
-        player.volume = (userVolume * sleepGain * fraction).toFloat()
-        tail?.volume = (userVolume * sleepGain * (1.0 - fraction)).toFloat()
+        val volume = userVolume * sleepGain * focusGain
+        player.volume = (volume * fraction).toFloat()
+        tail?.volume = (volume * (1.0 - fraction)).toFloat()
         if (fraction >= 1.0) releaseTail()
     }
     private fun releaseTail() { handler.removeCallbacks(fader); tail?.release(); tail = null }
