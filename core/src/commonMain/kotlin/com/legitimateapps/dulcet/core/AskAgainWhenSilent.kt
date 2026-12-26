@@ -4,13 +4,13 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.time.TimeSource
 
 /**
  * Asks, and asks once more beside it on a connection that is known to work: a phone that has gone from Wi-Fi to a mast
@@ -32,16 +32,19 @@ internal suspend fun <T> askAgainWhenSilent(
     changed: () -> Long = ConnectionNetworkEvents::generation,
     lose: (since: Long) -> Unit = ConnectionNetworkEvents::connectionLost,
     ping: suspend () -> Boolean,
+    signals: NetworkSignals = ConnectionNetworkEvents.signals,
+    clock: TimeSource = TimeSource.Monotonic,
     ask: suspend (again: Boolean, answering: () -> Unit) -> T,
 ): T = coroutineScope {
     val lostBefore = lost()
     val changedBefore = changed()
     val answers = Channel<Pair<Boolean, Result<T>>>(2)
+    val wake = Channel<Unit>(Channel.CONFLATED)
     val answering = AtomicBoolean(false)
     val askedAgain = AtomicBoolean(false)
     suspend fun answer(again: Boolean) {
         val result = try {
-            Result.success(ask(again) { answering.store(true) })
+            Result.success(ask(again) { if (answering.compareAndSet(false, true)) wake.trySend(Unit) })
         } catch (failure: Throwable) {
             currentCoroutineContext().ensureActive()
             Result.failure(failure)
@@ -50,16 +53,25 @@ internal suspend fun <T> askAgainWhenSilent(
     }
     launch { answer(again = false) }
     launch {
-        var quiet = 0L
-        var waited = 0L
+        val start = clock.markNow()
+        var quietSince = start
         var last = heard()
-        while (lost() == lostBefore && waited < BUSY_MILLIS && quiet < if (changed() == changedBefore) SILENT_MILLIS else CHANGED_MILLIS) {
-            delay(STEP_MILLIS)
+        while (!answering.load() && lost() == lostBefore) {
+            val network = changed()
+            val limit = if (network == changedBefore) SILENT_MILLIS else CHANGED_MILLIS
+            val left = minOf(
+                limit - quietSince.elapsedNow().inWholeMilliseconds,
+                BUSY_MILLIS - start.elapsedNow().inWholeMilliseconds,
+            )
+            if (left <= 0) break
+            signals.await(left, wake) {
+                answering.load() || lost() != lostBefore || changed() != network || heard() != last
+            }
             val now = heard()
-            waited += STEP_MILLIS
-            quiet = if (now == last) quiet + STEP_MILLIS else 0
+            if (now != last) quietSince = clock.markNow()
             last = now
         }
+        if (answering.load()) return@launch
         turn.withLock {
             var pingWait = PING_AGAIN_MILLIS
             var lastChanged = changed()
@@ -69,19 +81,14 @@ internal suspend fun <T> askAgainWhenSilent(
                     lastChanged = nowChanged
                     pingWait = PING_AGAIN_MILLIS
                 }
-                var left = pingWait
-                while (left > 0 && !answering.load() && lost() == lostBefore) {
-                    val step = minOf(left, STEP_MILLIS)
-                    delay(step)
-                    left -= step
-                    val seen = changed()
-                    if (seen != lastChanged) {
-                        lastChanged = seen
-                        pingWait = PING_AGAIN_MILLIS
-                        break
-                    }
+                val woke = signals.await(pingWait, wake, bytes = false) {
+                    answering.load() || lost() != lostBefore || changed() != lastChanged
                 }
-                if (left <= 0) pingWait = minOf(pingWait * 2, PING_MAX_MILLIS)
+                if (!woke) pingWait = minOf(pingWait * 2, PING_MAX_MILLIS)
+                else if (changed() != lastChanged) {
+                    lastChanged = changed()
+                    pingWait = PING_AGAIN_MILLIS
+                }
             }
         }
         if (answering.load()) return@launch
@@ -100,7 +107,6 @@ internal suspend fun <T> askAgainWhenSilent(
     result.getOrThrow()
 }
 
-private const val STEP_MILLIS = 500L
 private const val SILENT_MILLIS = 3_000L
 private const val CHANGED_MILLIS = 1_000L
 private const val BUSY_MILLIS = 5_000L

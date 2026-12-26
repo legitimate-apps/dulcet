@@ -23,7 +23,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -312,6 +311,7 @@ internal class LibraryReader(
     }
 
     private val probeNow = Channel<Unit>(Channel.CONFLATED)
+    private var probeRequested = false
     private var askedOnOpen: ComparableTimeMark? = null
 
     /** A page served from cache has no request of its own to notice the server is back. Many shelves open at once ask once. */
@@ -319,6 +319,7 @@ internal class LibraryReader(
         if (!online || !foreground || !serverUnreachable) return
         if (askedOnOpen?.let { it.elapsedNow() < 1.seconds } == true) return
         askedOnOpen = config.monotonic.markNow()
+        probeRequested = true
         probeNow.trySend(Unit)
     }
 
@@ -402,12 +403,11 @@ internal class LibraryReader(
         while (foreground && online && serverUnreachable) {
             val heard = ConnectionNetworkEvents.heardCount()
             val gen = ConnectionNetworkEvents.generation()
-            var left = wait
-            while (left > 0 && ConnectionNetworkEvents.heardCount() == heard && ConnectionNetworkEvents.generation() == gen) {
-                val step = minOf(left, SILENCE_STEP_MILLIS)
-                if (withTimeoutOrNull(step) { probeNow.receive() } != null) break
-                left -= step
+            ConnectionNetworkEvents.signals.await(wait, probeNow) {
+                probeRequested || ConnectionNetworkEvents.heardCount() != heard ||
+                    ConnectionNetworkEvents.generation() != gen
             }
+            probeRequested = false
             // The ping's own answer has cleared the flag by then. Other bytes, which can answer for it, clear nothing.
             launch { if (serverAnswersPing() == true) setServerUnreachable(false, republish = true) }
             wait = if (ConnectionNetworkEvents.generation() != gen) {
@@ -465,10 +465,10 @@ internal class LibraryReader(
                 null
             }
         }
-        var left = config.serverProbeTimeoutMillis
-        while (left > 0 && ping.isActive && ConnectionNetworkEvents.heardCount() == heard) {
-            withTimeoutOrNull(minOf(left, SILENCE_STEP_MILLIS)) { ping.join() }
-            left -= SILENCE_STEP_MILLIS
+        val finished = Channel<Unit>(Channel.CONFLATED)
+        ping.invokeOnCompletion { finished.trySend(Unit) }
+        ConnectionNetworkEvents.signals.await(config.serverProbeTimeoutMillis, finished) {
+            !ping.isActive || ConnectionNetworkEvents.heardCount() != heard
         }
         ping.cancel()
         if (!gateway && ConnectionNetworkEvents.heardCount() != heard) true else says
@@ -507,13 +507,9 @@ internal class LibraryReader(
     private fun watchSilence() {
         if (silence != null || !online || !foreground || serverUnreachable || serverProbe != null) return
         silence = scope.launch {
-            var quiet = 0L
-            var heard = ConnectionNetworkEvents.heardCount()
-            while (quiet < patienceMillis) {
-                delay(minOf(SILENCE_STEP_MILLIS, config.silentRequestMillis))
-                val now = ConnectionNetworkEvents.heardCount()
-                quiet = if (now == heard) quiet + SILENCE_STEP_MILLIS else 0
-                heard = now
+            while (true) {
+                val heard = ConnectionNetworkEvents.heardCount()
+                if (!ConnectionNetworkEvents.signals.await(patienceMillis) { ConnectionNetworkEvents.heardCount() != heard }) break
             }
             silence = null
             suspectServerUnreachable()
@@ -1701,7 +1697,7 @@ internal class LibraryReader(
         val before = sessionEpoch?.let { ScanStatusReading(it.lastScan, it.scanning) }
         if (watched) startedWaiting()
         val response = try {
-            request().also { ConnectionNetworkEvents.heard() }
+            request().also { if (watched || !it.statusCode.isGatewayStatus) ConnectionNetworkEvents.heard() }
         } catch (cancelled: CancellationException) {
             currentCoroutineContext().ensureActive()
             if (outbox) throw cancelled
@@ -2924,9 +2920,6 @@ internal val LIBRARY_BUSY_CAP: Duration = 5.minutes
 
 /** The doublings after which the floor is past [LIBRARY_BUSY_CAP] anyway; bounds the shift. */
 private const val BUSY_MAX_DOUBLINGS = 16
-
-/** How often a silent line is looked at for a sign of the server. */
-private const val SILENCE_STEP_MILLIS = 1_000L
 
 /** The longest a silent line is given, once the server has answered for it more than once. */
 private const val SILENCE_MAX_MILLIS = 24_000L
