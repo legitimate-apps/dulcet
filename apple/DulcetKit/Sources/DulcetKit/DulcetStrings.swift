@@ -1262,6 +1262,15 @@ enum DulcetLinks {
 // MARK: Letting another device in
 
 extension DulcetStrings {
+    static let demoTry = text("demo.try", "Try with Demo Music")
+    static let demoNote = text("demo.note", "14 free albums. No server needed.")
+    static let demoName = text("demo.name", "Demo Music")
+    static let demoEnd = text("demo.end", "Connect Your Server")
+    static let demoFull = text("demo.full", "The demo is full right now. Try again later.")
+    static let demoOver = text("demo.over", "This demo has ended.")
+    static let demoUnreachable = text("demo.unreachable", "Can’t reach the demo. Check your internet connection.")
+    static let demoRandom = text("demo.random", "Explore")
+    static let demoNewest = text("demo.newest", "New")
     static let joinTitle = text("join.title", "Sign In with Another Device")
     static let joinNote = text("join.note", "If Dulcet is already signed in on another device, you only need a six-digit code.")
     static let joinOpenThere = text("join.open", "On the device that’s signed in, open Account in Dulcet and choose Add a Device.")

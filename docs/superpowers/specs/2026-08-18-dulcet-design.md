@@ -9043,6 +9043,17 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25 — "Try with Demo Music": a guest account for people without a server (§22.3).** The sign-in page and the
+signed-out Home offer it on iPhone, iPad and Mac. One tap sends `POST /guest` to the project's public demo server
+(`dulcet-demo.legitimateapps.com`), which answers with a name and a password; the app then signs in with them over OpenSubsonic
+like any other account. PROD still ships no preconfigured server: the address field stays empty, nothing is contacted before
+the tap, and the address is a constant of `DulcetDemoMusic` that no channel default can reach. Each guest has changes of their
+own, deleted a day after they last used them. The server lets in 800 new guests a day; after that the button says that the demo is
+full. For a guest, Account shows "Demo Music" and "Connect Your Server", which signs out without a question and takes the
+demo's queue, downloads and history with it. OBSERVED on a Mac and an iPhone 18 Pro Max simulator: the tap, the guest's Home,
+a song playing on the iPhone, Account as a guest, and back to an empty sign-in page. On the Mac also Account while the demo
+can't be reached. ASSUMED: Home by itself once the sign-in is through, and the line on a full day.
+
 **2026-12-25: A server that restarts or asks for quiet is "not now" (§16.14, §18.6).** A 503 with `Retry-After` is
 `Server.Busy` for reads: an endpoint whose name begins with `get` or `search`, `ping`, `listenNow`, a stream's first answer
 and a cover. Writes keep their status. A gateway's own page (502, 503 or 504, or a CDN's 520 to 524 and 530) never makes a
