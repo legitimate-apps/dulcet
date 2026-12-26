@@ -2662,11 +2662,11 @@ public class AndroidPlaybackController internal constructor(
         prefetchResources.keys.filterNot { it in retainedAttempts }.forEach { prefetchResources.remove(it)?.close() }
         streamResources.keys.filterNot { it in retainedAttempts }.forEach { streamResources.remove(it)?.close() }
         preparedRawIds.keys.retainAll(retainedAttempts)
-        localLeases.keys.filterNot { it in retainedAttempts }.forEach { localLeases.remove(it)?.close() }
         localPlans?.setProtectedRawIds(buildSet {
             activePlan?.androidItemId?.rawId?.let(::add)
             preloadAttempt?.let(preparedRawIds::get)?.let(::add)
         })
+        localLeases.keys.filterNot { it in retainedAttempts }.forEach { localLeases.remove(it)?.close() }
         val current = session?.let { metadata[it.itemId] } ?: if (autoplayWait != null)
             snapshot.currentIndex?.let { metadata[snapshot.entries[it].itemId] } else null
         if (publishedEntries !== snapshot.entries) {

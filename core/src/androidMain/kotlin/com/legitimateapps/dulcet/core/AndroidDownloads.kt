@@ -1168,8 +1168,12 @@ public class AndroidDownloadController internal constructor(
                         private val released = java.util.concurrent.atomic.AtomicBoolean(false)
                         override fun close() {
                             if (!released.compareAndSet(false, true) || closed) return
-                            runBlocking(database) { if (!closed && engine.isMediaBindingCurrent()) { localLeases.remove(token); refreshProtection() } }
-                            scope.launch { reconcileMyLibrary(allowExpansion = false) }
+                            scope.launch(database) {
+                                if (closed || !engine.isMediaBindingCurrent()) return@launch
+                                localLeases.remove(token)
+                                refreshProtection()
+                                scope.launch { reconcileMyLibrary(allowExpansion = false) }
+                            }
                         }
                     }.also { acquired = it }
                 } else null
@@ -1675,16 +1679,17 @@ public class AndroidDownloadController internal constructor(
 
     /** Protect current and next prepared files from cache eviction or Clear Cache. */
     public fun setProtectedRawIds(rawIds: Set<String>) {
-        if (closed || rawIds == protectedRawIds) return
-        val released = protectedRawIds - rawIds
-        runBlocking(database) {
-            protectedRawIds = rawIds.toSet()
+        if (closed) return
+        val next = rawIds.toSet()
+        scope.launch(database) {
+            if (closed || next == protectedRawIds) return@launch
+            val released = protectedRawIds - next
+            protectedRawIds = next
             refreshProtection()
-        }
-        // What Clear can free moves with what is protected.
-        scope.launch {
-            publish()
-            if (released.isNotEmpty()) reconcileMyLibrary(allowExpansion = false)
+            scope.launch {
+                publish()
+                if (released.isNotEmpty()) reconcileMyLibrary(allowExpansion = false)
+            }
         }
     }
 
