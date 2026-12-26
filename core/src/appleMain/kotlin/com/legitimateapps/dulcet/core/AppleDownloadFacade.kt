@@ -194,6 +194,7 @@ public class ApplePlaylistDownloadDto internal constructor(
     public val songsKnown: Boolean,
     public val errorKind: String?,
     public val waitingForWiFiCount: Int = 0,
+    public val failedCount: Int = 0,
 )
 
 public class AppleDownloadedTrackAssetDto internal constructor(
@@ -705,19 +706,24 @@ public class AppleDownloadClient(
             credentialGeneration, wallClockMilliseconds)
         val db = requireNotNull(database).database
         db.transaction {
-            val priorState = policy.record(identity)?.state
-            policy.prepareManualRetryIfNeeded(identity, wallClockMilliseconds)
+            startOver(identity, wallClockMilliseconds)
             val row = policy.enqueue(request)
-            if (downloadNow) {
-                authorizeMeteredDownload(row, wallClockMilliseconds)
-            } else if (row.state == DownloadState.Queued &&
-                priorState in setOf(DownloadState.Interrupted, DownloadState.Complete, DownloadState.Stale)) {
-                // An explicit restart is a new intent, even when storage reuses the row.
-                clearMeteredOverride(row.downloadId)
-            }
+            if (downloadNow) authorizeMeteredDownload(row, wallClockMilliseconds)
         }
         true
     } catch (_: Throwable) { false }
+
+    /** Download was tapped for a song that was asked for before, alone or with its playlist. */
+    private fun startOver(identity: DownloadIdentity, wallClockMilliseconds: Long) {
+        val policy = requireNotNull(engine)
+        val priorState = policy.record(identity)?.state
+        val row = policy.prepareManualRetryIfNeeded(identity, wallClockMilliseconds) ?: return
+        if (row.state == DownloadState.Queued &&
+            priorState in setOf(DownloadState.Interrupted, DownloadState.Complete, DownloadState.Stale)) {
+            // An explicit restart is a new intent, even when storage reuses the row.
+            clearMeteredOverride(row.downloadId)
+        }
+    }
 
     /** A playlist override covers its current pending songs. Later additions follow the current network setting. */
     public fun allowPlaylistDownloadsNow(playlistId: String, wallClockMilliseconds: Long): Boolean = try {
@@ -1550,7 +1556,7 @@ public class AppleDownloadClient(
             waitingForWiFiPredicate(allowAutomaticDownloads, retained = true),
         )
         ApplePlaylistDownloadDto(summary.wanted, summary.automatic, summary.songCount, summary.downloadedCount,
-            summary.pendingCount, summary.songsKnown, null, summary.waitingForWiFiCount)
+            summary.pendingCount, summary.songsKnown, null, summary.waitingForWiFiCount, summary.failedCount)
     } catch (_: Throwable) { ApplePlaylistDownloadDto(false, false, 0, 0, 0, false, "persistence") }
 
     /** Download a playlist, or remove its download, then queue or release its songs at once. */
@@ -1559,6 +1565,7 @@ public class AppleDownloadClient(
         requireReconciled()
         val policy = requireNotNull(offline)
         policy.setPlaylistDownload(account.providerInstanceId, playlistId, wanted, wallClockMilliseconds)
+        if (wanted) policy.failedPlaylistDownloads(account.providerInstanceId, playlistId).forEach { startOver(it, wallClockMilliseconds) }
         val changed = policy.reconcileFromSeenCache(account.providerInstanceId, credentialGeneration, wallClockMilliseconds,
             allowNewDownloads = allowNewDownloads)
         AppleOfflineLibraryChangeDto(changed.removed.map { it.downloadId.value }, true, null)

@@ -3776,7 +3776,8 @@ off; with it on, every account playlist is projected except one whose download t
 off, releases only songs no other playlist, My Library member or explicit download still holds.
 Unknown playlist membership never releases a downloaded playlist's songs. A playlist page shows
 progress from the core's count of the playlist's songs, those whose retained file is here (a
-streamed copy never counts) and those still queued or running.
+streamed copy never counts) and those still queued or running. Once nothing is on its way and songs
+have used up their tries, it offers Download again, and that starts them over as their own rows do.
 
 **OBSERVED** (2026-11-24, unit tests `PlaylistDownloadTest`, `PlaylistDownloadSettleTest`): a
 playlist the person adds a song to on this device queues that song at the next projection; removing

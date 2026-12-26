@@ -59,7 +59,12 @@ public data class PlaylistDownloadSummary(
     val songsKnown: Boolean,
     /** Pending songs currently held because automatic downloads are waiting for Wi-Fi. */
     val waitingForWiFiCount: Int = 0,
-)
+    /** Songs that aren't here and have used up their tries. */
+    val failedCount: Int = 0,
+) {
+    /** Nothing is on its way any more and songs have failed: only another Download brings them. */
+    val hasGivenUp: Boolean get() = wanted && pendingCount == 0 && failedCount > 0
+}
 public data class ArtworkCacheBudgetPlan(
     val targetEvictableBytes: Long,
     val protectedArtworkKeys: List<String>,
@@ -189,13 +194,11 @@ internal class OfflineLibraryPolicy(
         var downloaded = 0
         var pending = 0
         var waitingForWiFi = 0
+        var failed = 0
         val retained = engine.retainedRecordsForItems(serverId, songs).groupBy { it.identity.rawId }
         retained.values.forEach { rows ->
             when {
-                rows.any {
-                    (it.state == DownloadState.Complete || it.state == DownloadState.Stale) &&
-                        engine.files.destinationMatchesMetadata(it)
-                } -> downloaded++
+                rows.any(::isHere) -> downloaded++
                 rows.any {
                     (it.state == DownloadState.Queued || it.state == DownloadState.Downloading || it.state == DownloadState.Interrupted) &&
                         !engine.isRetryExhausted(it)
@@ -205,6 +208,7 @@ internal class OfflineLibraryPolicy(
                         waitingForWiFi++
                     }
                 }
+                rows.any(engine::isRetryExhausted) -> failed++
             }
         }
         return PlaylistDownloadSummary(
@@ -215,11 +219,20 @@ internal class OfflineLibraryPolicy(
             pendingCount = pending,
             songsKnown = listed && playlistId !in projection.missingDetails,
             waitingForWiFiCount = waitingForWiFi,
+            failedCount = failed,
         )
     }
 
+    private fun isHere(row: DownloadRecord): Boolean =
+        (row.state == DownloadState.Complete || row.state == DownloadState.Stale) && engine.files.destinationMatchesMetadata(row)
+
     internal fun knownPlaylistTrackIds(serverId: String, playlistId: String): Set<String> =
         playlistTracks(serverId) { it == playlistId }.tracks.keys
+
+    /** What another Download of the playlist starts over: its songs that aren't here and have used up their tries. */
+    internal fun failedPlaylistDownloads(serverId: String, playlistId: String): List<DownloadIdentity> =
+        engine.retainedRecordsForItems(serverId, knownPlaylistTrackIds(serverId, playlistId)).groupBy { it.identity.rawId }.values
+            .filter { rows -> rows.none(::isHere) }.flatten().filter(engine::isRetryExhausted).map { it.identity }
 
     /** Incomplete expansion may ADD resolved songs, but cannot remove unresolved album children. */
     fun reconcileAutomaticDownloads(

@@ -78,11 +78,13 @@ public struct DulcetPlaylistDownload: Sendable, Equatable {
     public var songsKnown: Bool
     /// Pending songs currently held on cellular until Wi-Fi is available.
     public var waitingForWiFiCount: Int
+    /// Songs that aren't here and have used up their tries.
+    public var failedCount: Int
     /// This device is full.
     public var lacksSpace = false
 
     public init(wanted: Bool, automatic: Bool = false, songCount: Int = 0, downloadedCount: Int = 0,
-                pendingCount: Int = 0, songsKnown: Bool = true, waitingForWiFiCount: Int = 0) {
+                pendingCount: Int = 0, songsKnown: Bool = true, waitingForWiFiCount: Int = 0, failedCount: Int = 0) {
         self.wanted = wanted
         self.automatic = automatic
         self.songCount = songCount
@@ -90,10 +92,13 @@ public struct DulcetPlaylistDownload: Sendable, Equatable {
         self.pendingCount = pendingCount
         self.songsKnown = songsKnown
         self.waitingForWiFiCount = waitingForWiFiCount
+        self.failedCount = failedCount
     }
 
     /// Every song the device knows is here.
     public var isComplete: Bool { wanted && songsKnown && songCount > 0 && downloadedCount >= songCount }
+    /// Nothing is on its way any more and songs have failed: only another Download brings them.
+    public var hasGivenUp: Bool { wanted && !isComplete && pendingCount == 0 && failedCount > 0 }
     /// Songs wait for room on this device.
     public var isWaitingForSpace: Bool { wanted && !isComplete && lacksSpace && pendingCount > waitingForWiFiCount }
     /// Songs are held on cellular waiting for Wi-Fi.

@@ -1417,7 +1417,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             downloadedCount: Int(value.downloadedCount),
             pendingCount: Int(value.pendingCount),
             songsKnown: value.songsKnown,
-            waitingForWiFiCount: Int(value.waitingForWiFiCount)
+            waitingForWiFiCount: Int(value.waitingForWiFiCount),
+            failedCount: Int(value.failedCount)
         )
         download.lacksSpace = hold == .deviceFull
         // Songs of it that are here stay; the others can be asked for, like any playlist's.
