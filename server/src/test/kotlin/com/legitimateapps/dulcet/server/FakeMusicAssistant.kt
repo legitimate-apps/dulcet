@@ -21,6 +21,7 @@ internal class FakeMusicAssistant : AutoCloseable {
     }
     private lateinit var players: Players
     private val playing = mutableMapOf<String, String>()
+    val reloads = CopyOnWriteArrayList<String>()
     val plays = CopyOnWriteArrayList<String>()
     @Volatile var status: (String) -> Int = { 200 }
 
@@ -50,6 +51,7 @@ internal class FakeMusicAssistant : AutoCloseable {
             "auth/users" -> """[{"user_id":"member"}]"""
             "auth/token/create" -> "\"listener\""
             "config/providers" -> sources.values.joinToString(",", "[", "]")
+            "config/providers/reload" -> { reloads += args.text("instance_id")!!; "null" }
             "config/providers/get" -> sources.getValue(args.text("instance_id")!!)
             "config/providers/get_entries", "providers/manifests" -> "[]"
             "player_queues/play_media" -> {

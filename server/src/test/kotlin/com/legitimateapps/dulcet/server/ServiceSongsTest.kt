@@ -8,6 +8,11 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 
@@ -17,6 +22,7 @@ class ServiceSongsTest {
             "", user, "tidal", "$instance://track/$track", track, "artist", "", 100.0, null, null, null, false, null,
         ))
         suspend fun play(id: String) = client.get("/rest/stream?u=listener&p=password&v=1.16.1&c=test&f=json&id=$id")
+        suspend fun errorCode(id: String) = client.rest("stream", "listener", "password", "id" to id)["error"]!!.jsonObject["code"]!!.jsonPrimitive.int
     }
 
     private fun station(block: suspend Station.() -> Unit) {
@@ -46,5 +52,36 @@ class ServiceSongsTest {
         assertEquals("x".repeat(256), play(other).bodyAsText())
         assertEquals("x".repeat(256), play(first).bodyAsText())
         assertEquals(listOf("first", "other", "busy", "first"), assistant.plays.map { it.substringAfterLast('/') })
+    }
+
+    @Test fun `only a missing recording is a missing song`() = station {
+        assistant.status = { 404 }
+        assertEquals(70, errorCode(song("gone")))
+        assertEquals(1, assistant.plays.size)
+        assistant.status = { if (assistant.plays.size == 2) 503 else 200 }
+        assertEquals("x".repeat(256), play(song("back")).bodyAsText())
+        assertEquals(3, assistant.plays.size)
+    }
+
+    @Test fun `a service in trouble gets one retry per song and new songs keep coming`() = station {
+        val next = song("next")
+        ctx.db.write { execute("INSERT INTO service_pick(user_id,song_id,weight,seen) VALUES(?,?,1,?)", user, next, System.currentTimeMillis()) }
+        for (code in listOf(429, 502)) {
+            assistant.status = { code }
+            assertEquals(0, errorCode(song("$code")))
+        }
+        assertEquals(4, assistant.plays.size)
+        assertEquals(listOf(next), ctx.serviceSongs.station(user, "discovery", "now", 1, 0, 1, { emptyList() }, { emptyList() }))
+        assertTrue(assistant.reloads.isEmpty())
+    }
+
+    @Test fun `two different songs refused at sign-in have their connection checked`() = station {
+        assistant.status = { 401 }
+        val first = song("first")
+        repeat(2) { assertEquals(0, errorCode(first)) }
+        assertTrue(assistant.reloads.isEmpty())
+        assertEquals(0, errorCode(song("second")))
+        withTimeout(5_000) { while (assistant.reloads.isEmpty()) delay(10) }
+        assertEquals(listOf("tidal-a"), assistant.reloads.toList())
     }
 }
