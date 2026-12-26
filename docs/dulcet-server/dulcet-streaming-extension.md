@@ -70,7 +70,9 @@ within eight seconds. A new `session` of that station then opens with it.
 **One particular song.** `findDulcetStreamingSongs` takes `songs`, in the body of a POST, a JSON array of up to 25 the library
 lacks, in the order they would play: `key`, the app's own to know the song again, `artist`, `title`, and where known `isrc`, `disc` and
 `track` (positive integers, starting at 1), and `duration` in seconds (also accepted as `seconds`).
-Album matches require the track artist and use each recording only once. It answers as soon as the first of them is settled, within eight seconds: `found[]` with `key` and the `song`, which plays
+Album matches use each recording once. An exact ISRC wins. Otherwise the track artist must match
+unless one recording of that title and version on the album matches both disc and track numbers
+and the two known lengths agree within four seconds. It answers as soon as the first of them is settled, within eight seconds: `found[]` with `key` and the `song`, which plays
 like one of Radio's; `waiting[]`, the keys still being looked for, to be asked for again; and `missing[]`, those no connected
 service has. With `album` beside them, a JSON object with `title`, `artist` and
 optionally `tracks`, the album is looked for and the songs on it, which asks a service twice instead of once for each song.

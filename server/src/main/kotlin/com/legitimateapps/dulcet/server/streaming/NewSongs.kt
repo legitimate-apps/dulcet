@@ -405,14 +405,19 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         if (row.isrc != null) found.firstOrNull { isrc(it).equals(row.isrc, true) }?.let { return it }
         fun fits(track: JsonObject, key: String, wanted: Int?) =
             wanted == null || (track[key] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }?.let { it == wanted } != false
-        // On an album the title and the place say which one it is; the length only tells two of them apart.
         val titled = found.filter { track ->
             SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(title(track), row.title) &&
                 (position != null || abs(seconds(track) - row.seconds) <= 4) &&
                 fits(track, "disc_number", position?.disc) && fits(track, "track_number", position?.track)
         }
         val theirs = titled.filter { track -> track["artists"].objects().any { SongTitles.sameArtist(name(it), row.artist) } }
-        return theirs.ifEmpty { titled.takeIf { position?.track != null && it.size == 1 }.orEmpty() }.minByOrNull { if (row.seconds == 0) 0.0 else abs(seconds(it) - row.seconds) }
+        if (theirs.isNotEmpty()) return theirs.minByOrNull { if (row.seconds == 0) 0.0 else abs(seconds(it) - row.seconds) }
+        if (position?.disc == null || position.track == null || row.seconds <= 0) return null
+        return titled.singleOrNull {
+            (it["disc_number"] as? JsonPrimitive)?.intOrNull == position.disc &&
+                (it["track_number"] as? JsonPrimitive)?.intOrNull == position.track &&
+                seconds(it) > 0 && abs(seconds(it) - row.seconds) <= 4
+        }
     }
 
     /** The songs of one album, each at the first service whose edition has it, for each of [rows] its own or null; nothing where no service has the album. */

@@ -67,7 +67,7 @@ class ServiceSongsTest {
 
     @Test fun `two performers on a compilation get their own recordings of the same title`() = station {
         fun item(id: String, artist: String, track: Int) = j("name" to "Home", "artists" to listOf(j("name" to artist)),
-            "provider_mappings" to listOf(j("provider_instance" to "tidal-a", "item_id" to id)), "track_number" to track)
+            "provider_mappings" to listOf(j("provider_instance" to "tidal-a", "item_id" to id)), "track_number" to track, "disc_number" to 1, "duration" to 180)
         assistant.setup = { command, _ -> when (command) {
             "music/search" -> 200 to j("albums" to listOf(item("album", "Various", 0))).toString()
             "music/albums/album_tracks" -> 200 to listOf(item("a", "First", 1), item("b", "Second", 2), item("c", "First", 3)).toString()
@@ -76,6 +76,11 @@ class ServiceSongsTest {
         val rows = listOf(AskedSong("two", "Second", "Home", null, null), AskedSong("three", "First", "Home", null, null, track = 3))
         val answer = ctx.serviceSongs.look(user, rows, AskedAlbum("Home", "Various", 3))
         assertEquals(listOf("b", "c"), answer.found.map { it.second.uri.substringAfterLast('/') })
+        val other = AskedSong("one", "Another", "Home", 180, null, disc = 1, track = 1)
+        suspend fun match(song: AskedSong) = ctx.serviceSongs.look(user, listOf(song), AskedAlbum("Home", "Various", 3)).found
+        assertTrue(match(other.copy(disc = null)).isEmpty())
+        assertTrue(match(other.copy(seconds = 200)).isEmpty())
+        assertEquals("a", match(other).single().second.uri.substringAfterLast('/'))
     }
 
     @Test fun `a late library count cannot bring back listening history after disconnect`() = station {
