@@ -3218,7 +3218,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            let session = transition.snapshot?.currentSession,
            session.attemptId == attemptID.rawValue {
             noteRecoveryProgress(attemptID: attemptID, mediaPosition: mediaPosition, entryID: session.queueEntryId, beganProgress: false)
-            if deferredPreloadAttempt == attemptID.rawValue, routePlaybackWanted, !isTooEarlyToPreload(session) {
+            if deferredPreloadAttempt == attemptID.rawValue, routePlaybackWanted,
+               !isTooEarlyToPreload(session, kbps: currentRead.flatMap(playedRate) ?? 0) {
                 requestPreloadIfNeeded()
             }
             if routePlaybackWanted, networkAvailable, serverAvailable,
@@ -3741,9 +3742,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     /// The one that plays has enough in hand for the next one to begin: the engine makes that one wait as soon as it hasn't.
-    private func isTooEarlyToPreload(_ session: ApplePlaybackCoreSessionDto) -> Bool {
+    /// On a line that hardly carries it, nothing is enough: what the next one takes doesn't come back.
+    private func isTooEarlyToPreload(_ session: ApplePlaybackCoreSessionDto, kbps: Int32) -> Bool {
         session.durationMilliseconds - session.positionMilliseconds > Self.preloadWindowMilliseconds && engine.linkRoom != .all
-            && engine.loadedUntil - Double(session.positionMilliseconds) / 1_000 < DulcetAVPlayerEngine.plentyInHand
+            && (Int64(recentSpeed()) * 2 < 3 * Int64(kbps)
+                || engine.loadedUntil - Double(session.positionMilliseconds) / 1_000 < DulcetAVPlayerEngine.plentyInHand)
+    }
+
+    private func playedRate(_ read: DulcetQualityRead) -> Int32? {
+        read.quality == .original ? sourceRates[read.track.id] : Self.kbps(read.quality)
     }
 
     private func requestPreloadIfNeeded() {
@@ -3757,8 +3764,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // item a head start until it has plenty, or the final 18 s (12 s fade + 6 s to open).
         // Check the controller clock again after a seek, never start a wall timer.
         if let read = currentRead, read.attempt == session.attemptId,
-           nextStreamingQuality == .automatic, isTooEarlyToPreload(session),
-           let rate = read.quality == .original ? sourceRates[read.track.id] : Self.kbps(read.quality),
+           nextStreamingQuality == .automatic, let rate = playedRate(read), isTooEarlyToPreload(session, kbps: rate),
            Int64(recentSpeed()) < 3 * Int64(rate) {
             deferredPreloadAttempt = session.attemptId
             return
