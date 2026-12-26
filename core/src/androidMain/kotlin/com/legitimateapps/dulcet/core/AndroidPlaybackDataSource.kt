@@ -864,5 +864,6 @@ internal val ANDROID_PLAYBACK_CREDENTIAL_QUERY_NAMES = AuthenticationParameter.e
         AuthenticationParameter.SaltedToken -> "t"
         AuthenticationParameter.Salt -> "s"
         AuthenticationParameter.LegacyPassword -> "p"
+        AuthenticationParameter.ApiKey -> "apikey"
     }
 }.toSet()

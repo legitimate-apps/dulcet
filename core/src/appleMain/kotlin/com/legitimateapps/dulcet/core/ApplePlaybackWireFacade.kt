@@ -413,7 +413,7 @@ public class ApplePlaybackWireClient(
             is RedirectPolicyDecision.Reject -> if (
                 decision.reason == RedirectRejectionReason.CrossOrigin
             ) {
-                ApplePlaybackRedirectDecisionDto("strip", listOf("u", "t", "s"))
+                ApplePlaybackRedirectDecisionDto("strip", listOf("u", "t", "s", "apiKey"))
             } else {
                 ApplePlaybackRedirectDecisionDto("reject", emptyList())
             }

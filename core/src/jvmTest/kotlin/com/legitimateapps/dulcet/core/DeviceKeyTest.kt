@@ -13,6 +13,7 @@ class DeviceKeyTest {
         val asked = CopyOnWriteArrayList<Asked>()
         var rest = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"dulcet","serverVersion":"1","openSubsonic":true,
             "openSubsonicExtensions":[{"name":"formPost","versions":[1]}],"user":{"username":"sam"}}}"""
+        var refuseSalt = false
         var status = 200
         var discovery = 200
         var redirect: String? = null
@@ -23,7 +24,9 @@ class DeviceKeyTest {
                 val found = call.requestURI.path == "/.well-known/dulcet"
                 val to = redirect?.takeIf { !found && call.requestURI.path.startsWith("/rest") }
                 to?.let { call.responseHeaders.add("Location", it) }
-                val body = (if (found) """{"standard":"dulcet","server":{"instanceId":"$instance"}}""" else rest).encodeToByteArray()
+                val refused = refuseSalt && asked.last().query.contains("t=")
+                val body = (if (refused) """{"subsonic-response":{"status":"failed","error":{"code":40}}}"""
+                    else if (found) """{"standard":"dulcet","server":{"instanceId":"$instance"}}""" else rest).encodeToByteArray()
                 call.sendResponseHeaders(if (to != null) 307 else if (found) discovery else status, body.size.toLong())
                 call.responseBody.use { it.write(body) }
             }
@@ -65,6 +68,26 @@ class DeviceKeyTest {
             assertEquals(if (open) null else "Bearer $key", asked.authorization, asked.path)
             val sent = (asked.query + "&" + asked.body).split("&").map { it.substringBefore("=") }
             assertTrue(sent.none { it in setOf("u", "t", "s", "p", "apiKey") } && secret !in asked.query + asked.body, asked.path)
+        }
+    }
+
+    @Test fun onlyAnAdvertisedPlayerKeyReplacesARefusedPasswordAndSignsMediaAlone() = Server().use { server ->
+        server.refuseSalt = true
+        server.rest = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome",
+            "openSubsonicExtensions":[],"tokenInfo":{"username":"listener"},"user":{"username":"listener"}}}"""
+        val input = request(server).copy(password = "nds_fixture")
+        fun signIn() = runBlocking { AccountConnector().connect(input) }
+        assertEquals(DomainError.Auth.InvalidCredentials, signIn().error())
+        assertTrue(server.asked.none { "apiKey" in it.query })
+        server.rest = server.rest.replace("[]", """[{"name":"apiKeyAuthentication","versions":[1]}]""")
+        val account = assertIs<AccountConnectionResult.Connected>(signIn()).account
+        assertEquals("listener", account.canonicalUsername)
+        val saved = account.passwordPrefix + input.password
+        val client = AuthenticatedEndpointClient(AuthenticatedEndpointCredentials(server.base, "listener", saved, true), "test")
+        val media = try { runBlocking { client.prepareGetRequest("stream", mapOf("id" to "1")).url } } finally { client.close() }
+        for (query in server.asked.takeLast(3).map { it.query } + media.substringAfter('?')) {
+            assertTrue("apiKey=nds_fixture" in query)
+            assertTrue(query.split("&").none { it.substringBefore("=") in setOf("u", "t", "s", "p") })
         }
     }
 

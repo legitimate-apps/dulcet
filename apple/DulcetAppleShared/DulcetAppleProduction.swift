@@ -1079,7 +1079,8 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
                     ),
                     normalizedServerURL: account.normalizedBaseUrl,
                     canonicalUsername: account.canonicalUsername,
-                    serverIdentity: account.serverIdentity
+                    serverIdentity: account.serverIdentity,
+                    passwordPrefix: account.passwordPrefix
                 )))
                 return
             }

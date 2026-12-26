@@ -2057,7 +2057,7 @@ internal fun canonicalListKey(endpoint: String, parameters: Map<String, String>)
     }
 }
 
-private val LIST_KEY_EXCLUDED_PARAMETERS = setOf("offset", "size", "count", "u", "t", "s", "p", "v", "c", "f")
+private val LIST_KEY_EXCLUDED_PARAMETERS = setOf("offset", "size", "count", "u", "t", "s", "p", "apiKey", "v", "c", "f")
 
 private fun encodeListKeyComponent(value: String): String = buildString {
     value.forEach { character ->
