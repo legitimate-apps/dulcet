@@ -647,6 +647,7 @@ extension DulcetPresentationStore {
             sourceID: sourceID,
             sourceDisplayName: sourceName,
             startIndex: resolvedStart,
+            isSongChosen: !shuffle && (start != nil || startIndex != nil),
             shuffle: shuffle
         ))
     }

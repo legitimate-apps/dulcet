@@ -1407,6 +1407,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 sourceID: album.id,
                 sourceDisplayName: album.title,
                 startIndex: index,
+                isSongChosen: true,
                 shuffle: false
             ))
         case let .downloadTrack(id):
