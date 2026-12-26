@@ -64,7 +64,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     func replay(plays: Bool)
     func pickedQueue()
     func pickedEntry()
-    func queueChanged(removing ids: [String], clear: Bool)
+    func queueChanged(removing ids: [String], clear: Bool, page: Bool)
     func moved(_ ids: [String])
     func shuffled()
     func songFailed()
@@ -279,8 +279,9 @@ public enum DulcetListenWait: Equatable, Sendable {
         show(force: true)
     }
 
-    func queueChanged(removing ids: [String], clear: Bool = false) {
-        guard active, !needsQueue, let rows = player?.listenRows else { return }
+    func queueChanged(removing ids: [String], clear: Bool = false, page: Bool = false) {
+        guard active, !needsQueue, let rows = player?.listenRows, rows.current == queue.state.current else { return }
+        let continueAfterEnd = page && supplies && queue.state.finished && !hasNext && rows.plays
         let revision = queue.state.revision
         if clear {
             remaining = []
@@ -290,6 +291,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         }
         addNewRows(rows)
         refill()
+        if continueAfterEnd, let next = queue.state.upcoming.first { return advance(to: next, plays: true, ended: true) }
         if queue.state.revision != revision {
             onSend?(queue.state)
             show(force: clear)
@@ -344,7 +346,7 @@ public enum DulcetListenWait: Equatable, Sendable {
         let before = queue.state
         let reply = queue.receive(state)
         guard before != queue.state else { return }
-        if before.listID != queue.state.listID || !supplies {
+        if before.listID != queue.state.listID || !supplies || queue.state.source?.continuesList == false {
             feeder?.stop()
             remaining = []
         }

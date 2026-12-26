@@ -2132,8 +2132,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case .jump: break
         case let .move(id, _): listenLink?.moved([id.rawValue])
         case let .moveEntries(ids, _): listenLink?.moved(ids.map(\.rawValue))
-        case let .removeEntries(ids): listenLink?.queueChanged(removing: ids.map(\.rawValue), clear: false)
-        default: listenLink?.queueChanged(removing: [], clear: intent == .clearUpcoming)
+        case let .removeEntries(ids): listenLink?.queueChanged(removing: ids.map(\.rawValue), clear: false, page: false)
+        case .goOn: listenLink?.queueChanged(removing: [], clear: false, page: true)
+        default: listenLink?.queueChanged(removing: [], clear: intent == .clearUpcoming, page: false)
         }
         listenRefreshPreload()
         return true
@@ -2342,7 +2343,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, station: DulcetStationQueue?, supplies: Bool, start: Bool, plays: Bool) {
-        for row in rows { catalog[row.track.id] = row.track }
+        for row in rows where catalog[row.track.id] == nil { catalog[row.track.id] = row.track }
         let request = ApplePlaybackQueueRequestDto(
             items: rows.map { Self.queueItem($0.track) }, sourceKind: DulcetPlaybackQueueSourceKind.library.rawValue,
             sourceRawId: nil, sourceDisplayName: DulcetPlaybackStrings.listeningTogether, startIndex: Int32(index),
@@ -3325,7 +3326,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if !enabled && transition.snapshot?.station == nil { cancelAutoplay(clearRetry: false) }
             let remaining = Set(listenRows?.rows.map(\.id) ?? [])
             applyEdit(transition)
-            listenLink.queueChanged(removing: automatic.filter { !remaining.contains($0) }, clear: false)
+            listenLink.queueChanged(removing: automatic.filter { !remaining.contains($0) }, clear: false, page: false)
             return
         }
         let preference = listeningSettings?.listeningPreference
@@ -3406,6 +3407,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// server, never anywhere else. Where the server can't be asked, songs on this device carry on;
     /// with none here, the request waits.
     private func serviceAutoplay() {
+        if let listenLink, !listenLink.supplies || listenLink.waiting != nil { return }
         if answerAutoplayFromDevice() { return }
         guard !autoplayAccessRefused, autoplayToken == nil, routePlaybackWanted,
               networkAvailable, wireClient != nil, let account,
@@ -3493,7 +3495,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func applyPage(_ transition: ApplePlaybackQueueTransitionDto) -> Bool {
         let accepted = applyEdit(transition)
-        if accepted, transition.startDirective == nil { listenLink?.queueChanged(removing: [], clear: false) }
+        if accepted, transition.startDirective == nil { listenLink?.queueChanged(removing: [], clear: false, page: true) }
         return accepted
     }
 

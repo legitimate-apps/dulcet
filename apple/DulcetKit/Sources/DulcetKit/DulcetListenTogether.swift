@@ -86,6 +86,7 @@ public struct DulcetListenSource: Codable, Equatable, Sendable {
     let server: String
     var station: DulcetStationQueue?
     var feed: Data?
+    var continuesList = true
 }
 
 /// One listener's change to the shared queue.
@@ -181,7 +182,9 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             finished = true
             playing = false
         case .clearUpcoming:
-            source = nil
+            source?.station = nil
+            source?.feed = nil
+            source?.continuesList = false
             entries = Array(entries.dropLast(upcoming.count))
         case let .shuffle(ids, enabled):
             if enabled {
