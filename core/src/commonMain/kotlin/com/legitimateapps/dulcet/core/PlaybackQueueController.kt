@@ -225,7 +225,7 @@ internal class PlaybackQueueController(
         }
     }
 
-    fun showSharedQueue(state: QueueState, original: List<QueueEntry>, start: Boolean, supplies: Boolean = false): PlaybackQueueTransition {
+    fun showSharedQueue(state: QueueState, original: List<QueueEntry>, start: Boolean, supplies: Boolean): PlaybackQueueTransition {
         check(sharing)
         val selected = state.entries[checkNotNull(state.currentIndex)]
         if (suppliesSharedQueue != supplies) {
