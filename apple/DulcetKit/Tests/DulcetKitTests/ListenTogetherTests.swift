@@ -385,6 +385,7 @@ import Testing
             if own?.rows.contains(where: { $0.id == id }) == true { own?.current = id }
             listenRows = .init(rows: rows, current: id, plays: plays, shuffled: original != nil, station: station)
         }
+        func listenTrackEnded(beforeAutoplay: Bool) {}
         func listenStepOut() { listenRows?.plays = false }
         func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
             own = listenRows

@@ -35,6 +35,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     func listenShow(_ rows: [DulcetListenRows.Row], at index: Int, original: [String]?, station: DulcetStationQueue?, supplies: Bool, start: Bool, plays: Bool)
     /// Falls silent without stopping the others, until the next jump or start.
     func listenStepOut()
+    func listenTrackEnded(beforeAutoplay: Bool)
     var listenPreparedName: String? { get }
     func listenRefreshPreload()
     /// Puts the player under the session's coordinator.
@@ -382,6 +383,9 @@ public enum DulcetListenWait: Equatable, Sendable {
     private func show(afterGrace: Bool = false, resolved: Bool = false, adopting: Bool = false, force: Bool = false) {
         let state = queue.state
         guard active, let player, let current = state.current else { return }
+        if state.ended, shownTurn > 0, shownTurn != state.turn {
+            player.listenTrackEnded(beforeAutoplay: state.entries.first { $0.id == current }?.autoplay == true)
+        }
         let name = state.audioName(current)
         if !afterGrace, state.ended, waiting == nil, shownTurn + 1 == state.turn,
            player.listenPreparedName == name {

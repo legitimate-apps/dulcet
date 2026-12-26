@@ -1805,7 +1805,7 @@ public final class DulcetPresentationStore {
             songs: index == nil ? [] : entries.filter { !$0.isAutoplay }.map(\.track.id),
             playing: index.map { entries[...$0].filter { !$0.isAutoplay }.count - 1 } ?? 0,
             repeatsAll: playing?.repeatMode == .all,
-            stopsAtEnd: playing?.sleepTimer?.choice == .endOfQueue
+            stopsAtEnd: !isListeningTogether && playing?.sleepTimer?.choice == .endOfQueue
         ), in: session) { [weak self] tracks, name in
             self?.source.send(.editQueue(.goOn(
                 DulcetQueueAddition(tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: name),

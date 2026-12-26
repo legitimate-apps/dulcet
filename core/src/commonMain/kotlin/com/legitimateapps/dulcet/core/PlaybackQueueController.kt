@@ -762,7 +762,7 @@ internal class PlaybackQueueController(
 
     /** The key of the AutoPlay request or station page this queue wants, or null when it wants none. */
     private fun QueueState.autoplayKey(forAnswer: Boolean = false): String? {
-        if (!canContinueQueue || stopPoint == PlaybackStopPoint.EndOfQueue) return null
+        if (!canContinueQueue || (!sharing && stopPoint == PlaybackStopPoint.EndOfQueue)) return null
         val current = currentIndex ?: return null
         if (station != null) {
             if (!forAnswer && entries.size - 1 - current >= STATION_LOW_WATER) return null
@@ -779,7 +779,7 @@ internal class PlaybackQueueController(
      */
     private fun QueueState.stationRequestKey(): String? {
         val station = station ?: return null
-        if (stopPoint == PlaybackStopPoint.EndOfQueue || currentIndex == null) return null
+        if ((!sharing && stopPoint == PlaybackStopPoint.EndOfQueue) || currentIndex == null) return null
         return "$autoplayGeneration:station:${station.session}:${station.nextOffset}"
     }
 

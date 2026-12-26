@@ -456,6 +456,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
 
+    public func suspendGroupUntilPlay() {
+        performOnQueueSynchronously { [self] in silencePlayer(untilPlay: true) }
+    }
+
     /// The caller has already left the session.
     public func leaveGroup() {
         performOnQueueSynchronously { [self] in

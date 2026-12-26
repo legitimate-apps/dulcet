@@ -34,6 +34,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
     func holdsWholePreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
     func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void)
+    func suspendGroupUntilPlay()
     func leaveGroup()
 }
 
@@ -48,6 +49,7 @@ extension DulcetCorePlaybackEngine {
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func holdsWholePreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) {}
+    func suspendGroupUntilPlay() {}
     func leaveGroup() {}
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {}
@@ -2249,7 +2251,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard transition.errorKind == nil else { return false }
         handleDiscardedPreload(transition.discardedPreloadAttemptId)
         // An awaited station page or AutoPlay answer starts the next shared turn.
-        if transition.startDirective != nil { listenLink?.pickedEntry() }
+        if transition.startDirective != nil, let listenLink {
+            listenLink.pickedEntry()
+            if listenWaitsForPlay {
+                startShared(transition, plays: false)
+                return true
+            }
+        }
         publish(transition)
         if let directive = transition.startDirective {
             start(directive, continuingAtBoundary: true)
@@ -2269,7 +2277,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var endingListenAccount = false
     var listenProvider: String? { presentationAccount?.providerInstanceID }
     private weak var listenLink: (any DulcetListenObserving)?
-    /// A call or lost headphones silenced this device alone. The others' next song must not sound here.
+    /// A call, lost headphones or sleep silenced this device alone. The others' next song must not sound here.
     private var listenWaitsForPlay = false
     /// Finds the others' songs in this device's library.
     var listenSearch: (any DulcetServerSearching)?
@@ -2379,6 +2387,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             discardPreload(preload, reason: "shared-order")
         }
         requestPreloadIfNeeded()
+    }
+
+    func listenTrackEnded(beforeAutoplay: Bool) {
+        guard sleepChoice == .endOfTrack || (sleepChoice == .endOfQueue && beforeAutoplay) else { return }
+        sleepChoice = nil
+        _ = queueClient.setStopPoint(stopPoint: nil)
+        suspendForSleep()
+    }
+
+    private func suspendForSleep() {
+        listenWaitsForPlay = true
+        engine.suspendGroupUntilPlay()
     }
 
     func listenStepOut() {
@@ -3187,6 +3207,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     listenLink.songFailed()
                 } else if listenLink.songEnded(at: seconds) {
                     let finished = queueClient.finishSharedQueue(attemptId: current.attemptId)
+                    if finished.stopPointReached { suspendForSleep() }
                     if let snapshot = finished.snapshot, snapshot.awaitingAutoplay, routePlaybackWanted, !autoplayAccessRefused {
                         waitForAutoplay(after: current, in: snapshot)
                     }
@@ -3416,7 +3437,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func serviceAutoplay() {
         if let listenLink, !listenLink.supplies || listenLink.waiting != nil { return }
         if answerAutoplayFromDevice() { return }
-        guard !autoplayAccessRefused, autoplayToken == nil, routePlaybackWanted,
+        guard !autoplayAccessRefused, autoplayToken == nil, routePlaybackWanted || listenWaitsForPlay,
               networkAvailable, wireClient != nil, let account,
               autoplaySuppressedUntil.map({ clock.now >= $0 }) != false,
               let request = queueClient.takeAutoplayRequest() else { return }
@@ -3711,6 +3732,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             sleepTicker = nil
             sleepChoice = nil
             sleepEndsAt = nil
+            if listenLink != nil { suspendForSleep() }
             send(.pause)
             restoreSleepGain()
             applyEdit(queueClient.snapshot())
