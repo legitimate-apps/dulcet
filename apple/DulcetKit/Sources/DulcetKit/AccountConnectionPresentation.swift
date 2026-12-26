@@ -839,7 +839,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// The saved account the open question is about.
     private var questionedServerID: String?
     private var preSubmissionSnapshot: DulcetSnapshot?
-    public private(set) var plainHTTPOffer: String?
+    private var pendingHTTP: (request: DulcetAccountConnectRequest, passwordFrom: String?)?
+    public var plainHTTPOffer: String? { pendingHTTP?.request.serverURL }
     private var replacementGeneration = 0
     private var replacementDownloadCount: Int?
     public var pendingDownloadRemovalCount: Int? { accountRemovalStatus == .idle ? replacementDownloadCount : nil }
@@ -1823,6 +1824,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     /// Leaves the saved account's own form for a new one beside it.
     private func leaveSavedAccountForm() {
+        pendingHTTP = nil
         passwordFrom = nil
         cancelActiveSubmission()
         // This form is a new draft beside the saved account. Its first keystroke must not
@@ -1984,11 +1986,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     }
 
     public func answerPlainHTTPOffer(connect: Bool) {
-        guard let address = plainHTTPOffer else { return }
-        plainHTTPOffer = nil
-        let form = currentSnapshot.accountForm
-        guard connect else { publishInPlace(status: currentSnapshot.accountConnection, form: form); return }
-        submit(.init(serverURL: address, username: form.username, password: form.password, allowLocalHTTP: true))
+        guard let offer = pendingHTTP else { return }
+        pendingHTTP = nil
+        guard connect else { publishInPlace(status: currentSnapshot.accountConnection, form: currentSnapshot.accountForm); return }
+        passwordFrom = offer.passwordFrom
+        submit(offer.request)
     }
 
     public func sendChangesThenConfirmReplacement() {
@@ -2228,6 +2230,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         quiet: Bool = false
     ) {
         guard accountRemovalStatus != .removing, pendingConnection == nil else { return }
+        pendingHTTP = nil
+        let originID = passwordFrom
         // Capture before publishing the submitted form or invoking a synchronous connector.
         // Only these exact saved credentials can establish continuity with their media owner.
         preSubmissionSnapshot = currentSnapshot
@@ -2257,7 +2261,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         }
 
         var answered = false
-        let operation = connects(request, from: passwordFrom) { [weak self] outcome in
+        let operation = connects(request, from: originID) { [weak self] outcome in
             answered = true
             guard let self, self.generation == submissionGeneration else { return }
             self.activeOperation = nil
@@ -2272,6 +2276,13 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             if inPlace {
                 self.completeInPlace(outcome, request: request, automatic: automatic,
                     savedAuthentication: savedAuthentication)
+                return
+            }
+            if case let .failed(failure) = outcome, let address = failure.plainHTTPAddress {
+                let plain = DulcetAccountConnectRequest(serverURL: address, username: request.username,
+                                                        password: request.password, allowLocalHTTP: true)
+                self.pendingHTTP = (plain, originID)
+                self.publishSavedAccountOrIdle(form: request)
                 return
             }
             switch outcome {
@@ -2291,9 +2302,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                         } else { self.openLibrary(reason: .connected) }
                     }
                 }
-            case let .failed(failure) where failure.plainHTTPAddress != nil:
-                self.plainHTTPOffer = failure.plainHTTPAddress
-                self.publishSavedAccountOrIdle(form: request)
             case let .failed(failure) where self.switchingToServerID != nil && self.passwordFrom != nil &&
                 (failure.kind == .transportUnreachable || failure.kind == .transportTimeout):
                 if !self.activateSavedServerOffline(after: failure) {
@@ -2540,8 +2548,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         // draft there even when an ordinary keystroke needs no publication of its own.
         defer { currentSnapshot.accountForm = form }
         if form.password != currentSnapshot.accountForm.password { passwordFrom = nil }
-        if savedReconnectEnabled, !currentSnapshot.accountConnection.isConnected,
-           form != currentSnapshot.accountForm {
+        let dismissOffer = pendingHTTP != nil && form != currentSnapshot.accountForm
+        if dismissOffer { pendingHTTP = nil }
+        if savedReconnectEnabled || currentSnapshot.accountConnection == .connecting,
+           !currentSnapshot.accountConnection.isConnected, form != currentSnapshot.accountForm {
             // Editing a saved account starts a draft. No automatic completion may overwrite it.
             savedReconnectEnabled = false
             cancelReconnectRetry()
@@ -2554,6 +2564,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             publishInPlace(status: formIsRefused || savedAddressHasAnotherServer ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
             return
         }
+        if dismissOffer { publishInPlace(status: currentSnapshot.accountConnection, form: form) }
         guard let refused = localNetworkRefusedRequest, form != refused else { return }
         cancelLocalNetworkWatch()
         publishInPlace(status: savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
@@ -3576,7 +3587,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let removalGeneration = generation
         let connectedStatus = currentSnapshot.accountConnection
         accountRemovalStatus = .removing
-        plainHTTPOffer = nil
+        pendingHTTP = nil
         publishAccountRemovalState(
             state: .accountRemoving,
             status: connectedStatus

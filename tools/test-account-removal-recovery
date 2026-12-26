@@ -194,6 +194,7 @@ struct Snapshot {
     var pendingConnection: (() -> Void)?
     var finishStaging: (@MainActor (Bool) -> Void)?
     var plainHTTPOffer: String?
+    var pendingHTTP: String?
     var formAfterDemo: String?
     var questionedServerID: String?
     var replacementAllowsSending = false
