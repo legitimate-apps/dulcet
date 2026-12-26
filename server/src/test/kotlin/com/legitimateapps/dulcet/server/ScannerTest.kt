@@ -256,10 +256,67 @@ class ScannerTest {
                 assertEquals(0L, long("SELECT COUNT(*) FROM track WHERE artist_id<>album_artist_id"))
             }
         }
+        val head = ctx.journal.head()
+        ctx.db.write { execute("DELETE FROM meta WHERE key='credit_groups_v3'") }
+        assertEquals(4, ctx.scanner.scan(false)!!.unchanged)
+        assertEquals(0L, ctx.db.read { long("SELECT COUNT(*) FROM api_journal WHERE seq>? AND type IN ('artist','album','track')", head) })
+    }
+
+    private fun tagged(album: String, n: Int, name: String, id: String?) {
+        val tags = mapOf("artist" to name, "album_artist" to name, "album" to album, "track" to "$n")
+        put("$album/$n.flac", 0.2, if (id == null) tags else tags + ("MUSICBRAINZ_ARTISTID" to id))
+    }
+
+    @Test fun onlyUnambiguousNamesShareAnIdAcrossParts() {
+        tagged("A", 1, "First", "a")
+        tagged("B", 1, "Alias", "a")
+        tagged("B", 2, "Alias", null)
+        tagged("C", 1, "Duo;Guest", "a")
+        com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe),
+            firstPart = 1).scan()
+        fun artists() = ctx.db.read { query("SELECT song_count FROM artist ORDER BY song_count") { it.int("song_count") } }
+        assertEquals(listOf(1, 1, 3), artists())
+        tagged("A", 2, "First", "b")
+        ctx.scanner.scan()
+        assertEquals(listOf(1, 1, 2, 2), artists(), "a conflicting name no longer lends its id to the alias")
+    }
+
+    @Test fun onlyWholeAlbumsSeparateNamesAndALaterSongCanReuniteThem() {
+        for (n in 1..3) tagged("One", n, "Same", "a")
+        tagged("Mixed", 1, "Same", "b")
+        tagged("Mixed", 2, "Same", null)
+        ctx.scanner.scan()
+        val original = ctx.db.read { string("SELECT id FROM artist")!! }
+        assertEquals(5L, ctx.db.read { long("SELECT song_count FROM artist WHERE id=?", original) })
+        tagged("Two", 1, "Same", "b")
+        ctx.scanner.scan()
+        val other = ctx.db.read {
+            val id = string("SELECT artist_id FROM track WHERE album='Two'")!!
+            assertTrue(id != original)
+            assertEquals(original, string("SELECT artist_id FROM track WHERE path='Mixed/2.flac'"))
+            assertEquals(0L, long("SELECT COUNT(*) FROM track WHERE artist_id<>album_artist_id"))
+            id
+        }
+        for (n in 2..3) tagged("Two", n, "Same", "b")
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(other, string("SELECT artist_id FROM track WHERE path='Mixed/2.flac'"))
+            assertEquals(original, string("SELECT artist_id FROM track WHERE album='One'"))
+        }
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write { execute("INSERT INTO annotation VALUES (?,'artist',?,123,4,7,456)", user.id, original) }
+        tagged("Two", 4, "Same", null)
+        ctx.scanner.scan()
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(9L, long("SELECT song_count FROM artist WHERE id=?", other))
+            assertEquals(7L, long("SELECT play_count FROM annotation WHERE item_id=? AND starred=123 AND rating=4", other))
+            assertEquals(1L, long("SELECT COUNT(*) FROM api_journal WHERE type='artist' AND id=? AND reason='merged'", original))
+        }
     }
 
     @Test fun marksFoldOnlyOnLatinLetters() {
-        val names = listOf("か", "が", "か\u3099", "A", "Å", "А", "Peña Band", " PENA   band ", "Björk", "Bjork")
+        val names = listOf("か", "が", "か\u3099", "A", "Å", "А", "Peña Band", " PENA   band ", "Nörth", "North")
         for ((i, name) in names.withIndex()) put("$i/song.flac", 0.2, mapOf("artist" to name, "album" to "One"))
         ctx.scanner.scan()
         ctx.db.read {

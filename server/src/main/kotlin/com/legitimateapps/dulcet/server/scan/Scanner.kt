@@ -174,6 +174,7 @@ class Scanner(
         val fresh = existing.isEmpty() && db.read {
             long("SELECT EXISTS(SELECT 1 FROM track_identity) OR EXISTS(SELECT 1 FROM track_unreadable_v1) OR EXISTS(SELECT 1 FROM track_vanished_v1)") == 0L
         }
+        val firstTags = ArtistTags()
         val previousMounts = db.read { sourceStamps(MOUNTS).keys }
         var mounts = emptySet<String>()
         val present = HashMap<String, FileEntry>()
@@ -371,9 +372,11 @@ class Scanner(
             return ScanResult(0, 0, 0, unchanged, failed, "No usable music files found; catalog retained")
         }
         if (!partial && !fresh) progress.set(present.size)
+        if (fresh) probed.forEach(firstTags::add)
         val legacyCredits = if (fresh) emptyList() else albumCredits(probed)
         fun writePart(probed: List<TrackInfo>, removed: List<String>, last: Boolean) = rehearsed(
             probed.size + removed.size, probed.takeIf { fresh && mixes == null },
+            if (fresh && !partial) firstTags.candidates() else emptySet(),
             validate = {
                 if (probed.any { !stillThere(it.path) } || removed.isNotEmpty() && !missing.areGone(removed)) throw LibraryChanged(limit)
             },
@@ -404,9 +407,8 @@ class Scanner(
             val oldArtistMembers=oldCredits.groupBy { it.artist }
             fun artistSuccessors(members:List<OldCredit>):List<String> = members.mapNotNull { string("SELECT artist_id FROM track_artist WHERE track_id=? AND role=? AND position=?",it.track,it.role,it.position) }.distinct()
 
-            if (regroupOld && groupsOutdated()) {
-                regroupCredits(relationships)
-            }
+            val upgrade = finishing && regroupOld && groupsOutdated()
+            if (upgrade) regroupAlbums(relationships)
 
             // Files that swapped names in one scan keep their identities only when the audio fingerprint is unique on both sides.
             val swapped = HashMap<String, String>()
@@ -518,6 +520,10 @@ class Scanner(
                 track.profile?.let { execute("INSERT INTO track_profile VALUES(?,?)", id, it) }
                 execute("INSERT INTO track_identity VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET track_id = excluded.track_id, fingerprint = excluded.fingerprint", track.path, id, fingerprint)
             }
+            val confirmed = if (finishing) {
+                val tags = if (fresh) firstTags else ArtistTags().also { it.read(this) }
+                tags.resolve(this, relationships, upgrade)
+            } else emptyMap()
             inferCompilations(relationships)
             val availabilityChanged = ((existingIds - claimed.keys) + (claimed.keys - existingIds)).toList()
             rememberVanished((gone + overwritten).filter { it.id !in claimed && it.id !in replacements.settled }, replacements.settled, availabilityChanged, now)
@@ -588,7 +594,7 @@ class Scanner(
                     execute("UPDATE api_group_identity SET id=? WHERE type='artist' AND id=?",oldId,replacement)
                 }
             }
-            regroup(folderArt, relationships, changedPictures, picturesKnown, root, ::identity, now)
+            regroup(folderArt, relationships, confirmed, changedPictures, picturesKnown, root, ::identity, now)
             val finalTracks=query("SELECT id,path,album_id FROM track") { Triple(it.string("id"),it.string("path"),it.string("album_id")) }
             val albumNow=finalTracks.associate { it.first to it.third }
             val albumsNow=albumNow.values.toSet()
@@ -659,7 +665,7 @@ class Scanner(
             }
             if (finishing) finishScan()
             else execute("INSERT INTO meta(key,value) VALUES(?,'going on') ON CONFLICT(key) DO NOTHING", if (importing) FIRST_IMPORT else PARTIAL_SCAN)
-            if (!creditsDeferred) execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", GROUPS, scanId)
+            if (finishing && !creditsDeferred) execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", GROUPS, scanId)
             execute("INSERT INTO meta(key,value) VALUES('discover_scan_stamp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",scanId)
             execute("INSERT INTO meta(key, value) VALUES('last_scan', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", Instant.ofEpochMilli(now).toString())
             if (finishing) mixes?.attach(this, now)
@@ -744,10 +750,10 @@ class Scanner(
      * A first import or another one that touches most songs is written directly: worked out before,
      * all of it would have to be held in memory. Reading goes on either way.
      */
-    private fun <T> rehearsed(changes: Int, additions: List<TrackInfo>? = null, validate: () -> Unit = {}, work: Db.Session.() -> T): T {
+    private fun <T> rehearsed(changes: Int, additions: List<TrackInfo>? = null, artists: Set<String> = emptySet(), validate: () -> Unit = {}, work: Db.Session.() -> T): T {
         if (changes <= rehearsedChanges) {
             val started = System.nanoTime()
-            val rehearsal = Rehearsal.of(db, additions, work)
+            val rehearsal = Rehearsal.of(db, additions, artists, work)
             val ready = System.nanoTime()
             validate()
             if (db.write { rehearsal.perform(this) }) {
@@ -1013,35 +1019,9 @@ class Scanner(
             TrackInfo.folderAlbumId(string("parent_dir"), string("album"))
         else TrackInfo.namedAlbumId(string("album_artist").split(TrackInfo.DISPLAY_JOIN), string("album"))
 
-    /** Reuse the catalog's own credits, including the spelling on each song before the old fold.
-     * Give the largest part of a divided artist the public id. Whole groups that join another
-     * artist or album go through the same user-state and journal moves as a retag. */
-    private fun Db.Session.regroupCredits(relationships: Relationships) {
-        data class Member(val track: String, val role: String, val position: Int, val old: String, val key: String)
-        val members = query("""SELECT * FROM track_artist c
-            WHERE c.artist_id IN (SELECT ca.artist_id FROM track_artist ca JOIN track a ON a.id=ca.track_id
-                WHERE a.mbz_artist_id IS NOT NULL OR a.mbz_album_artist_id IS NOT NULL
-                   OR length(CAST(ca.name AS BLOB))<>length(ca.name)) ORDER BY c.track_id,c.role,c.position""") {
-            Member(it.string("track_id"), it.string("role"), it.int("position"), it.string("artist_id"), TrackInfo.artistId(it.string("name")))
-        }
-        for ((old, group) in members.groupBy { it.old }) {
-            val key = group.groupingBy { it.key }.eachCount().maxBy { it.value }.key
-            execute("DELETE FROM api_group_identity WHERE type='artist' AND id=? AND key<>?", old, key)
-            execute("INSERT OR IGNORE INTO api_group_identity VALUES('artist',?,?)", key, old)
-        }
-        val ids = HashMap<String, String>()
-        for (member in members) {
-            val id = ids.getOrPut(member.key) { groupId("artist", member.key) }
-            if (id == member.old) continue
-            relationships.song(member.track)
-            relationships.artist(id)
-            execute("UPDATE OR REPLACE track_artist SET artist_id=? WHERE track_id=? AND role=? AND position=?", id, member.track, member.role, member.position)
-            if (member.position == 0 && member.role != "composer") {
-                val column = if (member.role == "artist") "artist_id" else "album_artist_id"
-                execute("UPDATE track SET $column=? WHERE id=?", id, member.track)
-            }
-        }
-        val albums = query("""SELECT t.*,c.inherited FROM track t LEFT JOIN track_album_credit c ON c.track_id=t.id WHERE album_id IN (SELECT album_id FROM track WHERE COALESCE(mbz_album_id,'')=''
+    private fun Db.Session.regroupAlbums(relationships: Relationships) {
+        val albums = query("""SELECT t.id,t.album_id,t.album,t.album_artist,t.mbz_album_id,t.compilation,t.parent_dir,c.inherited
+            FROM track t LEFT JOIN track_album_credit c ON c.track_id=t.id WHERE album_id IN (SELECT album_id FROM track WHERE COALESCE(mbz_album_id,'')=''
             AND (mbz_artist_id IS NOT NULL OR mbz_album_artist_id IS NOT NULL OR length(CAST(album_artist AS BLOB))<>length(album_artist)
                 OR (album=? AND album_artist=?)))""", UNKNOWN_ALBUM, UNKNOWN_ARTIST) {
             Triple(it.string("id"), it.string("album_id"), it.albumKey())
@@ -1201,7 +1181,7 @@ class Scanner(
     }
 
     /** Reconcile aggregates without deleting/reinserting unchanged identities and their journal. */
-    private fun Db.Session.regroup(folderArt: Map<String, String>, relationships: Relationships, changedPictures: (String) -> Boolean, picturesKnown: Boolean, root: Path, identity: (String) -> String, now: Long) {
+    private fun Db.Session.regroup(folderArt: Map<String, String>, relationships: Relationships, confirmed: Map<String, String>, changedPictures: (String) -> Boolean, picturesKnown: Boolean, root: Path, identity: (String) -> String, now: Long) {
         fun upsert(table: String, columns: List<String>, values: List<Any?>): Boolean {
             val fields = columns.drop(1)
             return execute("INSERT INTO $table (${columns.joinToString()}) VALUES (${columns.joinToString { "?" }}) " +
@@ -1284,7 +1264,7 @@ class Scanner(
         for (artist in artists.values) {
             val artistSort = sortName(artist.name)
             if (upsert("artist", listOf("id","name","sort_name","name_order","mbz_artist_id","album_count","song_count","search"), listOf(
-                artist.id, artist.name, artistSort, catalogSortKey(artistSort), artist.mbz, artist.albums.size + (outside[artist.id] ?: 0), artist.songs, fold(artist.name),
+                artist.id, artist.name, artistSort, catalogSortKey(artistSort), confirmed[artist.id] ?: artist.mbz, artist.albums.size + (outside[artist.id] ?: 0), artist.songs, fold(artist.name),
             ))) changedArtists.add(artist.id)
         }
         batch("DELETE FROM artist WHERE id=?", query("SELECT id FROM artist") { it.string("id") }.filter { it !in artists }.map { listOf(it) })

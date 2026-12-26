@@ -37,13 +37,18 @@ internal class Rehearsal<T> private constructor(val result: T, private val steps
 
         // A clean first import can only add to albums. There is no old audio to match,
         // and copying every earlier part into memory would dwarf the part being written.
-        private fun Db.Session.additions(live: String, tracks: List<TrackInfo>): Map<String, String> {
+        private fun Db.Session.additions(live: String, tracks: List<TrackInfo>, artists: Set<String>): Map<String, String> {
             execute("CREATE TEMP TABLE wanted(type TEXT,key TEXT,PRIMARY KEY(type,key))")
             batch("INSERT OR IGNORE INTO wanted VALUES(?,?)", tracks.flatMap { t ->
                 listOf(listOf("album", t.albumId)) + (t.artists + t.albumArtists + t.composers).map { listOf("artist", it.id) }
             })
             execute("""INSERT INTO api_group_identity SELECT g.* FROM wanted w CROSS JOIN $live.api_group_identity g
                 WHERE g.type=w.type AND g.key=w.key""")
+            // Only the last part needs earlier albums that may confirm a split or an alias.
+            for (name in artists) execute("""INSERT OR IGNORE INTO api_group_identity SELECT * FROM $live.api_group_identity
+                WHERE type='album' AND id IN (SELECT t.album_id FROM $live.api_group_identity g
+                JOIN $live.track_artist c ON g.id=c.artist_id JOIN $live.track t ON t.id=c.track_id
+                WHERE g.type='artist' AND g.key=?)""", TrackInfo.artistId(name))
             val inherited = tracks.filter { it.inheritsArtist && it.album != UNKNOWN_ALBUM }
             if (inherited.isNotEmpty()) {
                 // An earlier part may have shown the first song under its performer.
@@ -66,7 +71,7 @@ internal class Rehearsal<T> private constructor(val result: T, private val steps
             )
         }
 
-        fun <T> of(db: Db, additions: List<TrackInfo>?, work: Db.Session.() -> T): Rehearsal<T> = db.scratch { scratch, live ->
+        fun <T> of(db: Db, additions: List<TrackInfo>?, artists: Set<String>, work: Db.Session.() -> T): Rehearsal<T> = db.scratch { scratch, live ->
             val started = System.nanoTime()
             val steps = ArrayList<Db.Step>()
             val copy = Db.Session(scratch)
@@ -76,7 +81,7 @@ internal class Rehearsal<T> private constructor(val result: T, private val steps
             }
             // Tables, rows, then indexes: a filled table is indexed faster than an indexed one is filled.
             definitions.filter { it.first == "table" }.forEach { copy.execute(it.third) }
-            val filters = additions?.let { copy.additions(live, it) }
+            val filters = additions?.let { copy.additions(live, it, artists) }
             for (table in TABLES) {
                 val filter = if (filters == null) "" else filters[table] ?: continue
                 val columns = copy.query("PRAGMA main.table_info($table)") { it.string("name") }
