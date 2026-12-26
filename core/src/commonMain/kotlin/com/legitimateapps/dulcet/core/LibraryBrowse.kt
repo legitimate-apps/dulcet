@@ -5,7 +5,9 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -487,11 +489,39 @@ internal class KtorLibraryEndpointTransport(
         )
     }
     private val client = newClient()
+    private val secondAsk = Mutex()
 
     override suspend fun request(
         endpoint: String,
         parameters: Map<String, String>,
-    ): LibraryEndpointResponse = client.request(endpoint, parameters).toLibraryResponse()
+    ): LibraryEndpointResponse = ask(endpoint, parameters, null)
+
+    /** A read is asked again on a connection of its own when it stays silent ([askAgainWhenSilent]); a write goes out once. */
+    private suspend fun ask(endpoint: String, parameters: Map<String, String>, maxBodyBytes: Int?): LibraryEndpointResponse {
+        if (!endpoint.startsWith("get") && !endpoint.startsWith("search")) {
+            return client.request(endpoint, parameters, AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes)).toLibraryResponse()
+        }
+        var own: AuthenticatedEndpointClient? = null
+        try {
+            return askAgainWhenSilent(secondAsk, ping = {
+                own?.close()
+                val fresh = newClient().also { own = it }
+                try {
+                    // Whatever it says, it has answered.
+                    withTimeoutOrNull(PING_MILLIS) { fresh.request("ping", emptyMap()) } != null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    false
+                }
+            }) { again, answering ->
+                val options = AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes, answering = answering)
+                (own?.takeIf { again } ?: client).request(endpoint, parameters, options).toLibraryResponse()
+            }
+        } finally {
+            own?.close()
+        }
+    }
 
     override suspend fun ping(): LibraryEndpointResponse {
         val own = newClient()
@@ -511,11 +541,7 @@ internal class KtorLibraryEndpointTransport(
         endpoint: String,
         parameters: Map<String, String>,
         maxBodyBytes: Int,
-    ): LibraryEndpointResponse = client.request(
-        endpoint,
-        parameters,
-        AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes),
-    ).toLibraryResponse()
+    ): LibraryEndpointResponse = ask(endpoint, parameters, maxBodyBytes)
 
     override suspend fun requestRepeated(
         endpoint: String,
@@ -541,6 +567,10 @@ internal class KtorLibraryEndpointTransport(
 
     override fun close() {
         client.close()
+    }
+
+    private companion object {
+        const val PING_MILLIS = 6_000L
     }
 }
 

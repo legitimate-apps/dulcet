@@ -2344,8 +2344,9 @@ nothing). So a song whose server is slow to answer reads as paused although it w
 iOS the app therefore plays a silent file from 0.15 s after a wanted
 start until that song is Ready, and ends it at once at a Pause, a stop, a call, a lost output, a
 failure or when a preloaded song takes over. It never runs while nothing was asked to play. The file is
-part of the app, 150 s long, 44.1 kHz and 59 KB, so it outlasts the 120 s a start may take, and its player is made
-on a queue of its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
+part of the app, 150 s long, 44.1 kHz and 59 KB, and goes round until it is ended: a song can wait for a network as
+long as route recovery tries (§12.9), and an app that plays nothing is put to sleep. Its player is made on a queue of
+its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
 iOS 27.2.1 on 2026-12-23, first bytes held back 7 to 14 s: the Lock Screen and CarPlay's Now Playing
 offered Pause while the song opened, with no elapsed time until then, and Play without the silence.
 
@@ -3097,7 +3098,7 @@ Dulcet reconnects automatically when the server is reachable; shelves do not rep
 Credential storage, sign-out, query-string privacy, the two clocks and the background-download
 exception are unchanged. Downloads previously requested continue independently of a connection;
 Apple reconciles and schedules queued/interrupted rows at saved launch, including complete/stale
-rows whose file is missing or whose credential generation changed. Android's worker continues only
+rows whose file is missing. Android's worker continues only
 requested rows, including the song read needed to file a queued track, and launch reconciliation
 reads local state. Plays and other outboxes drain after the reconnect permits sends (§15.3, §18.6),
 and playback restoration follows §18.10 without waiting to paint the restored queue. A missing, malformed, or unreadable active item enters the credential-persistence error
@@ -3579,6 +3580,7 @@ and reconciliation against a changed server item. The platform owns the **execut
   requests must match the current policy. Wi-Fi-only downloads restart without opaque resume
   data. With no network, known tracks and albums with known songs can still queue a download.
 - **Credential change mid-flight** invalidates outstanding tasks; the reconciler re-issues them.
+  Finished files stay as they are: they belong to the account, not to its password.
 - **Server-side change** (duration or size changed since download) is detected at the next sync and
   marks the file stale; stale files still play but are flagged for re-download. **Revision 104:**
   there is no next sync. The change is detected when the track's album is next read live, and after
@@ -5377,8 +5379,10 @@ is being rested, it takes as long as those do.
 
 Nothing watches or asks in the background, and a server held to be away is not held so there: songs play
 on behind a locked phone, and what isn't on the device would stay unplayable long after the line is back.
-A phone locked with the car's screen in front counts as the background. The return to the foreground asks
-at once, and so does a new network path, which drops the pings that went out over the old one.
+A phone locked with the car's screen in front counts as the background here; only a saved sign-in that isn't
+through yet, and a reconnect that failed, are tried again for the car's screen as well, after 1, 2, 4, 8 and then every
+12 s (§28, 2026-12-25). Such a failure isn't told to the player, which finds out by itself: it would pass over the
+coming songs that aren't downloaded. Nothing is read ahead there. The return to the foreground asks at once, and so does a new network path, which drops the pings that went out over the old one.
 The figures are ASSUMED. OBSERVED by `aSilentLineIsNoticedAndASlowOneIsNot` (core, virtual time) and on
 an iPhone simulator behind a proxy that holds every byte back.
 
@@ -8973,6 +8977,32 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-25 — Opened from the car with the phone locked, the app signs in; a song waits for the network as long as
+recovery tries (§12.9, §12.10, §16.14).** Only the phone's own window said that the app is in front. Started from the car
+behind a locked phone, the saved sign-in was therefore not used until a tap needed the server, and pages never read before
+stayed empty. The car's screen now counts for that sign-in and its retries. It doesn't count for what the reader watches: in
+front, a server that is silent is held to be away and its songs unplayable, which in the car would end the music in every
+dead spot. The silent file that keeps the app awake while a song waits played once, 150 s; it goes round now until the engine
+ends it, and a Pause ends it also while the song waits for the sign-in or for its file. A reconnect that failed after a dead
+spot was never tried again behind a locked phone with nothing playing, so the car's lists stayed on "Can't reach your server";
+it goes on now while the car shows the app, and is made at once when the app comes back to the car's screen. Without the server
+an album or artist plays what is downloaded of it, also when its page was never opened, and Shuffle turns to the downloads when
+nothing of My Library is on the device. Found by reading the code; not tried in a car.
+
+**2026-12-25 — A read on a connection that went silent is asked once more (§16.14).** A phone that goes from Wi-Fi to a mast
+can keep connections that bring nothing any more and are never closed, while the server takes new ones. OBSERVED on macOS
+with URLSession, plain HTTP/1.1 and a server that falls silent on its open connections: the read took 30.1 s and then failed
+(`SilentConnectionAppleTest` before the change, two of two). OBSERVED over HTTPS with HTTP/2: neither `URLSession.flush` nor
+`reset` gives up the shared connection; later requests went to the silent one until the session was replaced. The rule:
+- Reads only (`get…`, `search…`). A write and a form post go out once.
+- After 3 s without a byte from the server, or 5 s while other answers keep coming, a `ping` goes out on a new connection.
+  Answered while the read still has nothing, it proves the line and not the read's connection, and the read is asked once
+  more beside the ping. The first answer counts and the other request is cancelled. On a slow line the read's answer comes
+  before the ping's, and nothing is asked twice.
+- One ping at a time for each reader, the oldest read first.
+- After a change of topology, which a second try that answered also reports, the ordinary requests of an account get a new
+  client. The old one closes after its last request.
+
 **2026-12-25 — Apple TV's pages are laid out as in Apple Music there (§3.1, §16.15, §16.18, §18, §29.4.1).** The bar reads Home,
 Library, New, Radio, a glass for Search, Now Playing and the account's sign. Home and New are the iPhone's, shelf by shelf, and
 stand there at once on the next start; this ends the exception of 2026-12-19. **Library** is a narrow column of its pages, the rows
@@ -9008,6 +9038,18 @@ what somebody asked for goes first, and says "Not Enough Space" when it doesn't 
 the system answered 0 to both of its questions, so the plain figure stands in there. The account's own 10 GiB is gone wherever the
 system answers: it kept part of a larger library offline and nothing said why. Turning Automatic Downloads off removed what had
 come by itself without a word; it now asks first, with the number of songs and their size.
+OBSERVED on an iPhone: signing in with a new password queued all 188 finished songs again and loaded 8 GB anew; finished files now
+stay (§15). And an album's Download passed over songs that had come by themselves, so one of them went when Automatic Downloads was
+turned off; it now asks for every song, and what it names is the listener's own.
+
+**2026-12-25 — Siri plays music by name (§12.11, §22.3).** "Play Johnny Cash in Dulcet" starts the nearest match
+without asking back: My Library first, then the Server Library, and without the server what is on the device. Apple
+names two ways and asks for both (developer.apple.com/forums/thread/833920): the App Intents audio schemas for a Siri
+with Apple Intelligence (iOS 27, macOS 27), and SiriKit's `INPlayMediaIntent`, handled in the iOS app, for the others.
+SiriKit needs the entitlement `com.apple.developer.siri` and `INIntentsSupported`, `INSupportedMediaCategories` and
+`NSSiriUsageDescription`, so §22.3's allowlist has these three. `INAlternativeAppNames` lets the DEV app answer to
+"Dulcet" and differs per channel as the name does. An artist, a genre and the library play shuffled; an album and a
+playlist play in their order. Outcomes on a phone are in `FEATURES.yml` once seen (ASSUMED until then).
 
 **2026-12-25 — Dulcet Server reads a started song whole (§12.5, §30).** OBSERVED on an iPhone 11 Pro Max in CarPlay at 780 kbit/s
 while other jobs read the disks the music lies on: four pieces of one song got no first byte for 3 s and more, on new connections

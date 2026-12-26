@@ -681,6 +681,24 @@ func aSavedAccountIsReadFromTheDeviceBeforeAnyScreenSubscribes() throws {
 }
 
 @Test @MainActor
+func aLockedPhoneInTheCarSignsInOnceTheCarShowsTheApp() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory, reachability: ManualReachability(), foreground: false)
+    var asked = 0
+    session.onSavedReconnectRequested = { asked += 1 }
+    session.open(account: readerAccount, mode: .deviceOnly)
+    session.setInFrontInCar(true)
+    #expect(asked == 1)
+    // In the background nothing holds the server to be away, so songs go on being asked for on a weak line.
+    #expect(factory.made.first?.events.contains("setForeground(true)") == false)
+    session.setForeground(true)
+    session.setForeground(false)
+    #expect(session.isForeground, "locking the phone changes nothing for the car")
+    session.setInFrontInCar(false)
+    #expect(!session.isForeground)
+}
+
+@Test @MainActor
 func reconnectingTheSameAccountKeepsItsReaderAndItsScreens() throws {
     let factory = RecordingReaderFactory()
     let reachability = ManualReachability()
@@ -3654,6 +3672,27 @@ func aSongTappedInAListPlaysTheListFromThere() throws {
     #expect(source.queues.count == 2)
 }
 
+/// In the car without a signal: an album whose page was never opened with the server is known only by its downloads.
+@Test @MainActor
+func anAlbumKnownOnlyByItsDownloadsPlaysWithoutTheServer() async throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
+    let reader = try #require(factory.made.first)
+    let album = item("album", "album-1", title: "Album")
+    let request = Task { try await actions.play(album) }
+    for _ in 0..<200 where reader.windows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(reader.windows.last).publish(window([], freshness: .cached(.offline, asOf: nil)))
+    for _ in 0..<200 where reader.windows.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(reader.windows.last).publish(window([item("track", "a", title: "A")], freshness: .cached(.offline, asOf: nil)))
+    try await request.value
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a"])
+    #expect(source.queues.last?.sourceID == album.id)
+}
+
 @Test @MainActor
 func systemSurfaceRejectsAnAccountChangeWhileResolving() async throws {
     let factory = RecordingReaderFactory()
@@ -4230,10 +4269,10 @@ func downloadMarksTellEveryTransferStateApart() {
 #endif
 }
 
-/// An album's Download asks for each track not already on the device or on its way, and asks
-/// again for a failed or interrupted one. Every state is decided; none is asked for twice.
+/// An album offers Download for each track not already on the device or on its way, and for a failed
+/// or interrupted one. Every state is decided.
 @Test
-func albumDownloadAsksOnlyForTracksNotHeldOrInFlight() {
+func albumOffersDownloadForTracksNotHeldOrInFlight() {
     let states: [DulcetDownloadState] = [.notDownloaded, .cached, .queued, .downloading, .interrupted,
                                          .downloaded, .stale, .failed]
     let tracks = states.enumerated().map { index, state in
@@ -4579,6 +4618,40 @@ func aLockedHandoffRevalidatesTheReaderWithBoundedRetriesWhilePlaybackWantsIt() 
     #expect(reconnects() == 6)
     delays.advance(by: .seconds(60))
     #expect(reconnects() == 6, "A locked reader has a bounded retry budget on an unchanged path")
+}
+
+/// After a dead spot on a drive with the phone locked and nothing playing, the car's lists stayed on "Can't reach your server".
+@Test @MainActor
+func theCarsScreenKeepsAskingTheServerBehindALockedPhone() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, foreground: false, delays: delays)
+    session.wantsPlaybackConnectionRecovery = { false }
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let down = DulcetReaderConnection(epochKnown: false, serverReportsNoEpoch: false,
+                                      discardedPendingChanges: 0, errorKind: "unreachable")
+    func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
+    reachability.report(reachable: true)
+    session.setInFrontInCar(true)
+    var told: [Bool] = []
+    session.onServerConnectionChanged = { told.append($0) }
+    reachability.report(reachable: true, pathChanged: true)
+    reader.answerConnections(down)
+    for _ in 0..<6 {
+        let before = reconnects()
+        delays.advance(by: .seconds(12))
+        #expect(reconnects() == before + 1)
+        reader.answerConnections(down)
+    }
+    #expect(!told.contains(false), "a list without an answer takes no songs out of the queue")
+    session.setInFrontInCar(false)
+    let left = reconnects()
+    delays.advance(by: .seconds(60))
+    #expect(reconnects() == left, "nobody looks any more")
+    session.setInFrontInCar(true)
+    #expect(reconnects() == left + 1, "looking again asks at once")
 }
 
 @Test @MainActor

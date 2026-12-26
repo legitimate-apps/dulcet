@@ -248,6 +248,7 @@ targets:
       - DulcetPlaybackIntegrationTests
       - DulcetAppleShared/DulcetCoreArtworkFetcher.swift
       - DulcetAppleShared/DulcetCoreDownloads.swift
+      - DulcetAppleShared/DulcetDownloadFreeSpace.swift
       - DulcetAppleShared/DulcetCorePlayback.swift
       - DulcetAppleShared/DulcetCorePlaybackController.swift
       - DulcetAppleShared/SQLiteLoadExtensionUnsupported.c
@@ -467,6 +468,11 @@ targets:
         # A device that's signed in finds a new one by it; the new one announces itself only while its sign-in page is open.
         NSBonjourServices:
           - _dulcet._tcp
+        INIntentsSupported:
+          - INPlayMediaIntent
+        INSupportedMediaCategories:
+          - INMediaCategoryMusic
+        NSSiriUsageDescription: "So you can ask Siri to play your music."
         # The type a drag onto the queue carries (DulcetQueueDragAndDrop.swift declares it with
         # UTType(exportedAs:)); DEV gets it from its partial plist.
         UTExportedTypeDeclarations:
@@ -531,6 +537,7 @@ targets:
       - DulcetPlaybackIntegrationTests/DulcetAppleConnectionIntegrationTest.swift
       - DulcetAppleShared/DulcetCoreArtworkFetcher.swift
       - DulcetAppleShared/DulcetCoreDownloads.swift
+      - DulcetAppleShared/DulcetDownloadFreeSpace.swift
       - DulcetAppleShared/DulcetCorePlayback.swift
       - DulcetAppleShared/DulcetCorePlaybackController.swift
       - DulcetAppleShared/SQLiteLoadExtensionUnsupported.c

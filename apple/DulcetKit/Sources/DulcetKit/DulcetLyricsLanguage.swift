@@ -7,8 +7,10 @@ import NaturalLanguage
 enum DulcetLyricsLanguage {
     /// How much of the words must be in another language before a translation is offered: a chorus counts, "oh là là" doesn't.
     static let foreignShare = 0.25
-    /// A line this surely in the listener's own language is left out of the translation.
-    static let ownLineCertainty = 0.9
+    /// A line this surely in the listener's own language is left out of the translation. OBSERVED over 35 songs in
+    /// English and one other language: from here up the lines are the listener's own, and at 0.9 "You'll never
+    /// wanna leave" still got "You'll never want to leave" under it.
+    static let ownLineCertainty = 0.7
     /// The recognizer reads only the beginning of a text, and a song may open in another language than it goes on in:
     /// it is asked about so many lines at a time.
     static let linesAtOnce = 6
