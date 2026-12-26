@@ -121,10 +121,7 @@ struct DulcetOutsideSongRow: View {
         HStack(spacing: DulcetSpacing.xs) {
             Button(action: open) {
                 HStack(spacing: DulcetSpacing.sm) {
-                    Text((index + 1).formatted())
-                        .font(.body.weight(.semibold).monospacedDigit())
-                        .dulcetForeground(.primaryTextOnWindow)
-                        .frame(minWidth: rankWidth)
+                    rank.frame(minWidth: rankWidth)
                     // At the accessibility sizes the words need the cover's room.
                     if !dynamicTypeSize.isAccessibilitySize {
                         DulcetDiscoverArtworkView(reader: model.reader, artworkId: song.artworkId, size: DulcetMetrics.rowArtworkSize, title: song.title)
@@ -148,6 +145,18 @@ struct DulcetOutsideSongRow: View {
         }
         .padding(.vertical, DulcetSpacing.xxs)
         .frame(minHeight: DulcetMetrics.rowMinHeight(artwork: true))
+    }
+
+    /// Its number; the loudspeaker while it plays, as in every list of songs; a wheel while the server is asked for it.
+    @ViewBuilder private var rank: some View {
+        let copy = model.references(for: song).first
+        if let copy, store.nowPlayingTrackID == DulcetProviderItemID(providerInstanceID: copy.providerInstanceId, rawID: copy.id) {
+            Image(systemName: "speaker.wave.2.fill").font(.caption).dulcetForeground(.primaryTextOnWindow)
+        } else if let copy, let awaited = store.discoverSongAwaited, awaited.song == copy, awaited.choice == store.playbackChoice {
+            ProgressView().controlSize(.small)
+        } else {
+            Text((index + 1).formatted()).font(.body.weight(.semibold).monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
+        }
     }
 
     private func open() {
@@ -266,9 +275,21 @@ extension DulcetPresentationStore {
         let generation = session.readerGeneration
         let stillWanted = beginReaderPlay()
         discoverSongsPlaying?.cancel()
+        discoverSongAwaited = nil
+        let choice = playbackChoice
+        // A server that answers at once shows no wheel first.
+        let waiting = startsWithFirst ? Task { [weak self] in
+            guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+            self?.discoverSongAwaited = (songs[0], choice)
+        } : nil
         discoverSongsPlaying = Task { [weak self, weak session] in
             var following: [DulcetTrack] = []
             var first: DulcetTrack?
+            func settle() {
+                waiting?.cancel()
+                if self?.discoverSongAwaited?.choice == choice { self?.discoverSongAwaited = nil }
+            }
+            defer { settle() }
             for song in songs {
                 guard song.providerInstanceId == session?.account?.providerInstanceID else {
                     if first == nil, startsWithFirst { break }
@@ -284,6 +305,7 @@ extension DulcetPresentationStore {
                 }
                 if first == nil {
                     first = track
+                    settle()
                     playReaderTracks([track], sourceKind: .library, sourceID: nil, sourceName: name)
                 } else {
                     following.append(track)

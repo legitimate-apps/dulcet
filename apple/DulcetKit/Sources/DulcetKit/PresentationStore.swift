@@ -331,6 +331,8 @@ public final class DulcetPresentationStore {
     public private(set) var libraryPath: [DulcetLibraryRoute] = []
     /// The reader's Library stack, outermost first, while the reader draws the library.
     @ObservationIgnored var discoverSongsPlaying: Task<Void, Never>?
+    /// The song picked in a chart that the server is taking a while to find, and the choice it belongs to.
+    var discoverSongAwaited: (song: DulcetDiscoverLibraryRef, choice: Int)?
     @ObservationIgnored var discoverLibraryLookup: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored var discoverLibraryLookupID: UUID?
     public private(set) var myLibrarySection: DulcetMyLibrarySection = .recent
