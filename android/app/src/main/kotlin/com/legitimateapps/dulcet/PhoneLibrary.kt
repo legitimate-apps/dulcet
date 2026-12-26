@@ -989,13 +989,12 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
     if (liveArtist != null) keptArtist = liveArtist
     val artist = liveArtist ?: keptArtist
     val downloadedTracks = if (onlyDownloaded) {
-        val byAlbum = secondary?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Album>().associateBy { it.rawId }
         downloadedSongsPub?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Track>()
-            .filter { (it.albumRawId?.let { id -> byAlbum[id]?.artistRawId } ?: it.artistRawId) == rawId }
+            .filter { it.downloadedArtistRawId == rawId }
     } else emptyList()
     val albums = if (onlyDownloaded) {
         val albumIds = downloadedTracks.mapNotNullTo(mutableSetOf()) { it.albumRawId }
-        secondary?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Album>().filter { it.rawId in albumIds || it.artistRawId == rawId }
+        secondary?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Album>().filter { it.rawId in albumIds }
     } else current?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Album>()
     val looseTracks = if (onlyDownloaded) {
         val listed = albums.mapTo(mutableSetOf()) { it.rawId }

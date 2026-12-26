@@ -289,15 +289,15 @@ internal class SystemMediaLibrary(
         } }
     }
 
-    private suspend fun offlineArtistItems(reader: AndroidLibraryReader, artist: AndroidLibraryItem.Artist): List<AndroidLibraryItem> =
-        runCatching { read(reader, AndroidLibraryQuery.DownloadedAlbums) }.getOrNull()?.items.orEmpty()
-            .filterIsInstance<AndroidLibraryItem.Album>()
-            .filter { it.artistRawId == artist.rawId || sameLibraryName(it.artistName.orEmpty(), artist.name) }
-            .ifEmpty {
-                runCatching { read(reader, AndroidLibraryQuery.Artist(artist.rawId)) }.getOrNull()?.items.orEmpty()
-                    .filterIsInstance<AndroidLibraryItem.Album>()
-            }
-            .ifEmpty { downloadedTracksForArtist(reader, artist) }
+    private suspend fun offlineArtistItems(reader: AndroidLibraryReader, artist: AndroidLibraryItem.Artist): List<AndroidLibraryItem> {
+        val tracks = downloadedTracksForArtist(reader, artist)
+        val albumIds = tracks.mapNotNullTo(mutableSetOf()) { it.albumRawId }
+        if (albumIds.isEmpty()) return tracks
+        val albums = runCatching { read(reader, AndroidLibraryQuery.DownloadedAlbums) }.getOrNull()?.items.orEmpty()
+            .filterIsInstance<AndroidLibraryItem.Album>().filter { it.rawId in albumIds }
+        val listed = albums.mapTo(mutableSetOf()) { it.rawId }
+        return albums + tracks.filter { it.albumRawId !in listed }
+    }
 
     private fun headerActions(parentId: String, opened: AndroidLibraryItem?, items: List<AndroidLibraryItem>, dl: Boolean): List<MediaItem> {
         val hasTracks = items.any { it is AndroidLibraryItem.Track && it.canBeQueued() }
@@ -572,7 +572,7 @@ internal class SystemMediaLibrary(
     private suspend fun downloadedTracksForArtist(reader: AndroidLibraryReader, artist: AndroidLibraryItem.Artist): List<AndroidLibraryItem.Track> =
         runCatching {
             read(reader, AndroidLibraryQuery.Downloaded).items.filterIsInstance<AndroidLibraryItem.Track>()
-                .filter { it.canBeQueued() && (it.artistRawId == artist.rawId || sameLibraryName(it.artistName.orEmpty(), artist.name)) }
+                .filter { it.canBeQueued() && it.downloadedArtistRawId == artist.rawId }
         }.getOrDefault(emptyList())
 
     private suspend fun CarSelection.playFromVoiceSearch(reader: AndroidLibraryReader, player: AndroidPlaybackController, rawQuery: String, extras: Bundle?) {
