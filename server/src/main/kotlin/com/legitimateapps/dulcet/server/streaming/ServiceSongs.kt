@@ -467,11 +467,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
             return missed(user, id, error).let { if (again) it else TranscodeBusyException() }
         }
         val open = try { open(song)!! } catch (error: java.io.IOException) { throw if (error is OtherAccount) onceMore(error) else missed(user, id, error) } catch (error: MusicAssistantFailure) {
-            // All the streams the account may have are taken by songs that are still arriving. The person's others
+            // All the streams the account may have are taken by songs that are still arriving. Their songs on this connection
             // make room for the one they want to hear; if that didn't help either, the app goes on to the next song.
             if (error.status == 409) {
                 if (crowded.put(user, id) == id) { crowded.remove(user); throw SubsonicError.notFound("Song") }
-                opening.withLock { playing.values.filter { it.song.userId == user && it.song.id != id }.forEach(::close) }
+                opening.withLock { playing.values.filter { it.song.userId == user && it.song.instance == song.instance && it.song.id != id }.forEach(::close) }
                 throw TranscodeBusyException()
             }
             throw missed(user, id, error)
