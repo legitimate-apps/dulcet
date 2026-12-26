@@ -968,9 +968,9 @@ internal class ListWindow(
         }
     }
 
-    private fun needsFavouriteSongs(epoch: CatalogEpoch): Boolean {
+    private fun needsFavouriteSongs(epoch: CatalogEpoch, tooMany: Boolean = false): Boolean {
         if (songsChoice?.second?.lowercase() !in FAVOURITE_FILTERS) return false
-        if (wantsAllSongs(epoch) || holdsAllSongs(cache.listState(spec.listKey))) return false
+        if (!tooMany && (wantsAllSongs(epoch) || holdsAllSongs(cache.listState(spec.listKey)))) return false
         val state = cache.listState(favourites.listKey) ?: return true
         val readAt = reader.liveListReads[favourites.listKey] ?: return true
         return state.windowEpoch != epoch.key || cache.now() - readAt >= reader.config.revalidateWithinMillis
@@ -1263,7 +1263,8 @@ internal class ListWindow(
             // The 60-second rule spares a fresh window a re-read; it never spares a torn one.
             val fresh = !hasUnansweredRead && !torn && state != null &&
                 cause != RevalidateCause.Refresh && readRecently(state, epoch)
-            if (wantsAllSongs(epoch)) {
+            val measuring = wantsAllSongs(epoch)
+            if (measuring) {
                 val held = holdsAllSongs(state)
                 if ((fresh && held) || readAllSongs(epoch)) {
                     if (failure == null && needsSongAlbums(epoch)) readSongAlbums(epoch)
@@ -1273,12 +1274,14 @@ internal class ListWindow(
                 if (held) viewport = 0..0
                 learnServerSongSorts()
                 if (closed || followChoiceAndRead()) return@live
-                rebase(reader.sessionEpoch ?: epoch, attempt = 0)
-                return@live
             }
-            if (needsFavouriteSongs(epoch)) {
+            if (needsFavouriteSongs(epoch, tooMany = measuring)) {
                 reader.listLock(favourites.listKey).withLock { readWhole(epoch, favourites) }
                 if (failure != null) return@live
+            }
+            if (measuring) {
+                rebase(reader.sessionEpoch ?: epoch, attempt = 0)
+                return@live
             }
             if (fresh) return@live
             if (torn || state == null) {
@@ -2199,7 +2202,11 @@ internal class ListWindow(
             query = query,
             sequence = 0,
             freshness = cachedFreshness(state?.fetchedAtWall, liveThisSession && current != null && state?.windowEpoch == current.key),
-            coverage = state?.takeIf(::holdsAllSongs)?.coverage?.toPublic() ?: LibraryCoverage.Complete,
+            coverage = when {
+                holdsAllSongs(state) -> state!!.coverage.toPublic()
+                showsFavourites && cache.listState(favourites.listKey) == null -> LibraryCoverage.Open
+                else -> LibraryCoverage.Complete
+            },
             total = state?.takeIf(::holdsAllSongs)?.total ?: items.size,
             header = null,
             items = items,
