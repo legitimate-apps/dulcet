@@ -60,16 +60,7 @@ struct DulcetAccountJoining: ViewModifier {
                 }
             }
             .alert(DulcetStrings.joinYourServer, isPresented: Binding(get: { isHere && model.offered != nil }, set: { if !$0 { model.offered = nil } }), presenting: model.offered) { account in
-                Button(DulcetStrings.joinYourServerYes) {
-                    if store.isDemoGuest {
-                        store.leaveDemo(opening: account.request)
-                        // A guest still connecting may have only cancelled its attempt.
-                        guard store.snapshot.accountRemoval == .idle, !store.isDemoGuest else { return }
-                    }
-                    if account.isAnother { store.addServer() }
-                    store.fillIn(account.request)
-                    askForRest()
-                }
+                Button(DulcetStrings.joinYourServerYes) { fillIn(account) }
                 Button(DulcetStrings.joinNo, role: .cancel) {}
             } message: { Text($0.request.serverURL) }
             .onChange(of: model.linkedServer, initial: true) { _, address in
@@ -87,7 +78,18 @@ struct DulcetAccountJoining: ViewModifier {
     private func take(_ address: String, _ model: DulcetJoinModel) {
         if case let .connected(account) = store.snapshot.accountConnection, DulcetJoinLink.isSame(address, account.normalizedServerURL) { return }
         let account = DulcetJoinedAccount(.init(serverURL: address, username: "", password: "", allowLocalHTTP: false), isAnother: model.serving.hasAccount)
-        if account.isAnother || !DulcetJoinLink.isAtHome(address) { model.offered = account } else { store.fillIn(account.request); askForRest() }
+        if account.isAnother || !DulcetJoinLink.isAtHome(address) { model.offered = account } else { fillIn(account) }
+    }
+
+    private func fillIn(_ account: DulcetJoinedAccount) {
+        if store.isDemoGuest {
+            store.leaveDemo(opening: account.request)
+            // A guest still connecting may have only cancelled its attempt.
+            guard store.snapshot.accountRemoval == .idle, !store.isDemoGuest else { return }
+        }
+        if account.isAnother { store.addServer() }
+        store.fillIn(account.request)
+        askForRest()
     }
 
     @ViewBuilder private func pages(_ content: Content, _ model: DulcetJoinModel) -> some View {
