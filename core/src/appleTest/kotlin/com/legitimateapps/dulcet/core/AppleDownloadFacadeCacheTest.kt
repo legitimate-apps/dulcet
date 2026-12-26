@@ -44,6 +44,7 @@ class AppleDownloadFacadeCacheTest {
         assertEquals(client.serverNotBefore, client.nextDownloadWork())
         client.checkServerNow()
         assertEquals(0L, client.nextDownloadWork())
+        assertTrue(client.canCheckOnCellular(allowAll = false))
         for (status in listOf(500, 502, 503, 504, 429)) {
             client.checkServerNow()
             assertEquals("queued", client.finishDownload(id, status, "application/json", -1, -1, 2).state)
@@ -89,6 +90,7 @@ class AppleDownloadFacadeCacheTest {
             assertTrue(client.status("broken").retryExhausted)
         }
         exhaust()
+        assertFalse(client.canCheckOnCellular(allowAll = false))
         client.identityValidator = { DomainError.Transport.Timeout }
         runBlocking { assertEquals(DomainError.Transport.Timeout, client.validateServerIdentity()) }
         client.checkServerNow()

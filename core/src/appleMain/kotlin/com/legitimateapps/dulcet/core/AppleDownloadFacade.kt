@@ -555,6 +555,13 @@ public class AppleDownloadClient(
             .executeAsOneOrNull()?.let { maxOf(serverNotBefore, it.retry_not_before_wall_clock ?: 0L) } ?: Long.MAX_VALUE
     } catch (_: Throwable) { Long.MAX_VALUE }
 
+    public fun canCheckOnCellular(allowAll: Boolean): Boolean = try {
+        requireReconciled()
+        requireNotNull(database).database.downloadsQueries
+            .runnableDownload(account.providerInstanceId, wallClockNow(), if (allowAll) 1L else 0L, METERED_DOWNLOAD_CATEGORY)
+            .executeAsOneOrNull() != null
+    } catch (_: Throwable) { false }
+
     private var lastDelivery: Long? = null
     private var probeNotBefore = 0L
     public var requestedNotBefore: Long = 0

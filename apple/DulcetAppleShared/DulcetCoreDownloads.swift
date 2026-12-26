@@ -1074,6 +1074,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func notifyDownloadStateChanged() {
+        if serverCheck != nil, let boundary = retryNotBeforeWallClock { scheduleServerCheck(at: boundary) }
         refreshWaitingAlbums()
         stateRefreshHandler?()
     }
@@ -2520,7 +2521,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func scheduleServerCheck(at boundary: Int64) {
         guard sessionConfiguration.identifier != nil, let client, let account,
               let url = URL(string: client.serverCheckAddress) else { return }
-        let metered = automaticDownloadsOnCellular || !client.meteredDownloadIdentifiers().isEmpty
+        let metered = client.canCheckOnCellular(allowAll: automaticDownloadsOnCellular)
+        if let serverCheck {
+            if taskMatchesNetworkPolicy(serverCheck, wifiOnly: !metered),
+               serverCheck.originalRequest?.url == url { return }
+            serverCheck.cancel()
+        }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.httpMethod = "HEAD"
         request.allowsCellularAccess = metered
