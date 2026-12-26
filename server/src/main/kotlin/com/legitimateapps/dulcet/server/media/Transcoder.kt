@@ -28,19 +28,30 @@ private const val SONG_TIMEOUT_MILLIS = 600_000L
 
 internal data class TranscodeCacheFile(val key: String, val path: Path)
 
-internal fun transcodeStamp(source: Path, identity: SourceIdentity, format: OutputFormat, bitrateKbps: Int, channels: Int?): String {
-    // The mark leaves behind the FLACs kept before their header named the song's length.
-    val made = if (format == OutputFormat.FLAC) "flac-2" else format.name
-    return "$source|$identity|$made|$bitrateKbps|${channels ?: 0}"
-}
-
-internal fun transcodeKey(stamp: String): String =
+private fun transcodeKey(stamp: String): String =
     MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray())
         .take(16).joinToString("") { "%02x".format(it) }
 
-internal fun transcodeFile(root: Path, source: Path, identity: SourceIdentity, format: OutputFormat, bitrateKbps: Int, channels: Int?): TranscodeCacheFile {
-    val key = transcodeKey(transcodeStamp(source, identity, format, bitrateKbps, channels))
-    return TranscodeCacheFile(key, root.resolve(key.take(2)).resolve("$key.${format.suffix}"))
+internal fun transcodeFile(
+    root: Path, source: Path, identity: SourceIdentity, format: OutputFormat, bitrateKbps: Int, channels: Int?,
+    encoder: String? = null, length: Long = 0, legacy: () -> Boolean = { false },
+): TranscodeCacheFile {
+    val made = if (format == OutputFormat.FLAC) "flac-2" else format.name
+    fun file(mark: String): TranscodeCacheFile {
+        val stamp = "$source|$mark|$made|$bitrateKbps|${channels ?: 0}"
+        val key = transcodeKey(if (encoder == null) stamp else "$stamp|$encoder")
+        val name = if (encoder == null) "$key.${format.suffix}" else "cbr2-$key-$length.blocks"
+        return TranscodeCacheFile(key, root.resolve(key.take(2)).resolve(name))
+    }
+    val target = file(identity.stamp)
+    if (!Files.exists(target.path)) {
+        val old = file("SourceIdentity(size=${identity.size}, modified=${identity.modified})")
+        if (Files.exists(old.path) && legacy()) runCatching {
+            Files.createDirectories(target.path.parent)
+            Files.move(old.path, target.path)
+        }
+    }
+    return target
 }
 
 /** One output format the server can encode to: the container, the codec and its MIME type. */
@@ -171,9 +182,10 @@ class Transcoder(private val ffmpeg: String) {
     }
 
     /** Converts a whole song once for everyone waiting, independently of the request that came first. */
-    suspend fun convert(
+    internal suspend fun convert(
         source: Path, target: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?,
-        prefetch: Boolean = false, nice: Boolean = false, timeoutMillis: Long = SONG_TIMEOUT_MILLIS, holdSource: () -> AutoCloseable? = { null },
+        prefetch: Boolean = false, nice: Boolean = false, timeoutMillis: Long = SONG_TIMEOUT_MILLIS,
+        identity: SourceIdentity = SourceIdentity.read(source), holdSource: () -> AutoCloseable? = { null },
     ) {
         share(target) {
             if (Files.exists(target)) return@share
@@ -187,7 +199,7 @@ class Transcoder(private val ffmpeg: String) {
                         withTimeoutOrNull(limit) { process.onExit().await().exitValue() }
                     } finally { process.destroyForcibly() }
                     if (exit == null) throw TimeoutException("Song conversion timed out")
-                    if (exit == 0) Files.move(part, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                    if (exit == 0 && SourceIdentity.read(source) == identity) Files.move(part, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                 } finally { Files.deleteIfExists(part) }
             }
         }

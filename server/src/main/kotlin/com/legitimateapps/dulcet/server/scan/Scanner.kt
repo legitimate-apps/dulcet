@@ -42,6 +42,12 @@ class Scanner(
     private val deviceOf: (Path) -> Any? = { MissingSongs.deviceOf(it) },
 ) {
     init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v2(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("DROP TABLE IF EXISTS track_file_identity_v1"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)"); execute("CREATE TABLE IF NOT EXISTS track_vanished_v1(id TEXT PRIMARY KEY,path TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,album_id TEXT NOT NULL,mbz_album_id TEXT,track_no INTEGER,disc_no INTEGER,duration REAL NOT NULL,created INTEGER NOT NULL,gone INTEGER NOT NULL)")
+        // Only the stamp that predates the new cache names can vouch for an old conversion.
+        if ("legacy_cache" !in query("PRAGMA table_info(track_file_identity_v2)") { it.string("name") })
+            execute("ALTER TABLE track_file_identity_v2 ADD COLUMN legacy_cache INTEGER NOT NULL DEFAULT 1")
+        execute("""CREATE TRIGGER IF NOT EXISTS track_cache_changed AFTER UPDATE OF identity ON track_file_identity_v2
+            WHEN OLD.identity<>NEW.identity AND NEW.legacy_cache=1 BEGIN
+            UPDATE track_file_identity_v2 SET legacy_cache=0 WHERE path=NEW.path; END""")
         // Issuance order must outlive journal retention and cannot be inferred from UUID order.
         execute("CREATE TABLE IF NOT EXISTS api_album_issued (ordinal INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE)")
         execute("CREATE TABLE IF NOT EXISTS track_unreadable_v1(path TEXT PRIMARY KEY,identity TEXT NOT NULL,failures INTEGER NOT NULL,due INTEGER NOT NULL)")
@@ -234,7 +240,7 @@ class Scanner(
         val changedPaths = changed.map { it.relative }.toSet()
         fun Db.Session.saveIdentities(successful: Set<String>, removed: List<String>) {
             val eligible = files.filter { it.relative !in waitingPaths && (it.relative !in changedPaths || it.relative in successful) }
-            batch("INSERT INTO track_file_identity_v2(path,identity) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity",
+            batch("INSERT INTO track_file_identity_v2(path,identity,legacy_cache) VALUES(?,?,0) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity",
                 eligible.filter { previousIdentities[it.relative] != identities.getValue(it.relative) }.map { listOf(it.relative,identities.getValue(it.relative)) })
             removed.forEach { execute("DELETE FROM track_file_identity_v2 WHERE path=?",it) }
         }

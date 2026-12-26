@@ -35,17 +35,6 @@ internal class Mp3Layout(val rate: Int, duration: Double) {
     }
 }
 
-internal data class SourceIdentity(val size: Long, val modified: java.nio.file.attribute.FileTime) {
-    /** The file's mark in an answer (ETag): another one as soon as the file is written again. */
-    val tag get() = "\"$size-${modified.toMillis()}\""
-
-    companion object {
-        fun read(path: Path) = Files.readAttributes(path, BasicFileAttributes::class.java).let {
-            SourceIdentity(it.size(), it.lastModifiedTime())
-        }
-    }
-}
-
 internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
     // One inode holds both the sparse audio and a readiness byte per block after
     // the audio extent. Every request pins that same handle through its last read.

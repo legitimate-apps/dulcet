@@ -8,8 +8,6 @@ import com.legitimateapps.dulcet.server.media.SourceIdentity
 import com.legitimateapps.dulcet.server.media.Mp3Cache
 import com.legitimateapps.dulcet.server.media.Mp3Layout
 import com.legitimateapps.dulcet.server.media.transcodeFile
-import com.legitimateapps.dulcet.server.media.transcodeKey
-import com.legitimateapps.dulcet.server.media.transcodeStamp
 import com.legitimateapps.dulcet.server.v1.hash
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
@@ -98,15 +96,17 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             return@use
         }
         val identity = withContext(Dispatchers.IO) { SourceIdentity.read(media.path) }
-        val stamp = transcodeStamp(media.path, identity, format, bitrate, channels)
+        fun target(encoder: String? = null, length: Long = 0) =
+            transcodeFile(cacheRoot, media.path, identity, format, bitrate, channels, encoder, length) {
+                ctx.db.read { string("SELECT identity FROM track_file_identity_v2 WHERE path=(SELECT path FROM track WHERE id=?) AND legacy_cache=1", media.id) == identity.stamp }
+            }
         if (legacy && format == OutputFormat.MP3 && channels == null && bitrate in Mp3Layout.rates &&
             media.duration > 0 && media.duration <= Int.MAX_VALUE) {
             val served = withContext(Dispatchers.IO) {
                 val layout = Mp3Layout(bitrate, media.duration)
                 val encoder = ctx.transcoder.mp3Version(prefetch)
-                val key = transcodeKey("$stamp|$encoder")
-                val tag = "cbr2-$key-${layout.length}"
-                val path = cacheRoot.resolve(key.take(2)).resolve("$tag.blocks")
+                val path = target(encoder, layout.length).path
+                val tag = path.fileName.toString().removeSuffix(".blocks")
                 val blocks = try {
                     Files.createDirectories(path.parent)
                     ctx.mp3Cache.File(media.path, path, layout, identity, conversion::start)
@@ -116,14 +116,14 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             if (served) return@use
         }
-        val (key, cached) = transcodeFile(cacheRoot, media.path, identity, format, bitrate, channels)
         withContext(Dispatchers.IO) {
+            val (key, cached) = target()
             suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, ctx.wholeSongs, cached, type, cached = it) }
             if (serveReady()) return@withContext
             val readyDir = runCatching { Files.createDirectories(cached.parent) }.isSuccess
             val waited = try {
                 if (readyDir && call.ktor.request.headers[HttpHeaders.Range] != null) {
-                    ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch) {
+                    ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch, identity = identity) {
                         ctx.wholeSongs.Conversion(media.path).apply { start() }
                     }
                     true
@@ -142,7 +142,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 conversion.start()
                 ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch, file = temporary.takeIf { alone })
             } catch (error: Exception) { temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
-            try { call.ktor.respond(ProcessContent(call, process, type, temporary, cached, copies = !alone)) }
+            try { call.ktor.respond(ProcessContent(call, process, type, temporary, cached, copies = !alone) { SourceIdentity.read(media.path) == identity }) }
             catch (error: Exception) { process.destroyForcibly(); temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
         }
     }
@@ -511,6 +511,7 @@ private class ProcessContent(
     private val cached: Path?,
     /** Off where ffmpeg writes [temporary] itself. */
     private val copies: Boolean = true,
+    private val unchanged: () -> Boolean = { true },
 ) : OutgoingContent.WriteChannelContent() {
     override val status: HttpStatusCode = HttpStatusCode.OK
     override suspend fun writeTo(channel: ByteWriteChannel) {
@@ -538,7 +539,7 @@ private class ProcessContent(
                     channel.writeFully(buffer, 0, read)
                     channel.flush()
                 }
-                complete = process.waitFor() == 0
+                complete = process.waitFor() == 0 && unchanged()
             }
         } finally {
             process.destroy()
