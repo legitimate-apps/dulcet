@@ -124,6 +124,21 @@ class PlaybackBindingContinuityTest {
                 assertEquals(1, playback.state.value.droppedAdditions?.trackCount)
                 assertFalse(playback.state.value.playWhenReady)
                 assertTrue(notifications.activeNotifications.isEmpty())
+
+                val reply = CompletableDeferred<Unit>()
+                var started = false
+                val headphones = binding.prepare(id, "Headphones") {
+                    reply.await()
+                    return@prepare { started = true }
+                }
+                owner.onStartCommand(assertNotNull(shadowOf(app).nextStartedService), 0, 4)
+                app.sendBroadcast(android.content.Intent(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+                shadowOf(Looper.getMainLooper()).idle()
+                reply.complete(Unit)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(headphones.isCancelled)
+                assertFalse(started)
+                assertTrue(notifications.activeNotifications.isEmpty())
             } finally {
                 server.releaseSongs()
                 service.destroy()

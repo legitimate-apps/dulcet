@@ -69,12 +69,41 @@ internal class AndroidPlaybackWaitingGuard(
     private val onPause: () -> Unit,
     private val onInterrupted: (Boolean) -> Unit,
 ) {
+    private var wakeHold: Long? = null
+    private val output = AndroidPlaybackOutputGuard(context, onPause) { interrupted ->
+        if (interrupted) {
+            wakeHold?.let(wakeLock::release)
+            wakeHold = null
+        } else wakeHold = wakeLock.hold(AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS)
+        onInterrupted(interrupted)
+    }
+    val isActive: Boolean get() = output.active
+
+    fun acquire(remainingMs: Long) {
+        if (!isActive) {
+            output.observe()
+            if (!output.requestFocus()) { release(); onPause(); return }
+        }
+        wakeHold = wakeLock.hold(remainingMs.coerceIn(1_000L, AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS))
+    }
+
+    fun release() {
+        wakeHold?.let(wakeLock::release)
+        wakeHold = null
+        output.release()
+    }
+}
+
+internal class AndroidPlaybackOutputGuard(
+    context: Context,
+    private val onPause: () -> Unit,
+    private val onInterrupted: (Boolean) -> Unit = {},
+) {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    private var active = false
-    val isActive: Boolean get() = active
-    private var wakeHold: Long? = null
+    var active = false
+        private set
     private var noisyRegistered = false
     private var focusRequest: AudioFocusRequest? = null
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -83,40 +112,28 @@ internal class AndroidPlaybackWaitingGuard(
         }
     }
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        main.post {
-            if (!active) return@post
-            when (change) {
-                AudioManager.AUDIOFOCUS_LOSS -> onPause()
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                    wakeHold?.let(wakeLock::release); wakeHold = null; onInterrupted(true)
-                }
-                AudioManager.AUDIOFOCUS_GAIN -> {
-                    wakeHold = wakeLock.hold(AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS); onInterrupted(false)
-                }
-            }
+        if (active) when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> onPause()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> onInterrupted(true)
+            AudioManager.AUDIOFOCUS_GAIN -> onInterrupted(false)
         }
     }
 
-    fun acquire(remainingMs: Long) {
-        val bounded = remainingMs.coerceIn(1_000L, AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS)
-        if (!active) {
-            active = true
-            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                    appContext.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-                else @Suppress("DEPRECATION") appContext.registerReceiver(noisyReceiver, filter)
-                noisyRegistered = true
-            }
-            if (!requestFocus()) { release(); onPause(); return }
+    fun observe() {
+        if (active) return
+        active = true
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                appContext.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else @Suppress("DEPRECATION") appContext.registerReceiver(noisyReceiver, filter)
+            noisyRegistered = true
         }
-        wakeHold = wakeLock.hold(bounded)
     }
 
     fun release() {
         if (!active) return
         active = false
-        wakeHold?.let(wakeLock::release); wakeHold = null
         if (noisyRegistered) { noisyRegistered = false; runCatching { appContext.unregisterReceiver(noisyReceiver) } }
         audioManager?.let { m ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) focusRequest?.let { runCatching { m.abandonAudioFocusRequest(it) } }.also { focusRequest = null }
@@ -124,7 +141,7 @@ internal class AndroidPlaybackWaitingGuard(
         }
     }
 
-    private fun requestFocus(): Boolean {
+    fun requestFocus(): Boolean {
         val m = audioManager ?: return true
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)

@@ -493,6 +493,7 @@ public class AndroidPlaybackController internal constructor(
             wantsPlay = wanted
             syncDataSourcePaused()
             if (!wanted) {
+                if (lookupChoice() != null) choosePlayback()
                 routeRecoveryJob?.cancel(); routeRecoveryJob = null
                 routeRecoveryInterrupted = false
                 waitingGuard.release()
@@ -938,6 +939,14 @@ public class AndroidPlaybackController internal constructor(
         if (!live()) return
         val hold = startWakeLock.hold()
         try {
+            lookupChoice()?.let { choice ->
+                choice.player = this
+                // A playing engine already holds focus. Taking it from that engine would pause it.
+                if (!state.value.playWhenReady && choice.output?.requestFocus() == false) {
+                    pause()
+                    return
+                }
+            }
             val action = lookup() ?: return
             val ready = CompletableDeferred<Unit>()
             val before = resolution
@@ -1056,6 +1065,7 @@ public class AndroidPlaybackController internal constructor(
             captureEdit(queue.setAutoplay(preferences.getBoolean("autoplay", true)))
             captureEdit(queue.setCrossfade(crossfadeSeconds.seconds))
             if (pending != null) pendingChoice?.let {
+                it.output?.release()
                 heldAdditions += it.additions
                 it.additions.clear()
             }
@@ -2892,11 +2902,17 @@ public class AndroidPlaybackController internal constructor(
         public var playbackChoice: Long = 0
             private set
 
-        private class PendingChoice(val job: Job, val accountId: String) {
-            val additions = mutableListOf<HeldAddition>()
+        private class PendingChoice(val job: Job, val accountId: String, context: Context?) {
             var player: AndroidPlaybackController? = null
+            val output = context?.let {
+                AndroidPlaybackOutputGuard(it, onPause = {
+                    if (pendingChoice === this) player?.takeUnless { it.isClosed }?.pause() ?: job.cancel()
+                }).apply { observe() }
+            }
+            val additions = mutableListOf<HeldAddition>()
 
             fun drop() {
+                output?.release()
                 if (additions.isNotEmpty()) player?.reportDropped(additions.sumOf { it.tracks.size })
                 additions.clear()
                 player = null
@@ -2904,9 +2920,9 @@ public class AndroidPlaybackController internal constructor(
         }
         private var pendingChoice: PendingChoice? = null
 
-        public fun choosePlayback(pending: Job? = null, accountId: String = ""): Long {
+        public fun choosePlayback(pending: Job? = null, accountId: String = "", context: Context? = null): Long {
             val previous = pendingChoice
-            pendingChoice = pending?.let { PendingChoice(it, accountId) }
+            pendingChoice = pending?.let { PendingChoice(it, accountId, context) }
             val choice = ++playbackChoice
             previous?.job?.cancel()
             previous?.drop()

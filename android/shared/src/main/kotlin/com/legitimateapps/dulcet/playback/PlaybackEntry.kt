@@ -93,7 +93,7 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
 }
 
 internal class PlaybackStart(val context: Context?, val accountId: String, val title: String, val job: Job) {
-    val generation = AndroidPlaybackController.choosePlayback(job, accountId)
+    val generation = AndroidPlaybackController.choosePlayback(job, accountId, context)
     val controller = CompletableDeferred<AndroidPlaybackController>()
 }
 
