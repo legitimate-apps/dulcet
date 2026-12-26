@@ -285,10 +285,19 @@ private struct DulcetServiceHintSheet: ViewModifier {
 #else
         content.sheet(isPresented: isPresented) {
             if let services = store.librarySession?.streamingServices {
+#if os(macOS)
+                // As tall as the list, so that no row stands cut at the edge, and its title on the list's own edge.
+                DulcetSettingsPaneFit(width: 460, least: 240, most: 640) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(DulcetStrings.streamingServices).font(.headline).accessibilityAddTraits(.isHeader)
+                            .padding([.horizontal, .top], 20) // design-token: allow where a Mac's grouped list begins
+                        DulcetStreamingServicesPage(services: services, isSheet: true)
+                    }
+                }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(DulcetStrings.playlistDone) { hint.isConnecting = false } } }
+#else
                 NavigationStack { DulcetStreamingServicesPage(services: services, isSheet: true) }
                     .environment(\.dulcetCloseAccount) { hint.isConnecting = false }
-#if os(macOS)
-                    .frame(width: 460, height: 420) // design-token: allow a Mac sheet has a size of its own
 #endif
             }
         }

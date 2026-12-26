@@ -31,7 +31,12 @@ struct DulcetStreamingServicesPage: View {
             }
         }
         .formStyle(.grouped)
+#if os(macOS)
+        // A sheet writes its own title over the list.
+        .dulcetNavigationTitle(isSheet ? "" : DulcetStrings.streamingServices)
+#else
         .dulcetNavigationTitle(DulcetStrings.streamingServices)
+#endif
         .accessibilityIdentifier("dulcet.settings.streaming")
         .modifier(DulcetAccountSheetClose(pushed: !isSheet))
         .task { await services.refresh() }
