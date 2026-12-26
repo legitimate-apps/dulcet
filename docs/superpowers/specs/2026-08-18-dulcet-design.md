@@ -3815,9 +3815,8 @@ One disk budget per account, user-configurable, with a strict priority order:
 | class | evictable |
 |---|---|
 | currently playing / next preloaded | never |
-| explicit user downloads (complete) | only by explicit user action or account removal |
+| explicit user downloads (complete or partial) | only by explicit user action or account removal |
 | automatic library downloads | only when library membership or Automatic Downloads is released; explicit ownership still protects the file |
-| explicit user downloads (partial, stale > 30 days) | yes, with notice |
 | streamed-media cache | yes, LRU |
 | artwork cache | yes, LRU, evicted first |
 | seen-cache metadata, pinned (§16.13) | never while its download, queue entry or session exists |

@@ -1199,24 +1199,6 @@ internal class DownloadPolicyEngine(
         return ownedRecord(row.downloadId)
     }
 
-    fun evictAbandonedPartials(wallClockMilliseconds: Long): Set<DownloadId> {
-        requireReconciled()
-        val evicted = mutableSetOf<DownloadId>()
-        store.all().filter { ownsMediaServer(it.identity.serverId) }.forEach { row ->
-            if (
-                row.state == DownloadState.Interrupted &&
-                wallClockMilliseconds - row.updatedAtWallClock >
-                ABANDONED_PARTIAL_MAX_AGE.inWholeMilliseconds
-            ) {
-                files.deleteTemporary(row)
-                files.deleteMix(row)
-                store.delete(row.downloadId)
-                evicted += row.downloadId
-            }
-        }
-        return evicted
-    }
-
     /**
      * Deletes every durable artifact owned by one account.
      *
@@ -1507,7 +1489,6 @@ internal class DownloadPolicyEngine(
     private companion object {
         val RESUME_DATA_MAX_AGE = 7.days
         const val RESUME_DATA_IN_FILE = "file:"
-        val ABANDONED_PARTIAL_MAX_AGE = 30.days
     }
 }
 

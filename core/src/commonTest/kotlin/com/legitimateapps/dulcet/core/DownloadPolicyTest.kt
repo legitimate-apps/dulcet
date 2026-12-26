@@ -295,7 +295,7 @@ class DownloadPolicyTest {
     }
 
     @Test
-    fun retryResumeStalenessAndEvictionPoliciesKeepCompletedExplicitFiles() = withFixture { fixture ->
+    fun interruptedAndCompletedDownloadsSurviveARelaunchAfterAMonth() = withFixture { fixture ->
         fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
         val partial = fixture.engine.enqueue(request())
         val busy = fixture.engine.recordFailure(
@@ -334,12 +334,9 @@ class DownloadPolicyTest {
         assertEquals(DownloadState.Stale, stale?.state)
         assertIs<OfflinePlaybackPlanResult.Available>(fixture.engine.offlinePlaybackPlan(complete.identity))
 
-        FileSystem.SYSTEM.write(fixture.files.mixPath(partial)) { writeUtf8("obsolete") }
-        val evicted = fixture.engine.evictAbandonedPartials(NOW + 31.days.inWholeMilliseconds)
-        assertTrue(partial.downloadId in evicted)
-        assertFalse(fixture.files.exists(fixture.files.mixPath(partial)))
-        assertFalse(complete.downloadId in evicted)
-        assertNull(fixture.engine.record(partial.downloadId))
+        val relaunched = DownloadPolicyEngine(fixture.database.database, fixture.files)
+        relaunched.reconcile(emptyList(), mapOf(SERVER_ID to 1L), NOW + 31.days.inWholeMilliseconds)
+        assertEquals(DownloadState.Interrupted, relaunched.record(partial.downloadId)?.state)
         assertEquals(DownloadState.Stale, fixture.engine.record(complete.downloadId)?.state)
     }
 
