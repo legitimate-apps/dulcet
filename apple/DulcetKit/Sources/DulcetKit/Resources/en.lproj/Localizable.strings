@@ -77,7 +77,7 @@
 "action.download.retry" = "Retry Download";
 "action.download.again" = "Download Again";
 "download.state.failed" = "Download Failed";
-"download.stopped.retryLimit" = "Download stopped after repeated failures. Tap the song to try again.";
+"download.stopped.retryLimit" = "Download stopped after repeated failures. To try again, choose Retry Download in the song's menu.";
 "player.failed.retryLimit.short" = "Stopped retrying after repeated failures";
 "player.failed.retryLimit.body" = "Dulcet stopped retrying this song after repeated failures. Choose Try Again when you want to retry.";
 "download.state.missing" = "Download Missing";
