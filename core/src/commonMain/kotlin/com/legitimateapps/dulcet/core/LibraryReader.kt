@@ -180,6 +180,11 @@ internal class LibraryReader(
     internal var extensionRevision=0L;private set
     private var extensionAnswer:Map<String,Set<Int>>?=null
     private val extensionLock=Mutex()
+
+    init {
+        (transport as? KtorLibraryEndpointTransport)?.noteFormPost(rememberedFormPost(), remembered = true)
+    }
+
     /** Shared detection for My Library and Discover; failed or retired replies are never answers. */
     internal suspend fun readOpenSubsonicExtensions():Map<String,Set<Int>> = extensionLock.withLock {
         extensionAnswer?.let {return@withLock it}
@@ -201,6 +206,7 @@ internal class LibraryReader(
         }
         if(revision!=extensionRevision)throw ReaderSendRefused()
         extensionAnswer=result
+        (transport as? KtorLibraryEndpointTransport)?.noteFormPost(1 in result["formPost"].orEmpty())
         runCatching { cache.putDepthValue(CAPABILITY_CATEGORY, FORM_POST_CAPABILITY, if (1 in result["formPost"].orEmpty()) "1" else "0") }
         result
     }

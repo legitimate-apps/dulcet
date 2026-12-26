@@ -499,12 +499,18 @@ internal interface AutoCloseableLibraryTransport {
 }
 
 internal class KtorLibraryEndpointTransport(
-    request: LibraryBrowseRequest,
+    private val request: LibraryBrowseRequest,
     saltSource: SaltSource?,
     logSink: LogSink?,
     hostResolver: HostResolver,
     operationName: String = "library.browse",
 ) : LibraryEndpointTransport, AutoCloseableLibraryTransport {
+    fun noteFormPost(supported: Boolean, remembered: Boolean = false) {
+        if (storedApiKey(request.password) != null) {
+            KnownServers.shared.noteFormPost(request.normalizedBaseUrl, supported, remembered)
+        }
+    }
+
     private val newClient = {
         AuthenticatedEndpointClient(
             credentials = request.endpointCredentials(),

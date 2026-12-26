@@ -776,6 +776,7 @@ public class AccountConnector internal constructor(
         if (usesKey && 1 !in extensions["apiKeyAuthentication"].orEmpty()) {
             return AccountConnectionResult.Failed(DomainError.Auth.TokenAuthUnsupported)
         }
+        if (usesKey) KnownServers.shared.noteFormPost(baseUrl, formPost)
         val credentials = if (newKey) request.copy(password = API_KEY_PREFIX + request.password) else request
         suspend fun ask(endpoint: String) = authenticatedRequest(client, baseUrl, endpoint, emptyMap(),
             credentials, formPost, traceRecorder, routeScope)
@@ -1316,7 +1317,7 @@ private const val API_KEY_PREFIX = "dulcet_api_key:"
 
 private val PLAYER_KEY = Regex("nds_[a-zA-Z0-9]{22}")
 
-private fun storedApiKey(password: String): String? =
+internal fun storedApiKey(password: String): String? =
     password.takeIf { it.startsWith(API_KEY_PREFIX) }?.removePrefix(API_KEY_PREFIX)?.takeIf(PLAYER_KEY::matches)
 
 internal fun restAuthentication(username: String, password: String, source: SaltSource): Map<String, String> {

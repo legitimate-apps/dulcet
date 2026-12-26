@@ -34,6 +34,18 @@ internal class KnownServers(private val now: () -> Moment = { currentMoment() })
     private val lock = Mutex()
     private data class Server(val lineage: String?, val type: String?)
     private val servers = AtomicReference<Map<Pair<String, String>, Server>>(emptyMap())
+    private val formServers = AtomicReference<Map<String, Boolean>>(emptyMap())
+
+    fun noteFormPost(address: String, supported: Boolean, remembered: Boolean = false) {
+        while (true) {
+            val before = formServers.load()
+            if (remembered && address in before || before[address] == supported) return
+            if (formServers.compareAndSet(before, before + (address to supported))) return
+        }
+    }
+
+    fun acceptsForms(address: String): Boolean = formServers.load()[address] == true
+
     private val seen = mutableMapOf<Pair<String, String>, Moment>()
     private val open = mutableMapOf<Pair<String, String>, Question>()
 
