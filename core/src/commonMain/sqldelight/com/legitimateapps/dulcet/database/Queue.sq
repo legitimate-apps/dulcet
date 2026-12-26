@@ -103,6 +103,14 @@ INSERT INTO queue_entry(
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+moveQueueEntry:
+UPDATE queue_entry SET original_position = :position, playback_position = :position
+WHERE server_id = :server_id AND queue_entry_id = :entry_id;
+
+moveShuffledQueueEntry:
+UPDATE queue_entry SET playback_position = ?
+WHERE server_id = ? AND queue_entry_id = ?;
+
 selectQueueEntriesByOriginalPosition:
 SELECT
   queue_entry_id,

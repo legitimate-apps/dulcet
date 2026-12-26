@@ -431,33 +431,43 @@ internal class PersistentQueueStore(
      * its identity, so the current index follows it rather than staying on a number.
      */
     fun move(serverId: ServerId, queueEntryId: QueueEntryId, toIndex: Int): QueueState {
-        val state = load(serverId)
-        val shuffled = state.shuffleState == QueueShuffleState.Enabled
-        val active = if (shuffled) {
-            selectByPlaybackPosition(serverId)
-        } else {
-            selectByOriginalPosition(serverId)
-        }
-        val from = active.indexOfFirst { it.entry.queueEntryId == queueEntryId }
-        require(from >= 0) { "Unknown queue entry" }
-        require(toIndex in active.indices) { "Move target outside the queue" }
+        val state = loadActive()?.takeIf { it.serverId == serverId } ?: load(serverId)
+        val from = requireNotNull(state.order.positions[queueEntryId]) { "Unknown queue entry" }
+        require(toIndex in state.entries.indices) { "Move target outside the queue" }
         if (from == toIndex) return state
-        val currentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId
-        val reordered = active.toMutableList().apply { add(toIndex, removeAt(from)) }
-        val rewritten = if (shuffled) {
-            val playbackPositions = reordered.mapIndexed { index, row ->
-                row.entry.queueEntryId to index.toLong()
-            }.toMap()
-            selectByOriginalPosition(serverId).map { row ->
-                row.copy(playbackPosition = playbackPositions.getValue(row.entry.queueEntryId))
+        val step = if (from < toIndex) 1 else -1
+        val queries = database.queueQueries
+        fun place(index: Int, position: Int) {
+            val id = state.entries[index].queueEntryId.value
+            val changed = if (state.shuffleState == QueueShuffleState.Enabled) {
+                queries.moveShuffledQueueEntry(position.toLong(), serverId.value, id)
+            } else {
+                queries.moveQueueEntry(position.toLong(), serverId.value, id)
             }
-        } else {
-            reordered.mapIndexed { index, row ->
-                row.copy(originalPosition = index.toLong(), playbackPosition = index.toLong())
+            check(changed.value == 1L)
+        }
+        write {
+            database.transaction {
+                // Both positions are unique. Park the lifted entry just past the end,
+                // then fill the gap one neighbour at a time before putting it down.
+                place(from, state.entries.size)
+                var gap = from
+                while (gap != toIndex) {
+                    place(gap + step, gap)
+                    gap += step
+                }
+                place(from, toIndex)
+                state.currentIndex?.let { current ->
+                    val moved = when {
+                        current == from -> toIndex
+                        current in minOf(from, toIndex)..maxOf(from, toIndex) -> current - step
+                        else -> return@let
+                    }
+                    check(queries.updateQueuePosition(moved.toLong(), serverId.value).value == 1L)
+                }
             }
         }
-        rewriteQueue(serverId, rewritten, currentEntryId, state.repeatMode, state.shuffleState)
-        return load(serverId)
+        return loadActive()?.takeIf { it.serverId == serverId } ?: load(serverId)
     }
 
     /**
