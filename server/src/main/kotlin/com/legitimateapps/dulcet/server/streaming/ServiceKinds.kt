@@ -50,11 +50,10 @@ internal object ServiceWords {
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         service == "qobuz" && step == "user" -> "Sign In to Qobuz"
         service == "deezer" && step == "profile" -> "Choose a Deezer Family Profile"
-        step == "playback_backend" -> "Choose a Spotify Player"
         step == "playback_auth" || step == "playback_browser_open" -> "Approve Spotify Playback"
         step == "playback_browser" -> "Finish Spotify Approval"
         step == "developer_optin" -> "Connect Spotify"
-        step == "soloist_download" || step == "soloist_terms" -> "Download Spotify Soloist?"
+        step == "playback_backend" || step == "soloist_terms" -> "Spotify's Player"
         step == "soloist_api_key" -> "Your Spotify Key"
         step == "soloist_repair" -> "Spotify Pairing"
         isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || step == "authenticate" || said == null -> "Sign In to ${ServiceKind.name(service)}"
@@ -65,11 +64,10 @@ internal object ServiceWords {
     fun text(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         isSignIn || service == "apple_music" && step != "app_token" || step == "authenticate" -> null
         service == "deezer" && step == "profile" || service == "qobuz" && step == "user" -> null
-        step == "playback_backend" -> "Choose librespot only if you've used it with this account in the past year."
         step == "playback_auth" || step == "playback_browser_open" -> "In a browser, choose Agree. If the next page won't load, copy its full address."
         step == "playback_browser" -> "Paste the full address of the page that wouldn't load."
         step == "developer_optin" -> null
-        step == "soloist_download" || step == "soloist_terms" -> "Leave this off to choose another player."
+        step == "playback_backend" || step == "soloist_terms" -> "Your server downloads this player from Spotify and keeps it up to date. Spotify's terms apply."
         step == "soloist_api_key" -> "Choose Generate API Key on Spotify's page and paste the key here."
         step == "soloist_repair" -> "If playback stopped working, pair again with the same Spotify account."
         service == "tidal" && step == "device_login" -> "Enter this code at link.tidal.com. Dulcet continues automatically once you approve."
@@ -78,10 +76,8 @@ internal object ServiceWords {
     }
 
     fun label(key: String?, said: String?) = when (key) {
-        "playback_backend" -> "Player"
         "playback_auth_method" -> "How do you want to approve playback?"
         "playback_callback_url" -> "Page address"
-        "soloist_download_consent" -> "Allow this server to download Spotify Soloist from Spotify, keep it and update it automatically."
         "soloist_repair" -> "Pair again with Spotify"
         "soloist_api_key" -> "API key"
         "soloist_api_key_hint" -> "Leave this blank to keep your current key."
