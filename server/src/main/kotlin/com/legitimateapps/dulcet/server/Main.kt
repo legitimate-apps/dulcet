@@ -330,7 +330,9 @@ fun Application.dulcetModule(ctx: ServerContext) {
     }
     val api = ctx.restApi()
     intercept(ApplicationCallPipeline.Monitoring) { ctx.waiting.during(call) { proceed() } }
+    val players = ctx.serviceSongs.players
     intercept(ApplicationCallPipeline.Plugins) {
+        if (players?.callback(call) == true) return@intercept
         try {
             ctx.connections.receive(call)
             ctx.connections.legacyDiscoveryDocument(call)?.let { document ->
@@ -347,6 +349,7 @@ fun Application.dulcetModule(ctx: ServerContext) {
     routing {
         // Where somebody looks first who has just started it: the address that worked here is the one the app wants.
         get("/") { call.respondText("Dulcet Server $SERVER_VERSION\n\nIt is running. In the Dulcet app, enter the address of this page as the server address.\n", ContentType.Text.Plain) }
+        players?.install(this)
         val prefixes = if (ctx.config.routes.isEmpty()) listOf("") else (ctx.config.routes.map { it.prefix } + ctx.config.legacyOwnershipAnchors.map { java.net.URI(it).rawPath.orEmpty().trimEnd('/') }).distinct()
         prefixes.forEach { prefix ->
             // Separate subtrees prevent Ktor from merging root/nested path nodes and
@@ -363,7 +366,6 @@ fun Application.dulcetModule(ctx: ServerContext) {
                     proceed()
                 }
                 api.install(this)
-                ctx.serviceSongs.players?.install(this)
                 ctx.serviceSongs.services?.install(this)
                 ctx.dulcetApi.install(this, prefix)
             }

@@ -1,12 +1,16 @@
 package com.legitimateapps.dulcet.server.streaming
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
 /**
  * What the apps show of a streaming service, so that one the server learns needs no new app: its [name], its own
  * [color] behind the symbol, and what a person needs to play from it. [tried] is false until somebody has heard a song of it here.
  */
 class ServiceKind(val id: String, val name: String, val color: String, val needs: String? = null, val tried: Boolean = false) {
     /** For `getCoverArt`: a white symbol on nothing. */
-    val symbol get() = PREFIX + id
+    val symbol get() = (PREFIX + id).takeIf { isSymbol(it) }
 
     companion object {
         private const val PREFIX = "service-"
@@ -34,6 +38,21 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
         /** Connected without a hitch, and no song ever came: Bandcamp's search gives no lengths to know a song by, and on 2026-12-25 it answered a server with a page for browsers. */
         val SILENT = setOf("bandcamp")
 
+        // Personal libraries and servers declare the same track and account capabilities as catalogues.
+        private val LIBRARIES = setOf("webdav", "ibroadcast", "feiniu_music", "jellyfin", "emby", "plex", "audiobookshelf", "subsonic", "opensubsonic")
+
+        internal fun fromManifest(manifest: JsonObject): ServiceKind? {
+            val id = manifest.text("domain")?.takeIf { it.isNotBlank() } ?: return null
+            if (id in ALL || id in LIBRARIES || id.startsWith("filesystem") || id.startsWith('_') || id == "test") return null
+            if (manifest.text("type") != "music" || manifest.text("builtin") == "true" || manifest.text("multi_instance") != "true" ||
+                manifest.text("self_service") == "false" || manifest.text("stage") in setOf("test", "demo", "deprecated", "unmaintained")) return null
+            if (JsonPrimitive("track") !in (manifest["provides"] as? JsonArray).orEmpty()) return null
+            // Some versions only publish features after the person signs in.
+            val features = (manifest["supported_features"] ?: manifest["features"]) as? JsonArray
+            if (features != null && features.none { (it as? JsonPrimitive)?.content.equals("search", true) }) return null
+            return ServiceKind(id, manifest.text("name")?.takeIf { it.isNotBlank() } ?: return null, "#303036")
+        }
+
         fun name(id: String) = ALL[id]?.name ?: id.replace('_', ' ').replaceFirstChar(Char::uppercase)
         fun isSymbol(id: String) = id.startsWith(PREFIX) && id.removePrefix(PREFIX) in ALL
         fun symbol(id: String): ByteArray? = if (isSymbol(id)) ServiceKind::class.java.getResourceAsStream("/streaming/${id.removePrefix(PREFIX)}.png")?.use { it.readBytes() } else null
@@ -48,7 +67,7 @@ internal object ServiceWords {
     const val REPLACED = "You continued signing in on another device."
     const val SPOTIFY_NETWORK = "You'll need your Spotify app on the same network as your server."
 
-    fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
+    fun title(service: String, step: String?, said: String?, isSignIn: Boolean, name: String = ServiceKind.name(service)) = when {
         service == "qobuz" && step == "user" -> "Sign In to Qobuz"
         service == "deezer" && step == "profile" -> "Choose a Deezer Family Profile"
         step == "playback_auth" || step == "playback_browser_open" -> "Approve Spotify Playback"
@@ -56,7 +75,7 @@ internal object ServiceWords {
         step == "playback_backend" || step == "soloist_terms" -> "Spotify's Player"
         step == "soloist_api_key" -> "Your Spotify Key"
         step == "soloist_repair" -> "Spotify Pairing"
-        isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || step == "authenticate" || said == null -> "Sign In to ${ServiceKind.name(service)}"
+        isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || step == "authenticate" || said == null -> "Sign In to $name"
         else -> plain(said)
     }
 

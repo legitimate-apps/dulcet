@@ -18,6 +18,10 @@ follow [Discover](dulcet-discover-extension.md).
 | `cancelDulcetStreamingStep` | `id` | none |
 | `setDulcetStreamingTaste` | `artists` | none |
 
+Both `dulcetStreaming` and every `dulcetStreamingStep` include `person` (the signed-in account ID, a string) and
+`personName` (its display name or username, a string). Both fields are optional when reading older servers.
+Use the ID to compare accounts on the same server.
+
 `dulcetStreaming` has `service[]`, what the person can play from in the order it is asked, and `available[]`, what
 can be connected: `apple_music`, `spotify`, `tidal`, `deezer`, `qobuz`, `soundcloud`. A service has `id`,
 `service`, `account` where it says whose it is, `own`, and `working`. One with `own` false is shared with the person
@@ -25,7 +29,10 @@ and not theirs to end.
 
 `more[]` is what can be connected beyond those, which nobody has tried yet. `about[]` says how each service is shown, so that
 one a server learns needs no new app: `service`, `name`, `color` (`#RRGGBB`), `needs`, a few words on what a person must
-have there, `tried`, false until a song of it was heard, and `symbol`, a white picture on nothing for `getCoverArt`.
+have there, `tried`, false until a song of it was heard, and an optional `symbol`, a white picture on nothing for `getCoverArt`.
+A new music catalogue in `more[]` uses the manifest name and `tried: false`. When `symbol` is absent, show the first letter.
+A catalogue must offer tracks and separate accounts. Where it advertises search capabilities, it must support search.
+Personal libraries, folders, other servers, built-in and test providers stay out of this list.
 
 **Connecting** goes in steps. Each has the connection's `id`, `service` and a `type`; `title` and `text` say
 what to do, and are left out where the page or the form does.
@@ -34,9 +41,19 @@ what to do, and are left out where the page or the form does.
 |---|---|
 | `form` | `fields[]` to fill in. A field has `key`, `label`, `type` (`text`, `secret`, `switch`, `choice` with `options[]`, `note`), `required`, `advanced`, and may have `help`, `link` with a `linkTitle`, `value` and `error`. `error` on the step is about all of it. Where the form has a `url`, nobody types: the person signs in on that page, and a field's `cookie` names the cookie that holds its value then; with `whole` it is all of that site's cookies, once that one is there. |
 | `open` | A page to open in a browser at `url`, with a `code` to enter where there is one. |
-| `wait` | Something is happening elsewhere; `progress` says what, `image` may be a picture to scan. |
+| `wait` | Something is happening elsewhere. `progress` says what. Older servers may include an `image` to scan. |
 | `done` | Connected. |
 | `failed` | It ended; `error` says why. |
+
+Every `open` step also has `shortUrl` (an absolute URL string, optional on older servers). Use it for the
+television's QR code. It points to `GET /streaming/open/{ticket}` on the requesting device's server address,
+including its route prefix. No sign-in is needed. The page names the service and person, shows any code
+and instructions, and offers Continue to open the sign-in address. The original `url` still works directly.
+A picture to scan comes as `open` with the same page in `url` and `shortUrl`. It displays the PNG, JPEG, WebP
+or SVG data image (up to 512 KiB encoded) and needs no button when there is no further address.
+
+The random ticket belongs to one step. Browsers can load it repeatedly. It returns 404 once the step
+changes, setup ends, or ten minutes pass, whichever comes first. Polling does not extend it.
 
 Read the step again every two seconds during `open` and `wait`. `until` is when the step runs out. Answers go in
 `values`, a JSON object of field keys; send them as a form POST, never in an address. At Apple Music's `open` step
@@ -51,8 +68,9 @@ not played. Once a service is connected the same songs are looked for there firs
 within eight seconds. A new `session` of that station then opens with it.
 
 **One particular song.** `findDulcetStreamingSongs` takes `songs`, in the body of a POST, a JSON array of up to 25 the library
-lacks, in the order they would play: `key`, the app's own to know the song again, `artist`, `title`, and where known `seconds` and
-`isrc`. It answers as soon as the first of them is settled, within eight seconds: `found[]` with `key` and the `song`, which plays
+lacks, in the order they would play: `key`, the app's own to know the song again, `artist`, `title`, and where known `isrc`, `disc` and
+`track` (positive integers, starting at 1), and `duration` in seconds (also accepted as `seconds`).
+Album matches require the track artist and use each recording only once. It answers as soon as the first of them is settled, within eight seconds: `found[]` with `key` and the `song`, which plays
 like one of Radio's; `waiting[]`, the keys still being looked for, to be asked for again; and `missing[]`, those no connected
 service has. With `album` beside them, a JSON object with `title`, `artist` and
 optionally `tracks`, the album is looked for and the songs on it, which asks a service twice instead of once for each song.

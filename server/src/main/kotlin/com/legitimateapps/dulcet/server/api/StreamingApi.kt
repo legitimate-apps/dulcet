@@ -33,18 +33,22 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
             throw SubsonicError(0, problem.message, problem.reason)
         }
     } }
-    fun answer(call: Call) = extensionReply("dulcetStreaming", j(
-        "service" to services.of(call.user.id).map { source -> JsonObject(j("id" to source.instance, "service" to source.service, "account" to source.account, "own" to source.own, "working" to source.working).filterValues { it != JsonNull }) },
-        "available" to StreamingServices.OFFERED,
-        "more" to services.further,
-        "about" to ServiceKind.ALL.values.map { kind ->
-            JsonObject(j("service" to kind.id, "name" to kind.name, "color" to kind.color, "needs" to kind.needs, "tried" to kind.tried, "symbol" to kind.symbol).filterValues { it != JsonNull })
-        },
-    ))
-    fun step(value: JsonObject) = extensionReply("dulcetStreamingStep", value)
+    fun person(call: Call) = j("person" to call.user.id, "personName" to (services.personName(call.user.id) ?: call.user.name))
+    fun answer(call: Call): Reply {
+        val more = services.more
+        return extensionReply("dulcetStreaming", JsonObject(person(call) + j(
+            "service" to services.of(call.user.id).map { source -> JsonObject(j("id" to source.instance, "service" to source.service, "account" to source.account, "own" to source.own, "working" to source.working).filterValues { it != JsonNull }) },
+            "available" to StreamingServices.OFFERED,
+            "more" to more.keys,
+            "about" to (ServiceKind.ALL + more).values.map { kind ->
+                JsonObject(j("service" to kind.id, "name" to kind.name, "color" to kind.color, "needs" to kind.needs, "tried" to kind.tried, "symbol" to kind.symbol).filterValues { it != JsonNull })
+            },
+        )))
+    }
+    fun step(call: Call, value: JsonObject) = extensionReply("dulcetStreamingStep", JsonObject(value + person(call)))
     /** This server as the person's device reaches it. A sign-in never crosses the internet unprotected. */
     fun origin(call: Call) = call.ktor.origin().also {
-        if (!it.startsWith("https://") && !Players.fromHome(call.ktor)) throw SubsonicError(0, "A service is connected from the home network, or once public-url gives this server's https address", "https-required")
+        if (!it.startsWith("https://") && !Players.fromHome(call.ktor)) throw SubsonicError(0, "Connect at home or use the server's HTTPS address.", "https-required")
     }
     return mapOf(
         "getDulcetStreaming" to handler { c -> answer(c) },
@@ -71,7 +75,7 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
         "connectDulcetStreaming" to handler { c ->
             val service = c.required("service")
             // Said as a step that failed, so the person reads why where they tapped.
-            step(try { services.connect(c.user.id, service, origin(c)) } catch (error: MusicAssistantFailure) {
+            step(c, try { services.connect(c.user.id, service, origin(c)) } catch (error: MusicAssistantFailure) {
                 val problem = ServiceWords.failure(error)
                 j("id" to "", "service" to service, "type" to "failed", "error" to problem.message, "reason" to problem.reason)
             } catch (error: SubsonicError) {
@@ -79,11 +83,11 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
                 j("id" to "", "service" to service, "type" to "failed", "error" to "Only at home: this server has no https address yet", "reason" to error.reason)
             })
         },
-        "getDulcetStreamingStep" to handler { c -> step(services.step(c.user.id, c.required("id"), origin(c))) },
+        "getDulcetStreamingStep" to handler { c -> step(c, services.step(c.user.id, c.required("id"), origin(c))) },
         "answerDulcetStreamingStep" to handler { c ->
             if (c.ktor.request.httpMethod != HttpMethod.Post || c.ktor.request.queryParameters["values"] != null) throw SubsonicError(0, "values belong in the body of a POST", "invalid-request")
             val values = runCatching { Json.parseToJsonElement(c.required("values")) as JsonObject }.getOrElse { throw SubsonicError(0, "values is a JSON object", "invalid-request") }
-            step(services.answer(c.user.id, c.required("id"), values, origin(c)))
+            step(c, services.answer(c.user.id, c.required("id"), values, origin(c)))
         },
         "setDulcetStreamingTaste" to handler { c ->
             val said = runCatching { Json.parseToJsonElement(c.required("artists")) as JsonObject }.getOrNull()?.takeIf { it.size <= 200 } ?: throw SubsonicError(0, "artists is a JSON object of up to 200 names", "invalid-request")
