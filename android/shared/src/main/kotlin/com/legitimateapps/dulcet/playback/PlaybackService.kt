@@ -264,7 +264,8 @@ class PlaybackService : MediaLibraryService() {
                 rememberAccount(account, record, endpoint)
                 return existing
             }
-            retirePlayback()
+            if (!matches(account.id, record)) return null
+            retirePlayback(replacementId = account.id)
         }
         // Keep ownership here until the dispatcher has handed the open store back to main.
         var prepared: AndroidPlaybackStorage? = null
@@ -363,6 +364,9 @@ class PlaybackService : MediaLibraryService() {
         } else {
             session = createSession(surface)
         }
+        // Rebuild the opening notification with the newly installed session token.
+        pending?.takeIf { (notice as? Opening)?.generation == it.generation && it.accountId == account.id }
+            ?.let { promote(it, it.generation) }
         stateJob?.cancel()
         stateJob = serviceScope.launch { controller.state.collect(::onControllerState) }
         return controller
@@ -494,12 +498,18 @@ class PlaybackService : MediaLibraryService() {
         retirePlayback()
     }
 
-    private fun retirePlayback() {
-        pending?.job?.cancel()
-        removeStart()
+    private fun retirePlayback(replacementId: String? = null) {
+        // The tap can already belong to the incoming account. Stop also cancels that choice.
+        val keepStart = replacementId != null && pending?.let {
+            it.job.isActive && it.accountId == replacementId && it.generation == AndroidPlaybackController.playbackChoice
+        } == true
+        if (!keepStart) {
+            pending?.job?.cancel()
+            removeStart()
+        }
         SystemArtworkProvider.clearAccount(playbackAccountId)
         PlaybackWidgetState.clear(this)
-        teardownPlayback(stopController = true)
+        teardownPlayback(stopController = !keepStart)
     }
 
     private var delivered: PlaybackStart? = null
