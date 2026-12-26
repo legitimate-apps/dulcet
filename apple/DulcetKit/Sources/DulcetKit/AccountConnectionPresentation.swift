@@ -736,6 +736,8 @@ public protocol DulcetSavedServerManaging: AnyObject {
     /// The saved server a timer retry is reconnecting to, while that retry runs, or nil.
     var quietReconnectServerName: String? { get }
     func addServer()
+    /// The account page went away.
+    func accountPageClosed()
     /// Whoever signs in again gets back into what they have here, also when the other device knows their server by another address. Unless
     /// the saved address is no good any more: then they come in by the one that just worked, beside what is here.
     func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount
@@ -831,7 +833,24 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private let removeSavedAccountData: (@MainActor (String, @MainActor () -> Int64) async -> Bool)?
     private let prepareSavedServerRoutes: (@MainActor (String) -> Void)?
     private var addingServer = false
+    /// The account whose music is open here, while the account page shows another sign-in, or a changed one, in its place.
+    private struct AccountBehindForm {
+        var form: DulcetAccountConnectRequest
+        var status: DulcetAccountConnectionStatus
+        var passwordFrom: String?
+        let reconnects: Bool
+        let place: DulcetSidebarDestination
+        /// The page went away while its form was being signed in with.
+        var pageIsClosed = false
+    }
+    private var accountBehindForm: AccountBehindForm?
+    /// What covers and downloads go by, whatever is being typed on the account page.
+    private var openAccount: (form: DulcetAccountConnectRequest, status: DulcetAccountConnectionStatus) {
+        accountBehindForm.map { ($0.form, $0.status) } ?? (currentSnapshot.accountForm, currentSnapshot.accountConnection)
+    }
     private var switchingToServerID: String?
+    /// The sign-in on the account page is the open account's own, as it is saved or changed; not a new server's or another saved one's.
+    private var formIsOpenAccounts: Bool { !addingServer && selectedID == providerInstanceID }
     private var pendingConnection: (@MainActor () -> Void)?
     private var stageConnection: (@MainActor () throws -> (@MainActor (Bool) -> Void)?)?
     private var finishStaging: (@MainActor (Bool) -> Void)?
@@ -1266,7 +1285,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     public func prepareForExternalPlayback() {
         if awaitingProtectedDataRestore { restoreAfterProtectedDataAvailable() }
-        guard !currentSnapshot.accountConnection.isConnected,
+        guard !openAccount.status.isConnected,
               currentSnapshot.accountConnection != .connecting,
               accountRemovalStatus == .idle,
               let credentialStore,
@@ -1279,6 +1298,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     private func submitActive(_ saved: DulcetAccountConnectRequest, automatic: Bool = false, quiet: Bool = false) {
         guard pendingConnection == nil else { return }
+        // It takes the place of a form that was begun. Beside one, it would be saved as the sign-in of the account typed there.
+        if accountBehindForm?.reconnects == true { savedReconnectEnabled = true }
+        accountBehindForm = nil
         addingServer = false
         switchingToServerID = nil
         passwordFrom = providerInstanceID
@@ -1499,14 +1521,19 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             // Reconnect pressed while a timer retry runs unseen replaces it, so the person's attempt
             // is shown and its failure is told as a manual one.
             cancelReconnectRetry()
-            if savedServerName != nil { savedReconnectEnabled = true }
+            // Another server isn't tried again by itself: it would go on as if it were the open account, and what was wrong would be gone.
+            if savedServerName != nil, formIsOpenAccounts { savedReconnectEnabled = true }
             localNetworkRetryUsed = false
             // Reconnect pressed on a library or search screen the reader is already drawing
             // connects where the person is: the screens keep their rows and go live in place.
             let destination = currentSnapshot.selectedDestination
-            submit(request, inPlace: readerOwnsLibrary && (destination == .library || destination == .search))
+            // Not with another sign-in: the account page says how that ends, also to whoever has closed it.
+            submit(request, inPlace: readerOwnsLibrary && accountBehindForm == nil && (destination == .library || destination == .search))
         case .cancelAccountConnection:
-            cancelActiveSubmission()
+            // On the way to another saved server: back to the account that is open here.
+            if currentSnapshot.accountConnection == .connecting, let account = accountBehindForm, !addingServer, !formIsOpenAccounts {
+                returnToOpenAccount(account)
+            } else { cancelActiveSubmission() }
         case .removeAccount:
             signOut(discarding: 0) { _ in }
         case .dismissAccountRemovalFailure:
@@ -1655,8 +1682,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let saved = try? credentialStore?.load()
         let hasOwnKey = saved?.holdsDeviceKey == true
         let checkedLately = keyChecked.map { $0.duration(to: .now) <= .seconds(60) } ?? false
-        // Not while another server is being picked or typed in: there it would be taken for that one.
+        // Not while another server is being picked or typed in: there it would be taken for that one, and take the place of what is typed.
         let canCheck = saved != nil && (hasOwnKey || readingLibrary) && !checkedLately && switchingToServerID == nil && !addingServer
+            && accountBehindForm == nil
         // Asked a moment ago, and it got in: this refusal is about something else.
         if !canCheck, readingLibrary || (checkedLately && currentSnapshot.accountConnection.isConnected) { return }
         cancelReconnectRetry()
@@ -1668,6 +1696,16 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         }
         let failure = DulcetAccountErrorPresenter.presentation(for: .init(
             kind: .invalidCredentials, serverName: savedServerName ?? "", hasOwnKey: hasOwnKey))
+        if let account = accountBehindForm {
+            // It is said once the page with the other form closes.
+            if account.form == saved {
+                accountBehindForm?.form = .init(serverURL: account.form.serverURL, username: account.form.username, password: "",
+                                                allowLocalHTTP: account.form.allowLocalHTTP)
+                accountBehindForm?.passwordFrom = nil
+            }
+            accountBehindForm?.status = .failed(failure)
+            return
+        }
         publishInPlace(status: .failed(failure), form: openForPassword(currentSnapshot.accountForm, after: failure))
     }
 
@@ -1709,7 +1747,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     /// The active account is saved (connected, offline or refused), and not mid-way to another server.
     private var hasRemovableAccount: Bool {
-        !addingServer && selectedID == providerInstanceID && (currentSnapshot.accountConnection.isConnected || savedServerName != nil)
+        formIsOpenAccounts && (currentSnapshot.accountConnection.isConnected || savedServerName != nil)
     }
     public var canSignOut: Bool { accountRemovalStatus == .idle && hasRemovableAccount }
 
@@ -1822,6 +1860,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     func submitDemo(_ request: DulcetAccountConnectRequest) {
         guard pendingConnection == nil, accountRemovalStatus == .idle else { return }
+        keepAccountBehindForm()
         switchingToServerID = nil
         addingServer = providerInstanceID != nil
         passwordBeforeDemo = passwordFrom
@@ -1829,9 +1868,49 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         submit(request)
     }
 
+    /// A form that was begun goes with the page, also one a server refused, and the account here is what it was before.
+    public func accountPageClosed() {
+        accountBehindForm?.pageIsClosed = true
+        // A sign-in under way goes on. If it fails, the page comes back and says so. One that is only tried again by itself ends here.
+        guard let account = accountBehindForm, currentSnapshot.accountConnection != .connecting || reconnectRetryRunsQuietly,
+              pendingConnection == nil, accountRemovalStatus == .idle else { return }
+        returnToOpenAccount(account)
+        // A Mac's window went to the account page with its Settings window.
+        if currentSnapshot.selectedDestination == .settings, account.place != .settings { send(.selectDestination(account.place)) }
+    }
+
+    private func returnToOpenAccount(_ account: AccountBehindForm) {
+        generation += 1
+        let operation = activeOperation
+        activeOperation = nil
+        operation?.cancel()
+        reconnectWillRepeat = false
+        accountBehindForm = nil
+        addingServer = false
+        switchingToServerID = nil
+        pendingHTTP = nil
+        passwordFrom = account.passwordFrom
+        savedReconnectEnabled = account.reconnects
+        cancelReconnectRetry()
+        cancelLocalNetworkWatch()
+        publishInPlace(status: account.status, form: account.form)
+        endDroppedKeys()
+        requestSavedReconnect(quietly: true)
+    }
+
+    /// Before the account page's form stops being the one of the account that is open here.
+    private func keepAccountBehindForm() {
+        guard accountBehindForm == nil, let savedServerName else { return }
+        // A reconnect under way ends with the change.
+        let status = currentSnapshot.accountConnection == .connecting ? .saved(serverName: savedServerName) : currentSnapshot.accountConnection
+        accountBehindForm = .init(form: currentSnapshot.accountForm, status: status, passwordFrom: passwordFrom, reconnects: savedReconnectEnabled,
+                                  place: currentSnapshot.selectedDestination)
+    }
+
     /// Leaves the saved account's own form for a new one beside it.
     private func leaveSavedAccountForm() {
         pendingHTTP = nil
+        keepAccountBehindForm()
         cancelActiveSubmission()
         passwordFrom = nil
         // This form is a new draft beside the saved account. Its first keystroke must not
@@ -1851,8 +1930,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             return willTry(.init(request, savedID: id))
         }
         if id == providerInstanceID, currentSnapshot.accountConnection.isConnected { return }
+        keepAccountBehindForm()
         addingServer = false
         switchingToServerID = id
+        // The first letter typed after a refusal would bring the open account's state back, and take the cursor away.
+        if !formIsOpenAccounts { savedReconnectEnabled = false }
         passwordFrom = id
         prepareSavedServerRoutes?(id)
         submit(request)
@@ -1869,6 +1951,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             providerInstanceID = id
             switchingToServerID = nil
             addingServer = false
+            accountBehindForm = nil
             savedReconnectEnabled = true
             savedServerName = Self.savedServerName(for: saved.serverURL)
             restorationTrackIDs = []
@@ -1908,6 +1991,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             cancelActiveSubmission()
             addingServer = false
             passwordFrom = passwordBeforeDemo
+            if accountBehindForm?.form == previous.accountForm { accountBehindForm = nil }
             currentSnapshot = previous
             snapshotHandler?(previous)
         }
@@ -1995,7 +2079,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     public func answerPlainHTTPOffer(connect: Bool) {
         guard let offer = pendingHTTP else { return }
         pendingHTTP = nil
-        guard connect else { publishInPlace(status: currentSnapshot.accountConnection, form: currentSnapshot.accountForm); return }
+        guard connect else {
+            publishInPlace(status: currentSnapshot.accountConnection, form: currentSnapshot.accountForm)
+            if accountBehindForm?.pageIsClosed == true { accountPageClosed() }
+            return
+        }
         passwordFrom = offer.passwordFrom
         submit(offer.request, inPlace: offer.inPlace)
     }
@@ -2053,6 +2141,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             snapshotHandler?(previous)
         } else { publishSavedAccountOrIdle(form: currentSnapshot.accountForm) }
         endDroppedKeys()
+        if accountBehindForm?.pageIsClosed == true { accountPageClosed() }
     }
 
     /// Authentication completes before choosing an owner. Typed spelling cannot override a
@@ -2082,16 +2171,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         } ?? false
         let record = targetID.flatMap { id in multi.map { savedRecord(id, in: $0) } }
         if case .unreadable = record {
-            publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
-                DulcetAccountErrorContext(kind: .credentialPersistenceFailed, serverName: account.serverName))), form: request)
+            failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .credentialPersistenceFailed, serverName: account.serverName)))
             return
         }
         let old = record?.request ?? (targetID == originalID ? originalRequest : nil)
         let oldIdentity: String
         if let targetID {
             guard let persisted = readServerIdentity(targetID) else {
-                publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
-                    DulcetAccountErrorContext(kind: .localPersistenceFailed, serverName: account.serverName))), form: request)
+                failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .localPersistenceFailed, serverName: account.serverName)))
                 return
             }
             oldIdentity = persisted.isEmpty ? ((try? multi?.serverIdentity(providerInstanceID: targetID)) ?? "") : persisted
@@ -2144,10 +2231,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 } else {
                     self.libraryAlbums = []
                 }
+                if !self.formIsOpenAccounts { self.savedReconnectEnabled = true }
                 self.providerInstanceID = instanceID
                 if self.passwordFrom != instanceID { self.passwordFrom = nil }
                 self.endProtectedDataWait()
                 self.addingServer = false
+                self.accountBehindForm = nil
                 self.switchingToServerID = nil
                 self.restorationTrackIDs = []
                 self.forgetDownloadMarks()
@@ -2171,8 +2260,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     return
                 }
                 self.endDroppedKeys()
-                self.publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
-                    DulcetAccountErrorContext(kind: error is DulcetCredentialStoreError ? .credentialPersistenceFailed : failureKind, serverName: account.serverName))), form: request)
+                failed(DulcetAccountErrorPresenter.presentation(for:
+                    .init(kind: error is DulcetCredentialStoreError ? .credentialPersistenceFailed : failureKind, serverName: account.serverName)))
             }
         }
         if destructive, let retiringID {
@@ -2181,8 +2270,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             else if let downloadController { count = downloadController.downloadCountToRemove }
             else { count = 0 }
             guard let count else {
-                publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
-                    DulcetAccountErrorContext(kind: .localPersistenceFailed, serverName: account.serverName))), form: request)
+                failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .localPersistenceFailed, serverName: account.serverName)))
                 return
             }
             func presentReplacementQuestion(_ pendingChanges: Int64?) {
@@ -2242,6 +2330,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         // Capture before publishing the submitted form or invoking a synchronous connector.
         // Only these exact saved credentials can establish continuity with their media owner.
         preSubmissionSnapshot = currentSnapshot
+        accountBehindForm?.pageIsClosed = false
         tries(request)
         let savedAuthentication = savedAuthentication(for: request)
         cancelLibraryBrowse()
@@ -2516,7 +2605,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 self.localNetworkRetryUsed = true
                 self.submit(
                     request,
-                    inPlace: automatic || self.currentSnapshot.selectedDestination != .settings,
+                    inPlace: automatic || (self.currentSnapshot.selectedDestination != .settings && self.accountBehindForm == nil),
                     automatic: automatic
                 )
             }
@@ -2526,14 +2615,14 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// An answer from the privacy check, recorded where the person is. The spinner was waiting
     /// on it, and it can take as long as the person takes to answer the system's prompt, so
     /// someone who has gone to Library or Search meanwhile is not taken back to Connection:
-    /// Connection shows it when they come to it.
+    /// Connection shows it when they come to it. Another sign-in than the saved one says how it ended, also to whoever closed its page.
     private func publishLocalNetworkAnswer(
         _ answer: DulcetAccountFailurePresentation,
         request: DulcetAccountConnectRequest,
         automatic: Bool = false
     ) {
         let status = reconnectFailureStatus(answer, automatic: automatic)
-        guard currentSnapshot.selectedDestination == .settings else {
+        guard currentSnapshot.selectedDestination == .settings || accountBehindForm != nil else {
             publishInPlace(status: status, form: request)
             return
         }
@@ -2557,6 +2646,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let form = clearPassword
             ? DulcetAccountConnectRequest(serverURL: edit.serverURL, username: edit.username, password: "", allowLocalHTTP: edit.allowLocalHTTP)
             : edit
+        if form != previous { keepAccountBehindForm() }
         // Navigation and unrelated source updates publish this snapshot again. Keep the
         // draft there even when an ordinary keystroke needs no publication of its own.
         defer { currentSnapshot.accountForm = form }
@@ -3784,9 +3874,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         // A different library is still untrusted. Keep the old music playable offline.
         if removingActiveAccount {
             let quarantined = questionedServerID != nil && !replacementAllowsSending
-            if case let .connected(account) = currentSnapshot.accountConnection, !quarantined {
-                configurePlayback(account: account, request: currentSnapshot.accountForm)
-                openConnectedReader(account: account, request: currentSnapshot.accountForm)
+            if case let .connected(account) = openAccount.status, !quarantined {
+                configurePlayback(account: account, request: openAccount.form)
+                openConnectedReader(account: account, request: openAccount.form)
             } else {
                 reopenOffline()
             }
@@ -3797,6 +3887,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             state: askingAgain ? currentSnapshot.accountConnection.accountPresentationState : .accountRemovalError,
             status: currentSnapshot.accountConnection
         )
+        if accountBehindForm?.pageIsClosed == true { accountPageClosed() }
     }
 
     /// The refused account stays, and with it what is downloaded.
@@ -3841,6 +3932,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         endRemoval()
         providerInstanceID = nil
         savedServerName = nil
+        accountBehindForm = nil
         restorationTrackIDs = []
         playbackController?.disconnect()
         libraryMusicFolders = []
@@ -3879,6 +3971,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private func handleServerIdentityChanged() {
         guard accountRemovalStatus == .idle, !handlingIdentityRejection else { return }
         quarantineServerIdentity()
+        if accountBehindForm != nil, let savedServerName {
+            // It is asked again once the page with the other form closes.
+            accountBehindForm?.status = .saved(serverName: savedServerName)
+            return
+        }
         guard pendingConnection == nil, currentSnapshot.accountConnection != .connecting,
               // Somebody is typing the password for a new server.
               !savedAddressHasAnotherServer || currentSnapshot.accountForm.password.isEmpty,
@@ -4619,7 +4716,7 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     }
 
     private func artworkIsLocalOnly(_ server: String, _ localOnly: Bool) -> Bool {
-        guard case .connected = currentSnapshot.accountConnection else { return true }
+        guard openAccount.status.isConnected else { return true }
         return localOnly || !reconnectReachable || librarySession?.isDeviceOffline == true || librarySession?.serverIsAway == true
             || rejectedArtworkServerIDs.contains(server)
     }
@@ -4627,8 +4724,8 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     private func artworkRequest(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket, localOnly: Bool = false,
                                 excluding rejected: Set<DulcetArtworkSizeBucket> = [],
                                 purpose: DulcetArtworkFetchRequest.Purpose = .picture) -> DulcetArtworkFetchRequest {
-        let form = currentSnapshot.accountForm
-        let normalizedURL = if case let .connected(account) = currentSnapshot.accountConnection { account.normalizedServerURL } else { form.serverURL }
+        let (form, status) = openAccount
+        let normalizedURL = if case let .connected(account) = status { account.normalizedServerURL } else { form.serverURL }
         return DulcetArtworkFetchRequest(reference: reference, sizeBucket: sizeBucket, normalizedServerURL: normalizedURL,
             username: form.username, password: form.password, allowLocalHTTP: form.allowLocalHTTP,
             cachedOnly: artworkIsLocalOnly(reference.serverID, localOnly), excludedSizeBuckets: rejected, purpose: purpose)

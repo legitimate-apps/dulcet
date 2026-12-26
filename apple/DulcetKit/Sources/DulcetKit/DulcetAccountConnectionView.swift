@@ -72,6 +72,8 @@ struct DulcetAccountConnectionView: View {
 #endif
     }
     @State private var showingSignOutConfirmation = false
+    /// The address was changed since the last Sign In: what was wrong with it isn't said any longer.
+    @State private var addressIsCorrected = false
 #if os(macOS)
     @State private var windowAnchor = DulcetAccountWindowAnchor()
 #endif
@@ -173,6 +175,10 @@ struct DulcetAccountConnectionView: View {
     private var signOutConfirmationTitle: String {
         if case let .connected(account) = store.snapshot.accountConnection {
             return DulcetStrings.signOutConfirmationTitle(DulcetServerAddressDisplay.text(account.normalizedServerURL))
+        }
+        // It is about the account that is open here, whatever address stands in the form.
+        if let open = store.savedServers.first(where: \.isActive) {
+            return DulcetStrings.signOutConfirmationTitle(DulcetServerAddressDisplay.text(open.serverURL))
         }
         return DulcetStrings.signOutConfirmationTitle
     }
@@ -1312,8 +1318,13 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityLabel(DulcetStrings.serverAddress)
                     .accessibilityIdentifier("dulcet.account-connect.server-address")
                     .focused($focusedControl, equals: .serverAddress)
+                    .submitLabel(.next)
+                    .onChange(of: store.accountServerURL) {
+                        if !addressIsCorrected { withAnimation { addressIsCorrected = true } }
+                    }
             }
-            if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .invalidServerURL {
+            if case let .failed(failure) = store.snapshot.accountConnection, failure.kind == .invalidServerURL,
+               !addressIsCorrected {
                 fieldError(failure).id(Self.failureRowID)
             }
             credentialRow(DulcetStrings.username) {
@@ -1323,6 +1334,7 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityLabel(DulcetStrings.username)
                     .accessibilityIdentifier("dulcet.account-connect.username")
                     .focused($focusedControl, equals: .username)
+                    .submitLabel(.next)
             }
             credentialRow(DulcetStrings.password) {
                 SecureField(DulcetStrings.password, text: $store.accountPassword)
@@ -1331,6 +1343,7 @@ struct DulcetAccountConnectionView: View {
                     .accessibilityLabel(DulcetStrings.password)
                     .accessibilityIdentifier("dulcet.account-connect.password")
                     .focused($focusedControl, equals: .password)
+                    .submitLabel(.go)
             }
 #if !os(macOS)
             refusedCredentials
@@ -1343,8 +1356,21 @@ struct DulcetAccountConnectionView: View {
             }
         }
         .disabled(isConnecting)
-        .onSubmit { if canSubmit && !isConnecting { performAccountPrimaryAction() } }
+        .onSubmit {
+#if os(iOS)
+            guard canSubmit else { moveFocus(to: firstEmptyField); return }
+#endif
+            if canSubmit && !isConnecting { performAccountPrimaryAction() }
+        }
     }
+
+#if os(iOS)
+    /// Where the keyboard's Return goes on while something is missing.
+    private var firstEmptyField: DulcetAccountConnectionFocus {
+        func isEmpty(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return isEmpty(store.accountServerURL) ? .serverAddress : isEmpty(store.accountUsername) ? .username : .password
+    }
+#endif
 
     private func credentialRow<Control: View>(
         _ title: String, @ViewBuilder control: () -> Control
@@ -1645,6 +1671,7 @@ struct DulcetAccountConnectionView: View {
 #if os(macOS)
         store.accountInSettings = isSettingsPane
 #endif
+        addressIsCorrected = false
         store.submitAccountConnection()
     }
 
