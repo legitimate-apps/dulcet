@@ -71,15 +71,21 @@ internal class AndroidMedia3Engine(
     internal fun setCrossfade(milliseconds: Long) { overlapMilliseconds = milliseconds.coerceIn(0, 12_000) }
     internal fun setDucked(ducked: Boolean) { focusGain = if (ducked) 0.2 else 1.0; applyGains() }
     internal fun setSleepGain(gain: Double) { sleepGain = gain.coerceIn(0.0, 1.0); applyGains() }
+    private val volume get() = userVolume * sleepGain * focusGain
     private fun applyGains() {
         val fraction = if (tail == null || fadeLength == 0L) 1.0 else
             ((monotonicMillis() - fadeStarted).toDouble() / fadeLength).coerceIn(0.0, 1.0)
-        val volume = userVolume * sleepGain * focusGain
         player.volume = (volume * fraction).toFloat()
         tail?.volume = (volume * (1.0 - fraction)).toFloat()
         if (fraction >= 1.0) releaseTail()
     }
-    private fun releaseTail() { handler.removeCallbacks(fader); tail?.release(); tail = null }
+    private fun releaseTail() {
+        val outgoing = tail ?: return
+        handler.removeCallbacks(fader)
+        outgoing.release()
+        tail = null
+        if (!released) player.volume = volume.toFloat()
+    }
     private fun discardPreload(clearGaplessInPlayer: Boolean = true) {
         preloaded?.second?.let { it.removeListener(preloadCallbacks); it.release() }
         preloaded = null
@@ -380,8 +386,9 @@ internal class AndroidMedia3Engine(
                 is PlaybackCommand.Stop -> {
                     current?.takeUnless { terminal }?.let { emit(PlaybackEngineEvent.Skipped(it.attemptId, position, PlaybackSkipReason.User)) }
                     current = null
+                    player.pause()
                     discardPreload(clearGaplessInPlayer = false); releaseTail()
-                    player.pause(); player.stop(); player.clearMediaItems()
+                    player.stop(); player.clearMediaItems()
                     status = PlaybackObservationStatus.Stopped
                     armSampler()
                 }
@@ -392,7 +399,6 @@ internal class AndroidMedia3Engine(
                     val decoderPosition = command.position.inWholeMilliseconds - mediaTimeOffsetMilliseconds
                     if (decoderPosition < 0) return rejected()
                     player.seekTo(decoderPosition)
-                    applyGains()
                 }
                 is PlaybackCommand.SetVolume -> {
                     if (!command.volume.isFinite() || command.volume !in 0.0..1.0) return rejected()
