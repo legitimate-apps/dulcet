@@ -224,7 +224,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         request: URLRequest, generation: Int)] = [:]
     private var queuePrepareOperation: (any AppleDownloadOperation)?
     private var retryTask: Task<Void, Never>?
-    private var serverCheck: URLSessionDownloadTask?
+    private var serverCheck: URLSessionTask?
     private static let serverCheckPrefix = "\nserver-check:"
     private var restoredServerCheck: URLSessionTask?
     private var retryNotBeforeWallClock: Int64?
@@ -489,13 +489,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     func serverAnswered() {
-        guard !remoteEligible || (client?.serverNotBefore ?? 0) > 0 else { return }
+        guard !remoteEligible || (client?.serverNotBefore ?? 0) > Date().downloadWallClockMilliseconds else { return }
         client?.checkServerNow()
         if (client?.serverNotBefore ?? 0) <= Date().downloadWallClockMilliseconds { wakeDownloads() }
     }
 
     private func wakeDownloads() {
         guard reconciled, networkReachable, !identityRejected else { return }
+        if let client, client.serverNotBefore > Date().downloadWallClockMilliseconds {
+            scheduleRetry(at: client.serverNotBefore)
+            return
+        }
         cancelRetry()
         if !remoteEligible {
             beginRemoteValidation()
@@ -2099,12 +2103,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func finishReconciliation(tasks: [URLSessionTask]) {
         guard let client else { return }
-        if let restoredServerCheck {
-            restoreServerWait(restoredServerCheck)
-            self.restoredServerCheck = nil
-        }
+        let checks = tasks.filter { $0.taskDescription?.hasPrefix(Self.serverCheckPrefix) == true }
         let ends = earlyEnds, endedTaskIdentifiers = Set(ends.map(\.task.taskIdentifier))
-        let tasks = tasks.filter { !endedTaskIdentifiers.contains($0.taskIdentifier) }
+        let tasks = tasks.filter {
+            $0.taskDescription?.hasPrefix(Self.serverCheckPrefix) != true && !endedTaskIdentifiers.contains($0.taskIdentifier)
+        }
         // Keep running tasks whose address is still one of this account's saved addresses and whose
         // recorded credentials generation and server identity still fit.
         let currentIdentity = client.acceptedServerIdentity
@@ -2159,6 +2162,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         reconciled = true
         awaitingInitialMembership = true
         reconciledWithEnrolledConnections = client.connectionsEnrolled
+        for task in checks where task.state != .completed && task.state != .canceling {
+            guard serverCheck == nil, let boundary = restoreServerWait(task) else { task.cancel(); continue }
+            serverCheck = task
+            scheduleRetry(at: boundary)
+            if serverCheck?.state == .suspended { serverCheck?.resume() }
+        }
+        if let restoredServerCheck {
+            if serverCheck == nil { _ = restoreServerWait(restoredServerCheck) }
+            self.restoredServerCheck = nil
+        }
         retryStoppedAtLaunch()
         excludeDownloadRootFromBackup()
         updatePlaybackProtection()
@@ -2503,9 +2516,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let held = wait > Date().downloadWallClockMilliseconds
         guard let boundary = held ? wait : boundary, boundary < Int64.max else { return }
         if let current = retryNotBeforeWallClock, held ? current == boundary : current <= boundary { return }
-        cancelRetry()
+        retryTask?.cancel()
         retryNotBeforeWallClock = boundary
-        if held { scheduleServerCheck(at: boundary) }
+        scheduleServerCheck(at: boundary)
         let delay = max(0, boundary - Date().downloadWallClockMilliseconds)
         retryTask = Task { @MainActor [weak self] in
             if delay > 0 {
@@ -2522,9 +2535,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard sessionConfiguration.identifier != nil, let client, let account,
               let url = URL(string: client.serverCheckAddress) else { return }
         let metered = client.canCheckOnCellular(allowAll: automaticDownloadsOnCellular)
+        let stamp = Self.serverCheckPrefix + "\(client.unavailableAttempts),\(boundary),\(client.requestedNotBefore)"
+            + "\n\(account.providerInstanceID)"
         if let serverCheck {
-            if taskMatchesNetworkPolicy(serverCheck, wifiOnly: !metered),
-               serverCheck.originalRequest?.url == url { return }
+            if serverCheck.taskDescription == stamp, serverCheck.originalRequest?.url == url,
+               serverCheck.originalRequest?.httpMethod == "HEAD",
+               taskMatchesNetworkPolicy(serverCheck, wifiOnly: !metered) { return }
             serverCheck.cancel()
         }
         var request = URLRequest(url: url, timeoutInterval: 10)
@@ -2533,17 +2549,22 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         request.allowsExpensiveNetworkAccess = metered
         request.allowsConstrainedNetworkAccess = metered
         let task = session.downloadTask(with: request)
-        task.taskDescription = Self.serverCheckPrefix + "\(client.unavailableAttempts)\n\(account.providerInstanceID)"
+        task.taskDescription = stamp
         task.earliestBeginDate = Date(timeIntervalSince1970: Double(boundary) / 1000)
         serverCheck = task
         task.resume()
     }
 
-    private func restoreServerWait(_ task: URLSessionTask) {
-        guard let stamp = task.taskDescription else { return }
+    private func restoreServerWait(_ task: URLSessionTask) -> Int64? {
+        guard let stamp = task.taskDescription, let client else { return nil }
         let parts = stamp.dropFirst(Self.serverCheckPrefix.count).split(separator: "\n", maxSplits: 1)
-        guard parts.count == 2, String(parts[1]) == account?.providerInstanceID, let attempts = Int32(parts[0]) else { return }
-        client?.restoreServerWait(attempts: attempts)
+        guard parts.count == 2, String(parts[1]) == account?.providerInstanceID else { return nil }
+        let fields = parts[0].split(separator: ",")
+        guard let first = fields.first, let attempts = Int32(first) else { return nil }
+        let boundary = fields.count == 3 ? Int64(fields[1]) : task.earliestBeginDate?.downloadWallClockMilliseconds
+        let requested = fields.count == 3 ? Int64(fields[2]) : 0
+        client.restoreServerWait(attempts: attempts, notBefore: boundary ?? 0, requested: requested ?? 0)
+        return boundary
     }
 
     private func cancelRetry() {

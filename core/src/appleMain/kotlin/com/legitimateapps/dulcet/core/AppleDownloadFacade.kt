@@ -571,8 +571,10 @@ public class AppleDownloadClient(
     public var unavailableAttempts: Int = 0
         private set
 
-    public fun restoreServerWait(attempts: Int) {
+    public fun restoreServerWait(attempts: Int, notBefore: Long, requested: Long) {
         unavailableAttempts = maxOf(unavailableAttempts, attempts.coerceIn(0, 9))
+        if (attempts > 0) probeNotBefore = maxOf(probeNotBefore, notBefore)
+        requestedNotBefore = maxOf(requestedNotBefore, requested)
     }
 
     // A local HTTP name must be resolved and pinned afresh for real traffic. When we cannot
