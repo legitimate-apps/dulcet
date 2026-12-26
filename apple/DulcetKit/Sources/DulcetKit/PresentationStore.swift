@@ -234,7 +234,10 @@ public final class DulcetPresentationStore {
         return (source as? any DulcetSavedServerManaging)?.quietReconnectServerName
     }
     public func addServer() { (source as? any DulcetSavedServerManaging)?.addServer() }
-    func accountPageClosed() { (source as? any DulcetSavedServerManaging)?.accountPageClosed() }
+    func accountPageClosed() {
+        accountPagesClosed += 1
+        (source as? any DulcetSavedServerManaging)?.accountPageClosed()
+    }
     func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount {
         await (source as? any DulcetSavedServerManaging)?.besideSaved(joined) ?? .init(joined)
     }
@@ -1002,6 +1005,11 @@ public final class DulcetPresentationStore {
         source.send(.submitAccountConnection(accountFormRequest))
     }
 
+    /// Try Again beside the music means the account that is open here, also while another sign-in is being typed in a Mac's Settings.
+    func reconnectAccount() {
+        if (source as? any DulcetSavedServerManaging)?.reconnectOpenAccount() != true { submitAccountConnection() }
+    }
+
     public func cancelAccountConnection() {
         source.send(.cancelAccountConnection)
     }
@@ -1119,6 +1127,7 @@ public final class DulcetPresentationStore {
 
     /// Counts the demos begun here. The account page, which a sign-in opens on the iPhone, closes with it.
     var demosBegun = 0
+    @ObservationIgnored private(set) var accountPagesClosed = 0
 
     /// Leaves the demo. A guest is asked nothing: what they changed there goes with the demo.
     func leaveDemo(opening form: DulcetAccountConnectRequest? = nil) {

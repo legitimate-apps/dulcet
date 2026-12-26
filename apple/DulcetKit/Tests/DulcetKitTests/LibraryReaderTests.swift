@@ -3889,6 +3889,24 @@ func playFromOutsideSignsInTheOpenAccountAndNeverTheOneOnTheForm() throws {
     #expect(store.snapshot.accountConnection.isConnected)
 }
 
+/// On a Mac the music and its Try Again stay beside the Settings window.
+@Test @MainActor
+func tryAgainBesideTheMusicMeansTheOpenAccountWhileAnotherIsTyped() throws {
+    let open = DulcetAccountConnectRequest(serverURL: readerAccount.normalizedServerURL,
+        username: readerAccount.username, password: readerAccount.password, allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(open, providerInstanceID: "provider-reader", serverIdentity: "dulcet")
+    let connector = ReaderTestConnector()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        librarySession: DulcetLibrarySession(factory: RecordingReaderFactory())))
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "Music"))))
+    store.accountUsername = "bob"
+    store.accountPassword = "typed"
+    let asked = connector.requests.count
+    dulcetReaderRetry(store)
+    #expect(connector.requests.count == asked + 1 && connector.requests.last == open)
+}
+
 @Test @MainActor
 func systemSurfaceRecentReplayUsesOpaqueIdentityForAOneLetterCachedTitle() async throws {
     let factory = RecordingReaderFactory()

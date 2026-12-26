@@ -2244,7 +2244,7 @@ private struct DulcetStateSurface: View {
         case .accountSavedDisconnected:
             if case let .saved(serverName) = snapshot.accountConnection {
                 DulcetSavedAccountLibraryView(serverName: serverName) {
-                    store.submitAccountConnection()
+                    store.reconnectAccount()
                 }
                 .dulcetNavigationTitle(DulcetSidebarDestination.library.windowTitle, keepsTVNavigationBar: true)
             } else {

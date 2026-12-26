@@ -738,6 +738,8 @@ public protocol DulcetSavedServerManaging: AnyObject {
     func addServer()
     /// The account page went away.
     func accountPageClosed()
+    /// Asks for the account that is open here instead of the form that was begun beside it. False: there is none.
+    func reconnectOpenAccount() -> Bool
     /// Whoever signs in again gets back into what they have here, also when the other device knows their server by another address. Unless
     /// the saved address is no good any more: then they come in by the one that just worked, beside what is here.
     func besideSaved(_ joined: DulcetAccountConnectRequest) async -> DulcetJoinedAccount
@@ -1294,6 +1296,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               let saved = try? credentialStore.load() else { return }
         cancelReconnectRetry()
         submitActive(saved)
+    }
+
+    public func reconnectOpenAccount() -> Bool {
+        guard accountBehindForm != nil else { return false }
+        prepareForExternalPlayback()
+        return true
     }
 
     private func submitActive(_ saved: DulcetAccountConnectRequest, automatic: Bool = false, quiet: Bool = false) {
