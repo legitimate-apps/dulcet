@@ -146,6 +146,7 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
                 }
             }
             .modifier(DulcetSystemScrollChrome())
+            .modifier(DulcetTakesLateParts(topIsShown: !titleInBar))
             .coordinateSpace(name: DulcetArtistHeroLayout.scrollSpace)
             // The hero runs under the status bar and the navigation bar, as Music's does.
             .ignoresSafeArea(.container, edges: .top)
