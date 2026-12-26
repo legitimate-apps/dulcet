@@ -17,8 +17,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.legitimateapps.dulcet.downloads.AccountDownloadRequests
 import com.legitimateapps.dulcet.downloads.LocalCanDownload
-import com.legitimateapps.dulcet.downloads.rememberCanDownload
 import androidx.compose.runtime.LaunchedEffect
 import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.serverInstance
@@ -152,7 +152,8 @@ internal fun PhoneApp(
             } catch (_: Throwable) { }
         }
     }
-    com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId)
+    val accountDownloads = AccountDownloadRequests.rememberFor(account.providerInstanceId)
+    com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId, accountDownloads)
     val library = remember(account, streamingOwner) { LibrarySession(context, account, foreground, restoredAccount, streamingOwner) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // over the server's; without it, Library is the server's one list.
@@ -369,7 +370,8 @@ internal fun PhoneApp(
         // The library's own state — which view, how far scrolled — is kept while a page is pushed
         // over it, so Back from a playlist returns to the playlists, not to the home rows.
         val saved = rememberSaveableStateHolder()
-        CompositionLocalProvider(LocalCanDownload provides rememberCanDownload(account.providerInstanceId),
+        CompositionLocalProvider(LocalCanDownload provides accountDownloads.canDownload,
+            AccountDownloadRequests.Local provides accountDownloads,
             LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
             LocalCreateStation provides createStation,
             LocalDiscoverItem provides openDiscoverItem,

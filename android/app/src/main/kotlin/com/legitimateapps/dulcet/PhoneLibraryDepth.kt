@@ -90,7 +90,7 @@ internal fun PhoneDownloadedPage(
     val songsSurface = rememberSurface(session, "downloaded") { openDownloaded() }
     val songsPublication by songsSurface.state.collectAsState()
     val tracks = songsPublication?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Track>()
-    val requests = remember(context) { AccountDownloadRequests.of(context) }
+    val requests = AccountDownloadRequests.current()
     val downloads = rememberDownloadStatuses(requests)
     val lacksSpace = rememberLacksDownloadSpace(requests)
     val depth by session.depth.collectAsState()
@@ -269,7 +269,7 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
     ReportListViewport(surface, list, publication)
     val tracks = publication?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Track>()
     val context = LocalContext.current
-    val requests = remember(context) { AccountDownloadRequests.of(context) }
+    val requests = AccountDownloadRequests.current()
     val downloads = rememberDownloadStatuses(requests)
     val depth by session.depth.collectAsState()
     val shuffle = rememberLibraryShuffle(session)

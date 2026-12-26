@@ -550,7 +550,7 @@ private fun SearchResultQueueMenu(
                     leadingIcon = { Icon(DulcetIcons.Person, null) },
                     onClick = { open = false; places.openArtist(artist) }, modifier = Modifier.testTag("search.queue.$index.artist")) }
                 val context = LocalContext.current
-                val downloads = remember(context) { AccountDownloadRequests.of(context) }
+                val downloads = AccountDownloadRequests.current()
                 val track = if (LocalCanDownload.current) song.downloadable() else null
                 val status = rememberDownloadStatuses(downloads)[song.id.rawId]
                 if (track != null && status?.state == AndroidDownloadState.WaitingForWiFi) PhoneMenuItem(

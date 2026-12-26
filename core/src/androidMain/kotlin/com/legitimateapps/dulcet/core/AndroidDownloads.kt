@@ -434,10 +434,11 @@ public class AndroidDownloadController internal constructor(
     }
 
     /** Downloads [items]; when [downloadNow] is true, permits transfer on metered networks for these rows. */
-    public suspend fun download(items: List<AndroidDownloadItem>, downloadNow: Boolean) {
+    public suspend fun download(items: List<AndroidDownloadItem>, downloadNow: Boolean, stillCurrent: () -> Boolean = { true }) {
         if (items.isEmpty() || !awaitReconciled() || !canDownload.value) return
         val tappedIds = items.mapTo(mutableSetOf()) { it.rawId }
         val pausedIds = whileBound {
+            if (!stillCurrent() || !canDownload.value) return@whileBound null
             clearUnreachableBackoffLocked()
             enospcHoldUntil = null
             for (item in items) {
@@ -582,10 +583,10 @@ public class AndroidDownloadController internal constructor(
     }
 
     /** Downloads a whole playlist or removes its download; follows playlist changes automatically. */
-    public suspend fun setPlaylistDownload(playlistId: String, wanted: Boolean) {
+    public suspend fun setPlaylistDownload(playlistId: String, wanted: Boolean, stillCurrent: () -> Boolean = { true }) {
         if (closed || playlistId.isBlank() || !awaitReconciled()) return
         val result = whileBound {
-            if (wanted && !canDownload.value) return@whileBound null
+            if (!stillCurrent() || wanted && !canDownload.value) return@whileBound null
             enospcHoldUntil = null
             offline.setPlaylistDownload(account.providerInstanceId, playlistId, wanted, wall())
             if (wanted) offline.failedPlaylistDownloads(account.providerInstanceId, playlistId).forEach(::startOverLocked)
@@ -670,9 +671,10 @@ public class AndroidDownloadController internal constructor(
      * Removes the downloads of [rawIds] at the person's request: the platform task is cancelled, the
      * files deleted, then the rows (spec §14.6), and the tracks' download pins released.
      */
-    public suspend fun remove(rawIds: Collection<String>): AndroidDownloadRemovalOutcome {
+    public suspend fun remove(rawIds: Collection<String>, stillCurrent: () -> Boolean = { true }): AndroidDownloadRemovalOutcome {
         if (rawIds.isEmpty() || !awaitReconciled()) return AndroidDownloadRemovalOutcome()
         val release = whileBound {
+            if (!stillCurrent()) return@whileBound null
             enospcHoldUntil = null
             val result = offline.releaseExplicitDownloads(account.providerInstanceId, rawIds)
             result.removed.forEach { clearMeteredOverrideLocked(it.downloadId) }

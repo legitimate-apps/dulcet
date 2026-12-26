@@ -98,6 +98,18 @@ class DownloadExecutorTest {
         assertEquals(com.legitimateapps.dulcet.core.AndroidDownloadRunOutcome.NotRunnable, worker.await())
     }
 
+    @Test fun delayedRemovalCannotReachTheSameSongOnAnotherAccount(): Unit = runBlocking {
+        val first = account.id
+        val song = AndroidDownloadItem(RAW_ID, AudioContainer.Wav, 1_000)
+        assertNotNull(AndroidDownloads.controller(context, first)).download(listOf(song))
+        account = AndroidAccountCredentialStore(context).saveAdditional(account.copy(username = "second"))
+        val second = assertNotNull(AndroidDownloads.controller(context, account.id))
+        second.download(listOf(song))
+        AndroidDownloads.controller(context, first)?.remove(listOf(RAW_ID))
+        assertTrue(RAW_ID in second.statuses.value)
+        AndroidAccountCredentialStore(context).remove(first)
+    }
+
     @Test fun aRequestedDownloadRunsAsAWorkManagerTaskAndIsPromoted(): Unit = runBlocking {
         val controller = assertNotNull(AndroidDownloads.controller(context))
         assertTrue(controller.awaitReconciled())

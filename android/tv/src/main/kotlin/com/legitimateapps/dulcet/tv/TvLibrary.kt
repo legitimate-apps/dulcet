@@ -63,7 +63,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import com.legitimateapps.dulcet.downloads.LocalCanDownload
-import com.legitimateapps.dulcet.downloads.rememberCanDownload
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -147,7 +146,6 @@ import com.legitimateapps.dulcet.downloads.AlbumDownloads
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.downloads.DownloadRequests
 import com.legitimateapps.dulcet.downloads.DownloadSettings
-import com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck
 import com.legitimateapps.dulcet.downloads.albumDownloadLine
 import com.legitimateapps.dulcet.downloads.downloadItem
 import com.legitimateapps.dulcet.downloads.downloadLine
@@ -330,7 +328,8 @@ internal fun TvLibraryEntry(
             } catch (_: Throwable) { }
         }
     }
-    DownloadSpaceRecheck(account.providerInstanceId)
+    val accountDownloads = AccountDownloadRequests.rememberFor(account.providerInstanceId)
+    com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId, accountDownloads)
     val session = remember(account) { LibrarySession(context, account, foreground, restoredAccount) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // and the catalog moves to Browse; without it, everything is exactly as it always was.
@@ -384,7 +383,8 @@ internal fun TvLibraryEntry(
     // colour here, or every uncoloured heading falls back to black on the dark background.
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
         .onPreviewKeyEvent { navigation.keyPressed(); false }) {
-        CompositionLocalProvider(LocalCanDownload provides rememberCanDownload(account.providerInstanceId),
+        CompositionLocalProvider(LocalCanDownload provides accountDownloads.canDownload,
+            AccountDownloadRequests.Local provides accountDownloads,
             LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             TvTopBar(top, routes.first(), playing[0], navigation,
                 onListenNow = { show(routes, states, memory, ROUTE_LISTEN_NOW) },
@@ -1793,7 +1793,7 @@ internal fun TvAlbumScreen(
     EnterRoute()
     val surface = rememberSurface(session, ALBUM + rawId) { openAlbum(rawId) }
     val context = LocalContext.current
-    val requests = downloadRequests ?: remember(context) { AccountDownloadRequests.of(context) }
+    val requests = downloadRequests ?: AccountDownloadRequests.current()
     val downloads = rememberDownloadStatuses(requests)
     val publication by surface.state.collectAsState()
     val observation by session.observation.collectAsState()
@@ -2503,7 +2503,7 @@ private fun TvPlaylistScreen(
     navigator: TvNavigator,
 ) {
     val context = LocalContext.current
-    val requests = remember(context) { AccountDownloadRequests.of(context) }
+    val requests = AccountDownloadRequests.current()
     val downloads = rememberDownloadStatuses(requests)
     val lacksSpace = rememberLacksDownloadSpace(requests)
     EnterRoute()

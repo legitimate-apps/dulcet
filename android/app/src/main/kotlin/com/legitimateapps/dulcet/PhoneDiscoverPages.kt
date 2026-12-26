@@ -369,7 +369,7 @@ internal class PhoneAlbumLibrary(private val session: LibrarySession, private va
     @Composable
     fun Song(album: AndroidLibraryPublication, position: Int, track: AndroidLibraryItem.Track, say: (String?) -> Unit) {
         val context = LocalContext.current
-        val requests = remember(context) { AccountDownloadRequests.of(context) }
+        val requests = AccountDownloadRequests.current()
         val resources = libraryResources()
         AlbumTrackRow(session, album, position, track, playingRawId, actions, rememberDownloadStatuses(requests), requests, myLibrary,
             onUnavailable = { say(resources.getString(SharedR.string.library_plays_on_reconnect)) }) { say(null) }

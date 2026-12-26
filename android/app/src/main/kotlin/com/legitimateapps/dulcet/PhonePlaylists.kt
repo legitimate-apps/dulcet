@@ -350,7 +350,7 @@ internal fun PlaylistScreen(
     downloadRequests: DownloadRequests? = null,
 ) {
     val context = LocalContext.current
-    val requests = downloadRequests ?: remember(context) { AccountDownloadRequests.of(context) }
+    val requests = downloadRequests ?: AccountDownloadRequests.current()
     val downloads = rememberDownloadStatuses(requests)
     val lacksSpace = rememberLacksDownloadSpace(requests)
     val created by session.createdPlaylists.collectAsState()
