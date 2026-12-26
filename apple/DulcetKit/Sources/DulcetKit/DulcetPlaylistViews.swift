@@ -1168,12 +1168,18 @@ struct DulcetPlaylistDownloadRing: View {
 
 /// "Add to Playlist…" for one track.
 struct DulcetAddTrackToPlaylistMenuItem: View {
+#if os(macOS)
+    @Environment(\.dulcetShowsLibrary) private var showsLibrary
+#endif
     @Environment(DulcetPresentationStore.self) private var store
     let track: DulcetTrack
 
     var body: some View {
         if let editor = store.playlistEditor, store.isSessionItem(track.id) {
             Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
+#if os(macOS)
+                showsLibrary()
+#endif
                 editor.addition = .songs([track.id.rawID], title: track.title)
             }
             .accessibilityIdentifier("dulcet.track.addToPlaylist")
