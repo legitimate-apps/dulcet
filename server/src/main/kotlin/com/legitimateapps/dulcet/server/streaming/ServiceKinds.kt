@@ -45,6 +45,7 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
  * between them. What isn't named here keeps the service's own words.
  */
 internal object ServiceWords {
+    const val REPLACED = "You continued signing in on another device."
     const val SPOTIFY_NETWORK = "You'll need your Spotify app on the same network as your server."
 
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
@@ -95,7 +96,7 @@ internal object ServiceWords {
         said == "connection-missing" -> "No new connection appeared, so start sign-in again."
         said == "connection-unavailable" -> "${ServiceKind.name(service)} isn't ready to play, so reconnect it."
         said == "upstream-unavailable" -> "Music Assistant didn't respond, so try again in a minute."
-        said == "replaced" -> "Another sign-in took the place of this one."
+        said == "replaced" -> REPLACED
         said == "aborted" -> "The sign-in was cancelled."
         said == "internal_error" -> "Something went wrong during sign-in. Try again."
         said == "gw_no_session" || "could not establish a playback session" in said -> "Deezer signed you in but couldn't start playback. Try again."

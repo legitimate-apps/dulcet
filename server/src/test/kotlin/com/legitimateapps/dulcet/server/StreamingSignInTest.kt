@@ -74,14 +74,15 @@ class StreamingSignInTest {
     }
 
     @Test fun `finish waits for the new connection itself to work`() = signIn { assistant, user ->
+        var made = false
         var status = "error"
         var available = false
         fun source(id: String, state: String) = j("instance_id" to id, "domain" to "tidal", "type" to "music",
             "enabled" to true, "status" to state, "access" to j("owner" to "member"))
         assistant.setup = { command, _ ->
             when (command) {
-                "config/providers/setup" -> 200 to j("flow_id" to "new", "type" to "finish", "result" to j("instance_id" to "mine")).toString()
-                "config/providers" -> 200 to listOf(source("other", "loaded"), source("mine", status)).toString()
+                "config/providers/setup" -> { made = true; 200 to j("flow_id" to "new", "type" to "finish", "result" to j("instance_id" to "mine")).toString() }
+                "config/providers" -> if (!made) null else 200 to listOf(source("other", "loaded"), source("mine", status)).toString()
                 "providers" -> 200 to listOf(j("instance_id" to "other", "available" to true), j("instance_id" to "mine", "available" to available)).toString()
                 else -> null
             }
@@ -91,5 +92,20 @@ class StreamingSignInTest {
         assertEquals("wait", step(user, "new", "").text("type"))
         available = true
         assertEquals("done", step(user, "new", "").text("type"))
+    }
+
+    @Test fun `a second device replaces the first even when it connects a different service`() = signIn { assistant, user ->
+        val aborted = CompletableDeferred<String>()
+        assistant.setup = { command, args ->
+            when (command) {
+                "config/providers/setup" -> 200 to j("flow_id" to args.text("provider_domain"), "type" to "progress").toString()
+                "config/flows/abort" -> { aborted.complete(args.text("flow_id")!!); 200 to "null" }
+                else -> null
+            }
+        }
+        connect(user, "tidal", "")
+        assertEquals("wait", connect(user, "qobuz", "").text("type"))
+        assertEquals("replaced", step(user, "tidal", "").text("reason"))
+        assertEquals("tidal", withTimeout(5_000) { aborted.await() })
     }
 }

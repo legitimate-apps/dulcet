@@ -194,9 +194,13 @@ public class StreamingServicesSession internal constructor(
                     // An answer lost on the way is no end; the first one is.
                     if (mutableState.value.step == null || missed >= 5) { end(StreamingProblem.Unreachable); return@launch }
                 }
-                delay(STEP_READ_MILLIS)
                 val id = mutableState.value.step?.id ?: return@launch
-                next = read { services.step(id, it) }
+                // Keep the form intact while checking whether another device took over.
+                val editing = now?.type == "form"
+                do {
+                    delay(if (editing) 6_000 else STEP_READ_MILLIS)
+                    next = read { services.step(id, it) }
+                } while (editing && next?.type != "failed" && next?.type != "done")
             }
         }
     }
@@ -212,7 +216,7 @@ public class StreamingServicesSession internal constructor(
                     browserOpened = false
                 if (previous == null || previous.id != now.id || previous.fields != now.fields) typed.clear()
                 mutableState.value = mutableState.value.copy(step = now, sending = false)
-                return now.type == "form"
+                return false
             }
         }
         return true

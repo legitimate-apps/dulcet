@@ -332,9 +332,13 @@ public final class DulcetStreamingServices {
                     // An answer lost on the way is no end; the first one is.
                     guard self.step != nil, missed < 5 else { self.end(); self.problem = DulcetStrings.serverProblemUnreachable; return }
                 }
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, let id = self.step?.id else { return }
-                next = await server.callStreamingStep(.read(id))
+                guard let id = self.step?.id else { return }
+                // Keep the form intact while checking whether another device took over.
+                let editing = self.step?.kind == .form && !self.isSending
+                repeat {
+                    guard (try? await Task.sleep(for: .seconds(editing ? 6 : 2))) != nil else { return }
+                    next = await server.callStreamingStep(.read(id))
+                } while editing && next?.kind != .failed && next?.kind != .done && !Task.isCancelled
             }
         }
     }
@@ -351,10 +355,7 @@ public final class DulcetStreamingServices {
             end()
             problem = now.error ?? DulcetStrings.serverProblemRefused
             return true
-        case .form:
-            step = now; isSending = false
-            return true
-        case .wait:
+        case .form, .wait:
             step = now; isSending = false
             return false
         case .open:
