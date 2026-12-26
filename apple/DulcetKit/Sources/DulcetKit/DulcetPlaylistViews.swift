@@ -1082,7 +1082,7 @@ struct DulcetPlaylistDownloadMenuItem: View {
                     }
                     .accessibilityIdentifier("dulcet.playlist.downloadNow")
                 } else if download.isWaitingForSpace && download.automatic || download.hasGivenUp {
-                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                    DulcetDownloadButton {
                         store.setPlaylistDownload(item.id, wanted: true)
                     }
                     .accessibilityIdentifier("dulcet.playlist.download")
@@ -1092,7 +1092,7 @@ struct DulcetPlaylistDownloadMenuItem: View {
                 }
                 .accessibilityIdentifier("dulcet.playlist.removeDownload")
             } else {
-                Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                DulcetDownloadButton {
                     store.setPlaylistDownload(item.id, wanted: true)
                 }
                 .accessibilityIdentifier("dulcet.playlist.download")

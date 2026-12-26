@@ -680,6 +680,13 @@ public final class DulcetPresentationStore {
     }
     public var downloadsEnabled: Bool { source.downloadsEnabled }
     var offersOfflineStorage: Bool { downloadsEnabled && source is any DulcetOfflineLibraryControlling }
+    var hasStoppedDownloads: Bool {
+        _ = downloadStateRevision
+        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.hasStoppedDownloads == true
+    }
+    func retryStoppedDownloads() {
+        (source as? any DulcetOfflineLibraryControlling)?.retryStoppedDownloads()
+    }
     var downloadsLackSpace: Bool {
         _ = downloadStateRevision
         return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true

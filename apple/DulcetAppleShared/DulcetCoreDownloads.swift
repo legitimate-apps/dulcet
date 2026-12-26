@@ -476,7 +476,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     func serverAnswersAgain() {
-        if reconciled, client?.retryStoppedDownloads() == true {
+        if reconciled, client?.retryStoppedDownloads(explicit: false) == true {
             notifyDownloadStateChanged()
             client?.checkServerNow()
             wakeDownloads()
@@ -1218,6 +1218,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var streamingCacheBudgetBytes: Int64 {
         if reconciled, let settings = client?.offlineLibrarySettings() { return settings.cacheBudgetBytes }
         return DulcetOfflineLibraryStorage().cacheBudgetBytes
+    }
+
+    var hasStoppedDownloads: Bool { reconciled && client?.hasStoppedDownloads() == true }
+
+    func retryStoppedDownloads() {
+        guard reconciled, client?.retryStoppedDownloads(explicit: true) == true else { return }
+        stoppedNoticeRawIDs.removeAll()
+        client?.checkServerNow()
+        notifyDownloadStateChanged()
+        wakeDownloads()
     }
 
     var downloadsLackSpace: Bool { reconciled && hold == .deviceFull }
@@ -2200,7 +2210,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func retryStoppedAtLaunch() {
         // A launch just to deliver a background transfer must not give a broken song endless rounds.
         guard reconciled, isAppActive, let account, retriedAtLaunch.insert(account.providerInstanceID).inserted,
-              client?.retryStoppedDownloads() == true else { return }
+              client?.retryStoppedDownloads(explicit: false) == true else { return }
         notifyDownloadStateChanged()
         if !awaitingInitialMembership { wakeDownloads() }
     }

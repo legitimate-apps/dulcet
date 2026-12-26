@@ -93,6 +93,11 @@ struct DulcetDownloadedRoot: View {
             DulcetReaderScreen(query: .downloaded) { songs in
                 GeometryReader { geometry in
                     List {
+                        if store.hasStoppedDownloads {
+                            DulcetDownloadButton(action: store.retryStoppedDownloads)
+                                .accessibilityIdentifier("dulcet.downloaded.retry")
+                                .dulcetHideListRowSeparator()
+                        }
                         // The songs' list has a filter of its own; the albums tell whether anything is here.
                         if isEmpty(songs.window), isEmpty(albums.window) {
                             let state = DulcetDownloadedPage.emptyState(lacksSpace: lacksSpace)

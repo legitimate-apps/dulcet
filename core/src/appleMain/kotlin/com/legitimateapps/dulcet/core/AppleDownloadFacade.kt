@@ -582,7 +582,7 @@ public class AppleDownloadClient(
     }
 
     private fun serverAnswered() {
-        if (unavailableAttempts > 0) retryStoppedDownloads()
+        if (unavailableAttempts > 0) retryStoppedDownloads(explicit = false)
         identityUnavailable = false
         unavailableAttempts = 0
         serverNotBefore = 0
@@ -768,10 +768,20 @@ public class AppleDownloadClient(
         true
     } catch (_: Throwable) { false }
 
-    public fun retryStoppedDownloads(): Boolean = try {
+    public fun hasStoppedDownloads(): Boolean = try {
         requireReconciled()
-        if (identityRejected) return false
-        requireNotNull(engine).retryStoppedDownloads(account.providerInstanceId, wallClockNow()).isNotEmpty()
+        requireNotNull(database).database.downloadsQueries
+            .stoppedDownload(account.providerInstanceId, MAX_AUTOMATIC_RETRY_ATTEMPTS, Long.MAX_VALUE)
+            .executeAsOneOrNull() != null
+    } catch (_: Throwable) { false }
+
+    public fun retryStoppedDownloads(explicit: Boolean): Boolean = try {
+        if (identityRejected || !hasStoppedDownloads()) return false
+        requireNotNull(database).database.transactionWithResult {
+            val ids = requireNotNull(engine).retryStoppedDownloads(account.providerInstanceId, wallClockNow())
+            if (explicit) ids.forEach(::clearMeteredOverride)
+            ids.isNotEmpty()
+        }
     } catch (_: Throwable) { false }
 
     /** Download was tapped for a song that was asked for before, alone or with its playlist. */

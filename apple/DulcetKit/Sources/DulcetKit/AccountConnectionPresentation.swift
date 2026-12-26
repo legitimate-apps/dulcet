@@ -4939,6 +4939,13 @@ extension DulcetAccountConnectRequest {
 
 
 extension DulcetAccountDataSource: DulcetOfflineLibraryControlling {
+    public var hasStoppedDownloads: Bool {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.hasStoppedDownloads == true
+    }
+    public func retryStoppedDownloads() {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.retryStoppedDownloads()
+        downloadStateChangeHandler?()
+    }
     public var downloadsLackSpace: Bool {
         (downloadController as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true
     }
