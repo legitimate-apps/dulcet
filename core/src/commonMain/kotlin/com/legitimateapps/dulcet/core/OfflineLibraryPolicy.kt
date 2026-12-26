@@ -97,15 +97,21 @@ internal class OfflineLibraryPolicy(
     private val writes = mutableMapOf<String, CacheWrite>()
     private val retiredPlaybackFiles = mutableListOf<DownloadRecord>()
     private var protected = emptySet<DownloadIdentity>()
+    // A rescan can move the same download to another song ID while a player still opens its old path.
+    private val playingDownloads = mutableMapOf<DownloadIdentity, DownloadId>()
+
     private val artworkUsage = mutableMapOf<String, ArtworkUsage>()
     private val ownershipRevision = mutableMapOf<String, Long>()
     private val accountsRetainingStreamArtwork = mutableSetOf<String>()
     private val awaitingArtworkTrim = mutableSetOf<String>()
     private val projection = OfflineLibraryProjection(database)
 
+    private fun protects(row: DownloadRecord): Boolean =
+        row.identity in protected || row.downloadId in playingDownloads.values
+
     init {
         engine.retireReplacedFile = { row ->
-            if (row.identity in protected) retiredPlaybackFiles += row else engine.files.deleteOldCopy(row)
+            if (protects(row)) retiredPlaybackFiles += row else engine.files.deleteOldCopy(row)
         }
         engine.cacheReconciliationHandler = {
             database.downloadsQueries.selectAllDownloads().executeAsList().filter {
@@ -119,9 +125,8 @@ internal class OfflineLibraryPolicy(
             var remaining = requiredBytes
             for (identity in cacheIdentitiesByAccess(serverId)) {
                 if (remaining <= 0) break
-                if (identity in protected) continue
                 val row = engine.record(identity) ?: continue
-                if (row.downloadId.value in writes) continue
+                if (row.downloadId.value in writes || protects(row)) continue
                 if (engine.remove(row.identity) != null) remaining -= row.fileSizeBytes
             }
         }
@@ -275,18 +280,21 @@ internal class OfflineLibraryPolicy(
     /** The protected identities as playback last set them, for a planner that runs elsewhere. */
     internal fun protectedIdentities(): Set<DownloadIdentity> = protected
 
+    private fun playingIdentities(): Set<DownloadIdentity> =
+        protected + playingDownloads.values.mapNotNull { engine.record(it)?.identity }
+
     /** Release automatic ownership of every retained identity [keep] does not claim. */
     private fun releaseAutomatic(serverId: String, keep: (DownloadIdentity) -> Boolean): List<DownloadRecord> {
         val removed = mutableListOf<DownloadRecord>()
+        val playing = playingIdentities()
         queries.selectServerRetentions(serverId).executeAsList().filter { it.automatic_download == 1L }.forEach { old ->
             val id = DownloadIdentity(serverId, old.raw_id, old.transcode_profile)
             if (keep(id)) return@forEach
-            if (old.explicit_download == 0L && id in protected) return@forEach
+            if (old.explicit_download == 0L && id in playing) return@forEach
             queries.upsertRetention(serverId, id.rawId, id.transcodeProfile, old.explicit_download, 0,
                 old.added_rank, old.last_access_wall)
             if (old.explicit_download == 0L) {
-                // Protected files remain named until a later reconcile can remove them.
-                if (id !in protected) engine.remove(id, forceDeleteUnpinnedLyrics = true)?.let(removed::add)
+                engine.remove(id, forceDeleteUnpinnedLyrics = true)?.let(removed::add)
             }
         }
         return removed
@@ -455,7 +463,7 @@ internal class OfflineLibraryPolicy(
                         engine.releaseExplicitDownload(identity)
                         retainedByAutomatic += rawId
                     }
-                    identity in protected && (row.state == DownloadState.Complete || row.state == DownloadState.Stale) -> {
+                    protects(row) && (row.state == DownloadState.Complete || row.state == DownloadState.Stale) -> {
                         queries.upsertRetention(
                             identity.serverId,
                             identity.rawId,
@@ -483,12 +491,20 @@ internal class OfflineLibraryPolicy(
     fun setProtectedIdentities(identities: Set<DownloadIdentity>) {
         check(engine.isMediaBindingCurrent()) { "media binding was revoked" }
         identities.forEach { engine.requireMediaBinding(it.serverId) }
-        val released = protected - identities
-        val releasedServers = released.map { it.serverId }.toSet()
-        (releasedServers + (identities - protected).map { it.serverId }).forEach(::artworkOwnersChanged)
+        val previous = playingIdentities()
+        playingDownloads.keys.retainAll(identities)
+        for (identity in identities) {
+            if (!identity.isTranscoded && identity !in playingDownloads) {
+                engine.record(identity)?.let { playingDownloads[identity] = it.downloadId }
+            }
+        }
         protected = identities.toSet()
+        val current = playingIdentities()
+        val released = previous - current
+        val releasedServers = released.map { it.serverId }.toSet()
+        (releasedServers + (current - previous).map { it.serverId }).forEach(::artworkOwnersChanged)
         retiredPlaybackFiles.removeAll { row ->
-            if (row.identity in protected) false else {
+            if (protects(row)) false else {
                 engine.files.deleteOldCopy(row)
                 true
             }
@@ -580,7 +596,7 @@ internal class OfflineLibraryPolicy(
 
     fun clearCache(serverId: String): List<DownloadRecord> {
         writes.values.filter { it.row.identity.serverId == serverId }.map { it.row.downloadId.value }.forEach(::abortCacheWrite)
-        return engine.records(serverId).filter { isCache(it.identity) && it.identity !in protected }
+        return engine.records(serverId).filter { isCache(it.identity) && !protects(it) }
             .mapNotNull { engine.remove(it.identity) }.also { if (it.isNotEmpty()) artworkOwnersChanged(serverId) }
     }
 
@@ -596,7 +612,7 @@ internal class OfflineLibraryPolicy(
         val budget = settings(request.identity.serverId).cacheBudgetBytes
         if (budget == 0L) return null
         engine.record(request.identity)?.let { existing ->
-            if (!isCache(existing.identity) || existing.downloadId.value in writes || existing.identity in protected) return null
+            if (!isCache(existing.identity) || existing.downloadId.value in writes || protects(existing)) return null
             val local = engine.offlinePlaybackPlan(existing.identity)
             if (local is OfflinePlaybackPlanResult.Available && engine.verifyOffline(local.plan) == OfflinePlaybackVerification.Valid) return null
             // A launch-interrupted cache transfer has no resumable platform task. Its tombstone
@@ -762,9 +778,8 @@ internal class OfflineLibraryPolicy(
         }
         for (identity in cacheIdentitiesByAccess(serverId)) {
             if (used + totalArtwork <= targetBytes) break
-            if (identity in protected) continue
             val row = engine.record(identity) ?: continue
-            if (row.downloadId.value in writes) continue
+            if (row.downloadId.value in writes || protects(row)) continue
             val victim = engine.remove(row.identity) ?: continue
             removed += victim
             used -= victim.fileSizeBytes
