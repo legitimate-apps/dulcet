@@ -1052,7 +1052,10 @@ public struct DulcetReaderConnection: Sendable, Hashable {
     public let discardedPendingChanges: Int64
     public let error: DulcetReaderErrorKind?
 
-    public init(epochKnown: Bool, serverReportsNoEpoch: Bool, discardedPendingChanges: Int64, errorKind: String?) {
+    public let revalidatesMyLibrary: Bool
+
+    public init(epochKnown: Bool, serverReportsNoEpoch: Bool, discardedPendingChanges: Int64, errorKind: String?, revalidatesMyLibrary: Bool = false) {
+        self.revalidatesMyLibrary = revalidatesMyLibrary
         self.epochKnown = epochKnown
         self.serverReportsNoEpoch = serverReportsNoEpoch
         self.discardedPendingChanges = discardedPendingChanges

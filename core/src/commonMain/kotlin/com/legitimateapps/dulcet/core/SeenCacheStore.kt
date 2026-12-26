@@ -1485,6 +1485,31 @@ internal class BoundSeenCache internal constructor(
         return rows
     }
 
+    /** Acknowledged hearts can be newer than the last complete getStarred2, even after relaunch. */
+    fun favouriteRows(listKey: String, pending: Set<CacheListMember>): List<CachedListRow> {
+        val since = listState(listKey)?.issueSeq ?: -1L
+        val rows = listRows(listKey).associateByTo(linkedMapOf()) { CacheListMember(it.kind, it.rawId) }
+        fun add(row: CachedListRow) { rows[CacheListMember(row.kind, row.rawId)] = row }
+        queries.selectNewFavouriteArtists(serverId, since).executeAsList().forEach {
+            add(CachedListRow(0, CacheItemKind.Artist, artist = it.toCached()))
+        }
+        queries.selectNewFavouriteAlbums(serverId, since).executeAsList().forEach {
+            add(CachedListRow(0, CacheItemKind.Album, album = it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id))))
+        }
+        queries.selectNewFavouriteTracks(serverId, since).executeAsList().forEach {
+            add(CachedListRow(0, CacheItemKind.Track, track = it.toCached(primaryCredit(CreditRole.Artist, it.artist_name, it.artist_raw_id))))
+        }
+        for ((kind, id) in pending - rows.keys) {
+            when (kind) {
+                CacheItemKind.Artist -> artist(id)?.takeUnless { it.row.gone }?.let { add(CachedListRow(0, kind, artist = it)) }
+                CacheItemKind.Album -> album(id)?.takeUnless { it.row.gone }?.let { add(CachedListRow(0, kind, album = it)) }
+                CacheItemKind.Track -> track(id)?.takeUnless { it.row.gone }?.let { add(CachedListRow(0, kind, track = it)) }
+                else -> Unit
+            }
+        }
+        return rows.values.sortedBy { it.kind.ordinal }
+    }
+
     private fun primaryCredit(role: CreditRole, name: String?, artistRawId: String?): List<CacheCredit> =
         listOfNotNull(name?.let { CacheCredit(role, it, artistRawId) })
 

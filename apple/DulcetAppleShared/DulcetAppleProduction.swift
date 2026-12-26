@@ -1356,7 +1356,7 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
 
     func reconnect(onlyCar: Bool, completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
         let operation = client.reconnect(onlyCar: onlyCar) { connection in
-            let copy = Self.copy(connection)
+            let copy = Self.copy(connection, revalidatesMyLibrary: !onlyCar)
             MainActor.assumeIsolated { completion(copy) }
         }
         return DulcetCoreReaderCancellable(listener: nil) { operation.cancel() }
@@ -1423,12 +1423,13 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         }
     }
 
-    nonisolated static func copy(_ connection: AppleLibraryReaderConnection) -> DulcetReaderConnection {
+    nonisolated static func copy(_ connection: AppleLibraryReaderConnection, revalidatesMyLibrary: Bool = false) -> DulcetReaderConnection {
         DulcetReaderConnection(
             epochKnown: connection.epochKnown,
             serverReportsNoEpoch: connection.serverReportsNoEpoch,
             discardedPendingChanges: connection.discardedPendingChanges,
-            errorKind: connection.errorKind
+            errorKind: connection.errorKind,
+            revalidatesMyLibrary: revalidatesMyLibrary
         )
     }
 

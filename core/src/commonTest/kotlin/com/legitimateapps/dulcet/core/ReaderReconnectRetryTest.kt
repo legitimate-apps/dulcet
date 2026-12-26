@@ -332,9 +332,28 @@ class ReaderReconnectRetryTest {
         return times
     }
 
+    @Test
+    fun anEstablishedReaderRetriesABusyEpochAndReportsRecovery() = sessionTest { env ->
+        val session = env.session(config = LibraryReaderConfig(monotonic = testScheduler.timeSource))
+        session.reader.connect()
+        session.reader.setForeground(true)
+        var recovered = false
+        session.reader.serverAnswered = { recovered = true }
+        var answer: LibraryEndpointResponse? = busy("120").copy(statusCode = 503)
+        val times = answering(env) { answer }
+        assertIs<ReaderConnectionOutcome.Failed>(session.reader.reconnect())
+        answer = null
+        advanceTimeBy(119_000)
+        assertEquals(1, times.size)
+        advanceTimeBy(2_000)
+        assertEquals(2, times.size)
+        assertTrue(recovered)
+        session.reader.setForeground(false)
+    }
+
     /** Offline in the foreground with the grid open: the state every case below starts from. */
     private suspend fun TestScope.offlineInTheForeground(env: SessionEnv): Pair<LibraryReaderSession, Recorder<LibraryPublication>> {
-        val session = env.session()
+        val session = env.session(config = LibraryReaderConfig(monotonic = testScheduler.timeSource, lookAheadMaxPerViewport = 0))
         session.reader.connect()
         val pubs = Recorder<LibraryPublication>(env.server)
         session.reader.open(grid, pubs)

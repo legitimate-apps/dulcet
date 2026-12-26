@@ -97,7 +97,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         guard let library else { return }
         let both = withObservationTracking {
             guard let mine = actions.store?.librarySession?.myLibrary, mine.availability != .unknown else { return showsBoth ?? true }
-            return mine.availability == .available && !mine.songs.isEmpty
+            return mine.availability == .available && !mine.unfilteredSongs.isEmpty
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeLibrary() }
         }
@@ -121,9 +121,9 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         library.updateSections([
             CPListSection(items: [
                 action("Shuffle", symbol: "shuffle") { [weak self] in try await self?.startPlaying { try await $0.shuffleLibrary() } },
-                folder("Artists", symbol: "music.mic", query: .artists, local: \.artists),
-                folder("Albums", symbol: "square.stack", query: .albums(.alphabeticalByName), local: \.albums),
-                folder("Songs", symbol: "music.note", query: .songs, local: \.songs)
+                folder("Artists", symbol: "music.mic", query: .artists, local: \.unfilteredArtists),
+                folder("Albums", symbol: "square.stack", query: .albums(.alphabeticalByName), local: \.unfilteredAlbums),
+                folder("Songs", symbol: "music.note", query: .songs, local: \.unfilteredSongs)
             ] + kept, header: "My Library", sectionIndexTitle: nil),
             CPListSection(items: server, header: "Server Library", sectionIndexTitle: nil)
         ])
@@ -617,6 +617,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private var wantedFirst: Int?
     private var answeredLetter = 0
     private var letter: String?
+    private var sortedLocal: (source: [DulcetReaderItem], items: [DulcetReaderItem])?
     private var shown: Shown?
     private var latest: (items: [DulcetReaderItem], window: DulcetLibraryWindow?)?
     private let patience = DulcetCarPlayPatience()
@@ -651,6 +652,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         anchor = nil
         wantedFirst = nil
         answeredLetter = 0
+        letter = nil
+        sortedLocal = nil
         tracks = [:]
         pictures = []
         covers.cancel()
@@ -691,15 +694,25 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         } onChange: { [weak self] in
             self?.observe()
         }
-        if let session, session.account != nil { if localItems(session) == nil { model.open(in: session) } }
-        else { store.prepareForExternalPlayback() }
+        guard let session, session.account != nil else { return store.prepareForExternalPlayback() }
+        guard isServerList(in: session) else { return }
+        model.open(in: session)
+        if let letter {
+            self.letter = nil
+            model.jumpToLetter(letter)
+        }
     }
 
-    /// The person's own Library when that is what the phone shows, and there is something in it.
+    /// Also the person's own list, opened before it was known that this server keeps none.
+    private func isServerList(in session: DulcetLibrarySession) -> Bool { local == nil || session.myLibrary.availability == .unavailable }
+
     private func localItems(_ session: DulcetLibrarySession) -> [DulcetReaderItem]? {
         guard let local, session.myLibrary.availability == .available else { return nil }
         let items = session.myLibrary[keyPath: local]
-        return items.isEmpty ? nil : Self.byName(items)
+        if let sortedLocal, sortedLocal.source == items { return sortedLocal.items }
+        let sorted = Self.byName(items)
+        sortedLocal = (items, sorted)
+        return sorted
     }
 
     private static func byName(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
@@ -712,7 +725,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             return patience.waitForAccount(template, store: store)
         }
         let own = localItems(session)
-        let window = own == nil ? model.window : nil
+        let window = isServerList(in: session) ? model.window : nil
         guard var items = own ?? window?.playlists(in: folder, on: session.account?.providerInstanceID), own != nil || window?.freshness != .loading,
               !(window?.items.isEmpty == true && window?.itemsState == .loading) else { return patience.wait(template, online: session.isOnline) }
         patience.end()
@@ -899,16 +912,16 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let letters = all.enumerated().filter { $0.offset % step == 0 || $0.offset == all.count - 1 }.map(\.element)
         let template = CPListTemplate(title: "Go to a Letter", sections: [CPListSection(items: letters.map { letter in
             let item = CPListItem(text: letter, detailText: nil)
-            item.handler = { [weak self, weak owner] _, completion in
+            item.handler = { [weak self, weak owner, weak model] _, completion in
                 completion()
-                guard let self else { return }
+                guard let self, !self.closed, self.model === model else { return }
                 if let items {
                     // Names that start with a number or a sign can stand before A as well as after Z.
                     let index = items.firstIndex { letter == "#" ? Self.letter(of: $0.displayTitle) == "#" : Self.isLetter(Self.letter(of: $0.displayTitle), from: letter) }
                     self.wantedFirst = index ?? items.indices.last
                     self.observe()
                 }
-                else { self.model.jumpToLetter(letter) }
+                else { self.letter = letter }
                 owner?.controller?.popTemplate(animated: true) { _, _ in }
             }
             return item
