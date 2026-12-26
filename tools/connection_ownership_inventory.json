@@ -321,6 +321,12 @@
       "source": "account.normalizedBaseUrl"
     },
     {
+      "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/AppleDownloadFacade.kt",
+      "kind": "equality",
+      "type": "sameEndpoint",
+      "source": "base, routeBaseUrl"
+    },
+    {
       "file": "core/src/appleMain/kotlin/com/legitimateapps/dulcet/core/AppleLibraryReaderFacade.kt",
       "kind": "ownership",
       "type": "CacheBinding",
