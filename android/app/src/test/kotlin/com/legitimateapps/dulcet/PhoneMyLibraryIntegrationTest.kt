@@ -217,7 +217,10 @@ class PhoneMyLibraryIntegrationTest {
     }
 
     private fun click(tag: String) {
-        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) compose.onNodeWithTag(if (exists("mylibrary.surface")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
+        if (tag.startsWith("library.view.") || tag.startsWith("mylibrary.view.")) {
+            await("the library") { exists("mylibrary.surface") || exists("library.home") }
+            compose.onNodeWithTag(if (exists("mylibrary.surface")) "mylibrary.surface" else "library.home").performScrollToNode(hasTestTag(tag))
+        }
         if (tag == "album.back" && exists("album.actions.sheet")) {
             compose.onNodeWithTag("album.actions.sheet").performSemanticsAction(SemanticsActions.Dismiss) { it() }
             compose.waitForIdle()
