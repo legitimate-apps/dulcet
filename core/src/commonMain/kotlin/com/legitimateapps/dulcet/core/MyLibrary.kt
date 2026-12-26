@@ -1020,19 +1020,10 @@ internal class MyLibrary(
             playlistSet = probe.playlistSet
         }
         if (playlistsMoved) playlistsChanged()
-        val onlyRemovedSong = localSongRemovalOnly
-        localSongRemovalOnly = false
         if (state?.complete == true && state.libraryClock != null && probe.libraryClock == state.libraryClock &&
             libraryClockNamesSongs(state.libraryClock, store::songIds)
         ) {
             return MyLibraryRefreshOutcome.Unchanged
-        }
-        if (onlyRemovedSong && state?.complete == true && state.libraryClock != null &&
-            libraryClockCoversAlbumSongs(state.libraryClock) == libraryClockCoversAlbumSongs(probe.libraryClock) &&
-            matchesProbe(probe)
-        ) {
-            store.applyAdditions(emptyMap(), probe.issueSeq, probe.libraryClock, reader.cache.now(), probe.showsEverything)
-            return MyLibraryRefreshOutcome.Incremental(0)
         }
         if (state?.complete == true && state.libraryClock != null && written &&
             libraryClockCoversAlbumSongs(state.libraryClock) == libraryClockCoversAlbumSongs(probe.libraryClock)
@@ -1040,15 +1031,6 @@ internal class MyLibrary(
             additions(state.libraryClock)?.let { return it }
         }
         return full()
-    }
-
-    /** After taking out one song locally, the probe's totals and songSet can prove nothing else changed. */
-    private fun matchesProbe(probe: MyLibraryPage): Boolean {
-        if (probe.songSet == null) return false
-        if (store.memberIds(CacheItemKind.Artist).size != probe.artistCount) return false
-        if (store.memberIds(CacheItemKind.Album).size != probe.albumCount) return false
-        val songs = store.songIds()
-        return songs.size == probe.songCount && librarySongSet(songs) == probe.songSet
     }
 
     /** A `since` read of additions, accepted only when the totals prove nothing was removed; else null. */
@@ -1160,7 +1142,6 @@ internal class MyLibrary(
     private var writingLibraryPage = false
 
     private var songsToRead = false
-    private var localSongRemovalOnly = false
     private var readScheduled = false
 
     /**
@@ -1170,10 +1151,7 @@ internal class MyLibrary(
      */
     private fun readAfterWrite(saved: MutationOutcome.Saved) {
         if (!store.albumSongs()) return
-        if (saved.target.kind != LibraryEntityKind.Artist) {
-            localSongRemovalOnly = !songsToRead && saved.target.kind == LibraryEntityKind.Track && saved.value == 0
-            songsToRead = true
-        }
+        if (saved.target.kind != LibraryEntityKind.Artist) songsToRead = true
         if (!songsToRead || guarded(true) { outbox.first { it.field == MutationField.InLibrary && it.failures == 0 } != null }) return
         songsToRead = false
         readSoon()
