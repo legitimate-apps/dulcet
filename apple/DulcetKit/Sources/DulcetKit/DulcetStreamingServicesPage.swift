@@ -231,10 +231,6 @@ struct DulcetStreamingServiceIcon: View {
 }
 #if !os(tvOS)
 
-private extension DulcetStreamingStep.Field {
-    var isExtra: Bool { isAdvanced && !isRequired && error == nil }
-}
-
 /// What a service asks before it is connected: a form, its page, or a moment's wait.
 private struct DulcetStreamingStepSheet: View {
     @Bindable var services: DulcetStreamingServices

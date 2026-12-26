@@ -133,7 +133,9 @@ internal fun TvServiceSquare(account: SearchAccount, songs: List<StreamingFind>,
 internal fun TvServiceForm(services: StreamingServicesSession, step: StreamingStep, sending: Boolean, name: String) {
     val typed = services.typed
     fun value(field: StreamingField) = typed[field.key] ?: field.text
-    val first = step.fields.firstOrNull { it.type != "note" }
+    // Settings hardly anybody needs stay as they are; the phone's page has them.
+    val fields = step.fields.filterNot { it.advanced && !it.required && it.error == null }
+    val first = fields.firstOrNull { it.type != "note" }
     val focus = remember { FocusRequester() }
     FocusWhenWindowFocused(focus)
     Column(Modifier.widthIn(max = TV_JOIN_TEXT).fillMaxWidth().verticalScroll(rememberScrollState()).padding(TvSpacing.l),
@@ -141,7 +143,7 @@ internal fun TvServiceForm(services: StreamingServicesSession, step: StreamingSt
         TvPageHeader(step.title ?: name, listSpacing = TvSpacing.l)
         step.text?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
         step.error?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error) }
-        step.fields.forEach { field ->
+        fields.forEach { field ->
             val label = field.label ?: field.key
             val tag = "tv.services.field.${field.key}"
             val start = if (field == first) Modifier.focusRequester(focus) else Modifier
@@ -174,7 +176,7 @@ internal fun TvServiceForm(services: StreamingServicesSession, step: StreamingSt
                 field.error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
             }
         }
-        val complete = step.fields.all { !it.required || it.type == "note" || !value(it).isNullOrBlank() }
+        val complete = fields.all { !it.required || it.type == "note" || !value(it).isNullOrBlank() }
         Button(onClick = {
             services.answer(step.fields.filter { it.type != "note" }.mapNotNull { field ->
                 value(field)?.let { StreamingAnswer(field.key, when (field.type) {

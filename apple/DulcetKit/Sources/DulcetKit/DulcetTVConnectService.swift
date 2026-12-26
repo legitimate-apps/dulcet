@@ -202,8 +202,11 @@ private struct TVServiceForm: View {
         typed[field.id] ?? field.value
     }
 
+    /// Settings hardly anybody needs stay as they are; the phone's page has them.
+    private var fields: [Field] { step.fields.filter { !$0.isExtra } }
+
     private var complete: Bool {
-        step.fields.allSatisfy { !$0.isRequired || $0.kind == .note || !(value($0) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        fields.allSatisfy { !$0.isRequired || $0.kind == .note || !(value($0) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private func send() {
@@ -216,12 +219,12 @@ private struct TVServiceForm: View {
     }
 
     var body: some View {
-        let first = step.fields.first { $0.kind != .note }?.id
+        let first = fields.first { $0.kind != .note }?.id
         DulcetTVFormPage {
             Text(step.title ?? name).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             if let text = step.text { Text(text).font(.callout) }
             if let error = step.error { Text(error).dulcetForeground(.dangerIconOnWindow) }
-            ForEach(step.fields) { field in
+            ForEach(fields) { field in
                 VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
                     input(field)
                     if let help = field.help { Text(help).font(.caption).lineLimit(2).dulcetForeground(.secondaryTextOnWindow) }
