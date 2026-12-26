@@ -20,6 +20,7 @@ import java.nio.file.attribute.BasicFileAttributes
  */
 internal class OpenSongs(
     private val restMillis: Long = 60_000,
+    private val nanoTime: () -> Long = System::nanoTime,
     private val opening: (Path) -> FileChannel = { FileChannel.open(it, StandardOpenOption.READ) },
 ) {
     /** A file put in the place of another is another file, and whoever still reads the old one keeps it. */
@@ -27,6 +28,7 @@ internal class OpenSongs(
 
     internal class Entry {
         var readers = 0
+        var lastClose = 0L
         /** Counts the readers so far: a rest that began before the last of them came ends nothing. */
         var turn = 0L
         @Volatile var channel: FileChannel? = null
@@ -54,7 +56,9 @@ internal class OpenSongs(
             Song(key, entry)
         }
 
-        fun hasOtherReaders(): Boolean = synchronized(entries) { entry.readers > 1 }
+        fun stillWanted(graceNanos: Long): Boolean = synchronized(entries) {
+            entry.readers > 1 || nanoTime() - entry.lastClose < graceNanos
+        }
 
         fun read(buffer: ByteBuffer, position: Long): Int {
             val at = buffer.position()
@@ -76,7 +80,11 @@ internal class OpenSongs(
         override fun close() {
             if (closed) return
             closed = true
-            val turn = synchronized(entries) { entry.readers--; entry.turn }
+            val turn = synchronized(entries) {
+                entry.readers--
+                entry.lastClose = nanoTime()
+                entry.turn
+            }
             scope.launch {
                 delay(restMillis)
                 rest(key, entry, turn)
