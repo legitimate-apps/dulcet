@@ -820,6 +820,7 @@ private struct DulcetIOSShell: View {
     @Bindable var store: DulcetPresentationStore
     @Binding var songLink: DulcetSongLink?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var playerTransition: DulcetPlayerTransition
     /// The last place the person was, so a Now Playing destination arriving from elsewhere (the
     /// Show Now Playing command, a restored selection) opens the player over that place.
@@ -880,7 +881,10 @@ private struct DulcetIOSShell: View {
                         .tint(.dulcetAccent)
                         // The account can only open once the player has gone.
                         .environment(\.dulcetOpenAccount, { accountFollowsPlayer = true; closePlayer() })
-                        .environment(\.dulcetPlayerTransition, playerTransition))
+                        .environment(\.dulcetPlayerTransition, playerTransition)
+                        // The player has a hosting controller of its own, which knows no scene: in there
+                        // the app would always read as in the background.
+                        .environment(\.scenePhase, scenePhase))
                 },
                 artworkImage: {
                     // The best size already decoded; the bar warms the player's size ahead.
