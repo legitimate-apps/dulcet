@@ -627,7 +627,9 @@ class PlaybackService : MediaLibraryService() {
         val start = pending
         when (intent.action) {
             PAUSE_SELECTION -> {
-                if (generation == promoted && generation == AndroidPlaybackController.playbackChoice && notice !== Removed) {
+                // Next and Previous change the choice without replacing the opening notification.
+                if (generation == (notice as? Opening)?.generation ||
+                    (notice === Media3 && generation == promoted && generation == AndroidPlaybackController.playbackChoice)) {
                     playback?.pause() ?: start?.job?.cancel()
                 }
                 if (pending == null && playback?.state?.value?.playWhenReady != true) stopSelfResult(startId)
