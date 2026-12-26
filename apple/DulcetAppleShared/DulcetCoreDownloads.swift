@@ -1107,7 +1107,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func notifyDownloadStateChanged() {
-        if serverCheck != nil, let boundary = retryNotBeforeWallClock { scheduleRetry(at: boundary) }
+        if let boundary = retryNotBeforeWallClock { scheduleRetry(at: boundary) }
         refreshWaitingAlbums()
         stateRefreshHandler?()
     }
@@ -2283,12 +2283,15 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
+    private var hasPendingDelivery: Bool {
+        !waitingDeliveries.isEmpty || !validatingDeliveries.isEmpty || !pendingFramingDownloads.isEmpty ||
+            hasActiveFramingVerifications || !deferredPreparations.isEmpty
+    }
+
     private func beginRemoteValidation() {
         guard canDownload, reconciled, !awaitingInitialMembership, networkReachable, !identityRejected, !validatingRemoteAccess else { return }
         guard let validationClient = client else { return }
-        let pending = !waitingDeliveries.isEmpty || !validatingDeliveries.isEmpty ||
-            !pendingFramingDownloads.isEmpty || hasActiveFramingVerifications || !deferredPreparations.isEmpty
-        let next = pending ? 0 : validationClient.nextDownloadWork()
+        let next = hasPendingDelivery ? 0 : validationClient.nextDownloadWork()
         guard next < Int64.max else {
             if needsInitialAssetSync, canSyncAssets {
                 needsInitialAssetSync = false
@@ -2550,8 +2553,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func scheduleRetry(at boundary: Int64?) {
         guard canDownload else { return }
-        if serverCheck != nil, reconciled, waitingDeliveries.isEmpty, !hasPendingBackgroundWork,
-           client?.nextDownloadWork() == Int64.max {
+        if reconciled, !hasPendingDelivery, client?.nextDownloadWork() == Int64.max {
             cancelRetry()
             return
         }
