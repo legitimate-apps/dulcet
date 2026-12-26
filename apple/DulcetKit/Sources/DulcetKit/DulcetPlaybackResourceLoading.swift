@@ -383,6 +383,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private var wholeRepresentationObserver: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?
     private var terminalFailure: DulcetPlaybackResourceLoadOutcome?
     private let transportRetry: DulcetPlaybackTransportRetryPolicy
+    /// For a song nobody waits for: no answer may be longer than this, whatever a server makes of the range asked for.
+    private let mostInOneAnswer: Int64?
+    /// What a song may have at most to be brought to this device ahead of its turn.
+    public static let mostAhead = Int64(PaddedFLAC.mostWhole)
     /// Whether any read of this resource has been answered: only a resource that is already
     /// playing rides out a network loss (``DulcetPlaybackTransportRetryPolicy``).
     private var hasDelivered = false
@@ -439,6 +443,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         throughputSample: (@Sendable (Double, Int64) -> Void)? = nil,
         delivery: DulcetPlaybackDelivery? = nil,
         transportRetry: DulcetPlaybackTransportRetryPolicy = .none,
+        mostInOneAnswer: Int64? = nil,
         monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.expectedContainer = expectedContainer
@@ -453,6 +458,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         self.throughputSample = throughputSample
         self.delivery = delivery
         self.transportRetry = transportRetry
+        self.mostInOneAnswer = mostInOneAnswer
         self.monotonicNow = monotonicNow
         super.init()
     }
@@ -1385,13 +1391,22 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let progress = transfersByTask[taskIdentifier]?.progress
         let abort = transfersByTask[taskIdentifier]?.abortWholeResponse == true &&
             (response as? HTTPURLResponse).map(Self.isWholeAudioFallback) == true
+        let isTooLong = mostInOneAnswer.map { response.expectedContentLength > $0 } == true
+        if isTooLong { transfersByTask[taskIdentifier]?.isTooLong = true }
         lock.unlock()
         progress?(false)
-        return !abort
+        return !abort && !isTooLong
     }
 
-    fileprivate func append(_ data: Data, taskIdentifier: Int) {
+    /// False when the answer has grown too long to be read on.
+    fileprivate func append(_ data: Data, taskIdentifier: Int) -> Bool {
         lock.lock()
+        transfersByTask[taskIdentifier]?.received += Int64(data.count)
+        if let mostInOneAnswer, let received = transfersByTask[taskIdentifier]?.received, received > mostInOneAnswer {
+            transfersByTask[taskIdentifier]?.isTooLong = true
+            lock.unlock()
+            return false
+        }
         if transfersByTask[taskIdentifier] != nil { receivedBytes &+= UInt64(data.count) }
         let http = transfersByTask[taskIdentifier]?.response as? HTTPURLResponse
         // A song whose turn has come may still have a low-priority task in flight, which measures nothing for it.
@@ -1428,6 +1443,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         }
         if !data.isEmpty, http?.statusCode == 200 || http?.statusCode == 206 { progress?(true) }
         receive?(data, response)
+        return true
     }
 
     fileprivate func completeTransfer(_ task: URLSessionTask, error: Error?) {
@@ -1436,7 +1452,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let transfer = transfersByTask.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
         guard let transfer else { return }
-        if transfer.interrupted, (error as? URLError)?.code == .cancelled {
+        if transfer.isTooLong {
+            transfer.completion(Data(), transfer.response, URLError(.dataLengthExceedsMaximum), nil)
+        } else if transfer.interrupted, (error as? URLError)?.code == .cancelled {
             transfer.completion(transfer.body, transfer.response, PlaybackTransfer.Interruption(), nil)
         } else {
             transfer.completion(transfer.completedBody, transfer.response ?? task.response, error, transfer.took(until: now))
@@ -1496,6 +1514,8 @@ struct PlaybackTransfer {
     var isTimed = true
     /// Cancel a whole 200 answer on its headers so a ranged retry can adopt a new tag without reading the full file.
     var abortWholeResponse = false
+    var received: Int64 = 0
+    var isTooLong = false
 
     /// How long the whole range took, however small or quick it was.
     func took(until end: ContinuousClock.Instant) -> Took? {
@@ -1635,7 +1655,7 @@ private final class PlaybackSessionDelegate: NSObject, URLSessionDataDelegate, @
 
 extension DulcetURLSessionPlaybackResource: URLSessionDataDelegate {
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        append(data, taskIdentifier: dataTask.taskIdentifier)
+        if !append(data, taskIdentifier: dataTask.taskIdentifier) { dataTask.cancel() }
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -2823,6 +2843,11 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         return result == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : 0
     }
 
+    /// As much of the song is here as is read in advance.
+    var isHere: Bool {
+        lock.withLock { hasWhole || !readsNetwork || !(resource is PaddedFLAC) && contexts.isEmpty && contentInformation != nil }
+    }
+
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused
     // since the last decoder: AVFoundation then fails the opening of that whole asset, for every
     // item made from it, so the next decoder needs its own.
@@ -3351,6 +3376,8 @@ enum DulcetApplePlaybackErrorSanitizer {
              .clientCertificateRejected, .clientCertificateRequired,
              .secureConnectionFailed:
             return .tlsUntrusted
+        case .dataLengthExceedsMaximum:
+            return .protocolViolation
         default:
             return .transport
         }
