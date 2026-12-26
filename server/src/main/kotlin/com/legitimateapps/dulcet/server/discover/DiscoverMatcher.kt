@@ -41,7 +41,7 @@ class DiscoverMatcher(private val db:Db,private val access:AccountAccess,private
         val copies=copies(userId,own,page.songs.map { it to page.album.item });val songs=copies.map { copy -> copy?.let { LibraryRef(it.id,"track") } };val count=songs.count { it!=null }
         if(own.isEmpty())return (if(count<songs.size || songs.isEmpty())known else Availability("held",albumsOf(copies),"name")) to songs
         if(count==songs.size)return known.copy(status="held") to songs
-        val tracks=db.read { own.maxOf { long("SELECT COUNT(*) FROM track WHERE album_id=?",it) } }
+        val tracks=db.read { own.maxOf { long("SELECT COUNT(*) FROM track t WHERE t.album_id=? AND ${access.catalogPredicate(userId,"track","t")}",it) } }
         return (if(tracks<songs.size)known.copy(status="partlyHeld",matchedTrackCount=count,totalTrackCount=songs.size,completeness="known") else known) to songs
     }
     /** Where all of these songs are although no album here has that name, the albums they are on, or for a song that song; a deluxe edition can hold another album whole. Null when one is missing. Without a [userId], in the whole library. */

@@ -145,8 +145,11 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                     string("SELECT payload FROM api_now_playing WHERE user_id=? AND device_id=? AND expires_at>?",row.user,row.id,clock())?.let { Json.parseToJsonElement(it).jsonObject }
                         ?: single("SELECT track_id FROM now_playing WHERE user_id=? AND client=? AND at>?",row.user,row.id,clock()-120000) { j("userId" to row.user,"deviceId" to row.id,"trackId" to it.string("track_id"),"state" to "playing","positionMs" to 0) }
                 }
+                val endedTrack=if(payload==null) lastNowPlayingTrack(row.user,row.id) else null
                 val data=if(payload==null) j("userId" to row.user,"deviceId" to row.id,"state" to "ended","trackId" to null) else JsonObject(payload.filterKeys { it in setOf("userId","deviceId","state","trackId","positionMs") })
+                val track=(data["trackId"] as? JsonPrimitive)?.contentOrNull ?: endedTrack
                 val recipients=ctx.db.read { query("SELECT id FROM user WHERE id=? OR is_admin=1 OR ?",row.user,sharesNowPlaying(row.user)) { it.string("id") } }
+                    .filter { recipient -> when { track!=null -> ctx.access.canReadCatalog(recipient,"track",track); payload==null -> recipient==row.user || ctx.access.isUnrestricted(recipient); else -> true } }
                 recipients.forEach { publish(it,"nowPlaying",data,setOf("user:read")) }
                 publish(row.user,"nowPlaying.changed",data,setOf("user:read"))
             }
@@ -171,10 +174,16 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
         if(e.type=="changes" && "catalog:read" in e.scopes && ctx.apiUsers.sourceIds(p.user.id).isEmpty()) return false
         return true
     }
+    private fun lastNowPlayingTrack(owner:String,device:String):String?=ctx.db.read {
+        string("SELECT json_extract(payload,'$.trackId') FROM api_event WHERE type='nowPlaying' AND user_id=? AND json_extract(payload,'$.deviceId')=? AND json_extract(payload,'$.trackId') IS NOT NULL ORDER BY seq DESC LIMIT 1",owner,device)
+    }
     internal fun canReadNowPlaying(p:Principal,data:JsonObject):Boolean {
         val owner=(data["userId"] as? JsonPrimitive)?.contentOrNull ?: return false
-        val track=(data["trackId"] as? JsonPrimitive)?.contentOrNull
+        val device=(data["deviceId"] as? JsonPrimitive)?.contentOrNull
+        val ended=data["state"]==JsonPrimitive("ended")
+        val track=(data["trackId"] as? JsonPrimitive)?.contentOrNull ?: if(ended && device!=null) lastNowPlayingTrack(owner,device) else null
         if(track!=null && !ctx.access.canReadCatalog(p.user.id,"track",track)) return false
+        if(ended && track==null && owner!=p.user.id && !ctx.access.isUnrestricted(p.user.id)) return false
         if(owner==p.user.id)return true
         return ctx.db.read {
             long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1",p.user.id)>0 || sharesNowPlaying(owner)

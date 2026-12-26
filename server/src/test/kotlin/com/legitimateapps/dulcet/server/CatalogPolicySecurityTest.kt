@@ -171,4 +171,48 @@ class CatalogPolicySecurityTest {
         assertEquals(0L,stats["listenedMs"]!!.jsonPrimitive.long)
         ctx.db.close()
     }
+
+    @Test fun restrictedFoldersAndCatalogOnlyScopesHidePrivateActivityEntriesCoversAndState() = testApplication {
+        val ctx=fixture(); val reader=ctx.users.find("reader")!!; val admin=ctx.users.create("admin","admin-password",true)
+        val visibleTrack=ctx.db.read { string("SELECT id FROM track WHERE title='Visible'")!! }
+        val hiddenTrack=ctx.db.read { string("SELECT id FROM track WHERE title='Other Secret'")!! }
+        val hiddenAlbum=ctx.db.read { string("SELECT album_id FROM track WHERE id=?",hiddenTrack)!! }
+        val fullToken=ctx.apiAuth.bootstrapPersonal(reader,setOf("catalog:read","user:read"))
+        val catalogOnly=ctx.apiAuth.bootstrapPersonal(reader,setOf("catalog:read"))
+        val readerPrincipal=ctx.apiAuth.authenticate("Bearer $fullToken")!!
+        val playlistId="pl-mixed"
+        ctx.db.write {
+            execute("INSERT INTO api_profile(user_id,settings) VALUES(?,?)",admin.id,j("shareNowPlaying" to true).toString())
+            execute("INSERT INTO playlist(id,owner_id,name,public,created,changed) VALUES(?,?,?,1,1,1)",playlistId,admin.id,"Mixed")
+            execute("INSERT INTO playlist_track(playlist_id,position,track_id) VALUES(?,0,?),(?,1,?)",playlistId,visibleTrack,playlistId,hiddenTrack)
+        }
+        application { dulcetModule(ctx) }
+        ctx.apiEvents.publish(admin.id,"nowPlaying",j("userId" to admin.id,"deviceId" to "speaker","state" to "playing","trackId" to hiddenTrack),setOf("user:read"))
+        assertFalse(ctx.apiEvents.canReadNowPlaying(readerPrincipal,j("userId" to admin.id,"deviceId" to "speaker","state" to "ended","trackId" to null)))
+        val playlist=Json.parseToJsonElement(client.get("/dulcet/v1/playlists/$playlistId") { bearerAuth(fullToken) }.bodyAsText()).jsonObject
+        assertEquals(1,playlist["itemCount"]!!.jsonPrimitive.int)
+        val items=Json.parseToJsonElement(client.get("/dulcet/v1/playlists/$playlistId/items") { bearerAuth(fullToken) }.bodyAsText()).jsonObject["items"]!!.jsonArray
+        assertEquals(listOf(visibleTrack),items.map { it.jsonObject["itemId"]!!.jsonPrimitive.content })
+        val recipe=client.rest("saveDulcetPlaylistRecipe",reader.name,"reader-password","request" to "Mix","seed" to "track:$hiddenTrack")["dulcetPlaylistRecipe"]!!.jsonObject
+        assertFalse("al-$hiddenAlbum" in recipe["covers"]!!.jsonArray.map { it.jsonPrimitive.content })
+        val open=com.legitimateapps.dulcet.server.discover.OpenAlbumPage(
+            album=com.legitimateapps.dulcet.server.discover.OpenAlbum(
+                item=com.legitimateapps.dulcet.server.discover.DiscoverItem(kind=com.legitimateapps.dulcet.server.discover.DiscoverKind.Album,title="Shared",artist="Artist"),
+                cover=null,
+                tracks=2,
+            ),
+            barcode=null,
+            songs=listOf(
+                com.legitimateapps.dulcet.server.discover.EditionTrack(1,1,null,"Visible","Artist",null),
+                com.legitimateapps.dulcet.server.discover.EditionTrack(2,1,null,"Secret","Artist",null),
+            ),
+        )
+        assertEquals("partlyHeld",ctx.discoverMatcher.openAlbum(reader.id,open).first.status)
+        val search=Json.parseToJsonElement(client.get("/dulcet/v1/search?q=Mixed") { bearerAuth(catalogOnly) }.bodyAsText()).jsonObject
+        assertFalse("playlists" in search)
+        assertEquals(HttpStatusCode.Forbidden,client.get("/dulcet/v1/search?q=Mixed&types=playlist") { bearerAuth(catalogOnly) }.status)
+        val track=Json.parseToJsonElement(client.get("/dulcet/v1/tracks/$visibleTrack") { bearerAuth(catalogOnly) }.bodyAsText()).jsonObject
+        assertFalse("userState" in track)
+        ctx.db.close()
+    }
 }
