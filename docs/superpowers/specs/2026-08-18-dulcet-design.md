@@ -5377,6 +5377,9 @@ itself is retried by itself:
   - a gateway status with no envelope: 502, 503 or 504, or a CDN's origin error (520–524, 530).
     This is typically a reverse proxy's own page while the server behind it restarts. It is named by
     its status, never as a malformed envelope or "not a Subsonic server";
+    A 503 that names a wait in `Retry-After` answers a read as a 429 does: `Server.Busy` with that
+    floor, unless its envelope carries an authentication error. A write answered so stays
+    `Server.HttpStatus(503)`, since it may have taken effect;
   - an error code the protocol does not define.
 
   The reconnect runs again after 2 s, the wait doubling to a cap of 60 s (both figures ASSUMED).
@@ -9024,6 +9027,14 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-25: A server that restarts or asks for quiet is "not now" (§16.14, §18.6).** A 503 with `Retry-After` is
+`Server.Busy` for reads: an endpoint whose name begins with `get` or `search`, `ping`, `listenNow`, a stream's first answer
+and a cover. Writes keep their status. A gateway's own page (502, 503 or 504, or a CDN's 520 to 524 and 530) never makes a
+verified address invalid, and it stays known for the next choice of address. Each open list has a wait of its own, 2 s
+doubling to 60 s with `Retry-After` as the floor, and one timer wakes for the earliest one due. Covers that failed this way
+share one wait, lengthened only by the cover that tries first, and end it when no view needs them any more. A search keeps
+its answer from the device and asks again while the app is in front.
 
 **2026-12-25: Library mobile data and battery while locked and in the car (§16.11, §16.13, §16.14, §29.9, §29.10).**
 A network change while the phone's own screens are not in front still flushes waiting changes at once, but re-reads only
