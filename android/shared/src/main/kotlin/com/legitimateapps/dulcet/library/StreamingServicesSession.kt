@@ -162,7 +162,7 @@ public class StreamingServicesSession internal constructor(
     private fun take(page: StreamingServicesPage?) {
         if (page == null) return
         rememberStreamingServiceNames(page.about.associate { it.service to it.name })
-        val before = mutableState.value.connections.map { it.id }
+        val before = mutableState.value.connections.filter { it.working }.map { it.id }
         val came = hasRead && page.service.any { it.working && it.id !in before }
         hasRead = true; readAt = SystemClock.elapsedRealtime()
         mutableState.value = mutableState.value.copy(arrivals = mutableState.value.arrivals + if (came) 1 else 0, connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
@@ -217,6 +217,7 @@ public class StreamingServicesSession internal constructor(
         arriving?.cancel()
         mutableState.value = mutableState.value.copy(arriving = true)
         arriving = scope.launch {
+            radioChanged()
             for (wait in NEW_SONGS_MILLIS) { delay(wait); radioChanged() }
             mutableState.value = mutableState.value.copy(arriving = false)
         }
