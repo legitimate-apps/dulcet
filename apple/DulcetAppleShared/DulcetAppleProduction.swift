@@ -209,9 +209,7 @@ enum DulcetAppleProduction {
                 artworkFetchGate: artworkFetcher.artworkFetchGate,
                 downloadAccessChanged: { id, allowed in
                     #if os(macOS) || os(iOS)
-                    guard let controller = downloads as? DulcetCoreDownloadController,
-                          controller.activeProviderInstanceID == id else { return }
-                    controller.downloadAccessChanged(allowed)
+                    (downloads as? DulcetCoreDownloadController)?.downloadAccessChanged(allowed, for: id)
                     #endif
                 },
                 offlineLibraryHydration: {
