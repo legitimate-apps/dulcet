@@ -666,16 +666,13 @@ public struct DulcetSavedServer: Identifiable, Sendable, Hashable {
 public struct DulcetAccountIdentityPolicy {
     public let samePrincipal: (String, String, String, String) -> Bool
     public let isReplacement: (String, String) -> Bool
-    let canSendSavedPassword: (String, String, String) -> Bool
     /// What a saved account, whose server is the one with this identity, is to one that another device handed over.
     public let joinedAddress: (DulcetAccountConnectRequest, String, DulcetAccountConnectRequest) -> DulcetJoinedAddress
     public init(samePrincipal: @escaping (String, String, String, String) -> Bool,
                 isReplacement: @escaping (String, String) -> Bool,
-                canSendSavedPassword: @escaping (String, String, String) -> Bool = { _, _, _ in true },
                 joinedAddress: @escaping (DulcetAccountConnectRequest, String, DulcetAccountConnectRequest) -> DulcetJoinedAddress = { _, _, _ in .another }) {
         self.samePrincipal = samePrincipal
         self.isReplacement = isReplacement
-        self.canSendSavedPassword = canSendSavedPassword
         self.joinedAddress = joinedAddress
     }
     public static let exact = Self(samePrincipal: { $0 == $2 && $1 == $3 },
@@ -1810,9 +1807,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let identity: String
         do { identity = known.isEmpty ? try store.serverIdentity(providerInstanceID: id) : known }
         catch { return refuse(.credentialPersistenceFailed) }
-        guard identityPolicy.canSendSavedPassword(saved.serverURL, request.serverURL, identity) else {
-            return refuse(.serverIdentityChanged)
-        }
         return connector.connectAgain(request, savedIdentity: identity, completion: completion)
     }
 
