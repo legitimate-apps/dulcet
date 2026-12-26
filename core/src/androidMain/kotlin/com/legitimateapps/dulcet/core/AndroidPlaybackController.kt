@@ -1542,7 +1542,9 @@ public class AndroidPlaybackController internal constructor(
         if (!live() || refuseForeignQueue()) return
         if (queueLoading()) choosePlayback()
         routeRecoveryRestarts = null
+        // During gapless takeover the decoder can still report the outgoing song's position.
         if (restartIfPlayed && activePlan != null &&
+            activePlan?.androidAttemptId == queue.snapshot().currentSession?.currentAttempt?.attemptId &&
             exo.currentPosition + engine.mediaTimeOffsetMilliseconds > RESTART_THRESHOLD_MILLISECONDS &&
             engine.seekability == PlaybackSeekability.Seekable) seek(0)
         else if (queueHasPrevious()) transition(queue.previous(shouldAutoPlay = wantsPlay), boundaryRecovery = wantsPlay)
