@@ -352,6 +352,9 @@ class PlaybackService : MediaLibraryService() {
             }
         }.also { controller.sessionPlayer.addListener(it) }
         controller.sessionPlayer.mediaMetadata.artworkData?.let { PlaybackWidgetState.artwork(this, it) }
+        pending?.takeIf { (notice as? Opening)?.generation == it.generation && it.bind(controller) }?.let {
+            surface.show(it)
+        }
         val existingSession = session
         if (existingSession != null) {
             existingSession.setPlayer(surface)
@@ -359,10 +362,6 @@ class PlaybackService : MediaLibraryService() {
             existingSession.notifyChildrenChanged(SystemMediaLibrary.ROOT, Int.MAX_VALUE, null)
         } else {
             session = createSession(surface)
-        }
-        pending?.takeIf { (notice as? Opening)?.generation == it.generation && it.accountId == account.id }?.let {
-            surface.show(it)
-            promote(it, it.generation)
         }
         stateJob?.cancel()
         stateJob = serviceScope.launch { controller.state.collect(::onControllerState) }
@@ -764,6 +763,8 @@ class PlaybackService : MediaLibraryService() {
     // resumption future and can issue a deferred Play after the person has paused.
     @OptIn(UnstableApi::class)
     private inner class RestoringPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
+        fun refresh() = invalidateState()
+
         override fun getState(): State = State.Builder()
             .setAvailableCommands(Player.Commands.Builder().addAll(Player.COMMAND_PLAY_PAUSE,
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_TIMELINE,
@@ -780,6 +781,12 @@ class PlaybackService : MediaLibraryService() {
 
         override fun handleSetMediaItems(items: MutableList<androidx.media3.common.MediaItem>, startIndex: Int, startPositionMs: Long) =
             Futures.immediateVoidFuture()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun showChoice(start: PlaybackStart?) {
+        (session?.player as? RestoringPlayer)?.refresh()
+        surfacePlayer?.show(start)
     }
 
     private fun pauseSelection() {
@@ -833,7 +840,7 @@ class PlaybackService : MediaLibraryService() {
             if (service.notice !is Opening && service.playback?.state?.value?.playWhenReady == true) return
             pending = start
             service.promote(start, start.generation)
-            if (start.job.isActive) service.surfacePlayer?.show(start)
+            if (start.job.isActive) service.showChoice(start)
         }
 
         internal fun request(start: PlaybackStart, bound: AndroidPlaybackController?) {
@@ -871,7 +878,7 @@ class PlaybackService : MediaLibraryService() {
                 // command identifies the instance that will outlive the activity.
                 service?.promote(start, start.generation)
                 if (service != null && (service.notice as? Opening)?.generation == start.generation &&
-                    service.playbackAccountId == start.accountId) service.surfacePlayer?.show(start)
+                    service.playbackAccountId == start.accountId) service.showChoice(start)
             }
         }
 
@@ -908,7 +915,7 @@ class PlaybackService : MediaLibraryService() {
             if (opening != null && opening.generation != start.generation) return
             val accepted = service.playback?.state?.value?.playWhenReady == true
             if (opening != null && !accepted) service.removeStart()
-            service.surfacePlayer?.show(null)
+            service.showChoice(null)
             if (opening != null && accepted) service.handOver(opening)
         }
 
