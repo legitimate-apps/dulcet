@@ -5181,6 +5181,39 @@ func addingServerKeepsItsDraftIdleWhileTypingBesideASavedAccount() throws {
 }
 
 @Test @MainActor
+func theAccountIsBackOnceItsPageCloses() throws {
+    let saved = DulcetAccountConnectRequest(serverURL: "https://one.example.invalid",
+        username: "alice", password: "one", allowLocalHTTP: false)
+    let credentials = SavedServerMemoryCredentials()
+    try credentials.save(saved, providerInstanceID: "server-a", serverIdentity: "navidrome")
+    let connector = ControlledAccountConnector()
+    let covers = ControlledArtworkFetcher()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials, artworkFetcher: covers))
+    // Somebody types into the page while the app is still connecting, and closes it.
+    store.accountPassword.append("x")
+    store.accountPageClosed()
+    #expect(connector.requests == [saved, saved])
+    connector.complete(.connected(.init(serverName: "Navidrome", normalizedServerURL: saved.serverURL,
+        canonicalUsername: saved.username, serverIdentity: "navidrome")))
+    #expect(store.snapshot.accountConnection.isConnected)
+
+    store.addServer()
+    store.accountServerURL = "https://two.example.invalid"
+    _ = store.loadArtwork(.init(serverID: "server-a", artworkKey: "al-1"), sizeBucket: .pixels256) { _ in }
+    #expect(covers.requests.last?.normalizedServerURL == saved.serverURL && covers.requests.last?.password == saved.password)
+    #expect(covers.requests.last?.cachedOnly == false)
+    store.submitAccountConnection()
+    // Closed before the answer: the sign-in goes on.
+    store.accountPageClosed()
+    #expect(store.snapshot.accountConnection == .connecting)
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .invalidCredentials, serverName: "Two"))))
+    #expect(store.accountServerURL == "https://two.example.invalid")
+    store.accountPageClosed()
+    #expect(store.snapshot.accountConnection.isConnected)
+    #expect(store.accountServerURL == saved.serverURL && store.accountPassword == saved.password)
+}
+
+@Test @MainActor
 func savedServerSwitcherKeepsEachAccountNamespaceAndNeverDeletesOnSwitch() throws {
     let first = DulcetAccountConnectRequest(serverURL: "https://one.example.invalid", username: "alice", password: "one", allowLocalHTTP: false)
     let second = DulcetAccountConnectRequest(serverURL: "https://two.example.invalid", username: "bob", password: "two", allowLocalHTTP: false)
