@@ -243,6 +243,51 @@ class ScannerTest {
         ctx.scanner.scan(force = false)
     }
 
+    @Test fun artistSpellingIsStricterThanSearchAndPairedIdsDecide() {
+        val first = "11111111-1111-4111-8111-111111111111"
+        val second = "22222222-2222-4222-8222-222222222222"
+        val names = listOf("か", "が", "Å", "A", "А", "A\u030a", "Café", "Cafe", "Same", "Same", "Alias")
+        for ((i, name) in names.withIndex()) {
+            val id = when (i) { 8, 10 -> first; 9 -> second; else -> null }
+            put("$i/song.flac", 0.2, mapOf("artist" to name, "album" to "One") +
+                if (id == null) emptyMap() else mapOf("MUSICBRAINZ_ARTISTID" to id))
+        }
+        ctx.scanner.scan()
+        ctx.db.read {
+            val ids = query("SELECT parent_dir,artist_id,album_artist_id FROM track") {
+                assertEquals(it.string("artist_id"), it.string("album_artist_id"))
+                it.string("parent_dir").toInt() to it.string("artist_id")
+            }.toMap()
+            assertEquals(8, ids.values.toSet().size)
+            assertEquals(8L, long("SELECT COUNT(*) FROM album"))
+            assertEquals(2L, long("SELECT COUNT(*) FROM artist WHERE search='か'"))
+            assertEquals(3, setOf(ids[2], ids[3], ids[4]).size)
+            assertEquals(ids[2], ids[5])
+            assertEquals(ids[6], ids[7])
+            assertTrue(ids[8] != ids[9])
+            assertEquals(ids[8], ids[10])
+        }
+    }
+
+    @Test fun theFirstUnchangedScanSeparatesOldCreditsWithoutLosingTheSavedArtist() {
+        for (n in 1..2) put("$n/song.flac", 0.2, mapOf("artist" to "か", "album" to "One"))
+        ctx.scanner.scan()
+        val user = ctx.users.create("reader", "pw", false)
+        val old = ctx.db.read { string("SELECT id FROM artist")!! }
+        ctx.db.write {
+            execute("INSERT INTO annotation VALUES (?,'artist',?,123,4,7,456)", user.id, old)
+            execute("UPDATE track SET artist='が',album_artist='が' WHERE parent_dir='2'")
+            execute("UPDATE track_artist SET name='が' WHERE track_id IN (SELECT id FROM track WHERE parent_dir='2')")
+            execute("DELETE FROM meta WHERE key=?", "credit_groups_v2")
+        }
+        assertEquals(2, ctx.scanner.scan(false)!!.unchanged)
+        ctx.db.read {
+            assertEquals(2L, long("SELECT COUNT(*) FROM artist"))
+            assertEquals(2L, long("SELECT COUNT(*) FROM album"))
+            assertEquals(7L, long("SELECT play_count FROM annotation JOIN artist ON item_id=id WHERE id=? AND starred=123", old))
+        }
+    }
+
     @Test fun aLaterAlbumCanUseTheFormerArtistAndTitle() {
         credit("First", "Original")
         val ids = ctx.db.read { string("SELECT artist_id FROM track") to string("SELECT album_id FROM track") }

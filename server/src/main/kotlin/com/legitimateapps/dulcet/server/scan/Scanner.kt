@@ -189,6 +189,8 @@ class Scanner(
         val unreadable = db.read { query("SELECT path,identity,failures,due FROM track_unreadable_v1") { it.string("path") to Unreadable(it.string("identity"),it.int("failures"),it.long("due")) }.toMap() }
         val adopted = ArrayList<List<String>>()
         val saveStamp = "INSERT INTO track_file_identity_v2(path,identity,legacy_cache) VALUES(?,?,0) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity"
+        // An older scanner can still run. Its next commit invalidates our grouping stamp.
+        val regroupOld = existing.isNotEmpty() && db.read { groupsOutdated() }
         val importing = existing.isEmpty() || db.read { firstImportGoesOn() }
 
         fun run(first: Int): ScanResult {
@@ -303,7 +305,7 @@ class Scanner(
         // All of that folder is read at once, so the last part of a first import does it.
         val mixes = if (partial) null else AtmosScan.read(db, atmosFolder, probe)
         // Adopting pictures goes the long way once: an album may have gained or lost its cover since the last scan.
-        if (!partial && !force && mounts == previousMounts && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
+        if (!regroupOld && !partial && !force && mounts == previousMounts && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
             if (adopted.isNotEmpty()) db.write { batch(saveStamp, adopted) }
             if (mixes != null && mixes.hasChanges) rehearsed(changes = 0) { mixes.attach(this, clock()) }
             if (db.read { scanInProgress() }) db.write { finishScan() }
@@ -383,9 +385,9 @@ class Scanner(
             // Seed legacy group ids unchanged before minting any new random identities.
             query("SELECT id FROM album a WHERE NOT EXISTS (SELECT 1 FROM api_group_identity WHERE type='album' AND id=a.id)") { it.string("id") }
                 .forEach { execute("INSERT OR IGNORE INTO api_group_identity VALUES('album',?,?)", it, it) }
-            query("SELECT id,name FROM artist") { it.string("id") to it.string("name") }.forEach { (id,name) -> execute("INSERT OR IGNORE INTO api_group_identity VALUES('artist',?,?)", TrackInfo.artistId(name), id) }
+            query("SELECT id,name FROM artist a WHERE NOT EXISTS (SELECT 1 FROM api_group_identity WHERE type='artist' AND id=a.id)") { it.string("id") to it.string("name") }.forEach { (id,name) -> execute("INSERT OR IGNORE INTO api_group_identity VALUES('artist',?,?)", TrackInfo.artistId(name), id) }
             // An arrival can reuse a former name and make an obsolete key look current again.
-            if (probed.isNotEmpty()) retireUnusedKeys()
+            if (probed.isNotEmpty() || regroupOld) retireUnusedKeys()
             val relationships = Relationships(this)
             val oldGroups = query("SELECT id, album_id FROM track") { it.string("id") to it.string("album_id") }
             val oldReleases = query("SELECT id, mbz_album_id FROM track WHERE mbz_album_id <> ''") { it.string("id") to it.string("mbz_album_id") }
@@ -393,6 +395,10 @@ class Scanner(
             val oldCredits=query("SELECT track_id,role,position,artist_id FROM track_artist") { OldCredit(it.string("track_id"),it.string("role"),it.int("position"),it.string("artist_id")) }
             val oldArtistMembers=oldCredits.groupBy { it.artist }
             fun artistSuccessors(members:List<OldCredit>):List<String> = members.mapNotNull { string("SELECT artist_id FROM track_artist WHERE track_id=? AND role=? AND position=?",it.track,it.role,it.position) }.distinct()
+
+            if (regroupOld && groupsOutdated()) {
+                regroupCredits(relationships)
+            }
 
             // Files that swapped names in one scan keep their identities only when the audio fingerprint is unique on both sides.
             val swapped = HashMap<String, String>()
@@ -644,6 +650,7 @@ class Scanner(
             }
             if (finishing) finishScan()
             else execute("INSERT INTO meta(key,value) VALUES(?,'going on') ON CONFLICT(key) DO NOTHING", if (importing) FIRST_IMPORT else PARTIAL_SCAN)
+            execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",GROUPS,scanId)
             execute("INSERT INTO meta(key,value) VALUES('discover_scan_stamp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",scanId)
             execute("INSERT INTO meta(key, value) VALUES('last_scan', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", Instant.ofEpochMilli(now).toString())
             if (finishing) mixes?.attach(this, now)
@@ -982,16 +989,84 @@ class Scanner(
             }
         }
         retire("artist") { id ->
-            query("SELECT DISTINCT name FROM track_artist WHERE artist_id=?", id) { TrackInfo.artistId(it.string("name")) }.toSet()
+            query("""SELECT $CREDIT_COLUMNS FROM track_artist c JOIN track t ON t.id=c.track_id WHERE c.artist_id=?""", id) {
+                it.creditKey()
+            }.toSet()
         }
         retire("album") { id ->
-            val credits = query("""SELECT t.id,t.album,t.mbz_album_id,c.name FROM track t JOIN track_artist c ON c.track_id=t.id
-                WHERE t.album_id=? AND c.role='albumartist' ORDER BY t.id,c.position""", id) {
-                it.string("id") to Triple(it.string("album"), it.stringOrNull("mbz_album_id"), it.string("name"))
-            }.groupBy({ it.first }, { it.second })
-            credits.values.mapTo(HashSet()) { song ->
-                val (title, release) = song.first()
-                if (release.isNullOrEmpty()) TrackInfo.namedAlbumId(song.map { it.third }, title) else TrackInfo.releaseAlbumId(release)
+            query("SELECT * FROM track WHERE album_id=?", id) { it.albumKey() }.toSet()
+        }
+    }
+
+    private fun Db.Session.groupsOutdated() = string("SELECT value FROM meta WHERE key=?", GROUPS) !=
+        string("SELECT value FROM meta WHERE key='discover_scan_stamp'").orEmpty()
+
+    private fun Db.Row.credits(album: Boolean): List<Credit> {
+        val names = string("artist").split(TrackInfo.DISPLAY_JOIN)
+        val others = string("album_artist").split(TrackInfo.DISPLAY_JOIN)
+        val ids = stringOrNull("mbz_artist_ids")
+        val first = stringOrNull("mbz_artist_id")
+        val albumIds = stringOrNull("mbz_album_artist_ids")
+        val albumFirst = stringOrNull("mbz_album_artist_id")
+        return if (album) TrackInfo.credits(others, albumIds, albumFirst, names, ids, first)
+        else TrackInfo.credits(names, ids, first, others, albumIds, albumFirst)
+    }
+
+    private fun Db.Row.creditKey(): String {
+        val role = string("role")
+        if (role != "composer") credits(role == "albumartist").getOrNull(int("position"))?.let {
+            if (it.name == string("name")) return it.id
+        }
+        return TrackInfo.artistId(string("name"))
+    }
+
+    private fun Db.Row.albumKey(): String = stringOrNull("mbz_album_id")?.takeIf(String::isNotEmpty)?.let { TrackInfo.releaseAlbumId(it) }
+        ?: TrackInfo.namedAlbumId(credits(true), string("album"))
+
+    /** Reuse the catalog's own credits, including the spelling on each song before the old fold.
+     * Give the largest part of a divided artist the public id. Whole groups that join another
+     * artist or album go through the same user-state and journal moves as a retag. */
+    private fun Db.Session.regroupCredits(relationships: Relationships) {
+        data class Member(val track: String, val role: String, val position: Int, val old: String, val key: String)
+        val members = query("""SELECT $CREDIT_COLUMNS FROM track_artist c JOIN track t ON t.id=c.track_id
+            WHERE c.artist_id IN (SELECT ca.artist_id FROM track_artist ca JOIN track a ON a.id=ca.track_id
+                WHERE a.mbz_artist_id IS NOT NULL OR a.mbz_album_artist_id IS NOT NULL
+                   OR length(CAST(ca.name AS BLOB))<>length(ca.name)) ORDER BY c.track_id,c.role,c.position""") {
+            Member(it.string("track_id"), it.string("role"), it.int("position"), it.string("artist_id"), it.creditKey())
+        }
+        for ((old, group) in members.groupBy { it.old }) {
+            val key = group.groupingBy { it.key }.eachCount().maxBy { it.value }.key
+            execute("DELETE FROM api_group_identity WHERE type='artist' AND id=? AND key<>?", old, key)
+            execute("INSERT OR IGNORE INTO api_group_identity VALUES('artist',?,?)", key, old)
+        }
+        val ids = HashMap<String, String>()
+        for (member in members) {
+            val id = ids.getOrPut(member.key) { groupId("artist", member.key) }
+            if (id == member.old) continue
+            relationships.song(member.track)
+            relationships.artist(id)
+            execute("UPDATE OR REPLACE track_artist SET artist_id=? WHERE track_id=? AND role=? AND position=?", id, member.track, member.role, member.position)
+            if (member.position == 0 && member.role != "composer") {
+                val column = if (member.role == "artist") "artist_id" else "album_artist_id"
+                execute("UPDATE track SET $column=? WHERE id=?", id, member.track)
+            }
+        }
+        val albums = query("""SELECT * FROM track WHERE album_id IN (SELECT album_id FROM track WHERE COALESCE(mbz_album_id,'')=''
+            AND (mbz_artist_id IS NOT NULL OR mbz_album_artist_id IS NOT NULL OR length(CAST(album_artist AS BLOB))<>length(album_artist)))""") {
+            Triple(it.string("id"), it.string("album_id"), it.albumKey())
+        }
+        // Most albums just acquire a more precise key. Leave their songs and revisions alone.
+        for ((old, songs) in albums.groupBy { it.second }) {
+            val key = songs.map { it.third }.distinct().singleOrNull() ?: continue
+            execute("INSERT OR IGNORE INTO api_group_identity VALUES('album',?,?)", key, old)
+        }
+        retireUnusedKeys()
+        for ((track, old, key) in albums) {
+            val next = string("SELECT id FROM api_group_identity WHERE type='album' AND key=?", key) ?: "new:$key"
+            if (next != old) {
+                relationships.song(track)
+                relationships.album(next)
+                execute("UPDATE track SET album_id=? WHERE id=?", next, track)
             }
         }
     }
@@ -1238,6 +1313,7 @@ class Scanner(
     }
 
     companion object {
+        private const val GROUPS = "credit_groups_v2"
         private const val MOUNTS = "music_mounts"
         // Keep format-specific baselines separate from keys an older scanner can overwrite
         // during an image rollback. Bump these versions when their identity format changes.
@@ -1268,6 +1344,7 @@ internal fun Db.Session.scanInProgress(): Boolean = string("SELECT value FROM me
 /** While this is so, a song that isn't here may only not have been read yet. */
 internal fun Db.Session.firstImportGoesOn(): Boolean = string("SELECT value FROM meta WHERE key=?", FIRST_IMPORT) != null
 
+private const val CREDIT_COLUMNS = "c.track_id,c.role,c.position,c.artist_id,c.name,t.artist,t.album_artist,t.mbz_artist_ids,t.mbz_artist_id,t.mbz_album_artist_ids,t.mbz_album_artist_id"
 private const val SONG_COLUMNS = "id,path,title,artist,album,album_id,mbz_album_id,track_no,disc_no,duration,created"
 private val SPACES = Regex("\\s+")
 
