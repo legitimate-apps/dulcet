@@ -192,7 +192,7 @@ internal data class PlaybackQueueInsertion(
  * owner serializes calls and executes returned effects in order.
  */
 internal class PlaybackQueueController(
-    private val queues: PersistentQueueStore,
+    queues: PersistentQueueStore,
     private val resumePositions: ResumePositionStore,
     private val identities: PlaybackIdentitySource,
     private val shuffleRandom: Random = Random.Default,
@@ -201,6 +201,56 @@ internal class PlaybackQueueController(
     private val canPlayItem: (ProviderItemId) -> Boolean = { true },
     private val deviceSongs: DeviceAutoplaySource = DeviceAutoplaySource.None,
 ) {
+    private val ownQueues = queues
+    private var queues = queues
+    private val sharing get() = queues !== ownQueues
+
+    /** Keep the inviter's open attempt and entry names, but edit only a disposable playback order. */
+    fun beginSharing(temporary: PersistentQueueStore, hosts: Boolean): PlaybackQueueTransition {
+        check(!sharing)
+        val own = queues.loadActive()
+        if (hosts && own != null) {
+            val entries = own.entries.map {
+                if (it.addedBy == QueueAddedBy.Autoplay) it.copy(addedBy = QueueAddedBy.PlayNow) else it
+            }
+            temporary.replaceQueue(QueueState(own.serverId, entries, own.currentIndex,
+                QueueRepeatMode.Off, QueueShuffleState.Disabled), activate = true)
+        } else if (own != null) {
+            temporary.activate(own.serverId)
+        }
+        playback.currentSession?.let { session ->
+            session.currentAttempt.position?.let { resumePositions.save(session.itemId, it) }
+        }
+        queues = temporary
+        return changeQueueStore(keepPlaying = hosts)
+    }
+
+    fun endSharing(): PlaybackQueueTransition {
+        check(sharing)
+        queues = ownQueues
+        return changeQueueStore(keepPlaying = false)
+    }
+
+    private fun changeQueueStore(keepPlaying: Boolean): PlaybackQueueTransition {
+        val discarded = discardRegisteredPreload()
+        endHeldForPreload = false
+        autoplayGeneration++
+        takenAutoplayKey = null
+        finishedAwaitingAutoplayKey = null
+        emptyStationPages = 0
+        failureChain.clear()
+        skippedPastFailures.clear()
+        val effects = if (keepPlaying) emptyList() else {
+            pausedStartAttempt = null
+            routeRecoveryCheckpoint = null
+            val finalized = playback.clearQueue()
+            check(finalized is PlaybackTransitionResult.Applied)
+            // The personal position was saved at entry. A shared listen may be the very same song.
+            finalized.effects.filterNot { it is PlaybackCoreEffect.PersistResumePosition || it is PlaybackCoreEffect.ClearResumePosition }
+        }
+        return PlaybackQueueTransition(snapshot(), null, effects, discardedPreloadAttemptId = discarded)
+    }
+
     private data class RegisteredPreload(
         val queueEntryId: QueueEntryId,
         val start: PlaybackSessionStart,
@@ -669,7 +719,7 @@ internal class PlaybackQueueController(
 
     /** The key of the AutoPlay request or station page this queue wants, or null when it wants none. */
     private fun QueueState.autoplayKey(forAnswer: Boolean = false): String? {
-        if (stopPoint == PlaybackStopPoint.EndOfQueue) return null
+        if (sharing || stopPoint == PlaybackStopPoint.EndOfQueue) return null
         val current = currentIndex ?: return null
         if (station != null) {
             if (!forAnswer && entries.size - 1 - current >= STATION_LOW_WATER) return null
@@ -884,7 +934,7 @@ internal class PlaybackQueueController(
                 attemptId = attemptId,
                 itemId = entry.providerItemId,
                 duration = entry.duration,
-                resumePosition = resumePositions.restore(entry.providerItemId),
+                resumePosition = if (sharing) null else resumePositions.restore(entry.providerItemId),
                 shouldAutoPlay = true,
             ),
             effects = retry.effects,
@@ -1661,7 +1711,7 @@ internal class PlaybackQueueController(
         attemptId = attemptId,
         itemId = itemId,
         duration = initialDuration,
-        resumePosition = if (resume) resumePositions.restore(entry.providerItemId) else null,
+        resumePosition = if (resume && !sharing) resumePositions.restore(entry.providerItemId) else null,
         shouldAutoPlay = shouldAutoPlay,
     )
 

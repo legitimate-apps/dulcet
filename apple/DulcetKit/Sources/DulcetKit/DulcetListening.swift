@@ -188,10 +188,9 @@ struct DulcetListenQuestion: Codable, Sendable {}
             },
         ]
         // First the shared names, which the coordinator asks for as soon as it is connected.
-        if hosts { link.startWithOwnQueue() }
         // Used once per player, on the engine's queue.
         nonisolated(unsafe) let joined = session
-        player.listenBegin(link) { $0.coordinateWithSession(joined) }
+        guard link.begin(hosts: hosts, connect: { $0.coordinateWithSession(joined) }) else { return leave() }
         session.join()
     }
 
@@ -239,7 +238,6 @@ struct DulcetListenQuestion: Codable, Sendable {}
         tasks.forEach { $0.cancel() }
         tasks = []
         link?.stop()
-        player.listenEnd()
         session = nil
         messenger = nil
         link = nil

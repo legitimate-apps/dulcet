@@ -27,9 +27,8 @@ public struct DulcetListenRows: Equatable, Sendable {
     var listenProvider: String? { get }
     var listenRows: DulcetListenRows? { get }
     /// Starts these songs in place of the queue. `named` gets their ids in the same order, before any of
-    /// them opens, because opening asks for the shared name. `setsOwnAside`: the queue they replace is this
-    /// listener's own and comes back in `listenEnd`.
-    func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, setsOwnAside: Bool, named: ([String]) -> Void)
+    /// them opens, because opening asks for the shared name.
+    func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, named: ([String]) -> Void)
     /// Adds at the end.
     func listenAdd(_ tracks: [DulcetTrack], named: ([String]) -> Void)
     func listenRemove(_ ids: [String])
@@ -39,7 +38,7 @@ public struct DulcetListenRows: Equatable, Sendable {
     /// Falls silent without stopping the others, until the next jump or start.
     func listenStepOut()
     /// Puts the player under the session's coordinator.
-    func listenBegin(_ link: any DulcetListenObserving, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void)
+    func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool
     func listenEnd()
     /// The songs on this account's server that could be the one another listener plays; nil when the
     /// server didn't answer.
@@ -96,8 +95,6 @@ public struct DulcetListenRows: Equatable, Sendable {
     private var search: Task<Void, Never>?
     /// The queue here when both were last the same.
     private var last: DulcetListenRows?
-    /// This device's own queue is still in the player, and comes back after the session once the shared one opens.
-    private var ownIsToSetAside = true
     private var shownList = 0
     private var shownTurn = 0
     private var applying = false
@@ -114,14 +111,21 @@ public struct DulcetListenRows: Equatable, Sendable {
         self.candidates = candidates
     }
 
+    func begin(hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
+        guard active, let player else { return false }
+        if hosts { startWithOwnQueue() }
+        return player.listenBegin(self, hosts: !needsQueue, connect: connect)
+    }
+
     func accountEnding() {
-        stop()
         onAccountEnd?()
     }
 
     func stop() {
         search?.cancel()
+        let current = active ? player : nil
         player = nil
+        current?.listenEnd()
         onSend = nil
     }
 
@@ -175,7 +179,6 @@ public struct DulcetListenRows: Equatable, Sendable {
         sharedID = [:]
         localID = [:]
         missing = nil
-        ownIsToSetAside = false
         last = rows
         let window = rows.rows[max(0, now - DulcetListenState.maximumPlayed)...min(rows.rows.count - 1, now + DulcetListenState.maximumUpcoming)]
         perform(.replace(window.map(entry), current: current))
@@ -302,9 +305,7 @@ public struct DulcetListenRows: Equatable, Sendable {
                 sharedID = [:]
                 localID = [:]
                 let index = here.firstIndex { $0.id == current } ?? 0
-                player.listenStart(here.compactMap { found[$0.id] }, at: index, plays: state.playing,
-                                   setsOwnAside: ownIsToSetAside) { learn($0, here) }
-                ownIsToSetAside = false
+                player.listenStart(here.compactMap { found[$0.id] }, at: index, plays: state.playing) { learn($0, here) }
             } else {
                 bringListTogether(state, here, player)
                 if shownTurn != state.turn, let id = local(current) { player.listenJump(to: id, plays: state.playing) }

@@ -2219,8 +2219,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private weak var listenLink: (any DulcetListenObserving)?
     /// A call or lost headphones silenced this device alone. The others' next song must not sound here.
     private var listenWaitsForPlay = false
-    /// The queue from before the session, which comes back paused where it was.
-    private var ownQueue: (tracks: [DulcetTrack], index: Int, position: Int64, name: String)?
     /// Finds the others' songs in this device's library.
     var listenSearch: (any DulcetServerSearching)?
     private var restoredStart: (attemptID: String, position: Int64)?
@@ -2252,23 +2250,33 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         )
     }
 
-    func listenBegin(_ link: any DulcetListenObserving, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) {
-        ownQueue = nil
+    func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
+        let started = queueClient.beginSharing(hosts: hosts)
+        guard started.errorKind == nil else {
+            _ = queueClient.endSharing()
+            return false
+        }
+        queueGeneration += 1
+        handleDiscardedPreload(started.discardedPreloadAttemptId)
+        if !hosts {
+            retireStart()
+            engine.stopForAccountChange()
+            routePlaybackWanted = false
+        }
         listenWaitsForPlay = false
         listenLink = link
         cancelAutoplay(clearRetry: true)
-        // Prepared under a name of its own, which no other device knows.
-        if let preload, !preload.endHeld { discardPreload(preload, reason: "listening") }
         let session = queueClient.snapshot().snapshot?.currentSession
         let name = session.flatMap { link.audioName(of: $0.queueEntryId, next: false) }
         let joined = engine.joinGroup(currentName: name, connect)
         applyListeningPreference()
         if !joined, name != nil, let session {
             let again = queueClient.jumpTo(queueEntryId: session.queueEntryId, allowUnavailable: permitsRemoteProbe)
-            guard again.errorKind == nil else { return }
+            guard again.errorKind == nil else { return false }
             if let attempt = again.startDirective?.attemptId { restoredStart = (attempt, session.positionMilliseconds) }
             startShared(again, plays: routePlaybackWanted)
         }
+        return true
     }
 
     func listenEnd() {
@@ -2276,20 +2284,25 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         listenLink = nil
         listenWaitsForPlay = false
         engine.leaveGroup()
+        retireStart()
+        abandonPreload(reason: "listening-ended")
+        engine.stopForAccountChange()
+        routePlaybackWanted = false
+        queueGeneration += 1
+        let own = queueClient.endSharing()
+        guard own.errorKind == nil else { return publishFailure() }
         applyListeningPreference()
-        guard let own = ownQueue else { return requestPreloadIfNeeded() }
-        ownQueue = nil
-        startQueue(own.tracks, at: own.index, plays: false, name: own.name, position: own.position) { _ in }
+        let restored = queueClient.restoreCurrentPaused()
+        if let directive = restored.startDirective {
+            start(directive)
+        } else {
+            publish(restored)
+        }
+        fillQueueMetadata(afresh: true)
     }
 
-    func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, setsOwnAside: Bool, named: ([String]) -> Void) {
-        if setsOwnAside, let snapshot = queueClient.snapshot().snapshot, let rows = listenRows,
-           let index = rows.rows.firstIndex(where: { $0.id == rows.current }) {
-            ownQueue = (rows.rows.map(\.track), index, snapshot.currentSession?.positionMilliseconds ?? 0,
-                        snapshot.entries.first?.sourceDisplayName ?? "")
-        }
-        startQueue(tracks, at: index, plays: plays && !listenWaitsForPlay, name: DulcetPlaybackStrings.listeningTogether,
-                   position: 0, named: named)
+    func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, named: ([String]) -> Void) {
+        startQueue(tracks, at: index, plays: plays && !listenWaitsForPlay, named: named)
     }
 
     func listenAdd(_ tracks: [DulcetTrack], named: ([String]) -> Void) {
@@ -2329,18 +2342,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         execute(.stop(commandID: commandID("listening-missing")))
     }
 
-    private func startQueue(_ tracks: [DulcetTrack], at index: Int, plays: Bool, name: String, position: Int64,
-                            named: ([String]) -> Void) {
+    private func startQueue(_ tracks: [DulcetTrack], at index: Int, plays: Bool, named: ([String]) -> Void) {
         guard account != nil, !tracks.isEmpty else { return }
         catalog.merge(tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let transition = queueClient.replaceAndStart(request: ApplePlaybackQueueRequestDto(
             items: tracks.map { Self.queueItem($0) }, sourceKind: DulcetPlaybackQueueSourceKind.library.rawValue,
-            sourceRawId: nil, sourceDisplayName: name, startIndex: Int32(index), shuffle: false, station: nil
+            sourceRawId: nil, sourceDisplayName: DulcetPlaybackStrings.listeningTogether, startIndex: Int32(index), shuffle: false, station: nil
         ), allowUnavailable: permitsRemoteProbe)
         guard transition.errorKind == nil else { return publishFailure() }
         queueGeneration += 1
         named(queueClient.snapshot().snapshot?.entries.map(\.queueEntryId) ?? [])
-        if position > 0, let attempt = transition.startDirective?.attemptId { restoredStart = (attempt, position) }
         startShared(transition, plays: plays)
     }
 

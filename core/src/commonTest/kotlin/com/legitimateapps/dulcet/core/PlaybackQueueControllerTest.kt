@@ -14,6 +14,40 @@ import kotlin.time.Duration.Companion.seconds
 
 class PlaybackQueueControllerTest {
     @Test
+    fun sharedPlaybackLeavesTheCompletePersonalQueueAndPositionForRelaunchAndReturn() {
+        val fixture = fixture()
+        val temporary = createTestDriver()
+        try {
+            val controller = fixture.controller
+            val disk = DulcetDatabaseStore.open(fixture.driver).database
+            val queues = PersistentQueueStore(disk)
+            val station = QueueStation(StationSource.Genre, "jazz", "Jazz", "order", 37)
+            for (radio in listOf(null, station)) {
+                val list = request(listOf("a", "b", "c"), shuffle = radio == null).copy(station = radio)
+                val start = assertNotNull(controller.replaceAndStart(list).startDirective)
+                if (radio == null) controller.cycleRepeatMode()
+                controller.enqueue(PlaybackQueueInsertion(request(listOf("extra")).items, list.sourceContext, QueueInsertionMode.PlayNext))
+                controller.recordPlaybackEvent(PlaybackEngineEvent.Ready(start.attemptId, 180.seconds, PlaybackSeekability.Seekable))
+                controller.recordPlaybackEvent(PlaybackEngineEvent.PositionChanged(start.attemptId, 42.seconds, PlaybackMonotonicTime(42.seconds)))
+                val own = queues.load(SERVER)
+                controller.beginSharing(PersistentQueueStore(DulcetDatabaseStore.open(temporary).database), hosts = true)
+                controller.replaceAndStart(request(listOf("group")))
+                assertEquals(own, PersistentQueueStore(disk).load(SERVER))
+                controller.endSharing()
+                val restored = assertNotNull(controller.restoreCurrentPaused().startDirective)
+                assertEquals(start.queueEntryId, restored.queueEntryId)
+                assertEquals(false, restored.shouldAutoPlay)
+                assertEquals(42.seconds, restored.resumePosition)
+                assertEquals(own, queues.load(SERVER))
+                if (radio != null) assertEquals(radio, controller.takeAutoplayRequest()?.station)
+            }
+        } finally {
+            temporary.close()
+            fixture.driver.close()
+        }
+    }
+
+    @Test
     fun terminalAttemptsRetainSeekabilityButRefuseSeekCommands() {
         for (terminal in listOf("failure", "stop")) {
             val fixture = fixture()

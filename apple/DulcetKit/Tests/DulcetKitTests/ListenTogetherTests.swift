@@ -139,21 +139,22 @@ import Testing
         let link = DulcetListenLink(me: Self.b, player: player, token: "other", providerInstanceID: "p") { entry in
             entry.title == "Second" ? [here] : []
         }
+        _ = link.begin(hosts: false) { _ in }
         var others = DulcetListenQueue(me: Self.a)
         let first = song("First"), second = song("Second"), third = song("Third")
         let state1 = others.perform(.replace([first, second, third], current: first.id))
         link.receive(try #require(state1))
         for _ in 0..<4_000 where link.missing?.hasNext != true { try await Task.sleep(for: .milliseconds(5)) }
         #expect(link.missing == .init(title: "First", hasNext: true))
-        #expect(player.setAside.isEmpty)
+        #expect(player.starts == 0 && player.own?.current == "own")
         let state2 = others.perform(.go(leaving: others.state.turn, to: second.id, playing: true, ended: true))
         link.receive(try #require(state2))
-        #expect(player.setAside == [true])
+        #expect(player.starts == 1)
         #expect(link.missing == nil)
         let state3 = others.perform(.go(leaving: others.state.turn, to: third.id, playing: true, ended: false))
         link.receive(try #require(state3))
         #expect(link.missing == .init(title: "Third", hasNext: false))
-        #expect(player.setAside == [true])
+        #expect(player.starts == 1)
     }
 
     @MainActor @Test func aGuestKeepsAskingWithoutOfferingTheirQueue() {
@@ -179,14 +180,28 @@ import Testing
         #expect(player.listenRows?.current == "other")
     }
 
+    @MainActor @Test func evenTheInviterReturnsToTheirOwnSelectionPaused() {
+        let player = Player(rows: .init(rows: [.init(id: "own", track: track("Mine"))], current: "own", session: "1", plays: true))
+        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        _ = link.begin(hosts: true) { _ in }
+        var other = DulcetListenQueue(me: Self.b)
+        _ = other.receive(link.queue.state)
+        let entry = DulcetListenEntry(id: "group", track("Together"), serverToken: "t")
+        link.receive(other.perform(.replace([entry], current: nil))!)
+        #expect(player.listenRows?.current != "own")
+        link.stop()
+        #expect(player.listenRows?.current == "own" && player.listenRows?.plays == false)
+    }
+
     @MainActor private final class Player: DulcetListenPlaying {
         var listenAccount = UUID()
         var listenProvider: String? { "p" }
         var listenRows: DulcetListenRows?
-        var setAside: [Bool] = []
+        var own: DulcetListenRows?
+        var starts = 0
         init(rows: DulcetListenRows) { listenRows = rows }
-        func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, setsOwnAside: Bool, named: ([String]) -> Void) {
-            setAside.append(setsOwnAside)
+        func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, named: ([String]) -> Void) {
+            starts += 1
             let ids = tracks.indices.map { "shared\($0)" }
             named(ids)
             listenRows = DulcetListenRows(rows: zip(ids, tracks).map { .init(id: $0, track: $1) }, current: ids[index], session: "2", plays: plays)
@@ -196,8 +211,15 @@ import Testing
         func listenArrange(_ ids: [String]) {}
         func listenJump(to id: String, plays: Bool) { listenRows?.current = id }
         func listenStepOut() { listenRows?.plays = false }
-        func listenBegin(_ link: any DulcetListenObserving, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) {}
-        func listenEnd() {}
+        func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {
+            own = listenRows
+            if !hosts { listenRows = nil }
+            return true
+        }
+        func listenEnd() {
+            listenRows = own
+            listenRows?.plays = false
+        }
         func listenCandidates(for text: String) async -> [DulcetTrack]? { [] }
     }
 }

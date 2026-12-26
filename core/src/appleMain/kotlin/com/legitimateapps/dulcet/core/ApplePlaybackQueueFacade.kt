@@ -295,6 +295,7 @@ public class ApplePlaybackQueueClient private constructor(
     private val reopenDatabaseName: String? = null,
     private val reopenDownloadRootPath: String? = null,
 ) {
+    private var sharedDatabase: DulcetDatabaseStore? = null
     private var databaseStore: DulcetDatabaseStore?
     private var database: com.legitimateapps.dulcet.database.DulcetDatabase?
     private var controller: PlaybackQueueController?
@@ -364,6 +365,27 @@ public class ApplePlaybackQueueClient private constructor(
         ),
         deliveryDispatcher,
     )
+
+    public fun beginSharing(hosts: Boolean): ApplePlaybackQueueTransitionDto = runClosed {
+        check(sharedDatabase == null)
+        val temporary = DulcetDriverFactory(inMemory = true).openDulcetDatabase()
+        try {
+            controllerOrThrow().beginSharing(PersistentQueueStore(temporary.database), hosts)
+                .also { sharedDatabase = temporary }
+        } finally {
+            if (sharedDatabase == null) temporary.close()
+        }
+    }
+
+    public fun endSharing(): ApplePlaybackQueueTransitionDto = runClosed {
+        val temporary = checkNotNull(sharedDatabase)
+        try {
+            controllerOrThrow().endSharing()
+        } finally {
+            sharedDatabase = null
+            temporary.close()
+        }
+    }
 
     /** Called after retiring platform playback, before installing another account's delivery. */
     public fun selectAccount(providerInstanceId: String): ApplePlaybackQueueTransitionDto = runClosed {
@@ -865,7 +887,7 @@ public class ApplePlaybackQueueClient private constructor(
         ensureOpen()
         val snapshot = controllerOrThrow().snapshot()
         val selected = snapshot.currentIndex?.let { snapshot.entries.getOrNull(it) }
-        selected?.let { resumePositions?.restore(it.itemId)?.inWholeMilliseconds } ?: 0L
+        if (sharedDatabase != null) 0L else selected?.let { resumePositions?.restore(it.itemId)?.inWholeMilliseconds } ?: 0L
     } catch (_: Throwable) {
         0L
     }
@@ -1311,6 +1333,7 @@ public class ApplePlaybackQueueClient private constructor(
             delivery?.sender?.close()
             delivery?.retry?.cancel()
             delivery = null
+            sharedDatabase?.close()
             databaseStore?.close()
         } catch (_: Throwable) {
             // Closing is best effort and exports no failure-bearing resource.
@@ -1408,11 +1431,13 @@ public class ApplePlaybackQueueClient private constructor(
                     }
                 }
                 is PlaybackCoreEffect.PersistResumePosition -> {
+                    if (sharedDatabase != null) return@forEach
                     val store = resumePositions
                     if (store == null) pendingEffects += effect
                     else store.save(effect.itemId, effect.position)
                 }
                 is PlaybackCoreEffect.ClearResumePosition -> {
+                    if (sharedDatabase != null) return@forEach
                     val store = resumePositions
                     if (store == null) pendingEffects += effect
                     else store.clear(effect.itemId)
