@@ -46,6 +46,7 @@
     <string name="streaming_hint_title">Hear new songs</string>
     <string name="streaming_hint_with">with %1$s</string>
     <string name="streaming_more_options">More Options</string>
+    <string name="streaming_no_matches">No matching services</string>
     <string name="streaming_more">More</string>
     <string name="streaming_untested">Untested</string>
     <string name="streaming_help">Help</string>

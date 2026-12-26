@@ -54,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -89,6 +90,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     LaunchedEffect(services) { services.refresh() }
     var leaving by remember { mutableStateOf<StreamingConnection?>(null) }
     fun name(service: String) = state.kinds[service]?.name ?: streamingServiceName(service)
+    var query by remember(services) { mutableStateOf("") }
     val step = state.step
     if (step != null) {
         // Even the fields' own state must stay out of the activity bundle.
@@ -100,20 +102,36 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     // Leaving the page while a service is still asked for its first step gives that up.
     val leave = { if (state.connecting != null) services.cancel(); back() }
     BackHandler(onBack = leave)
+    val searchable = state.connections.size + state.offered.size + state.offeredBelow.size > 8
+    val text = if (searchable) query.trim() else ""
+    fun matches(id: String) = name(id).contains(text, ignoreCase = true)
+    val connections = state.connections.filter { matches(it.service) }
+    val offers = state.offered.filter(::matches)
+    val more = state.offeredBelow.filter(::matches)
     Scaffold(contentWindowInsets = WindowInsets(0), modifier = Modifier.testTag("account.streaming.page"), topBar = {
-        TopAppBar(title = { Text(stringResource(R.string.streaming_services)) }, navigationIcon = {
-            IconButton(leave, Modifier.testTag("account.streaming.back")) { Icon(DulcetIcons.ArrowBack, stringResource(R.string.action_back)) }
-        })
+        Column {
+            TopAppBar(title = { Text(stringResource(R.string.streaming_services)) }, navigationIcon = {
+                IconButton(leave, Modifier.testTag("account.streaming.back")) { Icon(DulcetIcons.ArrowBack, stringResource(R.string.action_back)) }
+            })
+            if (searchable) {
+                val focus = LocalFocusManager.current
+                PhoneSearchField(query, { query = it }, { focus.clearFocus() }, "streaming.search",
+                    hint = stringResource(R.string.search_title), avatar = false, windowInsets = WindowInsets(0))
+            }
+        }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-            state.connections.forEachIndexed { index, connection ->
+        Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+            if (text.isNotEmpty() && connections.isEmpty() && offers.isEmpty() && more.isEmpty()) {
+                Text(stringResource(R.string.streaming_no_matches), Modifier.padding(DulcetSpacing.pageGutter), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            connections.forEachIndexed { index, connection ->
                 ConnectedService(connection, name(connection.service), { ServiceIcon(connection.service, state.kinds[connection.service], account) }, busy = state.connecting != null, connecting = state.connecting == connection.service,
                     connect = { services.connect(connection.service) },
-                    moveUp = if (index > 0) { { services.move(index, index - 1) } } else null,
-                    moveDown = if (index < state.connections.lastIndex) { { services.move(index, index + 1) } } else null,
+                    moveUp = if (text.isEmpty() && index > 0) { { services.move(index, index - 1) } } else null,
+                    moveDown = if (text.isEmpty() && index < connections.lastIndex) { { services.move(index, index + 1) } } else null,
                     disconnect = if (connection.own) { { leaving = connection } } else null)
             }
-            if (state.connections.isNotEmpty() && state.offered.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = DulcetSpacing.s))
+            if (connections.isNotEmpty() && offers.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = DulcetSpacing.s))
             val offer: @Composable (String) -> Unit = { service ->
                 val kind = state.kinds[service]
                 SettingRow(title = name(service),
@@ -121,11 +139,11 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
                     trailing = { ConnectButton(service, name(service), stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
             }
-            state.offered.forEach { offer(it) }
-            if (state.offeredBelow.isNotEmpty()) {
+            offers.forEach { offer(it) }
+            if (more.isNotEmpty()) {
                 Text(stringResource(R.string.streaming_more), Modifier.padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.s).semantics { heading() },
                     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                state.offeredBelow.forEach { offer(it) }
+                more.forEach { offer(it) }
             }
         }
     }

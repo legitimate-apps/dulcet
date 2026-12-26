@@ -14,23 +14,42 @@ struct DulcetStreamingServicesPage: View {
     /// Asked about before it goes: the menu opens where Connect stood a moment ago.
     @State private var leaving: DulcetStreamingConnection?
 
-    var body: some View {
-        Form {
-            if !services.connections.isEmpty {
+    @State private var query = ""
+
+    private var searchable: Bool { services.connections.count + services.offered.count + services.offeredBelow.count > 8 }
+
+    private var list: some View {
+        let text = searchable ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let matches = { (id: String) in text.isEmpty || services.name(of: id).localizedStandardContains(text) }
+        let connections = services.connections.filter { matches($0.service) }
+        let offers = services.offered.filter(matches)
+        let more = services.offeredBelow.filter(matches)
+        return Form {
+            if !connections.isEmpty {
                 Section {
-                    ForEach(services.connections) { connected($0) }
+                    ForEach(connections) { connected($0) }
                         .onMove { services.move(from: $0, to: $1) }
-                        .moveDisabled(services.connections.count < 2)
+                        .moveDisabled(!text.isEmpty || connections.count < 2)
                 }
             }
-            if !services.offered.isEmpty {
-                Section { ForEach(services.offered, id: \.self) { offered($0) } }
+            if !offers.isEmpty {
+                Section { ForEach(offers, id: \.self) { offered($0) } }
             }
-            if !services.offeredBelow.isEmpty {
-                Section(DulcetStrings.streamingMore) { ForEach(services.offeredBelow, id: \.self) { offered($0) } }
+            if !more.isEmpty {
+                Section(DulcetStrings.streamingMore) { ForEach(more, id: \.self) { offered($0) } }
+            }
+            if !text.isEmpty, connections.isEmpty, offers.isEmpty, more.isEmpty {
+                ContentUnavailableView.search(text: text)
             }
         }
         .formStyle(.grouped)
+    }
+
+    var body: some View {
+        Group {
+            if searchable { list.searchable(text: $query, prompt: Text(DulcetStrings.searchPrompt)) }
+            else { list }
+        }
 #if os(macOS)
         // A sheet writes its own title over the list.
         .dulcetNavigationTitle(isSheet ? "" : DulcetStrings.streamingServices)
