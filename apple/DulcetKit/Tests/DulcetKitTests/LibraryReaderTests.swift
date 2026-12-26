@@ -5140,6 +5140,7 @@ private final class FeederRig {
     func queue(_ raw: [String], playing: Int) async {
         feeder.queueChanged(.init(songs: raw.map { item("track", $0).id }, playing: playing), in: session) { [weak self] tracks, _ in
             self?.added.append(tracks.map(\.id.rawID))
+            return true
         }
         await settle()
     }

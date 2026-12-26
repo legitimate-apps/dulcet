@@ -1806,10 +1806,10 @@ public final class DulcetPresentationStore {
             repeatsAll: playing?.repeatMode == .all,
             stopsAtEnd: playing?.sleepTimer?.choice == .endOfQueue
         ), in: session) { [weak self] tracks, name in
-            self?.source.send(.editQueue(.goOn(
+            (self?.source as? DulcetAccountDataSource)?.continueQueue(.goOn(
                 DulcetQueueAddition(tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: name),
                 keepingHeard: DulcetQueueFeeder.keptHeard
-            )))
+            )) == true
         }
     }
 

@@ -91,7 +91,7 @@ final class DulcetQueueFeeder {
         var ended = false
     }
 
-    typealias GoOn = @MainActor ([DulcetTrack], _ sourceName: String) -> Void
+    typealias GoOn = @MainActor ([DulcetTrack], _ sourceName: String) -> Bool
 
     private var feed: Feed? { didSet { if feed != oldValue { save() } } }
     private var queue = Queue(songs: [], playing: 0)
@@ -255,12 +255,14 @@ final class DulcetQueueFeeder {
         endRead()
         readingSince = .now
         let asked = turn
-        // Advance only when handing the batch to the player. Removal can pause us before then.
         Task { @MainActor [weak self] in
             guard let self, self.turn == asked else { return }
+            let accepted = goOn(tracks, feed.name)
+            // The player can publish a new queue synchronously during the edit.
+            guard self.turn == asked else { return }
+            guard accepted else { return self.endRead() }
             self.feed = feed
             self.landing = tracks.last?.id.rawID
-            goOn(tracks, feed.name)
         }
     }
 

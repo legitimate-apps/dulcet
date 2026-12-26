@@ -1321,12 +1321,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         snapshotHandler = handler
     }
 
+    func continueQueue(_ intent: DulcetQueueEditIntent) -> Bool {
+        guard !removingActiveAccount, case .goOn = intent else { return false }
+        return (playbackController as? any DulcetQueueEditing)?.edit(intent) == true
+    }
+
     public func send(_ action: DulcetPresentationAction) {
+        if case let .editQueue(intent) = action, case .goOn = intent {
+            _ = continueQueue(intent)
+            return
+        }
         if accountRemovalStatus == .removing {
-            if !removingActiveAccount, case let .editQueue(intent) = action, case .goOn = intent {
-                _ = (playbackController as? any DulcetQueueEditing)?.edit(intent)
-                return
-            }
             // A keystroke is not answered with a snapshot: republishing would put the field's
             // previous value back under the person's cursor.
             if case .editAccountForm = action { return }
@@ -1447,7 +1452,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         case let .editQueue(intent):
             guard let editor = playbackController as? any DulcetQueueEditing else { return }
             // Adding to an empty player plays the tracks instead: that is its own feedback.
-            if case .goOn = intent { editor.edit(intent); return }
             if case let .move(entryID, toIndex) = intent,
                let nowPlaying = playbackController?.currentPresentation.nowPlaying,
                let current = nowPlaying.currentEntryIndex {
