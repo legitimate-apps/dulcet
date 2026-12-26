@@ -645,6 +645,14 @@ class PlaybackService : MediaLibraryService() {
             running?.playback?.takeIf { it.providerInstanceId == accountId }?.pause() ?: start.job.cancel()
         }
 
+        internal fun takeOver(start: PlaybackStart) {
+            val service = running ?: return
+            if (service.notice !is Opening) return
+            pending = start
+            service.promote(start, start.generation)
+            if (start.job.isActive) service.surfacePlayer?.show(start)
+        }
+
         internal fun request(start: PlaybackStart, bound: AndroidPlaybackController?) {
             val context = start.context ?: return
             val service = running
@@ -655,12 +663,8 @@ class PlaybackService : MediaLibraryService() {
                     start.job.cancel()
                     return
                 }
-                if (service?.notice is Opening) {
-                    pending = start
-                    service.promote(start, start.generation)
-                    if (!start.job.isActive) return
-                    service.surfacePlayer?.show(start)
-                }
+                takeOver(start)
+                if (!start.job.isActive) return
                 service?.delivered = start
                 start.controller.complete(player)
                 return

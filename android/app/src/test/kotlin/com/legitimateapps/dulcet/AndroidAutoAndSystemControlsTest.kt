@@ -78,6 +78,30 @@ class AndroidAutoAndSystemControlsTest {
         waitOnMain(what, timeoutMillis = timeoutMs, advanceMainByMillis = stepMs, condition = done)
     }
 
+    @Test fun pauseCancelsTheCarsPendingPlayAndItsNextSong() {
+        val (service, _) = startCar()
+        val player = assertNotNull(service.playback)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate)
+        val callback = SystemMediaLibrary(context, scope) { player }
+        val caller = androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            context.packageName, 1, 1, 1, 1, true, android.os.Bundle.EMPTY, false)
+        server.silent = true
+        try {
+            val item = androidx.media3.common.MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build()
+            val result = callback.onSetMediaItems(service.sessions.single(), caller, mutableListOf(item), 0, 0L)
+            assertFalse(result.isDone)
+            assertFalse(player.additionStartsPlayback)
+            player.addToQueue(listOf(AndroidTrack(player.providerInstanceId, "next", "Next")),
+                AndroidQueueInsertion.PlayNext, AndroidQueueSource.Library, "Songs")
+            player.pause()
+            assertTrue(result.isCancelled)
+            assertEquals(1, player.state.value.droppedAdditions?.trackCount)
+        } finally {
+            callback.close()
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
     @Test fun silentServerStillReturnsAnErrorToTheCar() {
         server.silent = true
         val (_, client) = startCar()
