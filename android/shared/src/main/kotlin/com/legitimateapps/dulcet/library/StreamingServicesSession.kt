@@ -129,7 +129,7 @@ public class StreamingServicesSession internal constructor(
     public fun connect(service: String) {
         if (mutableState.value.connecting != null) return
         mutableState.value = mutableState.value.copy(connecting = service, problem = null)
-        run { services.connect(service, it) }
+        run(starting = true) { services.connect(service, it) }
     }
 
     public fun answer(answers: List<StreamingAnswer>) {
@@ -169,14 +169,20 @@ public class StreamingServicesSession internal constructor(
         if (page.service.isEmpty()) endArriving() else if (came) awaitNewSongs()
     }
 
-    private suspend fun read(call: ((AndroidStreamingStepOutcome) -> Unit) -> Unit): StreamingStep? =
-        suspendCancellableCoroutine { waiting -> call { if (waiting.isActive) waiting.resume(it.step) } }
+    private suspend fun read(starting: Boolean = false, call: ((AndroidStreamingStepOutcome) -> Unit) -> Unit): StreamingStep? =
+        suspendCancellableCoroutine { waiting ->
+            call { outcome ->
+                waiting.resume(outcome.step) { _, step, _ ->
+                    if (starting && step != null && step.id.isNotEmpty()) services.cancel(step.id)
+                }
+            }
+        }
 
-    private fun run(call: ((AndroidStreamingStepOutcome) -> Unit) -> Unit) {
+    private fun run(starting: Boolean = false, call: ((AndroidStreamingStepOutcome) -> Unit) -> Unit) {
         watching?.cancel()
         mutableState.value = mutableState.value.copy(sending = true)
         watching = scope.launch {
-            var next = read(call)
+            var next = read(starting, call)
             var missed = 0
             while (true) {
                 val now = next
@@ -228,7 +234,7 @@ public class StreamingServicesSession internal constructor(
         mutableState.value = mutableState.value.copy(arriving = false)
     }
 
-    override fun close() { end(); scope.cancel() }
+    override fun close() { cancel(); scope.cancel() }
 
     private companion object {
         const val STEP_READ_MILLIS = 2_000L

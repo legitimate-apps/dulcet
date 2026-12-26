@@ -21,7 +21,11 @@ import io.ktor.server.routing.route
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -378,19 +382,38 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         // The copying is looked at once more when it is back.
         if (stale != null) ctx.db.write { execute("DELETE FROM service_quiet WHERE instance=?", stale) }
         val command = if (stale == null) "config/providers/setup" else "config/providers/reconfigure"
-        val step = ask(userId, command, Duration.ofSeconds(60)) { if (stale == null) put("provider_domain", service) else put("instance_id", stale) } as? JsonObject ?: throw MusicAssistantFailure(0, "$command: no step")
-        val flow = Flow(step.text("flow_id").orEmpty(), userId, service, owned(userId))
-        if (flow.id.isNotEmpty()) {
-            flows[flow.id] = flow
-            scope.launch {
-                delay(FLOW_MILLIS)
-                stop(flow, "timed_out")
-                flows.remove(flow.id, flow)
-            }
-            var events: WebSocket? = null
-            if (step.text("type") !in setOf("finish", "abort")) attempt("a sign-in could not be followed by its events") { events = listen(flow) }
-            watch(flow).invokeOnCompletion { events?.abort() }
+        val before = owned(userId)
+        // Once the request goes out we need its answer even if the device hangs up.
+        currentCoroutineContext().ensureActive()
+        val step = withContext(NonCancellable) {
+            ask(userId, command, Duration.ofSeconds(60)) { if (stale == null) put("provider_domain", service) else put("instance_id", stale) }
+        } as? JsonObject ?: throw MusicAssistantFailure(0, "$command: no step")
+        val id = step.text("flow_id")?.takeIf { it.isNotBlank() } ?: throw MusicAssistantFailure(0, "$command: no flow")
+        val flow = Flow(id, userId, service, before)
+        flows[id] = flow
+        scope.launch {
+            delay(FLOW_MILLIS)
+            stop(flow, "timed_out")
+            flows.remove(id, flow)
         }
+        val watcher = watch(flow)
+        currentCoroutineContext().job.invokeOnCompletion { if (it != null) stop(flow, "aborted") }
+        try {
+            currentCoroutineContext().ensureActive()
+            if (step.text("type") !in setOf("finish", "abort")) attempt("a sign-in could not be followed by its events") {
+                val events = listen(flow)
+                watcher.invokeOnCompletion { events.abort() }
+            }
+            val first = first(flow, step, origin)
+            return flow.over ?: first
+        } catch (error: Exception) {
+            stop(flow, "aborted")
+            throw error
+        }
+    }
+
+    private suspend fun first(flow: Flow, step: JsonObject, origin: String): JsonObject {
+        val service = flow.service
         // The apps open the browser as soon as they get its address.
         if (service == SPOTIFY && step.text("type") == "external" && step.text("step_id") == "authenticate") {
             return j("id" to flow.id, "service" to service, "type" to "form", "title" to "Sign In to Spotify",

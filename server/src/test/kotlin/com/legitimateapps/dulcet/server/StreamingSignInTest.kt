@@ -5,6 +5,8 @@ import com.legitimateapps.dulcet.server.streaming.StreamingServices
 import com.legitimateapps.dulcet.server.streaming.text
 import com.legitimateapps.dulcet.server.v1.j
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.io.path.createTempDirectory
@@ -45,5 +47,29 @@ class StreamingSignInTest {
         assertEquals("failed", answer(user, "first", j(), "").text("type"))
         assertFalse(submitted)
         assertEquals("first", withTimeout(5_000) { aborted.await() })
+    }
+
+    @Test fun `leaving before the first reply still closes the sign-in`() = signIn { assistant, user ->
+        val started = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<Unit>()
+        val aborted = CompletableDeferred<String>()
+        assistant.setup = { command, args ->
+            when (command) {
+                "config/providers/setup" -> {
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5_000) { reply.await() } }
+                    200 to j("flow_id" to "late", "type" to "progress").toString()
+                }
+                "config/flows/abort" -> { aborted.complete(args.text("flow_id")!!); 200 to "null" }
+                else -> null
+            }
+        }
+        coroutineScope {
+            val request = launch { connect(user, "tidal", "") }
+            withTimeout(5_000) { started.await() }
+            request.cancel()
+            reply.complete(Unit)
+        }
+        assertEquals("late", withTimeout(5_000) { aborted.await() })
     }
 }
