@@ -937,8 +937,8 @@ public class AndroidPlaybackController internal constructor(
     // waiting for its route belongs to the ordinary playback and recovery paths.
     private var opening: CompletableDeferred<Unit>? = null
 
-    public suspend fun openQueue(lookup: suspend () -> ((AndroidPlaybackController) -> Unit)?): Boolean {
-        if (!live()) return false
+    public suspend fun openQueue(lookup: suspend () -> ((AndroidPlaybackController) -> Unit)?) {
+        if (!live()) return
         val choiceId = playbackChoice
         val hold = startWakeLock.hold()
         try {
@@ -946,21 +946,20 @@ public class AndroidPlaybackController internal constructor(
                 choice.player = this
                 if (!ownsOutput() && choice.output?.requestFocus() == false) {
                     pause()
-                    return false
+                    return
                 }
             }
-            val action = lookup() ?: return false
+            val action = lookup() ?: return
             coroutineContext.ensureActive()
-            if (closed || playbackChoice != choiceId) return false
+            if (closed || playbackChoice != choiceId) return
             val ready = CompletableDeferred<Unit>()
             val before = resolution
             opening = ready
             try { action(this) } finally { opening = null }
             val selection = resolution
-            if (selection == null || selection === before) return state.value.playWhenReady
+            if (selection == null || selection === before) return
             try {
                 ready.await()
-                return installedChoice == choiceId && state.value.playWhenReady
             } finally {
                 if (!ready.isCompleted && selection === resolution && !closed) {
                     requestGeneration++

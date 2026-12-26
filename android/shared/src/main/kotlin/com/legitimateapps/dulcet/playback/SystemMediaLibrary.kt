@@ -427,8 +427,9 @@ internal class SystemMediaLibrary(
         session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
         startIndex: Int, startPositionMs: Long,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-        val job = scope.launch {
+        // Media3 queues this controller's Pause behind the returned future. The choice
+        // owns the lookup and starts playback itself, independently of that command queue.
+        scope.launch {
             val requested = mediaItems.getOrNull(if (startIndex == C.INDEX_UNSET) 0 else startIndex)
             val start = PlaybackStart(context, AndroidAccountCredentialStore(context).activeAccountId().orEmpty(),
                 requested?.mediaMetadata?.title?.toString().orEmpty(), coroutineContext.job)
@@ -439,30 +440,20 @@ internal class SystemMediaLibrary(
                 val player = playback() ?: throw CarError(signInError())
                 if (requested == null) throw CarError(badValueError())
                 PlaybackService.takeOver(start)
-                val installed = player.openQueue {
+                player.openQueue {
                     val reader = reader() ?: throw CarError(signInError())
                     val action = selection(reader, player, requested)
                     action.takeIf { current() && accountId == start.accountId && player.providerInstanceId == start.accountId }
                 }
-                // Legacy controllers follow any success, even an empty list, with Play.
-                if (installed && current() && isActive) {
-                    future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET))
-                } else future.cancel(false)
             } catch (error: Exception) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
-                if (current() && isActive) {
-                    val err = classifyError(error)
-                    session.sendError(controller, err)
-                    future.setException(IllegalStateException(err.message))
-                }
+                if (current() && isActive) session.sendError(controller, classifyError(error))
             } finally {
                 AndroidPlaybackController.finishChoice(start.job)
                 PlaybackService.finish(start)
             }
         }
-        job.invokeOnCompletion { if (!future.isDone) future.cancel(false) }
-        future.addListener({ if (future.isCancelled) job.cancel() }, java.util.concurrent.Executor { it.run() })
-        return future
+        return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET))
     }
 
     private suspend fun selection(reader: AndroidLibraryReader, player: AndroidPlaybackController, requested: MediaItem): CarPlay {

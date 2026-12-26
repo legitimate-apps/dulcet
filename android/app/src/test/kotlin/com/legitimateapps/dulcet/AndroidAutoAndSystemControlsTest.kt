@@ -79,29 +79,22 @@ class AndroidAutoAndSystemControlsTest {
     }
 
     @Test fun pauseCancelsTheCarsPendingPlayAndItsNextSong() {
-        val (service, _) = startCar()
+        val (service, client) = startCar()
         val player = assertNotNull(service.playback)
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate)
-        val callback = SystemMediaLibrary(context, scope) { player }
-        val caller = androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
-            context.packageName, 1, 1, 1, 1, true, android.os.Bundle.EMPTY, false)
-        server.silent = true
-        try {
-            val item = androidx.media3.common.MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build()
-            val result = callback.onSetMediaItems(service.sessions.single(), caller, mutableListOf(item), 0, 0L)
-            assertFalse(result.isDone)
-            assertTrue(PlaybackService.opening(player.providerInstanceId))
-            assertFalse(player.additionStartsPlayback)
-            player.addToQueue(listOf(AndroidTrack(player.providerInstanceId, "next", "Next")),
-                AndroidQueueInsertion.PlayNext, AndroidQueueSource.Library, "Songs")
-            PlaybackService.pauseOpening(player.providerInstanceId)
-            assertTrue(result.isCancelled)
-            assertFalse(PlaybackService.opening(player.providerInstanceId))
-            assertEquals(1, player.state.value.droppedAdditions?.trackCount)
-        } finally {
-            callback.close()
-            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
-        }
+        val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
+        await("open contact") { warm.isDone }
+        client.setMediaItem(androidx.media3.common.MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        client.prepare()
+        client.play()
+        await("song lookup") { server.songRequested }
+        assertTrue(PlaybackService.opening(player.providerInstanceId))
+        assertFalse(player.additionStartsPlayback)
+        player.addToQueue(listOf(AndroidTrack(player.providerInstanceId, "next", "Next")),
+            AndroidQueueInsertion.PlayNext, AndroidQueueSource.Library, "Songs")
+        client.pause()
+        await("car pause before the server answers", timeoutMs = 2_000) { !PlaybackService.opening(player.providerInstanceId) }
+        assertFalse(player.state.value.playWhenReady)
+        assertEquals(1, player.state.value.droppedAdditions?.trackCount)
     }
 
     @Test fun silentServerStillReturnsAnErrorToTheCar() {
@@ -235,6 +228,7 @@ class AndroidAutoAndSystemControlsTest {
 private class CarTestServer : AutoCloseable {
     private val socket = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
     val url = "http://127.0.0.1:${socket.localPort}"
+    @Volatile var songRequested = false
     @Volatile var silent = false
     @Volatile var albumCount = 1
     private val hold = CountDownLatch(1)
@@ -281,7 +275,12 @@ private class CarTestServer : AutoCloseable {
         val json = when (endpoint) {
             "getScanStatus" -> """{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":$albumCount,"lastScan":"2026-01-01T00:00:00Z"}}}"""
             "getMusicFolders" -> """{"subsonic-response":{"status":"ok","version":"1.16.1","musicFolders":{"musicFolder":[{"id":1,"name":"Music"}]}}}"""
+            "getRandomSongs" -> """{"subsonic-response":{"status":"ok","version":"1.16.1","randomSongs":{"song":[{"id":"held","title":"Held"}]}}}"""
             "getSong" -> {
+                if (params["id"] == "held") {
+                    songRequested = true
+                    hold.await(30, TimeUnit.SECONDS)
+                }
                 val id = params["id"] ?: "good-2"
                 """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"$id","title":"$id","artist":"Artist","album":"Album","duration":40,"suffix":"wav","contentType":"audio/wav"}}}"""
             }
