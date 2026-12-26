@@ -905,7 +905,7 @@ internal class PlaylistEditor(
                                 PendingPlaylistRow.Entries(target.id, target.cachedEntries, target.cachedEntries + songs, emptyList(), false, 0, 0, places = cache.cachedPlaces(target.id))
                             existing == null -> PendingPlaylistRow.Entries(target.id, null, null, songs, false, 0, 0)
                             existing.base == null -> existing.copy(suffix = existing.suffix + songs)
-                            else -> existing.copy(target = existing.target!! + songs, order = existing.order?.let { it + it.newPlaces(songs.size) })
+                            else -> existing.copy(target = existing.target!! + songs, order = existing.order?.let { it + it.newPlaces(songs.size, existing.sentOrder) })
                         }
                         outbox.put(row)
                         PlaylistEditRecord.Pending
@@ -1099,10 +1099,11 @@ internal class PlaylistEditor(
                         val sentAdded = existing?.sentAdded
                         val attempted = existing?.attempted ?: false
                         val prior = when {
-                            existing == null || existing.appendOnly -> List(view.size) { if (it < base.size) it else base.size - it - 1 }
-                            else -> existing.order ?: originalPositions(base, view) ?: return@transactionWithResult PlaylistEditRecord.StaleView
+                            existing?.order != null -> existing.order
+                            existing == null || existing.appendOnly -> appendPositions(base.size, view.size)
+                            else -> originalPositions(base, view) ?: return@transactionWithResult PlaylistEditRecord.StaleView
                         }
-                        val new = prior.newPlaces(inserted.size).toMutableList()
+                        val new = prior.newPlaces(inserted.size, existing?.sentOrder).toMutableList()
                         // Songs put back before their removal was sent are the same entries again.
                         if (expectedEntries == null) {
                             val removed = base.indices.minus(prior.toSet()).toMutableList()
@@ -1664,7 +1665,7 @@ internal class PlaylistEditor(
                 val sentOrder = row.sentOrder
                 if (sentOrder != null) {
                     val positions = sentOrder.withIndex().associate { it.value to it.index }
-                    order = order?.map { positions[it] ?: -1 }
+                    order = order?.mapIndexed { at, place -> positions[place] ?: (-1 - at) }
                     expectedIds = ids
                 } else if (inDoubt != null) {
                     order = order?.map { if (it < 0 && -it <= inDoubt.size) rowBase.size - it - 1 else it }
@@ -1690,9 +1691,12 @@ internal class PlaylistEditor(
         val positions = order ?: originalPositions(base, target!!) ?: return EntriesEnd.Finish(
             row, PlaylistEditOutcome.ChangedElsewhere(row.playlistId, server),
         )
+        if (positions.size != target!!.size || positions.indices.any { positions[it] >= 0 && base.getOrNull(positions[it]) != target[it] }) {
+            return EntriesEnd.Finish(row, PlaylistEditOutcome.ChangedElsewhere(row.playlistId, server))
+        }
         val removed = removedPositions(base.size, positions)
         val verified = row.copy(base = base, order = positions, places = read.playlist.places)
-        return if (removed != null) sendRemoval(verified, base, removed, send) else sendWholeList(verified, read, target!!, send)
+        return if (removed != null) sendRemoval(verified, base, removed, send) else sendWholeList(verified, read, target, send)
     }
 
     /**
@@ -1709,7 +1713,7 @@ internal class PlaylistEditor(
         val batches = batches(listOf("playlistId" to row.playlistId), removed.sortedDescending(), ::parameter)
         for ((index, batch) in batches.withIndex()) {
             val positions = batch.toSet()
-            val after = expected.filterIndexed { position, _ -> position !in positions }
+            val after = if (index == batches.lastIndex) row.target!! else expected.filterIndexed { position, _ -> position !in positions }
             val kept = expected.indices.filterNot { it in positions }
             val remaining = current.order?.let { order ->
                 val index = IntArray(expected.size)
@@ -1834,14 +1838,18 @@ internal class PlaylistEditor(
         for ((index, songs) in chunks.withIndex()) {
             val onto = expected
             val done = appended
-            current = mark(current) { it.copy(attempted = true, sent = onto + songs, sentAdded = songs, appended = done) } ?: return EntriesEnd.Replaced
+            current = mark(current) {
+                val order = it.order ?: it.base?.let { base -> appendPositions(base.size, it.target!!.size) }
+                it.copy(attempted = true, sent = onto + songs, sentAdded = songs, appended = done,
+                    order = order, sentOrder = order?.take(onto.size + songs.size))
+            } ?: return EntriesEnd.Replaced
             send.tally.sent += 1
             send.writeAfterRead(current, "updatePlaylist", listOf("playlistId" to row.playlistId) + songs.map { "songIdToAdd" to it })
             expected = onto + songs
             appended += songs.size
             if (index < chunks.lastIndex) {
                 val progress = appended
-                current = rewriteCurrent(current) { it.copy(attempted = false, sent = null, sentAdded = null, appended = progress) } ?: return EntriesEnd.Replaced
+                current = rewriteCurrent(current) { it.copy(attempted = false, sent = null, sentAdded = null, sentOrder = null, appended = progress) } ?: return EntriesEnd.Replaced
             }
         }
         val after = send.read(row.playlistId)
@@ -2550,8 +2558,10 @@ internal fun droppedOnly(server: List<String>, sent: List<String>, introduced: S
  */
 private class PlaylistWriteAfterReadFailure(error: DomainError, mayHaveArrived: Boolean) : LibraryRequestFailure(error, mayHaveArrived)
 
-private fun List<Int>.newPlaces(count: Int): List<Int> {
-    val start = minOf(minOrNull() ?: 0, 0)
+private fun appendPositions(baseSize: Int, size: Int) = List(size) { if (it < baseSize) it else baseSize - it - 1 }
+
+private fun List<Int>.newPlaces(count: Int, sent: List<Int>?): List<Int> {
+    val start = minOf(minOrNull() ?: 0, sent?.minOrNull() ?: 0, 0)
     return List(count) { start - it - 1 }
 }
 

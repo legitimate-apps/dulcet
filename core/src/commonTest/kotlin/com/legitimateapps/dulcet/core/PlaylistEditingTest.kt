@@ -751,6 +751,27 @@ class PlaylistEditingTest {
     }
 
     @Test
+    fun replacingAnAdditionAfterALostReplyKeepsTheNewSong() = playlistTest { env ->
+        env.server.identifiesEntries = true
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.applyThenLose += "updatePlaylist"
+        session.playlists.append(p.id, listOf("song-2"))
+        advanceUntilIdle()
+        assertEquals(listOf("song-1", "song-2"), p.entries)
+        session.setOnline(false)
+        session.playlists.remove(p.id, setOf(1), detail.last.items.map { it.rawId })
+        session.playlists.append(p.id, listOf("song-3"))
+        env.server.applyThenLose.clear()
+        session.setOnline(true)
+        session.playlists.flush()
+        assertEquals(listOf("song-1", "song-3"), p.entries)
+        assertEquals(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries), env.outcomes.last())
+    }
+
+    @Test
     fun anAppendAfterAnAppendInDoubtSendsOnlyTheRest() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1"))
         val session = env.session()
