@@ -1,6 +1,5 @@
 package com.legitimateapps.dulcet.tv
 
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.widthIn
@@ -13,8 +12,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -35,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AndroidOwnDevice
@@ -72,7 +75,8 @@ private fun TvJoinDigits(digits: String, style: TextStyle, modifier: Modifier = 
  * television's own key, [onPassword] one that only lacks the password.
  */
 @Composable
-internal fun TvJoinPanel(onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword: (AccountConnectionRequest) -> Unit, connecting: Boolean, modifier: Modifier = Modifier) {
+internal fun TvJoinPanel(onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword: (AccountConnectionRequest) -> Unit, connecting: Boolean, modifier: Modifier = Modifier,
+    newCode: FocusRequester = remember { FocusRequester() }, onNewCode: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val here = remember { NewDeviceHere(context) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -91,11 +95,12 @@ internal fun TvJoinPanel(onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword:
         }
     }
     val ended = (step as? JoinNewDevice.Step.Ended)?.let { joinEndedWords(context, it.arrival, here.me, there = null) }
-    TvJoinPanelContent(shown, step == JoinNewDevice.Step.SigningIn, ended, here.me.kind.here(context), modifier)
+    TvJoinPanelContent(shown, step == JoinNewDevice.Step.SigningIn, ended, here.me.kind.here(context), here.television::newCode, modifier, newCode, onNewCode)
 }
 
 @Composable
-internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean, ended: String?, here: String, modifier: Modifier = Modifier) {
+internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean, ended: String?, here: String, newCode: () -> Unit, modifier: Modifier = Modifier,
+    focus: FocusRequester = remember { FocusRequester() }, onNewCode: (Boolean) -> Unit = {}) {
     if (shown == null && !signingIn) return
     val colors = MaterialTheme.colorScheme
     Column(modifier.testTag("tv.join.panel"), verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
@@ -109,6 +114,11 @@ internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean,
         if (shown != null && !signingIn) {
             // The digits first: with large text the page may end inside the square, and nothing here takes the remote down to it.
             shown.code?.let { TvJoinDigits(it, MaterialTheme.typography.headlineLarge) }
+                ?: run {
+                    // The fields beside it send the remote here themselves: by its place on the screen Left would find the switch below them.
+                    DisposableEffect(focus) { onNewCode(true); onDispose { onNewCode(false) } }
+                    OutlinedButton(newCode, Modifier.focusRequester(focus).testTag("tv.join.newCode")) { Text(stringResource(SharedR.string.join_new_code)) }
+                }
             JoinSquare(shown.ticket, TV_JOIN_SQUARE)
         }
     }
