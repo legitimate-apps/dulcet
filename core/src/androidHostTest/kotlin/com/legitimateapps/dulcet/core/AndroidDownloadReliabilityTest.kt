@@ -142,7 +142,11 @@ class AndroidDownloadReliabilityTest {
         }
     }
 
-    @Test fun makingAnAutomaticDownloadExplicitKeepsItsWifiPrefixOnMobileData() = runBlocking<Unit> {
+    @Test fun downloadNowKeepsTheWifiPrefixAndAutomaticRetention() = resumeAutomaticDownload(makeExplicit = false)
+
+    @Test fun makingAnAutomaticDownloadExplicitKeepsItsWifiPrefixOnMobileData() = resumeAutomaticDownload(makeExplicit = true)
+
+    private fun resumeAutomaticDownload(makeExplicit: Boolean) = runBlocking<Unit> {
         WireServer { request ->
             if (request.headers["range"] == "bytes=$STOP_AT-") {
                 WireReply(206, WAV_AUDIO.copyOfRange(STOP_AT, WAV_AUDIO.size),
@@ -164,7 +168,17 @@ class AndroidDownloadReliabilityTest {
             val partial = File(controller.temporaryPathForTest(id))
             partial.parentFile?.mkdirs()
             partial.writeBytes(WAV_AUDIO.copyOf(STOP_AT))
-            controller.downloadNow(listOf(item))
+            if (makeExplicit) controller.downloadNow(listOf(item)) else {
+                controller.allowDownloadNow(listOf(item.rawId)) { false }
+                assertTrue(tasks.started.isEmpty())
+                controller.allowDownloadNow(listOf(item.rawId))
+            }
+            val check = openStore()
+            try {
+                val retention = check.database.offlineLibraryQueries.selectRetention(
+                    SERVER_ID, item.rawId, DownloadIdentity.ORIGINAL_PROFILE).executeAsOne()
+                assertEquals(if (makeExplicit) 1L else 0L, retention.explicit_download)
+            } finally { check.close() }
             assertEquals(id to true, tasks.started.single())
             assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(id))
             assertEquals("bytes=$STOP_AT-", server.requests.single().headers["range"])

@@ -446,9 +446,10 @@ public class AndroidDownloadController internal constructor(
     public suspend fun downloadNow(items: List<AndroidDownloadItem>) = download(items, downloadNow = true)
 
     /** Permits already-pending downloads for [rawIds] to run on a metered network right away. */
-    public suspend fun allowDownloadNow(rawIds: Collection<String>) {
+    public suspend fun allowDownloadNow(rawIds: Collection<String>, stillCurrent: () -> Boolean = { true }) {
         if (rawIds.isEmpty() || !awaitReconciled()) return
         val pausedIds = whileBound {
+            if (!stillCurrent()) return@whileBound null
             clearUnreachableBackoffLocked()
             enospcHoldUntil = null
             val idSet = rawIds.toSet()
@@ -582,10 +583,10 @@ public class AndroidDownloadController internal constructor(
     }
 
     /** Permits every pending song in [playlistId] to download immediately over a metered network. */
-    public suspend fun downloadPlaylistNow(playlistId: String) {
+    public suspend fun downloadPlaylistNow(playlistId: String, stillCurrent: () -> Boolean = { true }) {
         if (closed || playlistId.isBlank() || !awaitReconciled()) return
         val rawIds = whileBound { offline.knownPlaylistTrackIds(account.providerInstanceId, playlistId) } ?: return
-        allowDownloadNow(rawIds)
+        allowDownloadNow(rawIds, stillCurrent)
     }
 
     /**
