@@ -73,6 +73,29 @@ class ApiUserDataTest {
             assertEquals(JsonPrimitive(true),data.change(p,"gone","libraryRemove",null,null)["applied"])
         }
     }
+    @Test fun fastClocksCannotBlockLaterChanges() {
+        val (ctx,p)=fixture(); ctx.db.use {
+            val before=System.currentTimeMillis()
+            val future="2099-01-01T00:00:00Z"
+            val data=ctx.apiUserData
+            data.change(p,"track","favorite",null,future)
+            data.change(p,"track","rate",7,future)
+            data.change(p,"track","libraryAdd",null,future)
+            val receipt=before..System.currentTimeMillis()
+            val clocks=ctx.db.read { query("SELECT at FROM api_state_clock WHERE item_id='track'") { it.long("at") } }
+            assertEquals(3,clocks.size)
+            assertTrue(clocks.all { it in receipt })
+            // The server clock is now behind every previous write.
+            ctx.db.write { execute("UPDATE api_state_clock SET at=at+3600000") }
+            for(op in listOf("unfavorite","unrate","libraryRemove")) {
+                assertEquals(JsonPrimitive(true),data.change(p,"track",op,null,null)["applied"])
+            }
+            val state=data.itemState("track",p)
+            assertEquals(JsonNull,state["favoritedAt"])
+            assertEquals(JsonNull,state["rating"])
+            assertEquals(JsonNull,state["libraryAddedAt"])
+        }
+    }
     @Test fun ratingsPreserveHalfStarsAndLegacyWritesInvalidateExactValues() {
         val (ctx,p)=fixture(); ctx.db.use {
             ctx.apiUserData.change(p,"track","rate",7,null)

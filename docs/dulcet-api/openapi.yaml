@@ -1781,7 +1781,7 @@ paths:
           schema: {type: string}
         - name: size
           in: query
-          description: Longest edge in pixels. The server may round up to a size it caches.
+          description: Longest edge in pixels. Rounded up to the next cached size (never smaller than requested unless the original is smaller).
           schema: {type: integer, minimum: 16, maximum: 3000}
         - name: format
           in: query
@@ -8624,7 +8624,7 @@ components:
             properties:
               kind: {type: string, description: '`artwork` (an artwork id) or `original` (a track id; the unaltered file).'}
               id: {type: string}
-              size: {type: integer, description: 'For artwork, the longest edge in pixels.'}
+              size: {type: integer, description: 'For artwork, the longest edge in pixels. Rounded up to the next cached size.'}
 
     MediaUrls:
       type: object
@@ -10135,9 +10135,9 @@ components:
         song:
           type: [object, 'null']
           description: The song that was asked for, when it wasn't the whole album.
-          required: [musicbrainzRecordingId, title]
+          required: [title]
           properties:
-            musicbrainzRecordingId: {type: string, format: uuid}
+            musicbrainzRecordingId: {type: string, format: uuid, description: Absent when MusicBrainz does not know the recording.}
             title: {type: string}
         reference: {type: [string, 'null'], description: The worker's own name for it.}
         note: {type: [string, 'null']}

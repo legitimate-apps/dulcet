@@ -72,7 +72,7 @@ class ArtworkEmbeddedCacheTest {
             assertContentEquals(Files.readAllBytes(f.payload),original)
             repeat(2) {
                 assertContentEquals(original,f.image().bytes)
-                assertEquals(64,ImageIO.read(ByteArrayInputStream(f.image(64).bytes)).width)
+                assertEquals(96,ImageIO.read(ByteArrayInputStream(f.image(64).bytes)).width)
                 assertNotNull(f.artwork.image("al-generated-album",32,f.visible))
                 assertNotNull(f.artwork.image("ar-generated-artist",null,f.visible))
             }

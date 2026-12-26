@@ -42,6 +42,9 @@ class ArtworkSweepTest {
             val listShown = file("playlists/${identity('1')}.jpg", 5)
             val listOld = file("playlists/${identity('2')}.jpg", 40)
             val resized = file("ab/${"ab".repeat(16)}_300.jpg", 400)
+            val oldVariant = file("img_${identity('4')}_300_${identity('5')}", 1, artRoot)
+            val newVariant = file("img_${identity('4')}_256.jpg", 400, artRoot)
+            val keptOriginal = file("img_${identity('4')}", 400, artRoot)
             val strangers = listOf(file("embedded/readme.txt", 400), file("embedded/ff/short", 400), file("playlists/notes.jpg", 400), file("keep.jpg", 400, ctx.config.musicFolder))
             val linked = file("outside.jpg", 400, root)
             val link = cache.resolve("playlists/${identity('3')}.jpg").also { Files.createSymbolicLink(it, linked) }
@@ -57,6 +60,7 @@ class ArtworkSweepTest {
             assertTrue(Files.exists(lost), "The shared copy is only noted, not there")
             assertTrue(Files.exists(fresh), "A scan may be about to add its song")
             assertTrue(Files.exists(listShown)); assertFalse(Files.exists(listOld))
+            assertFalse(Files.exists(oldVariant)); assertTrue(Files.exists(newVariant)); assertTrue(Files.exists(keptOriginal))
             assertTrue(Files.exists(resized)); assertTrue(strangers.filter { it.fileName.toString() != "short" }.all { Files.exists(it) }, "Not ours to delete")
             assertTrue(Files.exists(linked)); assertTrue(Files.exists(foreignFolder), "Nothing behind a link is touched")
             assertEquals(listOf("embedded|${identity('b')}", "folder|something else"), ctx.db.read { query("SELECT key FROM api_artwork_none ORDER BY key") { it.string("key") } })

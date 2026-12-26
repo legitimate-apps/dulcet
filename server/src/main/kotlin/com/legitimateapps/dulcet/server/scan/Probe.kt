@@ -47,8 +47,21 @@ class Probe(private val ffprobe: String) {
         // Its output ends when it does, so the clock runs while that is read.
         val isLate = AtomicBoolean()
         process.onExit().orTimeout(60, TimeUnit.SECONDS).whenComplete { _, late -> if (late != null) { isLate.set(true); process.destroyForcibly() } }
+        val stderr = java.io.ByteArrayOutputStream()
+        val drainErrors = Thread({
+            process.errorStream.use { input ->
+                val chunk = ByteArray(4096)
+                while (true) {
+                    val n = input.read(chunk)
+                    if (n < 0) break
+                    val keep = minOf(n, 4096 - stderr.size())
+                    if (keep > 0) stderr.write(chunk, 0, keep)
+                }
+            }
+        }, "ffprobe-stderr").apply { isDaemon = true; start() }
         val output = process.inputStream.readBytes().decodeToString()
-        val errors = process.errorStream.readBytes().decodeToString()
+        drainErrors.join()
+        val errors = stderr.toString(Charsets.UTF_8)
         if (process.waitFor() != 0) throw if (isLate.get()) FfprobeException("ffprobe timed out", isLate = true) else FfprobeException("ffprobe failed: ${errors.take(300)}")
         return parse(output, file)
     }

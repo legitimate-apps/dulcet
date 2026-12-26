@@ -37,6 +37,9 @@ import java.nio.file.StandardCopyOption
 
 private data class Media(val id: String, val path: Path, val suffix: String, val contentType: String, val bitrate: Int, val codec: String?, val channels: Int?, val sampleRate: Int?, val bitDepth: Int?, val duration: Double = 0.0)
 
+/** A long song in studio quality fits. */
+private const val FLAC_ROOM = 512L * 1024 * 1024
+
 /** stream, download, getCoverArt, getTranscodeDecision, getTranscodeStream, getLyrics, getLyricsBySongId. */
 fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
 
@@ -94,34 +97,41 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         val stamp = transcodeStamp(media.path, identity, format, bitrate, channels)
         if (legacy && format == OutputFormat.MP3 && channels == null && bitrate in Mp3Layout.rates &&
             media.duration > 0 && media.duration <= Int.MAX_VALUE) {
-            withContext(Dispatchers.IO) {
+            val served = withContext(Dispatchers.IO) {
                 val layout = Mp3Layout(bitrate, media.duration)
                 val encoder = ctx.transcoder.mp3Version(prefetch)
                 val key = transcodeKey("$stamp|$encoder")
                 val tag = "cbr2-$key-${layout.length}"
                 val path = cacheRoot.resolve(key.take(2)).resolve("$tag.blocks")
-                Files.createDirectories(path.parent)
-                ctx.mp3Cache.File(media.path, path, layout, identity).use { serveMp3(call, it, "\"$tag\"", prefetch) }
+                val blocks = try {
+                    Files.createDirectories(path.parent)
+                    ctx.mp3Cache.File(media.path, path, layout, identity)
+                } catch (_: java.io.IOException) { return@withContext false }
+                blocks.use { serveMp3(call, it, "\"$tag\"", prefetch) }
+                true
             }
-            return
+            if (served) return
         }
         val (key, cached) = transcodeFile(cacheRoot, media.path, identity, format, bitrate, channels)
         withContext(Dispatchers.IO) {
             suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, ctx.openSongs, cached, type, cached = it) }
             if (serveReady()) return@withContext
-            Files.createDirectories(cached.parent)
-            if (call.ktor.request.headers[HttpHeaders.Range] != null) {
-                ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch)
+            val readyDir = runCatching { Files.createDirectories(cached.parent) }.isSuccess
+            if (readyDir && call.ktor.request.headers[HttpHeaders.Range] != null) {
+                try { ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch) }
+                catch (_: java.io.IOException) {}
                 if (serveReady()) return@withContext
             } else if (ctx.transcoder.awaitMaking(cached) && serveReady()) return@withContext
-            val temporary = Files.createTempFile(cached.parent, key, ".part")
-            // Only ffmpeg can write a FLAC's length into the header of the file it keeps.
+            // Only ffmpeg can write a FLAC's length into the header of the file it keeps, and it stops altogether when that file has no room left.
             val alone = format == OutputFormat.FLAC
+            // Some drives say 0 when they can't tell.
+            val room = !alone || runCatching { Files.getFileStore(cached.parent).usableSpace }.getOrDefault(0L) !in 1 until FLAC_ROOM
+            val temporary = if (!readyDir || !room) null else try { Files.createTempFile(cached.parent, key, ".part") } catch (_: java.io.IOException) { null }
             val process = try {
                 ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch, file = temporary.takeIf { alone })
-            } catch (error: Exception) { Files.deleteIfExists(temporary); throw error }
+            } catch (error: Exception) { temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
             try { call.ktor.respond(ProcessContent(call, process, type, temporary, cached, copies = !alone)) }
-            catch (error: Exception) { process.destroyForcibly(); Files.deleteIfExists(temporary); throw error }
+            catch (error: Exception) { process.destroyForcibly(); temporary?.let { runCatching { Files.deleteIfExists(it) } }; throw error }
         }
     }
 
@@ -161,7 +171,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         "getCoverArt" to { call ->
             val id = call.required("id")
             val image = withContext(Dispatchers.IO) {
-                if (ctx.serviceSongs.isId(id) || ctx.serviceSongs.isShown(call.user.id, id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
+                com.legitimateapps.dulcet.server.streaming.ServiceKind.symbol(id)?.let { com.legitimateapps.dulcet.server.media.Image(it, "image/png") } ?: if (ctx.serviceSongs.isId(id) || ctx.serviceSongs.isShown(call.user.id, id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
             } ?: throw SubsonicError.notFound("Artwork")
             // An artist's stand-in for a photo the Connections layer may still supply is kept briefly, not for years.
             call.ktor.response.headers.append(HttpHeaders.CacheControl, "private, max-age=${image.cacheSeconds ?: 315360000}")
@@ -491,7 +501,9 @@ private class ProcessContent(
     override val status: HttpStatusCode = HttpStatusCode.OK
     override suspend fun writeTo(channel: ByteWriteChannel) {
         var complete = false
-        val copy = temporary?.takeIf { copies }?.let { Files.newOutputStream(it) }
+        var copy = temporary?.takeIf { copies }?.let { path ->
+            runCatching { Files.newOutputStream(path) }.onFailure { runCatching { Files.deleteIfExists(path) } }.getOrNull()
+        }
         try {
             withContext(Dispatchers.IO) {
                 val input = process.inputStream
@@ -501,7 +513,14 @@ private class ProcessContent(
                     lease.check()
                     val read = input.read(buffer)
                     if (read < 0) break
-                    copy?.write(buffer, 0, read)
+                    val out = copy
+                    if (out != null) {
+                        try { out.write(buffer, 0, read) } catch (_: java.io.IOException) {
+                            runCatching { out.close() }
+                            copy = null
+                            temporary?.let { runCatching { Files.deleteIfExists(it) } }
+                        }
+                    }
                     channel.writeFully(buffer, 0, read)
                     channel.flush()
                 }
@@ -509,10 +528,12 @@ private class ProcessContent(
             }
         } finally {
             process.destroy()
-            copy?.close()
+            val out = copy
+            val kept = out != null || !copies
+            if (out != null && runCatching { out.close() }.isFailure) complete = false
             if (temporary != null) {
-                if (complete && cached != null) runCatching { Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
-                Files.deleteIfExists(temporary)
+                if (complete && kept && cached != null) runCatching { Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
+                runCatching { Files.deleteIfExists(temporary) }
             }
         }
     }

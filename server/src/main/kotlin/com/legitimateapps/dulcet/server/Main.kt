@@ -158,6 +158,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     // Before the journal, which may forget rows in the same commit.
     internal val knownWords = com.legitimateapps.dulcet.server.api.NameSearch(db).words
     val users = Users(db, PasswordVault(key))
+    val accountGuesses = com.legitimateapps.dulcet.server.auth.AccountGuesses()
     val journal = com.legitimateapps.dulcet.server.v1.Journal(db, config.dataFolder)
     val connections = Connections(this)
     val testing = com.legitimateapps.dulcet.server.v1.TestMode(this)
@@ -222,7 +223,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val smartPlaylists = com.legitimateapps.dulcet.server.playlists.SmartPlaylists(this)
     val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, fingerprintsLater = { fingerprintsAhead != null }, afterLyricsScan = { lyricsSearch.request(); fingerprintsAhead?.request(); coversAhead?.request(); flacsAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
     override fun close() { serviceSongs.close(); playlistMaker.close(); smartPlaylists.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); fingerprintsAhead?.close(); coversAhead?.close(); flacsAhead?.close(); discover.close(); charts.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
-    val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder).also { it.kept = apiMedia::picture }
+    val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }, apiMedia.pictureFolder, scanner).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val transcodeCache: Path = config.dataFolder.resolve("cache").resolve("transcode")
     internal val openSongs = com.legitimateapps.dulcet.server.media.OpenSongs()
@@ -293,7 +294,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         { call -> com.legitimateapps.dulcet.server.api.authorizeRest(this, call); handler(call) }
     }
 
-    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), db = db, clientAddresses = config.clientAddresses, auth = apiAuth)
+    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), db = db, clientAddresses = config.clientAddresses, auth = apiAuth, accountGuesses = accountGuesses)
 }
 
 fun Application.dulcetModule(ctx: ServerContext) {
@@ -527,11 +528,15 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         log.info("created admin user from DULCET_ADMIN_USER")
     }
     if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
-    fun sweepTranscodes() {
-        runCatching { ctx.mp3Cache.sweep(ctx.transcodeCache) }
-            .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
-    }
-    sweepTranscodes()
+    val transcodeSweep = Thread({
+        try {
+            while (!Thread.currentThread().isInterrupted) {
+                runCatching { ctx.mp3Cache.sweep(ctx.transcodeCache) }
+                    .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
+                Thread.sleep(5 * 60_000L)
+            }
+        } catch (_: InterruptedException) {}
+    }, "transcode-sweep").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     ctx.startFingerprintsAhead()
     // Reserve the scan synchronously before any measurement can be admitted.
     if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
@@ -550,7 +555,6 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         Thread({
             while (true) {
                 Thread.sleep(ctx.config.watchSeconds * 1000)
-                sweepTranscodes()
                 runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.toString()) }
             }
         }, "rescan").apply { isDaemon = true }.start()
@@ -566,7 +570,7 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
     }, "artwork-sweep").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     log.info("Dulcet Server {} on {}:{}, music {}", SERVER_VERSION, ctx.config.bind, ctx.config.port, ctx.config.musicFolder.fileName)
     try { embeddedServer(CIO, port = ctx.config.port, host = ctx.config.bind) { dulcetModule(ctx) }.start(wait = true) }
-    finally { artworkSweep.interrupt() }
+    finally { transcodeSweep.interrupt(); artworkSweep.interrupt() }
 }
 
 private fun userCommand(

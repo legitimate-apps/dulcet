@@ -10,12 +10,16 @@ import com.legitimateapps.dulcet.server.discover.UpstreamNotFound
 import com.legitimateapps.dulcet.server.discover.UpstreamUnavailable
 import com.legitimateapps.dulcet.server.media.replayGain
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -64,6 +68,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     }
 
     private val turn = kotlinx.coroutines.sync.Mutex()
+    private val quick = kotlinx.coroutines.sync.Semaphore(2)
     /** When each search last ended, also one that found nothing. */
     private val searched = ConcurrentHashMap<String, Long>()
     /** Until when a search that failed twice is left alone. */
@@ -99,9 +104,13 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
             running.keys.filter { it.startsWith(userId) }.forEach { running.remove(it)?.cancel() }
             return
         }
-        play(userId)
-        if (running.containsKey(userId)) over.add(userId)
-        refresh(userId)
+        val on = play(userId)
+        scope.launch(Dispatchers.IO) {
+            // The app asks at once for the station that is on: its first songs are looked for before those of Your Station.
+            if (!on.isNullOrEmpty()) delay(STATION_FIRST_MILLIS)
+            if (running.containsKey(userId)) over.add(userId)
+            refresh(userId)
+        }
     }
 
     /** Looks for songs again when the last time is a day ago. Returns at once. */
@@ -130,16 +139,15 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     }
 
     private suspend fun search(userId: String, station: String, artists: () -> List<TasteArtist>) {
-        // One after another: they share the services' patience, and the songs that play go first.
-        turn.withLock {
-            if (picks(userId, station).isEmpty()) {
-                // The whole search takes minutes, and somebody may be waiting: a few songs by their first artists come ahead of it.
-                find(userId, station, artists().take(FIRST_SEEDS), first = true)
-                // What the device says of their taste arrives a moment after the connection.
-                delay(SETTLE_MILLIS)
-            }
-            find(userId, station, artists())
+        if (picks(userId, station).isEmpty()) {
+            // The whole search takes minutes, and somebody may be waiting: a few songs by their first artists come ahead of it.
+            // Beside the whole one of another station, or whoever listens to this one waits for that.
+            quick.withPermit { find(userId, station, artists().take(FIRST_SEEDS), first = true) }
+            // What the device says of their taste arrives a moment after the connection.
+            delay(SETTLE_MILLIS)
         }
+        // One after another: they share the services' patience, and the songs that play go first.
+        turn.withLock { find(userId, station, artists()) }
     }
 
     /** A song of the open catalogue that somebody's station would play if they had a service: enough to show, nothing to play. */
@@ -170,8 +178,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         }
     }
 
-    /** What somebody was shown before they connected a service is what plays first now that they have. Ahead of the searches, which take minutes. */
-    private fun play(userId: String) {
+    /** What somebody was shown before they connected a service is what plays first now that they have. Ahead of the searches, which take minutes. Answers with the station looked at last. */
+    private fun play(userId: String): String? {
         val shownHere = finds.keys.filter { it.first == userId }.mapNotNull { key -> finds.remove(key)?.let { key to it } }.sortedByDescending { it.second.looked }
         // The stations looked at last, one after the other: the first is the one somebody most likely has on, and waits for the service.
         scope.launch(Dispatchers.IO) {
@@ -190,6 +198,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
                 } while (--tries > 0)
             }
         }
+        return shownHere.firstOrNull()?.first?.second
     }
 
     private class Candidate(val row: OpenSongRow, val home: String, var weight: Double)
@@ -224,11 +233,17 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         // Found before, and still where the person wants it from: at the service they put first, or found since they last changed them.
         val preferred = services.of(userId).firstOrNull { it.working }?.instance
         val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND cover IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") { it.string("source") to it.string("id") } }.toMap()
-        candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).forEach { candidate ->
+        // The first ones are asked for a few at a time: somebody waits, and not every service has them.
+        for (some in candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).chunked(if (first) FIRST_AT_ONCE else 1)) {
             songs.letPlay()
-            val id = known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) ?: return@forEach
-            kept.add(id to candidate.weight)
-            if (kept.size % (if (first) 2 else if (own) 10 else 4) == 0) store(userId, station, kept, now)
+            val there = coroutineScope {
+                some.map { candidate -> async { known[candidate.row.id] ?: quietly { resolve(userId, quietly { ctx.deezer.song(candidate.row.id) } ?: candidate.row) }?.let(songs::keep) } }.awaitAll()
+            }
+            for ((candidate, id) in some.zip(there)) {
+                kept.add((id ?: continue) to candidate.weight)
+                if (kept.size % (if (first) 2 else if (own) 10 else 4) == 0) store(userId, station, kept, now)
+            }
+            if (first && kept.size >= FIRST_ENOUGH) break
         }
         store(userId, station, kept, now)
         if (kept.size >= if (own) ENOUGH else STATION_ENOUGH) {
@@ -269,7 +284,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val candidates = ArrayList<Candidate>()
         for ((id, fit) in fits.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).take(if (first) FIRST_ARTISTS else ARTISTS)) {
             quietly { ctx.deezer.top(id).value }.orEmpty().asSequence()
-                .filter { fresh(it, held) }.distinctBy { SongTitles.work(it.title) }.take(if (first) 1 else PER_ARTIST)
+                .filter { fresh(it, held) }.distinctBy { SongTitles.work(it.title) }.take(if (first) FIRST_PER_ARTIST else PER_ARTIST)
                 .forEachIndexed { place, row -> candidates.add(Candidate(row, home.getValue(id).first, fit * surprise(row.rank) / (1 + 0.25 * place))) }
         }
         // One of their artists has no more than its share, or the one with the most songs around it fills the station.
@@ -307,40 +322,96 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         row.seconds in 90..600 && row.rank < FAMOUS && !OTHER_TAKE.containsMatchIn(row.title) && !SeasonalAlbums.isChristmasSong(row.title) && !CHRISTMAS.containsMatchIn(row.title) && SongTitles.artists(row.artist).none { (it to SongTitles.work(row.title)) in held }
 
     /** The same recording at one of the services of [userId], asked in the order they are in. */
-    private suspend fun resolve(userId: String, row: OpenSongRow): ServiceSong? = services.of(userId).filter { it.working }.firstNotNullOfOrNull { quietly { resolve(userId, row, it) } }
+    /** [isMeant]: somebody chose this very song, so film music and Christmas are no reason to leave it out. */
+    internal suspend fun resolve(userId: String, row: OpenSongRow, isMeant: Boolean = false): ServiceSong? {
+        val sources = services.of(userId).filter { it.working }
+        return if (isMeant) sources.firstAnswer { resolve(userId, row, it, true) } else sources.firstNotNullOfOrNull { quietly { resolve(userId, row, it, false) } }
+    }
+
+    /** What the first service that has it says. Fails when none has it and one of them gave no answer: that one may. */
+    private suspend fun <T : Any> List<StreamingServices.Source>.firstAnswer(ask: suspend (StreamingServices.Source) -> T?): T? {
+        var silent: Exception? = null
+        for (source in this) try { ask(source)?.let { return it } } catch (error: CancellationException) { throw error } catch (_: UpstreamNotFound) {} catch (error: Exception) { silent = error }
+        silent?.let { throw it }
+        return null
+    }
 
     /** The track's id at that connection. Its own address names only the service, and would play from any account there. */
     private fun at(track: JsonObject, source: StreamingServices.Source) =
         track["provider_mappings"].objects().firstOrNull { it.text("provider_instance") == source.instance && it.text("available") != "false" }?.text("item_id")
 
-    private suspend fun resolve(userId: String, row: OpenSongRow, source: StreamingServices.Source): ServiceSong? {
+    private suspend fun resolve(userId: String, row: OpenSongRow, source: StreamingServices.Source, isMeant: Boolean): ServiceSong? {
         val found = (services.ask(userId, "music/search") {
             put("search_query", "${row.artist} ${row.title}"); putJsonArray("media_types") { add("track") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
         } as? JsonObject)?.get("tracks").objects().filter { at(it, source) != null }
-        fun name(track: JsonObject) = track.text("name").orEmpty().replace(UNSEEN, "").trim()
-        fun isrc(track: JsonObject) = (track["external_ids"] as? kotlinx.serialization.json.JsonArray).orEmpty()
-            .mapNotNull { it as? kotlinx.serialization.json.JsonArray }.firstOrNull { (it.firstOrNull() as? JsonPrimitive)?.content == "isrc" }?.let { (it[1] as JsonPrimitive).content }
-        fun seconds(track: JsonObject) = (track["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
-        val track = found.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
-            ?: found.firstOrNull { track ->
-                SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(name(track), row.title) && abs(seconds(track) - row.seconds) <= 4 &&
-                    track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
-            } ?: return null
+        val track = same(found, row) ?: return null
         val album = track["album"] as? JsonObject
-        if (CHRISTMAS.containsMatchIn(album?.text("name").orEmpty())) return null
+        if (!isMeant && CHRISTMAS.containsMatchIn(album?.text("name").orEmpty())) return null
         // Film and game music by one composer is no song to find; a film's album of songs by many artists is.
         // Apple Music often names nobody for such an album, and then it could be either: left out.
-        if (SCORE.containsMatchIn(album?.text("name").orEmpty())) {
+        if (!isMeant && SCORE.containsMatchIn(album?.text("name").orEmpty())) {
             val by = album?.get("artists").objects().mapNotNull { it.text("name") }
             if (by.isEmpty() || by.any { SongTitles.sameArtist(it, row.artist) }) return null
         }
-        val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
+        return song(userId, row, track, source)
+    }
+
+    /** With what Music Assistant split off it: a live take is no studio one. */
+    private fun title(track: JsonObject) = name(track).let { name -> track.text("version")?.trim()?.takeIf { it.isNotEmpty() && !name.contains(it, true) }?.let { "$name ($it)" } ?: name }
+    private fun name(track: JsonObject) = track.text("name").orEmpty().replace(UNSEEN, "").trim()
+    private fun isrc(track: JsonObject) = (track["external_ids"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+        .mapNotNull { it as? kotlinx.serialization.json.JsonArray }.firstOrNull { (it.firstOrNull() as? JsonPrimitive)?.content == "isrc" }?.let { (it[1] as JsonPrimitive).content }
+    private fun seconds(track: JsonObject) = (track["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+
+    /** The one of [found] that is [row]: the same recording by its number, else the same title and version, as long and by the artist. */
+    private fun same(found: List<JsonObject>, row: OpenSongRow) = found.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
+        ?: found.firstOrNull { track ->
+            SongTitles.work(name(track)) == SongTitles.work(row.title) && SongTitles.sameVersion(title(track), row.title) && abs(seconds(track) - row.seconds) <= 4 &&
+                track["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), row.artist) }
+        }
+
+    /** The one of an album's [songs] that is [row]. Its title says which it is there; the length only tells two of one title apart. */
+    private fun onAlbum(songs: List<JsonObject>, row: OpenSongRow) = songs.firstOrNull { row.isrc != null && isrc(it).equals(row.isrc, true) }
+        ?: songs.filter { SongTitles.work(name(it)) == SongTitles.work(row.title) && SongTitles.sameVersion(title(it), row.title) }.minByOrNull { abs(seconds(it) - row.seconds) }
+
+    /** The songs of one album, each at the first service whose edition has it, for each of [rows] its own or null; nothing where no service has the album. */
+    internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>): List<ServiceSong?>? {
+        val all = arrayOfNulls<ServiceSong>(rows.size)
+        try {
+            services.of(userId).filter { it.working }.firstAnswer { source ->
+                album(userId, title, artist, tracks, rows, source)?.forEachIndexed { n, song -> if (all[n] == null) all[n] = song }
+                all.takeIf { found -> found.all { it != null } }
+            }
+        } catch (error: CancellationException) { throw error } catch (error: Exception) {
+            // What is there already plays; the others are asked for one by one.
+            if (all.all { it == null }) throw error
+        }
+        return all.asList().takeIf { found -> found.any { it != null } }
+    }
+
+    private suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>, source: StreamingServices.Source): List<ServiceSong?>? {
+        val albums = (services.ask(userId, "music/search") {
+            put("search_query", "$artist $title"); putJsonArray("media_types") { add("album") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
+        } as? JsonObject)?.get("albums").objects().filter { album ->
+            at(album, source) != null && SongTitles.album(name(album)) == SongTitles.album(title) && album["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), artist) }
+        }
+        // Editions of one name: the one that holds most of what is asked for.
+        return albums.take(EDITIONS).firstNotNullOfOrNull { album ->
+            val on = services.ask(userId, "music/albums/album_tracks") { put("item_id", at(album, source)); put("provider_instance_id_or_domain", source.instance) }.objects().filter { at(it, source) != null }
+            val matched = rows.map { row -> onAlbum(on, row)?.let { song(userId, row, it, source, album) } }
+            matched.takeIf { found -> found.any { it != null } && (found.all { it != null } || tracks == null || on.size >= tracks || album === albums.last()) }
+        }
+    }
+
+    private suspend fun song(userId: String, row: OpenSongRow, track: JsonObject, source: StreamingServices.Source, on: JsonObject? = null): ServiceSong {
+        val album = track["album"] as? JsonObject ?: on
+        val images = ((track["metadata"] as? JsonObject)?.get("images").objects() + listOfNotNull(track["image"] as? JsonObject, album?.get("image") as? JsonObject) + (on?.get("metadata") as? JsonObject)?.get("images").objects() + listOfNotNull(on?.get("image") as? JsonObject)).mapNotNull { it.text("path") }
         return ServiceSong(
-            "", userId, source.service, "${source.instance}://track/${at(track, source)}", name(track), track["artists"].objects().map(::name).filter(String::isNotEmpty).joinToString(", "),
+            "", userId, source.service, "${source.instance}://track/${at(track, source)}", title(track), track["artists"].objects().map(::name).filter(String::isNotEmpty).joinToString(", "),
             album?.let(::name).orEmpty(), seconds(track),
             // SoundCloud names no recording, and a request needs one.
             isrc(track) ?: row.isrc, images.firstOrNull { it.startsWith("https://") } ?: row.cover, (album?.get("year") as? JsonPrimitive)?.intOrNull,
-            row.explicit, row.preview?.let { quietly { loudness(it) } }?.let(::replayGain), row.id,
+            row.explicit, row.preview?.let { quietly { loudness(it) } }?.let(::replayGain), row.id.ifEmpty { null },
         )
     }
 
@@ -354,7 +425,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         INTEGRATED.findAll(said).lastOrNull()?.groupValues?.get(1)?.toDoubleOrNull()
     }
 
-    private suspend fun <T> quietly(ask: suspend () -> T?): T? = try { ask() } catch (_: UpstreamNotFound) { null } catch (error: UpstreamUnavailable) {
+    internal suspend fun <T> quietly(ask: suspend () -> T?): T? = try { ask() } catch (_: UpstreamNotFound) { null } catch (error: UpstreamUnavailable) {
         delay((error.retryAfterMillis ?: 1_000).coerceAtMost(60_000)); null
     } catch (error: MusicAssistantFailure) { if (error.status == 0) throw error; null }
 
@@ -363,12 +434,18 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         private const val ARTISTS = 90
         private const val FIRST_SEEDS = 5
         private const val FIRST_ARTISTS = 16
+        /** Not every service has the first one. */
+        private const val FIRST_PER_ARTIST = 3
+        private const val FIRST_ENOUGH = 6
+        private const val FIRST_AT_ONCE = 3
+        private const val STATION_FIRST_MILLIS = 3_000L
         private const val SETTLE_MILLIS = 10_000L
         const val FIND = "find-"
         private const val SHOWN = 3
         private const val SHOWN_WEIGHT = 2.0
         private const val TRIES = 9
         private const val STATIONS = 3
+        private const val EDITIONS = 3
         private const val REST_AFTER_FAILURE_MILLIS = 600_000L
         private const val PER_ARTIST = 4
         private const val CANDIDATES = 260

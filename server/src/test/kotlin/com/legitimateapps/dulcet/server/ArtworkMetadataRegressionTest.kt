@@ -1,5 +1,13 @@
 package com.legitimateapps.dulcet.server
 
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -116,6 +124,85 @@ class ArtworkMetadataRegressionTest {
             ids.forEach {assertFalse(before.getValue(it).contentEquals(c.image(it)));blue(c.image(it));blue(c.image(it,32))}
             val stableHead=c.ctx.journal.head();c.ctx.scanner.scan(force=true)
             assertTrue(c.events(stableHead).isEmpty(),"Persisted embedded source stamps must suppress repeated notifications")
+        }
+    }
+
+    @Test fun albumWithFolderAndEmbeddedArtKeepsSameKeyEtagAndCacheFileAsFolderOnly() = testApplication {
+        Catalog().use { c ->
+            c.populate()
+            val cover = c.files[0].resolveSibling("cover.png")
+            val red = BufferedImage(300, 300, BufferedImage.TYPE_INT_RGB).let { img ->
+                ByteArrayOutputStream().also { assertTrue(ImageIO.write(img, "png", it)) }.toByteArray()
+            }
+            Files.write(cover, red)
+            c.ctx.scanner.scan()
+            val user = c.ctx.users.create("listener", "password-long", false)
+            val token = c.ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read"))
+            val albumId = c.ids(1).single { it.first == "album" }.second
+            application { dulcetModule(c.ctx) }
+
+            fun resizedFiles() = Files.walk(c.ctx.config.dataFolder.resolve("cache/art")).use { s ->
+                s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".jpg") }
+                    .map { c.ctx.config.dataFolder.relativize(it).toString() }.toList().sorted()
+            }
+            suspend fun v1Etag(): String {
+                val album = Json.parseToJsonElement(client.get("/dulcet/v1/albums/$albumId") { bearerAuth(token) }.bodyAsText()).jsonObject
+                val artId = album["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
+                return client.get("/dulcet/v1/artwork/$artId?size=256") { bearerAuth(token) }.headers[HttpHeaders.ETag]!!
+            }
+
+            val folderKey = c.ctx.artwork.original("al-$albumId", user)!!.key
+            c.ctx.artwork.image("al-$albumId", 256, user)
+            val folderCached = resizedFiles()
+            assertTrue(folderCached.isNotEmpty())
+            val folderEtag = v1Etag()
+
+            // Add embedded art to the track while leaving cover.png untouched.
+            val embeddedPic = c.root.resolve("embedded.png").also { Files.write(it, picture(0x0000ff)) }
+            Fixtures.track(c.files[0], 0.2, c.tags(1), embeddedPic)
+            c.ctx.scanner.scan(force = true)
+            assertNotNull(c.ctx.db.read { string("SELECT art_track_id FROM album WHERE id=?", albumId) })
+
+            folderCached.forEach { Files.deleteIfExists(c.ctx.config.dataFolder.resolve(it)) }
+            assertEquals(folderKey, c.ctx.artwork.original("al-$albumId", user)!!.key)
+            c.ctx.artwork.image("al-$albumId", 256, user)
+            assertEquals(folderCached, resizedFiles())
+            assertEquals(folderEtag, v1Etag())
+        }
+    }
+
+    @Test fun substituteCoverIsNotRememberedUnderPrimaryKeyWhenPrimaryCannotBeRead() {
+        Catalog().use { c ->
+            c.populate()
+            val cover = c.files[0].resolveSibling("cover.png")
+            Files.write(cover, picture(0xff0000))
+            val embeddedPic = c.root.resolve("embedded.png").also { Files.write(it, picture(0x0000ff)) }
+            Fixtures.track(c.files[0], 0.2, c.tags(1), embeddedPic)
+            c.ctx.scanner.scan()
+            val user = c.ctx.users.create("listener", "password-long", false)
+            val token = c.ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read"))
+            val principal = c.ctx.apiAuth.authenticate("Bearer $token")!!
+            val albumId = c.ids(1).single { it.first == "album" }.second
+
+            // Primary file exists (keeping its key) but cannot be read just now.
+            Files.write(cover, ByteArray(0))
+            val substitute = c.ctx.artwork.image("al-$albumId", 256, user)!!
+            blue(substitute.bytes)
+            assertEquals(com.legitimateapps.dulcet.server.media.Artwork.FALLBACK_CACHE_SECONDS, substitute.cacheSeconds)
+
+            val loaded = c.ctx.artwork.original("al-$albumId", user)!!.load()
+            blue(loaded.first.bytes)
+            assertFalse(loaded.second)
+            assertNotNull(c.ctx.apiMedia.artworkRef(albumId, principal))
+            c.ctx.db.write { }
+            assertEquals(0L, c.ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_source") })
+
+            // Once the primary cover is readable again, it is served with its normal cache lifetime.
+            Files.write(cover, picture(0xff0000))
+            val restored = c.ctx.artwork.image("al-$albumId", 256, user)!!
+            val rgb = ImageIO.read(ByteArrayInputStream(restored.bytes)).getRGB(0, 0)
+            assertTrue(((rgb shr 16) and 0xff) > 200 && (rgb and 0xff) < 30)
+            assertNull(restored.cacheSeconds)
         }
     }
 }

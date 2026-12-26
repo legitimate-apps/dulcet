@@ -16,6 +16,7 @@ internal fun authorizeRest(ctx: ServerContext, call: Call) {
     call.param(if(call.method == "getTranscodeDecision") "mediaId" else "id")?.takeIf(ctx.serviceSongs::isId)?.let { id ->
         if(call.method in setOf("getSong", "stream", "getCoverArt", "getTranscodeDecision", "getLyricsBySongId")) { ctx.serviceSongs.find(call.user.id, id) ?: throw SubsonicError.notFound("Song"); return }
     }
+    if(call.method == "getCoverArt" && call.param("id")?.let(com.legitimateapps.dulcet.server.streaming.ServiceKind::isSymbol) == true) return
     if(call.method == "getCoverArt" && call.param("id")?.let { ctx.serviceSongs.isShown(call.user.id, it) } == true) return
     when(call.method) {
         "getSong", "stream", "download", "getLyricsBySongId" -> call.param("id")?.let { requireVisible("track",it) }
