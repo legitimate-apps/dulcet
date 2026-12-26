@@ -371,9 +371,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             THEN display || ' (' || name || ')' ELSE display END FROM people me WHERE id=?""", userId)
     }
 
-    private class Visit(step: JsonObject, val origin: String, val target: String?, val words: String?, until: Long?) {
+    internal var ticketTime: () -> Long = System::currentTimeMillis
+
+    private class Visit(val issued: Long, step: JsonObject, val origin: String, val target: String?, val words: String?, until: Long?) {
         val ticket = secret(24)
-        val expires = minOf(until ?: Long.MAX_VALUE, System.currentTimeMillis() + 10 * 60_000L)
+        val expires = minOf(until ?: Long.MAX_VALUE, issued + 10 * 60_000L)
         val image = step.text("image").takeIf { step.text("type") == "progress" }
         val code = step.text("copy_text")
         private val type = step.text("type")
@@ -384,21 +386,27 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     }
 
     /** A connection being made. [relay] opens its pages on this server, for a browser that cannot reach Music Assistant. */
-    private class Flow(val id: String, val userId: String, val service: String, val before: Set<String>, val repair: String?) {
+    private inner class Flow(val id: String, val userId: String, val service: String, val before: Set<String>, val repair: String?) {
         val relay = secret(24)
-        @Volatile private var visit: Visit? = null
+        private val visits = mutableListOf<Visit>()
 
-        // A phone can fetch a scanned address twice. Polling must neither replace it nor extend its lifetime.
         @Synchronized fun observe(step: JsonObject) {
-            if (visit?.matches(step) == false) visit = null
+            if (visits.lastOrNull()?.matches(step) == false) visits.clear()
         }
 
+        // Leave time for somebody who scanned the previous code to finish on their phone.
         @Synchronized fun address(origin: String, step: JsonObject, target: String?, words: String?, until: Long?): String {
-            val page = visit?.takeIf { it.matches(step) && it.origin == origin && it.target == target } ?: Visit(step, origin, target, words, until).also { visit = it }
+            val now = ticketTime()
+            observe(step)
+            visits.removeAll { now >= it.expires }
+            val page = visits.lastOrNull { it.origin == origin && it.target == target && now - it.issued <= 5 * 60_000L }
+                ?: Visit(now, step, origin, target, words, until).also { visits.add(it) }
             return "$origin$PATH/open/${page.ticket}"
         }
 
-        fun page(ticket: String) = visit?.takeIf { it.ticket == ticket && !expired && over == null && finish == null && System.currentTimeMillis() < it.expires }
+        @Synchronized fun page(ticket: String) = visits.firstOrNull {
+            it.ticket == ticket && !expired && over == null && finish == null && ticketTime() < it.expires
+        }
 
         val began = System.currentTimeMillis()
         /** Forms without a question answered so far. */
@@ -411,7 +419,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         /** How it ended, `done` or `failed`; kept for whoever asks once more. */
         @Volatile var over: JsonObject? = null
         val expired get() = System.currentTimeMillis() - began >= FLOW_MILLIS
-        @Synchronized fun end(result: JsonObject) = over ?: result.also { over = it; visit = null }
+        @Synchronized fun end(result: JsonObject) = over ?: result.also { over = it; visits.clear() }
         @Volatile var lost = 0L
         @Volatile var finish: JsonObject? = null
         var checkingSince = 0L
@@ -824,9 +832,9 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             val page = if (call.request.httpMethod == HttpMethod.Get) flows.values.firstNotNullOfOrNull { flow ->
                 flow.page(ticket)?.let { flow to it }
             } else null
-            if (page == null) return@handle call.respondText("", status = HttpStatusCode.NotFound)
+            if (page == null) return@handle call.respondText(EXPIRED, ContentType.Text.Plain, HttpStatusCode.NotFound)
             val (flow, visit) = page
-            val person = personName(flow.userId) ?: return@handle call.respondText("", status = HttpStatusCode.NotFound)
+            val person = personName(flow.userId) ?: return@handle call.respondText(EXPIRED, ContentType.Text.Plain, HttpStatusCode.NotFound)
             val nonce = secret(18)
             call.response.header("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'nonce-$nonce'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
             call.response.header("X-Content-Type-Options", "nosniff")
@@ -893,7 +901,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             return
         }
         val text = try { flow?.takeIf { it.over == null && it.finish == null }?.let { content(it) } } catch (_: MusicAssistantFailure) { null } catch (_: SubsonicError) { null }
-        if (text == null) call.respondText("", status = HttpStatusCode.NotFound) else call.respondText(text, ContentType.Text.Html)
+        if (text == null) call.respondText(EXPIRED, ContentType.Text.Plain, HttpStatusCode.NotFound) else call.respondText(text, ContentType.Text.Html)
     }
 
     companion object {
@@ -935,6 +943,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             YOUTUBE to Browser("https://www.youtube.com/signin?next=https%3A%2F%2Fmusic.youtube.com%2F", mapOf("cookie" to "LOGIN_INFO")),
             "deezer" to Browser("https://account.deezer.com/en/login/", mapOf("arl_token" to "arl")),
         )
+        private const val EXPIRED = "Scan the code on your television again to continue."
         private const val FLOW_MILLIS = 30 * 60_000L
         private const val LOAD_MILLIS = 20_000L
         private const val LOST_MILLIS = 10_000L

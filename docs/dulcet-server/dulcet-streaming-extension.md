@@ -60,7 +60,9 @@ A picture to scan comes as `open` with the same page in `url` and `shortUrl`. It
 or SVG data image (up to 512 KiB encoded) and needs no button when there is no further address.
 
 The random ticket belongs to one step. Browsers can load it repeatedly. It returns 404 once the step
-changes, setup ends, or ten minutes pass, whichever comes first. Polling does not extend it.
+changes, setup ends, or ten minutes pass, whichever comes first. When polled after five
+minutes the server gives out a new ticket without shortening or extending the old one. Redraw the
+code when `shortUrl` changes and keep focus in place. An expired page asks for a fresh scan.
 
 Read the step again every two seconds during `open` and `wait`. `until` is when the step runs out. Answers go in
 `values`, a JSON object of field keys; send them as a form POST, never in an address. At Apple Music's `open` step

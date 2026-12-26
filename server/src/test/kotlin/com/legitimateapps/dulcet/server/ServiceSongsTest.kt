@@ -78,6 +78,8 @@ class ServiceSongsTest {
         var page = j("flow_id" to "sign-in", "type" to "external", "url" to "https://music.example/", "copy_text" to "1234")
         assistant.setup = { command, _ -> if (command in setOf("config/providers/setup", "config/flows/get")) 200 to page.toString() else null }
         val services = ctx.serviceSongs.services!!
+        var now = System.currentTimeMillis()
+        services.ticketTime = { now }
         val first = services.connect(user, "tidal", "https://home.example/music")
         val short = first.text("shortUrl")!!
         assertEquals(short, services.step(user, "sign-in", "https://home.example/music").text("shortUrl"))
@@ -87,9 +89,16 @@ class ServiceSongsTest {
             val html = client.get(path).bodyAsText()
             assertTrue("Family (listener)" in html && "1234" in html && "https://music.example/" in html)
         }
+        now += 6 * 60_000L
+        val fresh = services.step(user, "sign-in", "https://home.example/music").text("shortUrl")!!.removePrefix("https://home.example/music")
+        assertNotEquals(path, fresh)
+        assertEquals(HttpStatusCode.OK, client.get(path).status)
+        now += 4 * 60_000L
+        assertTrue("Scan" in client.get(path).bodyAsText())
+        assertEquals(HttpStatusCode.OK, client.get(fresh).status)
         page = j("type" to "progress")
         services.step(user, "sign-in", "https://home.example/music")
-        assertEquals(HttpStatusCode.NotFound, client.get(path).status)
+        assertEquals(HttpStatusCode.NotFound, client.get(fresh).status)
     }
 
     @Test fun `two performers on a compilation get their own recordings of the same title`() = station {
