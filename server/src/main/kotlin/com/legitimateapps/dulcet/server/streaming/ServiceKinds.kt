@@ -97,7 +97,7 @@ internal object ServiceWords {
     val missing = Problem("connection-missing", "No new connection appeared, so start sign-in again.")
     val approve = Problem("download-consent-required", "To play Spotify, allow the player download.")
     fun reconnect(service: String) = Problem("connection-unavailable", "Reconnect ${ServiceKind.name(service)} to restore playback.")
-    val unavailable = Problem("upstream-unavailable", "Music Assistant is unavailable, so try again in a minute.")
+    val unavailable = Problem("upstream-unavailable", "Your server's player is unavailable, so try again in a minute.")
     private val update = Problem("player-update-required", "Ask your server administrator to update the player so Spotify can play.")
 
     fun failure(error: MusicAssistantFailure) = when {
@@ -133,14 +133,17 @@ internal object ServiceWords {
         said == "soloist_pairing_not_completed" || said == "pairing_not_completed" || PAIRING in said && "in time" in said -> Problem("pairing-expired", "Pairing timed out, so choose “$PAIRING” in Spotify again.")
         TOKEN.containsMatchIn(said) || said in setOf("login_failed", "arl_rejected", "auth_failed", "playback_auth_failed") ||
             said.startsWith("Authorization failed") || said.startsWith("Login failed") || said.startsWith("Could not link") ||
-            said.startsWith("Could not sign in") || "authentication failed" in said -> Problem("sign-in-refused", "${ServiceKind.name(service)} refused sign-in, so check your account and try again.")
+            said.startsWith("Could not sign in") || said.startsWith("401,") || said.startsWith("403,") || "authentication failed" in said -> Problem("sign-in-refused", "${ServiceKind.name(service)} refused sign-in, so check your account and try again.")
         service == "spotify" && ("no Spotify playback support" in said || said.contains("soloist", ignoreCase = true) || said.contains("librespot", ignoreCase = true)) -> update
+        MACHINE.containsMatchIn(said) -> Problem("sign-in-failed", "${ServiceKind.name(service)} couldn't sign you in, so try again.")
         else -> plain(said)?.let { Problem("sign-in-failed", it) }
     }
 
     private const val PAIRING = "Music Assistant Pairing"
     private val PRODUCT = Regex("Music Assistant(?! Pairing)")
     private val TOKEN = Regex("\\b(ARL|token|credentials?)\\b", RegexOption.IGNORE_CASE)
+    /** A program's own error rather than a sentence for a person: a bare code, an address, a status, a value. */
+    private val MACHINE = Regex("^\\d{3}\\b|^\\w+$|://|='|[{}\\[\\]]|Error\\b|Exception\\b|Errno")
     private val LOG = Regex("\\s*[^.]*\\bMusic Assistant log\\b[^.]*\\.")
     private fun plain(said: String?) = said?.replace(LOG, "")?.replace(PRODUCT, "Dulcet")?.trim()?.ifEmpty { null }
 }
