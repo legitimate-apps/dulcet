@@ -8,10 +8,29 @@ enum DulcetStrings {
     static let signIn = text("account.signIn", "Sign In")
     static let playbackSettings = text("settings.playback", "Playback")
     static let downloadsStorage = text("settings.downloadsStorage", "Downloads & Storage")
+    static let streamingConnectAny = text("streaming.connectAny", "Connect a streaming service")
+    static let serviceHintStation = text("streaming.hint.station", "Hear new songs on this station")
+    static let serviceHintTitle = text("streaming.hint.title", "Hear new songs")
+    static let serviceHintConnect = text("streaming.hint.connect", "Connect a Streaming Service")
+    static let serviceHintConnectShort = text("streaming.hint.connectShort", "Connect")
+    static func serviceHintWith(_ services: String) -> String { formatted("streaming.hint.with", "with %@", services) }
+    /// The first services by name, and whether there are more; nil without any.
+    static func serviceNames(_ services: [String], most: Int) -> String? {
+        let names = services.prefix(most).map(DulcetStreamedSong.name(of:))
+        guard !names.isEmpty else { return nil }
+        return services.count > most ? formatted("streaming.hint.more", "%@ and more", names.joined(separator: ", ")) : names.formatted(.list(type: .and))
+    }
+    static let streamingWithPhone = text("streaming.withPhone", "Connect with your phone")
+    static let streamingOnPhone = text("streaming.onPhone", "or in Dulcet on your phone: Account › Streaming Services")
+    static let streamingSquare = text("streaming.square", "Square code that opens Streaming Services in Dulcet on your phone")
+    static let serviceHintStations = text("streaming.hint.stations", "Hear new songs on your stations")
     static let streamingServices = text("settings.streaming", "Streaming Services")
     static let streamingNotConnected = text("streaming.notConnected", "Not Connected")
     static let streamingDisconnect = text("streaming.disconnect", "Disconnect")
+    static func streamingDisconnectAsk(_ service: String) -> String { formatted("streaming.disconnect.ask", "Disconnect %@?", service) }
     static let streamingSignInAgain = text("streaming.signInAgain", "Sign In Again")
+    static let streamingMore = text("streaming.more", "More")
+    static let streamingUntested = text("streaming.untested", "Untested")
     static let streamingHelp = text("streaming.help", "Help")
     static func streamingConnect(_ service: String) -> String { formatted("streaming.connect", "Connect %@", service) }
     static let serverSettings = text("settings.server", "Server")
@@ -54,6 +73,14 @@ enum DulcetStrings {
     static let appName = text("app.name", "Dulcet")
     static let addToLibrary = text("action.library.add", "Add to My Library")
     static let removeFromLibrary = text("action.library.remove", "Remove from My Library")
+    static let remove = text("action.remove", "Remove")
+    static func removeFromLibraryQuestion(_ song: String) -> String {
+        formatted("library.remove.song.question", "Remove “%@” from My Library?", song)
+    }
+    static func removeFromLibraryQuestion(_ count: Int) -> String {
+        pluralized("library.remove.songs.question", fallback: "Remove %d songs from My Library?", count: count)
+    }
+    static let menuHelp = text("menu.help", "Dulcet Help")
     static let removeAlbumFromLibrary = text("action.library.removeAlbum", "Remove Album from My Library")
     static let myLibraryRefresh = text("myLibrary.refresh", "Refresh Library")
     static let myLibraryRefreshFailedTitle = text("myLibrary.refreshFailedTitle", "Couldn\u{2019}t Refresh")
@@ -92,7 +119,6 @@ enum DulcetStrings {
                   readerCount(.tracks, songs), size)
     }
     static let offlineAutomaticDownloadsOnCellular = text("offline.automaticDownloads.cellular", "Download Over Cellular")
-    static let offlineAutomaticHint = text("offline.automaticHint", "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
     static let offlineDownloads = text("offline.downloads", "Downloads")
     static let offlineStreamingCache = text("offline.streamingCache", "Streaming Cache")
     static let offlineCacheSection = text("offline.cache.section", "Cache")
@@ -103,7 +129,6 @@ enum DulcetStrings {
     static let offlineCache512MB = text("offline.cache.512mb", "512 MB")
     static let offlineCache1GB = text("offline.cache.1gb", "1 GB")
     static let offlineCache2GB = text("offline.cache.2gb", "2 GB")
-    static let offlineCacheHint = text("offline.cache.hint", "Downloaded music stays protected when the streaming cache is cleared.")
     static let offlineClearCache = text("offline.cache.clear", "Clear Streaming Cache")
     static let keepDownload = text("action.download.keep", "Keep Download")
     static let offlineStorage = text("offline.storage", "Storage")
@@ -135,6 +160,8 @@ enum DulcetStrings {
     static let homeTab = text("sidebar.home", "Home")
     static let newTab = text("sidebar.new", "New")
     static let radioTab = text("sidebar.radio", "Radio")
+    static let radioMadeForYou = text("radio.yours", "Made for You")
+    static let radioDiscovery = text("radio.discovery", "Discovery")
     static let radioNoStations = text("radio.none", "No Stations Yet")
     static let radioPlaying = text("radio.playing", "Playing")
     static let radioPaused = text("radio.paused", "Paused")
@@ -143,6 +170,10 @@ enum DulcetStrings {
     static func radioNothingToPlay(_ title: String) -> String { formatted("radio.nothing", "%@ has nothing to play right now.", title) }
     static func radioCouldNotStart(_ title: String) -> String { formatted("radio.failed", "Couldn't start %@.", title) }
     static let homeEmptyTitle = text("home.empty.title", "Nothing Played Yet")
+    static let homeScanningTitle = text("home.scanning.title", "Your Server Is Adding Music")
+    static let filterNoFavorites = text("filter.noFavorites", "No Favorites")
+    static let filterNothingDownloaded = text("filter.nothingDownloaded", "Nothing Downloaded")
+    static let filterShowAll = text("filter.showAll", "Show All")
     static let homeHearTheRest = text("home.hearTheRest", "Hear the Rest")
     static let homeBecauseYouPlayAnyone = text("home.because", "Because You Play")
     static func homeBecauseYouPlay(_ artist: String) -> String { formatted("home.becauseArtist", "Because You Play %@", artist) }
@@ -239,6 +270,7 @@ enum DulcetStrings {
     static let reconnect = text("action.reconnect", "Reconnect")
     static let tryAgain = text("action.tryAgain", "Try Again")
     static let signInAgain = text("action.signInAgain", "Sign In Again")
+    static let learnMore = text("action.learnMore", "Learn More")
     static let connectionSettings = text("action.connectionSettings", "Review Connection Settings")
     static let openCertificateHelp = text("action.certificateHelp", "Open CA Installation Guide")
     static let openLocalNetworkSettings = text("action.localNetworkSettings", "Open Settings")
@@ -327,8 +359,6 @@ enum DulcetStrings {
     static let controlOn = text("control.on", "On")
     static let controlOff = text("control.off", "Off")
     static let buffering = text("player.buffering", "Buffering…")
-    static let paused = text("player.paused", "Paused")
-    static let readyToPlay = text("player.ready", "Ready to play")
     static let favorite = text("action.favorite", "Add to Favorites")
     static let unfavorite = text("action.unfavorite", "Remove from Favorites")
     static let volume = text("action.volume", "Volume")
@@ -434,6 +464,12 @@ enum DulcetStrings {
     static let savedServers = text("account.savedServers.title", "Servers")
     static let currentServer = text("account.savedServers.current", "Current server")
     static let addServer = text("account.savedServers.add", "Add Server")
+    static let plainHTTPOfferTitle = text("account.plainHTTP.title", "Connect Without Encryption?")
+    static let plainHTTPOfferConnect = text("account.plainHTTP.connect", "Connect")
+    static func plainHTTPOfferBody(_ address: String) -> String {
+        formatted("account.plainHTTP.body", "%@ has no encrypted connection. Others on this network could listen in and get into your account. Connect only if this is your server at home.",
+                  address.replacingOccurrences(of: "http://", with: ""))
+    }
     static let serverReplacementTitle = text("account.replace.confirm.title", "Replace This Server’s Local Data?")
     static let serverReplacementAction = text("account.replace.confirm.action", "Remove Downloads and Connect")
     static func serverReplacementBody(downloadCount: Int) -> String {
@@ -442,11 +478,13 @@ enum DulcetStrings {
     static let tvTextEntryHint = text("account.connect.tv.textEntryHint", "Select a field to enter text with the Apple TV keyboard or a nearby Apple device.")
     static let signOut = text("account.remove.action", "Sign Out")
     static let signOutConfirmationTitle = text("account.remove.confirm.title", "Sign Out of This Server?")
-    static let signOutConfirmationBody = text("account.remove.confirm.body", "Dulcet will delete this account’s Keychain credential and clear its loaded library from this app.")
+    static func signOutConfirmationBody(downloads: Int) -> String {
+        downloads == 1 ? text("account.remove.confirm.body.one", "Its download will be removed from this device.")
+            : formatted("account.remove.confirm.body.many", "Its %@ downloads will be removed from this device.", groupedNumber(downloads))
+    }
     static let signingOut = text("account.remove.progress.title", "Signing out…")
-    static let signingOutBody = text("account.remove.progress.body", "Dulcet is deleting the saved credential before clearing account data.")
     static let signOutErrorTitle = text("account.remove.error.title", "Dulcet Couldn’t Finish Signing Out")
-    static let signOutErrorBody = text("account.remove.error.body", "The account is still connected and its loaded library has not been cleared.")
+    static let signOutErrorBody = text("account.remove.error.body", "You’re still signed in.")
     static let keepAccount = text("account.remove.keep", "Keep Account")
     static func signOutConfirmationTitle(_ address: String) -> String {
         formatted("account.remove.confirm.titleNamed", "Sign Out of %@?", address)
@@ -459,13 +497,8 @@ enum DulcetStrings {
     static let streamingQualityLimitedNetworks = text("settings.streamingQuality.limitedNetworks", "Streaming on Limited Networks")
     static let downloadQualityRow = text("settings.downloadQuality.row", "Downloads")
     static let streamingQualityLimitedFootnote = text("settings.streamingQuality.limitedFootnote", "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song.")
-    static let streamingQualityFootnote = text("settings.streamingQuality.footnote", "Changes apply to the next song.")
     static let streamingQualityAutomatic = text("settings.streamingQuality.automatic", "Automatic")
     static let streamingQualityAutomaticFootnote = text("settings.streamingQuality.automaticFootnote", "Automatic plays the original when your connection can keep up, and a lighter version when it can't.")
-    static let audioQualityDownloadsFootnote = text("settings.audioQuality.downloadsFootnote", "Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.")
-    static let audioQualityLimitedDownloadsFootnote = text("settings.audioQuality.limitedDownloadsFootnote", "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.")
-    static let audioQualityAutomaticDownloadsFootnote = text("settings.audioQuality.automaticDownloadsFootnote", "Automatic plays the original when your connection can keep up, and a lighter version when it can't. Download quality is for new downloads. Songs already on this device stay as they are.")
-    static let audioQualityOnlyDownloadsFootnote = text("settings.audioQuality.onlyDownloadsFootnote", "Download quality is for new downloads. Songs already on this device stay as they are.")
     static let streamingQualityOriginal = text("settings.streamingQuality.original", "Original")
     static func streamingQualityKbps(_ kbps: Int) -> String {
         formatted("settings.streamingQuality.kbps", "%@ kbps", String(kbps))
@@ -601,7 +634,7 @@ enum DulcetStrings {
     static let crossfadeTitle = text("settings.crossfade.title", "Crossfade")
     static let crossfadeOff = text("settings.crossfade.off", "Off")
     static let equalizer = text("settings.equalizer", "EQ")
-    static let equalizerFootnote = text("settings.equalizerFootnote", "EQ doesn’t apply to songs playing in Dolby Atmos.")
+    static let siri = text("settings.siri", "Siri")
     static let soundCheck = text("settings.soundCheck", "Sound Check")
     static let soundCheckFootnote = text("settings.soundCheckFootnote", "Evens out volume between songs.")
     static let dolbyAtmos = text("settings.dolbyAtmos.title", "Dolby Atmos")
@@ -817,11 +850,25 @@ enum DulcetStrings {
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
     static let readerFavorites = text("reader.section.favorites", "Favorites")
     static let readerSongs = text("reader.section.songs", "Songs")
-    static let readerRecentlyAdded = text("reader.home.recentlyAdded", "Recently Added")
-    static let readerRecentlyPlayed = text("reader.home.recentlyPlayed", "Recently Played")
-    static let readerMostPlayed = text("reader.home.mostPlayed", "Most Played")
     static let readerSortBy = text("reader.sort", "Sort By")
     static let readerSortTitle = text("reader.sort.title", "Title")
+    static let getInfo = text("action.getInfo", "Get Info")
+    static let infoTrack = text("info.track", "Track")
+    static let infoDisc = text("info.disc", "Disc")
+    static let infoYear = text("info.year", "Year")
+    static let infoComposer = text("info.composer", "Composer")
+    static let infoAdded = text("info.added", "Date Added")
+    static let infoKind = text("info.kind", "Kind")
+    static let infoBitRate = text("info.bitRate", "Bit Rate")
+    static let infoSampleRate = text("info.sampleRate", "Sample Rate")
+    static let infoBitDepth = text("info.bitDepth", "Bit Depth")
+    static let infoChannels = text("info.channels", "Channels")
+    static let infoMono = text("info.mono", "Mono")
+    static let infoStereo = text("info.stereo", "Stereo")
+    static let infoSize = text("info.size", "Size")
+    static let infoComment = text("info.comment", "Comments")
+    static func infoKbps(_ rate: Int) -> String { formatted("info.kbps", "%lld kbps", rate) }
+    static func infoBits(_ depth: Int) -> String { formatted("info.bits", "%lld-bit", depth) }
     static let songColumnTime = text("songs.column.time", "Time")
     static let songColumnGenre = text("songs.column.genre", "Genre")
     static let songColumnPlays = text("songs.column.plays", "Plays")
@@ -845,8 +892,9 @@ enum DulcetStrings {
     static func readerRefreshFailed(_ reason: String) -> String {
         formatted("reader.page.refreshFailed", "Couldn\u{2019}t refresh \u{00B7} %@", reason)
     }
-    static let readerPageSignInRefused = text("reader.page.signInRefused", "Your sign-in wasn\u{2019}t accepted")
+    static let readerPageSignInRefused = text("reader.page.signInRefused", "Sign-in wasn\u{2019}t accepted")
     static let readerPageDeviceRemoved = text("reader.page.deviceRemoved", "This device was removed")
+    static let readerPageDifferentServer = text("reader.page.differentServer", "A different server answered")
     static let readerPageServerUnreachable = text("reader.page.serverUnreachable", "Can\u{2019}t reach your server")
     static let readerErrorUnreachable = text("reader.error.unreachable", "couldn\u{2019}t reach your server")
     static let readerErrorTimeout = text("reader.error.timeout", "your server didn\u{2019}t answer in time")
@@ -1034,7 +1082,7 @@ enum DulcetStrings {
         case .forbidden: readerErrorForbidden
         case .serverBusy: readerErrorBusy
         case .tlsUntrusted, .security: readerErrorTLS
-        case .serverIdentityChanged: "The server at this address has changed. Open Account to review the connection."
+        case .serverIdentityChanged: "a different server answers at your server’s address"
         case .notFound: readerErrorNotFound
         case .internalFailure, .closed: readerReasonInternal
         case .protocol, .server, .playback, .input, .capability: readerErrorServer
@@ -1209,6 +1257,7 @@ enum DulcetReaderCountKind {
 
 enum DulcetLinks {
     static let privacyPolicy = URL(string: "https://getdulcet.com/privacy")!
+    static let support = URL(string: "https://getdulcet.com/support")!
     /// Apple's standard licence agreement, which covers every app that brings none of its own.
     static let termsOfUse = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
     /// The App Store's own page for changing and cancelling subscriptions. A Mac opens it, because
@@ -1242,6 +1291,15 @@ enum DulcetLinks {
 // MARK: Letting another device in
 
 extension DulcetStrings {
+    static let demoTry = text("demo.try", "Try with Demo Music")
+    static let demoNote = text("demo.note", "14 free albums. No server needed.")
+    static let demoName = text("demo.name", "Demo Music")
+    static let demoEnd = text("demo.end", "Connect Your Server")
+    static let demoFull = text("demo.full", "The demo is full right now. Try again later.")
+    static let demoOver = text("demo.over", "This demo has ended.")
+    static let demoUnreachable = text("demo.unreachable", "Can’t reach the demo. Check your internet connection.")
+    static let demoRandom = text("demo.random", "Explore")
+    static let demoNewest = text("demo.newest", "New")
     static let joinTitle = text("join.title", "Sign In with Another Device")
     static let joinNote = text("join.note", "If Dulcet is already signed in on another device, you only need a six-digit code.")
     static let joinOpenThere = text("join.open", "On the device that’s signed in, open Account in Dulcet and choose Add a Device.")
@@ -1261,6 +1319,7 @@ extension DulcetStrings {
     static let joinPanelTitle = text("join.panel.title", "Already have Dulcet on another device?")
     static let joinPanelBody = text("join.panel.body", "Open Account there and choose Add a Device. Scan this, or type the code.")
     static let joinPanelQR = text("join.panel.qr", "Square code for Dulcet on your other device")
+    static let joinNewCode = text("join.newCode", "New Code")
     static let joinContinueThere = text("join.continueThere", "Continue on your other device")
     static let joinTooManyTries = text("join.tooManyTries", "That wasn’t the code. Check that you chose the right device.")
     static let joinYourOtherDevice = text("join.yourOtherDevice", "your other device")
@@ -1308,6 +1367,7 @@ extension DulcetStrings {
     static func joinRefused(_ this: String, by other: String) -> String { formatted("join.refused", "This %1$@ wasn’t let in on %2$@.", this, other) }
     static func joinOtherServer(_ this: String) -> String { formatted("join.otherServer", "Something else answers at your server’s address. Connect this %@ to the same Wi-Fi as your other device, then try again.", this) }
     static func joinSignInAgain(_ this: String) -> String { formatted("join.add.signInAgain", "Your server no longer accepts this %@, so it can’t let anybody in. Sign in again on it first.", this) }
+    static func joinSignInFirst(_ this: String) -> String { formatted("join.add.signInFirst", "To let a new device in, sign in on this %@ first. Then scan its code again.", this) }
     static func joinServerSilent(_ this: String) -> String { formatted("join.serverSilent", "This %@ can’t reach your server right now, so it can’t let anybody in. Check that the server is on, then try again.", this) }
     static func joinNoNetwork(_ this: String) -> String { formatted("join.noNetwork", "Connect this %@ to your home network, and a code for it comes up here.", this) }
     static func joinServerNotReached(_ this: String) -> String { formatted("join.serverNotReached", "This %@ can’t reach your server. Check that both devices are on the same Wi-Fi.", this) }
@@ -1325,6 +1385,13 @@ extension DulcetStrings {
     static func deviceLetInBy(_ device: String, on date: String) -> String { formatted("devices.letInBy", "Let in by %1$@ on %2$@", device, date) }
     static func deviceLetIn(_ date: String) -> String { formatted("devices.letIn", "Let in on %@", date) }
     static func deviceLastUsed(_ when: String) -> String { formatted("devices.lastUsed", "Last used %@", when) }
+    static let newDeviceKeep = text("devices.new.keep", "It’s Mine")
+    static func newDevice(_ name: String?) -> String { formatted("devices.new.title", "New Device: %@", name ?? "") }
+    static func newDeviceBody(_ device: DulcetOwnDevice, as username: String) -> String {
+        let on = device.added?.formatted(date: .abbreviated, time: .omitted) ?? ""
+        return if let by = device.letInBy { formatted("devices.new.body.by", "%1$@ let it in on %2$@. It’s signed in as %3$@. If you don’t know it, remove it.", by, on, username) } else {
+            formatted("devices.new.body", "It was let in on %1$@ and is signed in as %2$@. If you don’t know it, remove it.", on, username) }
+    }
     static func removeDeviceQuestion(_ device: String?) -> String { formatted("devices.remove.question", "Remove %@?", device ?? "") }
     static func removeDeviceSpoken(_ device: String) -> String { "\(removeDevice), \(device)" }
     static var addDeviceMenu: String { "\(addDevice)…" }

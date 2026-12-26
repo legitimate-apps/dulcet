@@ -173,8 +173,27 @@ enum DulcetAppleProduction {
         // One Dolby Atmos setting: Settings writes it, playback decides each song from it (§29.4).
         let dolbyAtmos = DulcetCoreDolbyAtmos()
         playbackController.dolbyAtmos = dolbyAtmos
+        let keychain = credentialStore as? DulcetKeychainCredentialStore
+        let downloadRoot = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Dulcet/Downloads", isDirectory: true).path
+        keychain?.trackRemovals(hasRows: { old in
+            let count = AppleMediaBindingClient.shared.accountRowCount(databaseName: databaseName, providerInstanceId: old)
+            return count < 0 ? nil : count > 0
+        }, cleanFiles: { old, names in
+            let artworkGone = await artworkFetcher.removeRetiredArtwork(serverID: old)
+            let downloadsGone = await Task.detached(priority: .utility) {
+                let removed = AppleMediaBindingClient.shared.deleteRetiredFiles(downloadRootPath: downloadRoot, names: names)
+                #if os(macOS) || os(iOS)
+                return DulcetCoreDownloadController.removeRetiredDeliveries(root: downloadRoot, serverID: old, names: names) && removed
+                #else
+                return removed
+                #endif
+            }.value
+            return artworkGone && downloadsGone
+        })
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
         _ = connections.restore()
+        connections.restoreOtherSavedLater()
         let reachability = DulcetNetworkReachability()
         let librarySession = DulcetLibrarySession(
             factory: DulcetCoreLibraryReaderFactory(
@@ -212,8 +231,14 @@ enum DulcetAppleProduction {
         playbackController.onPlaybackTransportRecovery = { [weak librarySession] in
             librarySession?.retryConnectionForPlayback()
         }
+        playbackController.onAutoplayTransportRecovery = { [weak librarySession] in
+            librarySession?.retryConnectionForAutoplay()
+        }
         playbackController.onPlaybackGaveUpOnServer = { [weak librarySession] in
             librarySession?.checkConnectionAfterPlaybackFailure()
+        }
+        playbackController.isMeteredBackground = { [weak librarySession] in
+            librarySession?.isMeteredBackground == true
         }
         reachability.onPlaybackPathChange = { [weak playbackController] reachable, changed in
             if reachable && changed {
@@ -359,16 +384,29 @@ enum DulcetAppleProduction {
                 let count = Int(AppleMediaBindingClient.shared.downloadCount(databaseName: databaseName, providerInstanceId: id))
                 return count >= 0 ? count : nil
             },
-            removeSavedAccountData: { id in
+            countAccountPendingChanges: { id in
+                let count = AppleMediaBindingClient.shared.pendingChangeCount(databaseName: databaseName, providerInstanceId: id)
+                return count >= 0 ? count : nil
+            },
+            removeSavedAccountData: { id, beginDeletion in
+                @MainActor func begin() -> Int64 {
+                    let timeout = beginDeletion()
+                    guard timeout > 0, let keychain else { return timeout }
+                    guard let names = AppleMediaBindingClient.shared.retiringDownloads(databaseName: databaseName, providerInstanceId: id)
+                    else { return 0 }
+                    do { try keychain.beginDeletion(id, downloads: names) } catch { return 0 }
+                    return timeout
+                }
                 #if os(macOS) || os(iOS)
                 if let downloads = downloads as? DulcetCoreDownloadController {
-                    return await downloads.removeSavedAccountData(providerInstanceID: id)
+                    return await downloads.removeSavedAccountData(providerInstanceID: id, deferFiles: keychain != nil, beginDeletion: { begin() })
                 }
                 #endif
-                let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("Dulcet/Downloads", isDirectory: true)
                 return AppleMediaBindingClient.shared.removeAccountData(databaseName: databaseName,
-                    downloadRootPath: root.path, providerInstanceId: id)
+                    downloadRootPath: downloadRoot, providerInstanceId: id, timeoutMillis: begin(), deferFiles: keychain != nil)
+            },
+            prepareSavedServerRoutes: { id in
+                connections.restoreSavedServerIfNeeded(id)
             }
         )
         playbackController.loadSystemArtwork = { [weak accountSource] request, completion in
@@ -381,8 +419,20 @@ enum DulcetAppleProduction {
         }
         accountSource.onArtworkReplaced = { [weak playbackController] in playbackController?.systemArtworkWasReplaced($0) }
         let store = DulcetPresentationStore(source: accountSource)
+        playbackController.onRemotePlaybackChoice = { [weak store] in store?.notePlaybackChoice() }
+        store.onPendingPlaybackChoice = { [weak playbackController] in playbackController?.stopWaitingForAutoplay() }
         DulcetSystemActions.shared.store = store
         store.keepQueueGoing(in: .standard)
+        accountSource.onProtectedDataAvailable = { [weak store] in
+            streamingQuality.restorePreference()
+            store?.streamingQualitySetting = streamingQuality
+            #if os(macOS) || os(iOS)
+            downloadQuality.restoreQuality()
+            store?.downloadQualitySetting = downloadQuality
+            (downloads as? DulcetCoreDownloadController)?.restoreDownloadSettings()
+            #endif
+            store?.keepQueueGoing(in: .standard)
+        }
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections
@@ -396,6 +446,7 @@ enum DulcetAppleProduction {
         store.streamingQualitySetting = streamingQuality
         #if os(macOS)
         store.playerVolume.apply = { [weak playbackController] in playbackController?.setOutputGain($0) }
+        store.songInfo.read = { [weak playbackController] in playbackController?.readSongFile($0, $1) }
         #endif
         #if os(macOS) || os(iOS)
         store.downloadQualitySetting = downloadQuality
@@ -820,7 +871,7 @@ final class DulcetCoreServerSearch: DulcetServerSearching {
             trackCount: Int32(request.trackCount),
             trackOffset: Int32(request.trackOffset)
         )
-        let operation = client.startSearch(request: coreRequest) { outcome in
+        let operation = client.startSearch(request: coreRequest, authority: authority) { outcome in
             guard authority.authorized else { completion(.cancelled); return }
             if let page = outcome.page {
                 completion(.loaded(DulcetSearchPage(
@@ -997,13 +1048,30 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
         _ request: DulcetAccountConnectRequest,
         completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
     ) -> any DulcetAccountConnectOperation {
+        connect(request, savedIdentity: "", typed: true, completion: completion)
+    }
+
+    func connectAgain(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
+        connect(request, savedIdentity: savedIdentity, typed: false, completion: completion)
+    }
+
+    private func connect(
+        _ request: DulcetAccountConnectRequest,
+        savedIdentity: String,
+        typed: Bool,
+        completion: @escaping @MainActor (DulcetAccountConnectOutcome) -> Void
+    ) -> any DulcetAccountConnectOperation {
         let coreRequest = AccountConnectionRequest(
             serverUrl: request.serverURL,
             username: request.username,
             password: request.password,
             allowLocalHttp: request.allowLocalHTTP
         )
-        let operation = client.startConnect(request: coreRequest) { outcome in
+        let operation = client.startConnect(request: coreRequest, savedIdentity: savedIdentity, typed: typed) { outcome in
             if let account = outcome.account {
                 completion(.connected(DulcetConnectedAccountSummary(
                     serverName: DulcetServerDisplayName.name(
@@ -1061,7 +1129,8 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
             title: presentation.title, message: presentation.message,
             recovery: presentation.recovery, targetHost: presentation.targetHost,
             automaticRetryFloor: outcome.automaticRetryFloorMilliseconds >= 0
-                ? .milliseconds(outcome.automaticRetryFloorMilliseconds) : nil
+                ? .milliseconds(outcome.automaticRetryFloorMilliseconds) : nil,
+            plainHTTPAddress: outcome.plainHttpAddress
         )
     }
 }
@@ -1159,6 +1228,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         _ query: DulcetLibraryQuery,
         onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
     ) -> any DulcetLibraryWindowSubscribing {
+        subscribeWindow(query, forCar: false, onPublication: onPublication)
+    }
+
+    func subscribeWindow(
+        _ query: DulcetLibraryQuery,
+        forCar: Bool,
+        onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
+    ) -> any DulcetLibraryWindowSubscribing {
         let listener = DulcetCoreWindowListener { [weak self] publication in
             // Reconcile after live metadata changes; local download status publications do not
             // enqueue the whole personal library again.
@@ -1170,6 +1247,7 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         }
         let subscription = client.subscribeLibraryWindow(
             request: Self.request(query),
+            forCar: forCar,
             listener: listener
         )
         return DulcetCoreWindowSubscription(subscription: subscription, listener: listener)
@@ -1271,7 +1349,19 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     }
 
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
-        let operation = client.reconnect { connection in
+        reconnect(onlyCar: false, completion: completion)
+    }
+
+    func reconnect(onlyCar: Bool, completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        let operation = client.reconnect(onlyCar: onlyCar) { connection in
+            let copy = Self.copy(connection, revalidatesMyLibrary: !onlyCar)
+            MainActor.assumeIsolated { completion(copy) }
+        }
+        return DulcetCoreReaderCancellable(listener: nil) { operation.cancel() }
+    }
+
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        let operation = client.submitPendingChanges { connection in
             let copy = Self.copy(connection)
             MainActor.assumeIsolated { completion(copy) }
         }
@@ -1296,8 +1386,12 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     }
 
     func networkPathRestored() {
+        networkPathRestored(onlyCar: false)
+    }
+
+    func networkPathRestored(onlyCar: Bool) {
         attemptedOfflineHydration = []
-        client.networkPathRestored()
+        client.networkPathRestored(onlyCar: onlyCar)
         myLibraryClient?.refreshLocal()
     }
 
@@ -1327,12 +1421,13 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         }
     }
 
-    nonisolated static func copy(_ connection: AppleLibraryReaderConnection) -> DulcetReaderConnection {
+    nonisolated static func copy(_ connection: AppleLibraryReaderConnection, revalidatesMyLibrary: Bool = false) -> DulcetReaderConnection {
         DulcetReaderConnection(
             epochKnown: connection.epochKnown,
             serverReportsNoEpoch: connection.serverReportsNoEpoch,
             discardedPendingChanges: connection.discardedPendingChanges,
-            errorKind: connection.errorKind
+            errorKind: connection.errorKind,
+            revalidatesMyLibrary: revalidatesMyLibrary
         )
     }
 
@@ -1510,13 +1605,22 @@ private final class DulcetCoreWindowListener: NSObject, AppleLibraryWindowListen
 
 private final class DulcetCoreSearchListener: NSObject, AppleLibrarySearchListener, @unchecked Sendable {
     private let handler: @MainActor (DulcetReaderSearchPublication) -> Void
+    private let lock = NSLock()
+    private var prepared: [Int32: DulcetReaderSearchPublication] = [:]
 
     init(handler: @escaping @MainActor (DulcetReaderSearchPublication) -> Void) {
         self.handler = handler
     }
 
-    func onSearchPublication(publication: AppleLibrarySearchPublication) {
+    func prepareSearchPublication(publication: AppleLibrarySearchPublication) {
         let copy = DulcetCoreLibraryReader.copy(publication)
+        lock.withLock { prepared[publication.sequence] = copy }
+    }
+
+    func onSearchPublication(publication: AppleLibrarySearchPublication) {
+        // A subscription opened on a closed client gets an empty answer without visiting the reader.
+        let copy = lock.withLock { prepared.removeValue(forKey: publication.sequence) }
+            ?? DulcetCoreLibraryReader.copy(publication)
         MainActor.assumeIsolated { handler(copy) }
     }
 }
@@ -1559,6 +1663,7 @@ private final class DulcetCoreWindowSubscription: DulcetLibraryWindowSubscribing
     func jumpToPositions(first: Int, last: Int) {
         subscription.jumpToPositions(first: Int32(clamping: first), last: Int32(clamping: last))
     }
+    func setCovered(_ covered: Bool) { subscription.setCovered(value: covered) }
     func setViewport(first: Int, last: Int) {
         subscription.setViewport(first: Int32(clamping: first), last: Int32(clamping: last))
     }
@@ -1605,6 +1710,7 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
     /// The route last reported, not the whole path: an interface the path does not use blinking
     /// beside the one it does is not a change (§16.14, round 18).
     private var previousRoute: DulcetRouteKey?
+    private var lastUsableRoute: DulcetRouteKey?
     private var deliverPath: (@Sendable (NWPath) -> Void)?
     var onDownloadPathChange: (@MainActor (Bool, Bool, Bool) -> Void)?
     var onPlaybackPathChange: (@MainActor (Bool, Bool) -> Void)?
@@ -1632,7 +1738,13 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
                 let handoff = changed && self.previousRoute?.status == .satisfied && reachable
                 if changed {
                     self.previousRoute = route
-                    ConnectionNetworkEvents.shared.networkChanged()
+                    if route.status == .satisfied {
+                        let isOther = self.lastUsableRoute.map { !route.isSameNetwork(as: $0) } == true
+                        self.lastUsableRoute = route
+                        if isOther { ConnectionNetworkEvents.shared.networkChanged() } else { ConnectionNetworkEvents.shared.topologyChanged() }
+                    } else {
+                        ConnectionNetworkEvents.shared.topologyChanged()
+                    }
                 }
                 DulcetReachabilityLog.write("path \(report)")
                 self.onDownloadPathChange?(reachable, downloadRestricted, changed)
@@ -1719,33 +1831,7 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
     /// The route of a path as a comparable key (§16.14). Only what the path uses, plus its
     /// gateways: the cellular interface that blinks beside working Wi-Fi is not part of it.
     private nonisolated static func route(of path: NWPath) -> DulcetRouteKey {
-        let kinds: [(NWInterface.InterfaceType, DulcetRouteKey.Interface.Kind)] = [
-            (.wifi, .wifi), (.wiredEthernet, .wiredEthernet), (.cellular, .cellular),
-            (.loopback, .loopback), (.other, .other),
-        ]
-        func kind(of type: NWInterface.InterfaceType) -> DulcetRouteKey.Interface.Kind {
-            kinds.first { $0.0 == type }?.1 ?? .other
-        }
-        let status: DulcetRouteKey.Status
-        switch path.status {
-        case .satisfied: status = .satisfied
-        case .unsatisfied: status = .unsatisfied
-        case .requiresConnection: status = .requiresConnection
-        @unknown default: status = .unknown
-        }
-        return DulcetRouteKey(
-            status: status,
-            availableInterfaces: path.availableInterfaces.map {
-                DulcetRouteKey.Interface(kind: kind(of: $0.type), name: $0.name)
-            },
-            usesInterfaceKind: { wanted in
-                guard let type = kinds.first(where: { $0.1 == wanted })?.0 else { return false }
-                return path.usesInterfaceType(type)
-            },
-            isConstrained: path.isConstrained,
-            isExpensive: path.isExpensive,
-            gateways: path.gateways.map { "\($0)" }
-        )
+        DulcetRouteKey(path: path)
     }
 }
 
@@ -1759,12 +1845,14 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
     private var operation: (any ApplePlaybackWireOperation)?
     private let localAccess = DulcetConnectionAccessPresentation()
     private var selectionObserver: (id: UUID, changed: @MainActor () -> Void)?
+    private var restoredServerIDs: Set<String> = []
+    private var backgroundRestoreTask: Task<Void, Never>?
     init(databaseName: String, credentialStore: any DulcetProviderInstanceCredentialStoring) {
         self.databaseName = databaseName; self.credentialStore = credentialStore
         client = AppleConnectionsClient(databaseName: databaseName)
     }
     private func saved() -> (String, DulcetAccountConnectRequest, String)? {
-        guard let id = credentialStore.providerInstanceID, let request = try? credentialStore.load() else { return nil }
+        guard let request = try? credentialStore.load(), let id = credentialStore.providerInstanceID else { return nil }
         let identity = AppleMediaBindingClient.shared.acceptedServerIdentity(databaseName: databaseName, providerInstanceId: id)
             ?? (credentialStore as? any DulcetSavedServerCredentialStoring)?.serverIdentity ?? ""
         return (id, request, identity)
@@ -1790,8 +1878,34 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
     }
     func restore() -> DulcetConnectionsState? {
         guard let (id, request, identity) = saved() else { return nil }
+        restoredServerIDs.insert(id)
         return state(client.restore(accountId: id, anchorUrl: request.serverURL, username: request.username,
             serverIdentity: identity), ownership: ownership((id, request, identity)), request: request)
+    }
+    func restoreSavedServerIfNeeded(_ id: String) {
+        guard !restoredServerIDs.contains(id),
+              let multi = credentialStore as? any DulcetSavedServerCredentialStoring else { return }
+        let principal: (serverURL: String, username: String)? = (try? multi.load(providerInstanceID: id)).map { ($0.serverURL, $0.username) }
+            ?? AppleMediaBindingClient.shared.savedPrincipal(databaseName: databaseName, providerInstanceId: id).map { ($0.serverUrl, $0.username) }
+        guard let principal else { return }
+        restoredServerIDs.insert(id)
+        let identity = AppleMediaBindingClient.shared.acceptedServerIdentity(databaseName: databaseName, providerInstanceId: id)
+            ?? (try? multi.serverIdentity(providerInstanceID: id)) ?? ""
+        _ = client.restore(accountId: id, anchorUrl: principal.serverURL, username: principal.username, serverIdentity: identity)
+    }
+    func restoreOtherSavedLater() {
+        guard let multi = credentialStore as? any DulcetSavedServerCredentialStoring else { return }
+        let otherIDs = multi.savedProviderInstanceIDs.filter { !restoredServerIDs.contains($0) }
+        guard !otherIDs.isEmpty else { return }
+        backgroundRestoreTask?.cancel()
+        backgroundRestoreTask = Task(priority: .utility) { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            for id in otherIDs {
+                guard let self, !Task.isCancelled else { return }
+                await Task.yield()
+                self.restoreSavedServerIfNeeded(id)
+            }
+        }
     }
     func observeSelection(_ changed: @escaping @MainActor () -> Void) -> (any DulcetAccountConnectOperation)? {
         let id = UUID()

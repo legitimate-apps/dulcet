@@ -14,8 +14,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlin.math.abs
+import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 
 public enum class SearchResultType {
     Track,
@@ -40,6 +42,7 @@ public data class SearchResultItem(
     val atmos: Boolean = false,
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
+    val sourceBitRateKbps: Int? = null,
 )
 
 public data class SearchPageRequest(
@@ -97,6 +100,7 @@ internal data class SearchEndpointResponse(
     val statusCode: Int,
     val body: String,
     val redactedUrl: String,
+    val retryAfter: String? = null,
 )
 
 internal fun interface SearchEndpointTransport {
@@ -122,8 +126,9 @@ public class ServerSearch private constructor(
         val transport = transportFactory(request)
         return try {
             val response = transport.request(request.parameters())
+            readBusyStatus(response.statusCode, response.retryAfter, response.body)?.let { throw SearchRequestFailure(it) }
             val envelope = parseSearchEnvelope(response.body)
-                ?: throw SearchRequestFailure(DomainError.Protocol.MalformedEnvelope)
+                ?: throw SearchRequestFailure(statusWithoutEnvelope(response.statusCode, response.retryAfter))
             if (envelope.status != "ok") {
                 val error = envelope.payload["error"] as? JsonObject
                 val code = error.searchInt("code") ?: -1
@@ -137,6 +142,10 @@ public class ServerSearch private constructor(
                 )
             }
             val parsed = parseResults(request.providerInstanceId, envelope.payload)
+            KnownSourceBitRates.shared.rememberAll(
+                request.providerInstanceId,
+                parsed.tracks.mapNotNull { t -> t.sourceBitRateKbps?.let { t.id.rawId to it } },
+            )
             SearchPageResult.Loaded(
                 SearchPage(
                     results = rankResults(request.query, parsed.all),
@@ -383,7 +392,18 @@ internal class LibrarySearchSession(
     private val library: () -> MyLibrarySearchable? = { null },
 ) {
     private val cache: BoundSeenCache get() = reader.cache
-    private val local = SeenCacheSearch(reader.cache, reader.downloads)
+    private val local = SeenCacheSearch(reader.cache, ::localTrackIds)
+    private var localTracks: Set<String>? = null
+    private var downloadRevision = reader.downloadRevision
+
+    /** Typing and the server's answer share one check of the files until the downloads change. */
+    private fun localTrackIds(): Set<String> {
+        if (downloadRevision != reader.downloadRevision) {
+            downloadRevision = reader.downloadRevision
+            localTracks = null
+        }
+        return localTracks ?: reader.downloads.localTrackRawIds(cache.serverId).also { localTracks = it }
+    }
 
     /** Dulcet Server answers one letter with the best-known names that begin with it; others with whatever holds it. */
     private val minimumServerQueryLength: Int get() = if (reader.listsSongsByTitle) 1 else config.minimumServerQueryLength
@@ -391,6 +411,9 @@ internal class LibrarySearchSession(
     private var generation = 0L
     private var serverJob: Job? = null
     private var issuedOnPath: Long? = null
+    private var busyUntil: ComparableTimeMark? = null
+    private var lyricsOwed = false
+    private val authorized = reader.captureRequestAuthorization()
 
     /** Says `deviceServerFailed(timeout)` if [serverJob]'s answer is not in by the deadline. */
     private var deadlineJob: Job? = null
@@ -422,10 +445,14 @@ internal class LibrarySearchSession(
     val isClosed: Boolean get() = closed
 
     /** One keystroke: publishes the device's rows and schedules the server's. Returns false on a local failure. */
-    fun updateQuery(value: String, checkCurrent: () -> Unit = {}): Boolean {
+    fun updateQuery(
+        value: String,
+        typedAt: TimeMark = reader.config.monotonic.markNow(),
+        checkCurrent: () -> Unit = {},
+    ): Boolean {
         reader.checkConfined()
         try {
-            query(value, checkCurrent)
+            query(value, typedAt, checkCurrent)
             return true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -434,11 +461,16 @@ internal class LibrarySearchSession(
         }
     }
 
-    private fun query(value: String, checkCurrent: () -> Unit = {}) {
+    private fun query(
+        value: String,
+        typedAt: TimeMark = reader.config.monotonic.markNow(),
+        checkCurrent: () -> Unit = {},
+    ) {
         if (closed) return
         checkCurrent()
         generation += 1
         cancelServerRead()
+        lyricsOwed = false
         text = value
         val trimmed = value.trim()
         val mine = library()
@@ -473,11 +505,11 @@ internal class LibrarySearchSession(
         if (!asksServer(trimmed)) return
         val submitted = generation
         serverJob = reader.scope.launch {
-            delay(config.debounceMillis)
+            delay(config.debounceMillis - typedAt.elapsedNow().inWholeMilliseconds)
             if (submitted != generation || closed) return@launch
             startDeadline(submitted)
             readPage(trimmed, submitted) { outcome ->
-                adopt(outcome, device) { local, server -> mergeSearchResults(local, server) }
+                adopt(outcome, items, ::mergeSearchResults)
             }
         }
     }
@@ -578,11 +610,26 @@ internal class LibrarySearchSession(
         }
     }
 
+    /** Reapply the recording choices to the current answer without disturbing a request in flight. */
+    private fun refreshDeviceMatches() {
+        val device = local.search(text, searchedLibrary).items
+        if (serverReadAt == null) {
+            items = device
+            if (searchedLibrary != null) serverIds = device.mapTo(mutableSetOf()) { it.id }
+            return
+        }
+        val server = items.filter { it.id in serverIds && it.id !in lyricOnly }
+        val lyrics = items.filter { it.id in lyricOnly }
+        val kept = oneRowPerSongAfterTheServerAnswers(device, server)
+        items = withoutNeedlessGuesses(keepPositions(kept.filterNot { it.id in lyricOnly }, server)) + lyrics
+    }
+
     /** Recomputes local playability for already-published rows without reading the server. */
     fun republishLocalPlayability() {
         reader.checkConfined()
         if (closed) return
         try {
+            if (downloadRevision != reader.downloadRevision && text.isNotBlank()) refreshDeviceMatches()
             publish()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -629,13 +676,21 @@ internal class LibrarySearchSession(
         }
     }
 
+    internal fun retryOnForeground() {
+        if (closed || serverJob?.isActive == true || searchedLibrary != null || !authorized()) return
+        val error = (scope as? SearchScope.DeviceServerFailed)?.error
+        if (lyricsOwed || error?.automaticRetryFloorMillis() != null || (scope is SearchScope.DeviceOffline && serverUnreachable)) {
+            reReadQuietly(foregroundRetry = true)
+        }
+    }
+
     private fun serverAnswerIsCurrent(): Boolean {
         val readAt = serverReadAt ?: return false
         val epoch = reader.sessionEpoch?.key ?: return false
         return serverReadEpoch == epoch && cache.now() - readAt < reader.config.revalidateWithinMillis
     }
 
-    private fun reReadQuietly() {
+    private fun reReadQuietly(foregroundRetry: Boolean = false) {
         val trimmed = text.trim()
         if (!asksServer(trimmed)) {
             if (scope != SearchScope.DeviceWhileServerPending) query(text)
@@ -645,7 +700,7 @@ internal class LibrarySearchSession(
         cancelServerRead()
         serverJob = reader.scope.launch {
             if (scope == SearchScope.DeviceWhileServerPending) startDeadline(submitted)
-            readPage(trimmed, submitted) { outcome ->
+            readPage(trimmed, submitted, foregroundRetry) { outcome ->
                 adopt(outcome, local.search(trimmed).items) { device, server -> keepPositions(device, server) }
             }
         }
@@ -674,7 +729,7 @@ internal class LibrarySearchSession(
         val returned = server.filter { it.type == SearchResultType.Track && RecordingKey.of(it) != null }
         if (returned.isEmpty()) return device
         val downloaded = if (device.any { it.type == SearchResultType.Track }) {
-            runCatching { reader.downloads.localTrackRawIds(cache.serverId) }.getOrDefault(emptySet())
+            runCatching { localTrackIds() }.getOrDefault(emptySet())
         } else {
             emptySet()
         }
@@ -737,11 +792,31 @@ internal class LibrarySearchSession(
     }
 
     /** A child of the same debounced job. Publish the normal page before waiting for this optional read. */
-    private suspend fun readPage(query: String, submitted: Long, accept: (ServerOutcome) -> Unit) = coroutineScope {
+    private suspend fun readPage(
+        query: String,
+        submitted: Long,
+        foregroundRetry: Boolean = false,
+        accept: (ServerOutcome) -> Unit,
+    ) = coroutineScope {
+        // A new keystroke replaces the query, but the server still asked us to wait.
+        val previous = (scope as? SearchScope.DeviceServerFailed)?.error
+        val retry = foregroundRetry || previous is DomainError.Server.Busy || previous?.isGatewayFailure == true
+        busyUntil?.let { delay(-it.elapsedNow()) }
+        if (!authorized() || (retry && !reader.foreground)) return@coroutineScope
         val lyrics = if (config.searchLyrics && query.splitToSequence(' ', '\t', '\n', '\r')
                 .filter { word -> word.any(Char::isLetterOrDigit) }.take(3).count() == 3
-        ) async { readLyrics(query) } else null
-        val outcome = readServer(query)
+        ) async { readLyrics(query, submitted) } else null
+        var outcome = readServer(query, retry)
+        var floor = LIBRARY_BUSY_FLOOR
+        while (submitted == generation && !closed) {
+            val error = (outcome as? ServerOutcome.Failed)?.error ?: break
+            if (error !is DomainError.Server.Busy && !error.isGatewayFailure) break
+            deadlineJob?.cancel()
+            accept(outcome)
+            publish()
+            floor = waitForRetry(error, floor, submitted)
+            outcome = readServer(query, retry = true)
+        }
         if (submitted != generation || closed) return@coroutineScope
         deadlineJob?.cancel()
         deadlineJob = null
@@ -766,25 +841,45 @@ internal class LibrarySearchSession(
         publish()
     }
 
-    private suspend fun readLyrics(query: String): Map<SearchResultItem, String> {
-        try {
-            if (1 !in reader.readOpenSubsonicExtensions()["dulcetLyricsSearch"].orEmpty()) return emptyMap()
-            val epoch = reader.sessionEpoch?.key
-            val sent = reader.sendChecked("searchDulcetLyrics", mapOf("query" to query, "count" to "20", "offset" to "0"))
-            val songs = parseReaderLyricsSearch(sent.response.body)
-            if (songs.isEmpty()) return emptyMap()
-            val tracks = songs.map { completeSearchTrack(it.first) }
-            cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), epoch), CacheEntitySource.Search, CacheEntities(tracks = tracks))
-            cache.evictIfNeeded()
-            return tracks.indices.associate { tracks[it].toSearchResult(cache.serverId) to songs[it].second }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            return emptyMap()
-        }
+    private suspend fun waitForRetry(error: DomainError, floor: Duration, submitted: Long): Duration {
+        val wait = ((error as? DomainError.Server.Busy)?.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
+        val until = reader.config.monotonic.markNow() + wait
+        if (error is DomainError.Server.Busy) busyUntil = maxOf(busyUntil ?: until, until)
+        if (closed || submitted != generation || !reader.foreground || !authorized()) throw CancellationException("This search is over")
+        delay(wait)
+        // The other half of this search may have been given a longer wait.
+        busyUntil?.let { delay(-it.elapsedNow()) }
+        if (closed || submitted != generation || !reader.foreground || !authorized()) throw CancellationException("This search is over")
+        return (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
     }
 
-    private suspend fun readServer(query: String): ServerOutcome {
+    private suspend fun readLyrics(query: String, submitted: Long): Map<SearchResultItem, String> {
+        var floor = LIBRARY_BUSY_FLOOR
+        while (submitted == generation && !closed) {
+            try {
+                lyricsOwed = false
+                if (1 !in reader.readOpenSubsonicExtensions()["dulcetLyricsSearch"].orEmpty()) return emptyMap()
+                val epoch = reader.sessionEpoch?.key
+                val sent = reader.sendChecked("searchDulcetLyrics", mapOf("query" to query, "count" to "20", "offset" to "0"))
+                val songs = parseReaderLyricsSearch(sent.response.body)
+                if (songs.isEmpty()) return emptyMap()
+                val tracks = songs.map { completeSearchTrack(it.first) }
+                cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), epoch), CacheEntitySource.Search, CacheEntities(tracks = tracks))
+                cache.evictIfNeeded()
+                return tracks.indices.associate { tracks[it].toSearchResult(cache.serverId) to songs[it].second }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                val error = (failure as? LibraryRequestFailure)?.error ?: return emptyMap()
+                if (submitted != generation || (error !is DomainError.Server.Busy && !error.isGatewayFailure)) return emptyMap()
+                lyricsOwed = true
+                floor = waitForRetry(error, floor, submitted)
+            }
+        }
+        return emptyMap()
+    }
+
+    private suspend fun readServer(query: String, retry: Boolean): ServerOutcome {
         val epochKey = reader.sessionEpoch?.key
         return try {
             val size = config.serverPageSize.toString()
@@ -797,7 +892,11 @@ internal class LibrarySearchSession(
                 "songCount" to size, "songOffset" to "0",
             )
             val sent = reader.send(
-                "search3", parameters, issued = { issuedOnPath = reader.networkPathRevision },
+                "search3", parameters, issued = {
+                    // A slot may have opened after the account or the foreground changed.
+                    if (!authorized() || closed || (retry && !reader.foreground)) throw CancellationException("This search is over")
+                    issuedOnPath = reader.networkPathRevision
+                },
             ).requireOk("search3", parameters)
             val parsed = parseReaderSearch3(sent.response.body)
             val entities = parsed.copy(tracks = parsed.tracks.map(::completeSearchTrack))
@@ -845,7 +944,7 @@ internal class LibrarySearchSession(
         checkCurrent()
         val pending = reader.overlay.pending(cache.serverId, items.mapTo(mutableSetOf()) { it.member() })
         val downloaded = if (items.any { it.type == SearchResultType.Track }) {
-            reader.downloads.localTrackRawIds(cache.serverId)
+            localTrackIds()
         } else {
             emptySet()
         }
@@ -855,7 +954,7 @@ internal class LibrarySearchSession(
         val offline = !reader.songsCanStream && items.any { it.type != SearchResultType.Track }
         val local = if (offline) {
             if (items.any { it.type == SearchResultType.Track }) downloaded
-            else runCatching { reader.downloads.localTrackRawIds(cache.serverId) }.getOrNull()
+            else runCatching { localTrackIds() }.getOrNull()
         } else null
         val playableAlbums = mutableSetOf<String>()
         val playableArtists = mutableSetOf<String>()
@@ -960,6 +1059,7 @@ private class KtorSearchEndpointTransport(
             statusCode = response.statusCode,
             body = response.body.decodeToString(),
             redactedUrl = response.redactedUrl,
+            retryAfter = response.headers.retryAfter,
         )
     }
 
@@ -1063,6 +1163,7 @@ private fun parseResults(
             atmos = track.hasAtmosMix(),
             trackGainDb = track.songGainDb(),
             trackPeak = track.songPeak(),
+            sourceBitRateKbps = track.searchInt("bitRate")?.takeIf { it > 0 },
             mediaSourceId = null,
             artworkKey = track.searchOptionalOpaqueId("coverArt"),
             albumRawId = track.searchOptionalOpaqueId("albumId"),

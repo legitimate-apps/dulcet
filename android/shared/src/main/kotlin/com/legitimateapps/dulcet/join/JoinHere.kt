@@ -12,6 +12,7 @@ import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AccountConnectionResult
 import com.legitimateapps.dulcet.core.AccountConnector
 import com.legitimateapps.dulcet.core.AndroidConnections
+import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.core.JoinedAddress
 import com.legitimateapps.dulcet.core.OwnershipAnchor
 import com.legitimateapps.dulcet.core.SavedServerPolicy
@@ -23,6 +24,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
+
+/** The instance the server says it is, out of its identity, `["dulcet","…"]`. */
+suspend fun serverInstance(context: Context, provider: String): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val store = AndroidAccountCredentialStore(context)
+        val account = store.load()?.takeIf { it.id == provider } ?: return@runCatching null
+        val parts = org.json.JSONArray(store.acceptedServerIdentity(account))
+        if (parts.length() == 2) (parts.get(1) as? String)?.takeIf { it.isNotEmpty() } else null
+    }.getOrNull()
+}
 
 /** What others hear of this device: its model. Never the system's device name, which often holds a person's. */
 fun thisDevice(context: Context): JoinDevice {
@@ -134,7 +145,11 @@ class NewDeviceHere(context: Context) {
 
 /** Whether an account signs in as it is. The connector sends a device's own key only to the server that gave it. */
 private suspend fun getsIn(request: AccountConnectionRequest): Boolean =
-    withTimeoutOrNull(GETS_IN) { AccountConnector().connect(request) } is AccountConnectionResult.Connected
+    withTimeoutOrNull(GETS_IN) { AccountConnector().connect(request) }.getsIn
+
+/** A busy server isn't gone: beside it there would be a second account, away from the music. */
+internal val AccountConnectionResult?.getsIn: Boolean
+    get() = this is AccountConnectionResult.Connected || (this as? AccountConnectionResult.Failed)?.error is DomainError.Server.Busy
 
 private val GETS_IN = 10.seconds
 
@@ -193,6 +208,12 @@ class HelpingHere(context: Context, scope: CoroutineScope, tell: (String) -> Uni
     suspend fun scan(text: String) {
         home.ready()
         helping.scan(text)
+    }
+
+    /** From a link: the phone's own camera read it. */
+    suspend fun read(text: String) {
+        home.ready()
+        helping.read(text)
     }
 }
 

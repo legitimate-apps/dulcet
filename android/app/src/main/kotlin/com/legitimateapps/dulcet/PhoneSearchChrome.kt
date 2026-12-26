@@ -14,6 +14,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.legitimateapps.dulcet.ui.rememberTypedText
 import com.legitimateapps.dulcet.ui.DulcetIcons
 
 internal object PhoneSearchIcons {
@@ -34,9 +35,10 @@ internal fun PhoneSearchField(query: String, change: (String) -> Unit, search: (
     // The search icon runs this field's own search, so it says the field's own action, never another field's.
     submitLabel: String = hint,
     windowInsets: WindowInsets = SearchBarDefaults.windowInsets) {
+    val typed = rememberTypedText(query, change)
     SearchBar(
         inputField = {
-            SearchBarDefaults.InputField(query = query, onQueryChange = change,
+            SearchBarDefaults.InputField(query = typed.text, onQueryChange = typed::type,
                 onSearch = { search() }, expanded = false, onExpandedChange = {},
                 modifier = Modifier.fillMaxWidth().testTag(tag),
                 placeholder = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -44,7 +46,7 @@ internal fun PhoneSearchField(query: String, change: (String) -> Unit, search: (
                     Icon(DulcetIcons.Search, submitLabel)
                 } },
                 trailingIcon = { Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (query.isNotEmpty()) IconButton(onClick = { change("") }, modifier = Modifier.testTag("$tag.clear")) {
+                    if (typed.text.isNotEmpty()) IconButton(onClick = { typed.type("") }, modifier = Modifier.testTag("$tag.clear")) {
                         Icon(PhoneSearchIcons.Clear, stringResource(R.string.restyle_search_clear))
                     }
                     if (avatar) AccountAvatarAction()

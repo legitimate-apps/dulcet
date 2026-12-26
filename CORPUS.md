@@ -126,7 +126,8 @@ Binding. A violation is a stop-work, not a style note.
     be submitted for App Store release, ever.**
     **PROD ships no preconfigured server** — a hardcoded internal address in a published binary leaks a
     private address to every downloader and is wrong for everyone else; the build config must make it
-    structurally impossible, not a thing someone remembers. And the dogfooding line is **automation,
+    structurally impossible, not a thing someone remembers. The public demo server is no exception to it:
+    the app contacts it only when somebody taps "Try with Demo Music". And the dogfooding line is **automation,
     not the server**: automated runs always target the local disposable instance, while a person
     manually using a DEV build against their own real library is expected and is why DEV exists.
     Automated writes to a personal instance are forbidden in every case. (spec §22)

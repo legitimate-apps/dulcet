@@ -30,13 +30,38 @@ extension DulcetCoreLibraryReader: DulcetStreamingConnecting {
         }
     }
 
+    func readStationFinds(_ station: String) async -> DulcetStationFinds? {
+        await withCheckedContinuation { continuation in
+            _ = streaming.finds(station: station) { outcome in
+                continuation.resume(returning: outcome.finds.map { finds in
+                    DulcetStationFinds(brings: finds.brings, songs: finds.song.map {
+                        .init(id: $0.id, title: $0.title, artist: $0.artist, artworkID: $0.coverArt, isPlayable: $0.playable)
+                    })
+                })
+            }
+        }
+    }
+
+    func findServiceSongs(_ songs: [DulcetServiceWant], on album: DulcetServiceWantedAlbum?) async -> DulcetServiceFinds? {
+        await withCheckedContinuation { continuation in
+            _ = streaming.find(songs: songs.map { StreamingWanted(key: $0.key, artist: $0.artist, title: $0.title, isrc: $0.isrc) },
+                               album: album.map { StreamingWantedAlbum(title: $0.title, artist: $0.artist, tracks: $0.tracks.map { KotlinInt(int: Int32(clamping: $0)) }) }) { outcome in
+                continuation.resume(returning: outcome.songs.map { answer in
+                    DulcetServiceFinds(songs: Dictionary(zip(answer.keys, answer.songs).compactMap { key, song in DulcetReaderItem(core: song)?.playableTrack.map { (key, $0) } }) { first, _ in first },
+                                       missing: answer.missing, albumFound: answer.albumFound?.boolValue)
+                })
+            }
+        }
+    }
+
     var streamingNotesKey: String { myLibraryServerID }
 
     private func page(_ ask: (@escaping (AppleStreamingPageOutcome) -> Void) -> AppleLibraryReaderOperation) async -> DulcetStreamingPage? {
         await withCheckedContinuation { continuation in
             _ = ask { outcome in
                 continuation.resume(returning: outcome.page.map { page in
-                    DulcetStreamingPage(connections: page.service.map { .init(id: $0.id, service: $0.service, account: $0.account, isOwn: $0.own, isWorking: $0.working) }, available: page.available)
+                    DulcetStreamingPage(connections: page.service.map { .init(id: $0.id, service: $0.service, account: $0.account, isOwn: $0.own, isWorking: $0.working) }, available: page.available, more: page.more,
+                                        kinds: page.about.map { .init(service: $0.service, name: $0.name, color: $0.color, needs: $0.needs, isTried: $0.tried, symbolID: $0.symbol) })
                 })
             }
         }
@@ -49,7 +74,7 @@ private extension DulcetStreamingStep {
         self.init(id: step.id, service: step.service, kind: kind, title: step.title, text: step.text, url: step.url.flatMap(URL.init(string:)), code: step.code,
                   developerToken: step.developerToken, progress: step.progress, error: step.error,
                   fields: step.fields.map { field in
-                      Field(id: field.key, kind: Field.Kind(rawValue: field.type) ?? .text, cookie: field.cookie, label: field.label, help: field.help, link: field.link.flatMap(URL.init(string:)),
+                      Field(id: field.key, kind: Field.Kind(rawValue: field.type) ?? .text, cookie: field.cookie, isWhole: field.whole, label: field.label, help: field.help, link: field.link.flatMap(URL.init(string:)), linkTitle: field.linkTitle,
                             isRequired: field.required, isAdvanced: field.advanced, value: field.text, error: field.error,
                             options: field.options.map { .init(value: $0.text, title: $0.title ?? $0.text) })
                   })

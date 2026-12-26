@@ -314,10 +314,15 @@ public final class JoinBeacon: @unchecked Sendable {
         lock.unlock()
         gone.forEach { $0.close() }
         guard room else { new.close(); return }
-        new.whenClosed { [weak self, weak new] in self?.keep { $0 !== new } }
+        // Closing it here as well would throw away what the other side said last, its "no" for one.
+        new.whenClosed { [weak self, weak new] in self?.forget(new) }
         // One is in: nobody else has business here now.
         new.whenProven { [weak self, weak new] in self?.keep { $0 === new } }
         Task { do { try await new.start(); found.yield(new) } catch { new.close() } }
+    }
+    private func forget(_ one: JoinConnection?) {
+        lock.lock(); defer { lock.unlock() }
+        open.removeAll { $0.connection === one }
     }
     private func keep(_ wanted: (JoinConnection) -> Bool) {
         lock.lock()
@@ -387,12 +392,15 @@ public struct JoinTicket: Equatable, Sendable, CustomStringConvertible, CustomDe
     }
     public var description: String { "JoinTicket(REDACTED)" }
     public var debugDescription: String { description }
-    static let start = "dulcet-join:q1."
+    /// A web address, so that the phone's own camera reads it and opens Dulcet. What stands behind "#" never leaves the phone, and
+    /// without Dulcet a page says what to do.
+    static let start = "https://getdulcet.com/join/#q1."
+    /// The first version with these squares showed them like this.
+    static let olderStart = "dulcet-join:q1."
     /// Dulcet's, though maybe from a newer version than this one.
-    static func isOurs(_ text: String) -> Bool { text.hasPrefix("dulcet-join:") }
+    static func isOurs(_ text: String) -> Bool { text.hasPrefix("dulcet-join:") || text.hasPrefix("https://getdulcet.com/join/") }
     static let kinds: [JoinKind] = [.phone, .tablet, .tv, .computer]
 
-    /// No web address: a phone's own camera would open a page with the secret in it. Dulcet's own scanner reads it.
     public var text: String {
         var b = Data([UInt8(Self.kinds.firstIndex(of: kind)!), UInt8(port >> 8), UInt8(port & 255)]) + secret.bytes
         for address in addresses.prefix(3) {
@@ -401,8 +409,8 @@ public struct JoinTicket: Equatable, Sendable, CustomStringConvertible, CustomDe
         return Self.start + b.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
     public init?(_ text: String) {
-        guard text.hasPrefix(Self.start), text.count < 200 else { return nil }
-        var body = text.dropFirst(Self.start.count).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        guard let start = [Self.start, Self.olderStart].first(where: text.hasPrefix), text.count < 200 else { return nil }
+        var body = text.dropFirst(start.count).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         body += String(repeating: "=", count: (4 - body.count % 4) % 4)
         guard let data = Data(base64Encoded: body), data.count >= 19, Int(data[0]) < Self.kinds.count else { return nil }
         kind = Self.kinds[Int(data[0])]

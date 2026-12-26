@@ -17,6 +17,29 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// process, so a fixed provider would let one test's queue decide what another test sees.
     private let provider = "system-provider-\(UUID().uuidString)"
 
+    func testPendingAdditionSurvivesTheFirstAdditionToAnEmptyQueue() async throws {
+        let fixture = makeFixture(tracks: ["x", "y"])
+        let queue = fixture.controller.queueGeneration
+        fixture.controller.edit(.playNext(fixture.addition(["x"])))
+        _ = try await fixture.waitForPrepare(rawID: "x")
+        XCTAssertEqual(fixture.controller.queueGeneration, queue)
+        fixture.controller.edit(.playLater(fixture.addition(["y"])))
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.entries.map(\.rawId), ["x", "y"])
+    }
+
+    func testPendingAdditionBelongsToTheQueueAcrossNextButNotReplacement() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        let intent = fixture.intent(startIndex: 0)
+        fixture.controller.replaceQueueAndPlay(intent)
+        _ = try await fixture.waitForPrepare(rawID: "a")
+        let queue = fixture.controller.queueGeneration
+        fixture.controller.send(.next)
+        _ = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertEqual(fixture.controller.queueGeneration, queue)
+        fixture.controller.replaceQueueAndPlay(intent)
+        XCTAssertNotEqual(fixture.controller.queueGeneration, queue)
+    }
+
     func testRemotePreviousUsesThePendingScrubPosition() async throws {
         let fixture = try await previousFixture(index: 1, position: 1)
         fixture.engine.holdSeekCompletions = true
@@ -621,8 +644,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
         fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
         await fixture.waitFor { reply != nil }
+        let handOvers = fixture.engine.handOvers.count
         fixture.controller.send(.next)
         let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [true])
         XCTAssertTrue(lookup.cancelled)
         try XCTUnwrap(reply)(hidden)
         await Task.yield()
@@ -1193,6 +1218,51 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.controller.setServerAvailable(true)
         let retry = try await fixture.waitForPrepare(rawID: "b", after: 2)
         XCTAssertNotEqual(retry, next)
+    }
+
+    func testRemotePauseKeepsTheUnheardSongPausedUntilPlayAfterTheNetworkReturns() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads())
+        let clock = VirtualRecoveryClock()
+        fixture.controller.routeRecoveryNow = { clock.now }
+        var cancelled = false
+        fixture.controller.routeRecoverySleep = { delay in
+            if delay > 0 {
+                defer { cancelled = Task.isCancelled }
+                try await Task.sleep(for: .seconds(120))
+            }
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.send(.next)
+        let session = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+        XCTAssertEqual(session.rawId, "b")
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering)
+        let router = try XCTUnwrap(fixture.engine.remoteRouter)
+        let id = DulcetPlaybackSessionID(session.playbackSessionId)
+        XCTAssertTrue(router.handleRemotePlaybackCommand(.pause(sessionID: id)))
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused)
+        clock.advance(milliseconds: 3_600_000)
+        fixture.controller.setNetworkAvailable(true)
+        await fixture.waitFor { cancelled }
+        XCTAssertTrue(cancelled)
+        fixture.controller.publish(fixture.queue.snapshot())
+        let paused = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying)
+        XCTAssertEqual(paused.current.id, fixture.tracks[1].id)
+        XCTAssertEqual(paused.elapsed, .zero)
+        XCTAssertEqual(paused.phase, .paused)
+        XCTAssertFalse(paused.isPlaying)
+        XCTAssertFalse(paused.progressBegan)
+        XCTAssertNil(fixture.controller.currentPresentation.failure)
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+        let handOvers = fixture.engine.handOvers.count
+        XCTAssertTrue(router.handleRemotePlaybackCommand(.play(sessionID: id)))
+        let retry = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertEqual(fixture.session(ofPrepare: retry), session.playbackSessionId)
+        XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [true])
     }
 
     /// The same while the first try still runs, once the phone itself has found no network.
@@ -2280,6 +2350,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
         await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
         XCTAssertNil(fixture.queue.configureOfflineDelivery().errorKind)
+        // It takes the queue offline; the controller, asked for the same, says afterwards what it knows.
+        fixture.queue.setNetworkAvailable(available: true)
         return fixture
     }
 
@@ -2565,6 +2637,52 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
     }
 
+    func testBufferingKeepsWholeAndStillFittingPreload() async throws {
+        // Whole next song is never thrown away when the current song runs dry, even on a slow link.
+        let whole = try await automaticFixture(tracks: ["a", "b"])
+        whole.controller.replaceQueueAndPlay(whole.intent(startIndex: 0))
+        let firstWhole = try await whole.waitForPrepare(rawID: "a")
+        whole.controller.mediaSample(firstWhole.rawValue, kbps: 10_000, total: 3_000_000)
+        whole.emit(.ready(attemptID: firstWhole, duration: 120, seekability: .seekable))
+        whole.emit(.playbackProgressBegan(attemptID: firstWhole, wallClock: Date(), mediaPosition: 1))
+        let nextWhole = try await whole.waitForPreload(rawID: "b")
+        whole.controller.noteSourceRate(2000, for: whole.tracks[1].id)
+        whole.engine.completes(nextWhole.attempt)
+        whole.emit(.buffering(attemptID: firstWhole, position: 10))
+        whole.controller.mediaSample(firstWhole.rawValue, kbps: 780, total: 3_000_000)
+        whole.controller.mediaSample(firstWhole.rawValue, kbps: 780, total: 3_000_000)
+        whole.emit(.bufferingEnded(attemptID: firstWhole, position: 10))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(whole.engine.count("preload"), 1)
+        XCTAssertFalse(whole.controller.preloadLog.contains("discarded:buffering"))
+
+        // A partial next song stays paused through buffering, stays if the link is still fast,
+        // and is replaced only once buffering ends if the quality rule now chooses a lighter copy.
+        let partial = try await automaticFixture(tracks: ["a", "b"])
+        partial.controller.replaceQueueAndPlay(partial.intent(startIndex: 0))
+        let firstPartial = try await partial.waitForPrepare(rawID: "a")
+        partial.controller.mediaSample(firstPartial.rawValue, kbps: 10_000, total: 3_000_000)
+        partial.emit(.ready(attemptID: firstPartial, duration: 120, seekability: .seekable))
+        partial.emit(.playbackProgressBegan(attemptID: firstPartial, wallClock: Date(), mediaPosition: 1))
+        _ = try await partial.waitForPreload(rawID: "b")
+        partial.controller.noteSourceRate(2000, for: partial.tracks[1].id)
+        partial.emit(.buffering(attemptID: firstPartial, position: 10))
+        partial.emit(.bufferingEnded(attemptID: firstPartial, position: 10))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(partial.engine.count("preload"), 1)
+        XCTAssertFalse(partial.controller.preloadLog.contains("discarded:buffering"))
+
+        partial.emit(.buffering(attemptID: firstPartial, position: 20))
+        partial.controller.mediaSample(firstPartial.rawValue, kbps: 780, total: 3_000_000)
+        partial.controller.mediaSample(firstPartial.rawValue, kbps: 780, total: 3_000_000)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(partial.engine.count("preload"), 1, "kept paused while buffering")
+        partial.emit(.bufferingEnded(attemptID: firstPartial, position: 20))
+        await partial.waitFor { partial.engine.count("preload") == 2 }
+        XCTAssertEqual(partial.engine.commands.last { $0.kind == "preload" }?.container, .mp3)
+        XCTAssertTrue(partial.controller.preloadLog.contains("discarded:buffering"))
+    }
+
     func testAutomaticOfflineCacheNamesTheDeliveredFileAndKeepsSeeking() async throws {
         for (quality, codec) in [("256", "MP3 256 kbps"), ("320", "MP3")] {
             let downloads = try CacheBackedLocalDownloads(account: account(provider))
@@ -2699,6 +2817,37 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.playbackProgressBegan(attemptID: preload.attempt, wallClock: Date(), mediaPosition: 1))
         _ = try await fixture.waitForPreload(rawID: "c")
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "preload" }?.container, .mp3)
+    }
+
+    func testFirstUnlockRestoresOnlySettingsLeftAloneSinceLaunch() throws {
+        let suite = "dulcet.tests.unlock.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        for changed in [false, true] {
+            defaults.removePersistentDomain(forName: suite)
+            let streaming = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+            let quality = DulcetCoreDownloadQuality(defaults: defaults)
+            let downloads = DulcetCoreDownloadController(databaseName: suite, downloadRootURL: root,
+                                                         sessionConfiguration: .ephemeral, defaults: defaults)
+            if changed {
+                streaming.setPreference(.init(unmetered: .original, metered: .kbps96))
+                quality.setQuality(.kbps256)
+                downloads.setAutomaticDownloadsOnCellular(false)
+            }
+            defaults.set("unmetered=original;metered=128", forKey: DulcetCoreStreamingQuality.defaultsKey)
+            defaults.set("192", forKey: DulcetCoreDownloadQuality.defaultsKey)
+            defaults.set(true, forKey: "dulcet.offline.automaticDownloadsOnCellular")
+            streaming.restorePreference()
+            quality.restoreQuality()
+            downloads.restoreDownloadSettings()
+            XCTAssertEqual(streaming.preference, .init(unmetered: .original, metered: changed ? .kbps96 : .kbps128))
+            XCTAssertEqual(quality.quality, changed ? .kbps256 : .kbps192)
+            XCTAssertEqual(downloads.automaticDownloadsOnCellular, !changed)
+        }
     }
 
     func testAutomaticIsOnlyTheAppleDefaultForAnUnsavedDevice() throws {
@@ -3011,6 +3160,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             struct PreparedSummary: Sendable {
                 let downloadIdentifier: String
                 let url: String
+                let routeBaseUrl: String
                 let isTranscoded: Bool
                 let allowsResume: Bool
             }
@@ -3026,7 +3176,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                     continuation.resume(returning: outcome.prepared.map {
                         PreparedSummary(
                             downloadIdentifier: $0.downloadIdentifier,
-                            url: $0.url,
+                            url: $0.url, routeBaseUrl: $0.routeBaseUrl,
                             isTranscoded: $0.isTranscoded,
                             allowsResume: $0.allowsResume
                         )
@@ -3039,8 +3189,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertEqual(client.allowsResume(downloadIdentifier: prepared.downloadIdentifier), advertisesRanges)
 
             let blob = Data("opaque-resume-blob".utf8)
-            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, wallClockMilliseconds: 2_000)
-            let resume = client.resumeData(downloadIdentifier: prepared.downloadIdentifier, wallClockMilliseconds: 3_000)
+            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, routeBaseUrl: prepared.routeBaseUrl, receivedBytes: 1, wallClockMilliseconds: 2_000)
+            let resume = client.resumeData(downloadIdentifier: prepared.downloadIdentifier, routeBaseUrl: prepared.routeBaseUrl, wallClockMilliseconds: 3_000)
             if advertisesRanges {
                 XCTAssertFalse(resume.restartFromZero)
                 XCTAssertEqual(resume.data as Data?, blob)
@@ -3058,7 +3208,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                         continuation.resume(returning: outcome.prepared.map {
                             PreparedSummary(
                                 downloadIdentifier: $0.downloadIdentifier,
-                                url: $0.url,
+                                url: $0.url, routeBaseUrl: $0.routeBaseUrl,
                                 isTranscoded: $0.isTranscoded,
                                 allowsResume: $0.allowsResume
                             )
@@ -3067,7 +3217,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 }
                 let retryDto = try XCTUnwrap(retrySummary)
                 XCTAssertTrue(retryDto.url.contains("maxBitRate=128"))
-                XCTAssertTrue(client.resumeData(downloadIdentifier: retryDto.downloadIdentifier, wallClockMilliseconds: 61_000).restartFromZero)
+                XCTAssertTrue(client.resumeData(downloadIdentifier: retryDto.downloadIdentifier, routeBaseUrl: retryDto.routeBaseUrl, wallClockMilliseconds: 61_000).restartFromZero)
             } else {
                 XCTAssertTrue(resume.restartFromZero)
                 XCTAssertNil(resume.data)
@@ -3884,14 +4034,18 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         let next = try await fixture.waitForPreload(rawID: "b")
+        fixture.controller.noteSourceRate(2000, for: fixture.tracks[1].id)
         fixture.controller.send(.seek(.seconds(80)))
         fixture.emit(.seekCompleted(attemptID: first, from: 1, to: 80))
         fixture.emit(.buffering(attemptID: first, position: 80))
+        fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
+        fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
         fixture.emit(.bufferingEnded(attemptID: first, position: 80))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.engine.count("discard"), 0)
         play(fixture, first, 81...83)
         fixture.emit(.buffering(attemptID: first, position: 83))
+        fixture.emit(.bufferingEnded(attemptID: first, position: 83))
         await fixture.waitFor { fixture.engine.count("discard") == 1 }
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "discard" }?.attempt, next.attempt.rawValue)
     }
@@ -5173,6 +5327,24 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
+    func testAutoplayRetriesWhenAnAlreadyAvailableServerAnswersAgain() async throws {
+        let fixture = makeFixture(tracks: ["only"])
+        var completions: [(DulcetCorePlaybackController.AutoplayAnswer) -> Void] = []
+        fixture.controller.startAutoplayCandidates = { _, _, _, _, callback in
+            completions.append(callback)
+            return HeldAutoplayOperation()
+        }
+        enableAutoplay(fixture)
+        try await beginAutoplayPlayback(fixture)
+        try XCTUnwrap(completions.first)(.init(tracks: nil, errorKind: "unreachable", retryAfterMilliseconds: nil))
+        XCTAssertEqual(completions.count, 1)
+        fixture.controller.setServerAvailable(true)
+        XCTAssertEqual(completions.count, 2)
+        try XCTUnwrap(completions.last)(.init(tracks: nil, errorKind: "serverBusy", retryAfterMilliseconds: 30_000))
+        fixture.controller.setServerAvailable(true)
+        XCTAssertEqual(completions.count, 2, "a server deadline still holds")
+    }
+
     func testAutoplayBusyWaitsThenRetriesTheSameTail() async throws {
         try await proveAutoplayRetry(kind: "serverBusy")
     }
@@ -5872,7 +6044,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
-    func testExplicitRetryCannotBypassOSOfflineAndWorksWhenNetworkReturns() async throws {
+    func testExplicitRetryWaitsOfflineAndStartsWhenTheNetworkReturns() async throws {
         let fixture = makeFixture(tracks: ["a"], downloadController: EmptyLocalDownloads())
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
@@ -5880,14 +6052,16 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
         fixture.controller.setNetworkAvailable(false)
         fixture.controller.send(.retry)
-        try await Task.sleep(for: .milliseconds(50))
+        let waiting = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying)
+        XCTAssertEqual(waiting.phase, .buffering)
+        XCTAssertTrue(waiting.isPlaying)
+        XCTAssertFalse(waiting.progressBegan)
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
-        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.attemptId, first.rawValue)
 
         fixture.controller.setNetworkAvailable(true)
-        fixture.controller.send(.retry)
         let retried = try await fixture.waitForPrepare(rawID: "a", after: 1)
         XCTAssertNotEqual(retried, first)
+        XCTAssertEqual(fixture.session(ofPrepare: retried), fixture.session(ofPrepare: first))
     }
 
     func testExplicitRetryCannotOpenASavedDeviceOnlyAccountWire() async throws {
@@ -6113,6 +6287,36 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.engine.count("preload") == 2 }
         XCTAssertNil(fixture.engine.commands.last { $0.kind == "preload" }?.gain)
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
+    }
+
+    func testPasswordRefreshReopensAnUnresolvedSongWithTheLastPlayChoice() async throws {
+        for play in [false, true] {
+            let fixture = makeFixture(tracks: ["a"])
+            var replies: [() -> Void] = []
+            fixture.controller.resolvePlayback = { client, request, completion in
+                client.startResolve(request: request) { outcome in
+                    Task { @MainActor in replies.append { completion(outcome) } }
+                }
+            }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            await fixture.waitFor { replies.count == 1 }
+            fixture.controller.send(.pause)
+            if play { fixture.controller.send(.play) }
+            let original = account(provider)
+            fixture.controller.configure(account: .init(providerInstanceID: provider,
+                normalizedServerURL: original.normalizedServerURL, username: original.username,
+                password: "refreshed-password", allowLocalHTTP: true))
+            await fixture.waitFor { replies.count == 2 }
+            try XCTUnwrap(replies.first)()
+            await Task.yield()
+            XCTAssertEqual(fixture.engine.count("prepare"), 0)
+            try XCTUnwrap(replies.dropFirst().first)()
+            let attempt = try await fixture.waitForPrepare(rawID: "a")
+            XCTAssertEqual(fixture.engine.handOvers, play ? [true] : [])
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Ready" }
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, play)
+        }
     }
 
     func testPasswordRefreshKeepsInstalledCurrentAndPreloadedLocalPlans() async throws {
@@ -6595,9 +6799,12 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     var refusesTakeOver = false
     /// The prepared songs whose first bytes are here. One that a test reports ready is among them.
     private var open: Set<DulcetPlaybackAttemptID> = []
+    private var whole: Set<DulcetPlaybackAttemptID> = []
     func opens(_ attempt: DulcetPlaybackAttemptID) { lock.withLock { _ = open.insert(attempt) } }
-    func closes() { lock.withLock { open = [] } }
+    func completes(_ attempt: DulcetPlaybackAttemptID) { lock.withLock { _ = whole.insert(attempt) } }
+    func closes() { lock.withLock { open = []; whole = [] } }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { lock.withLock { open.contains(attemptID) } }
+    func holdsWholePreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { lock.withLock { whole.contains(attemptID) } }
     /// When set, a play is recorded but not answered until `refuseHeldPlays()`.
     var holdPlayCompletions = false
     private var heldPlays: [(DulcetPlaybackCommandID, DulcetPlaybackCommandCompletion)] = []

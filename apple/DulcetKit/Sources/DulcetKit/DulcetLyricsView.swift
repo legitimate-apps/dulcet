@@ -36,14 +36,18 @@ private struct DulcetScreenStaysOn: ViewModifier {
 struct DulcetLyricsPanel: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var advancing = false
+    @State private var keepsScreenOn = false
     @State private var model = DulcetLyricsModel()
     @State private var anchor = DulcetLyricsClockAnchor(elapsed: .zero, at: .now)
 #if !os(tvOS)
     @State private var translation = DulcetLyricsTranslation()
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #endif
     let track: DulcetTrack
     let elapsed: Duration
     let isPlaying: Bool
+    var progressing = true
     /// The color of the synced lines, for what the panel stands on: the player's artwork or a window.
     let lineColor: DulcetRegisteredContrastPair
     /// Whether the playing track can be sought; a line tap seeks only then.
@@ -62,6 +66,11 @@ struct DulcetLyricsPanel: View {
 
     var body: some View {
         content
+#if !os(tvOS)
+            // At the accessibility text sizes the sung line and its translation reach the foot of the page: the button
+            // gets a row of its own there.
+            .padding(.bottom, dynamicTypeSize.isAccessibilitySize && translation.offer != .none ? DulcetMetrics.minimumTouchTarget : 0)
+#endif
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 #if !os(tvOS)
             .overlay(alignment: .bottomLeading) {
@@ -82,7 +91,25 @@ struct DulcetLyricsPanel: View {
             .onChange(of: presentationState ?? model.state, initial: true) { _, state in
                 onAvailabilityChanged(state == .none)
             }
-            .modifier(DulcetScreenStaysOn(isWanted: isPlaying && followsSong))
+            .modifier(DulcetScreenStaysOn(isWanted: isPlaying && followsSong && keepsScreenOn))
+            .task(id: progress) {
+                guard isPlaying, followsSong else {
+                    advancing = false
+                    keepsScreenOn = false
+                    return
+                }
+                advancing = progressing
+                if progressing {
+                    keepsScreenOn = true
+                    // The clock extrapolates for at most two seconds after the last report.
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    advancing = false
+                }
+                guard keepsScreenOn else { return }
+                try? await Task.sleep(for: .seconds(progressing ? 8 : 10))
+                if !Task.isCancelled { keepsScreenOn = false }
+            }
             .onAppear {
                 anchor = DulcetLyricsClockAnchor(elapsed: elapsed, at: .now)
                 model.load(DulcetLyricsRequest(track: track), from: reader, opened: true)
@@ -92,11 +119,20 @@ struct DulcetLyricsPanel: View {
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in
                 model.reload(from: reader)
             }
-            // Reconnect in place keeps the reader; what was read while offline is read again.
-            .onChange(of: store.librarySession?.isOnline == true) { wasOnline, online in
-                guard online, !wasOnline, model.publication?.freshness != .live else { return }
-                model.reload(from: reader)
+            // Reconnect in place keeps the reader.
+            .onChange(of: store.librarySession?.serverAnswers == true) { _, answers in
+                if answers { model.serverAnswersAgain(from: reader) }
             }
+    }
+
+    private struct Progress: Equatable {
+        let playing: Bool
+        let position: Duration?
+    }
+
+    private var progress: Progress {
+        let playing = isPlaying && followsSong
+        return Progress(playing: playing, position: playing && progressing ? elapsed : nil)
     }
 
     /// Lines that move with the song. Whoever scrolls plain lyrics touches the screen anyway.
@@ -147,16 +183,20 @@ struct DulcetLyricsPanel: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .synced(document):
-            TimelineView(.periodic(from: .now, by: 0.2)) { context in
-                let position = anchor.position(at: context.date, playing: isPlaying)
+            let status = DulcetLyricsPresentation.status(model.publication)
+            DulcetLyricsClock(running: isPlaying && progressing && advancing) { now, follow in
+                let position = anchor.position(at: now, playing: isPlaying && progressing && advancing)
                 let gap = DulcetLyricsPresentation.instrumentalGap(in: document, at: position)
-                DulcetSyncedLyrics(
+                let cursor = document.cursor(at: position)
+                return DulcetSyncedLyrics(
+                    trackID: track.id,
                     document: document,
                     gapIndex: gap,
                     // Only one thing looks current: while the dots stand, no line is lit.
-                    cursor: gap == nil ? document.cursor(at: position) : document.cursor(at: position).resting,
-                    status: DulcetLyricsPresentation.status(model.publication),
-                    now: context.date,
+                    cursor: gap == nil ? cursor : cursor.resting,
+                    status: status,
+                    following: follow.wrappedValue.following(at: now),
+                    follow: follow,
                     canSeek: canSeek,
                     onSeek: onSeek,
                     reduceMotion: reduceMotion,
@@ -164,7 +204,7 @@ struct DulcetLyricsPanel: View {
                     translated: translated,
                     showsTranslation: showsTranslation,
                     foot: foot
-                )
+                ).equatable()
             }
         case let .plain(document):
             ScrollView {
@@ -300,23 +340,60 @@ extension DulcetLyricsPresentation {
     /// them while it was still being sung. Unsynced lyrics never have them, and neither has a song
     /// ending in silence: with no next line there is nothing for the dots to stand in for.
     static func instrumentalGap(in document: DulcetLyricsDocument, at position: Duration) -> Int? {
-        guard document.synced else { return nil }
         let milliseconds = position.wholeMilliseconds
-        let timed = document.lines.enumerated().compactMap { index, line in
-            line.start.map { (index: index, start: $0.wholeMilliseconds) }
+        let gaps = document.instrumentalGaps
+        var low = 0
+        var high = gaps.count
+        while low < high {
+            let middle = (low + high) / 2
+            if gaps[middle].time.upperBound <= milliseconds { low = middle + 1 }
+            else { high = middle }
         }
-        guard let next = timed.first(where: { $0.start > milliseconds && !document.lines[$0.index].text.isEmpty })
-        else { return nil }
-        // The silence starts with the first blank line after the last sung one, or once that is sung.
-        let earlier = timed.prefix { $0.index < next.index }
-        let sung = earlier.last { !document.lines[$0.index].text.isEmpty }
-        let blank = earlier.first { $0.index > (sung?.index ?? -1) }
-        let gapStart = blank?.start
-            ?? sung.map { $0.start + sungTime(of: document.lines[$0.index].text, pace: document.pace) } ?? 0
-        guard milliseconds >= gapStart,
-              next.start - gapStart >= Self.instrumentalGapThreshold.wholeMilliseconds else { return nil }
-        // Of several blank lines the current one holds the dots.
-        return earlier.last { $0.start <= milliseconds && document.lines[$0.index].text.isEmpty }?.index ?? next.index
+        guard low < gaps.count, gaps[low].time.contains(milliseconds) else { return nil }
+        return gaps[low].index
+    }
+
+    struct Gap: Sendable {
+        let time: Range<Int64>
+        let index: Int
+    }
+
+    static func instrumentalGaps(in lines: [DulcetLyricsLine]) -> [Gap] {
+        let pace = pace(of: lines)
+        var gaps: [Gap] = []
+        var blanks: [(start: Int64, index: Int)] = []
+        var firstBlank: Int64?
+        var sungEnd: Int64 = 0
+        var latestStart = Int64.min
+        for (index, line) in lines.enumerated() {
+            guard let start = line.start?.wholeMilliseconds else { continue }
+            if line.text.isEmpty {
+                if firstBlank == nil { firstBlank = start }
+                blanks.append((start, index))
+                continue
+            }
+
+            // Only the first sung line still ahead can end a gap, even for out-of-order starts.
+            let silence = firstBlank ?? sungEnd
+            let lower = max(silence, latestStart)
+            if start > lower, start - silence >= instrumentalGapThreshold.wholeMilliseconds {
+                // The last blank reached holds the dots. Split at each change of row.
+                var end = start
+                let first = gaps.count
+                for blank in blanks.reversed() where blank.start < end {
+                    let begin = max(lower, blank.start)
+                    gaps.append(Gap(time: begin..<end, index: blank.index))
+                    end = begin
+                    if end == lower { break }
+                }
+                if lower < end { gaps.append(Gap(time: lower..<end, index: index)) }
+                gaps[first...].reverse()
+            }
+            firstBlank = nil
+            sungEnd = start + sungTime(of: line.text, pace: pace)
+            latestStart = max(latestStart, start)
+        }
+        return gaps
     }
 
     /// How long a line is taken to be sung, in milliseconds: its length at the song's own pace.
@@ -354,6 +431,8 @@ struct DulcetLyricsFollow: Equatable, Sendable {
 
     /// The last hand scroll's moment; nil while following.
     private var manualScrollAt: Date?
+
+    var resumeAt: Date? { manualScrollAt?.addingTimeInterval(Self.resumeDelay) }
 
     func following(at now: Date) -> Bool {
         guard let manualScrollAt else { return true }
@@ -424,15 +503,39 @@ enum DulcetLyricsDimming {
     }
 }
 
-private struct DulcetSyncedLyrics: View {
+private struct DulcetLyricsClock<Content: View>: View {
+    @State private var follow = DulcetLyricsFollow()
+    @State private var now = Date.now
+    let running: Bool
+    let content: (Date, Binding<DulcetLyricsFollow>) -> Content
+
+    var body: some View {
+        content(now, $follow)
+            .task(id: running) {
+                while running, !Task.isCancelled {
+                    now = .now
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+            .task(id: running ? nil : follow.resumeAt) {
+                guard !running, let deadline = follow.resumeAt else { return }
+                let wait = deadline.timeIntervalSinceNow
+                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                if !Task.isCancelled { now = .now }
+            }
+    }
+}
+
+private struct DulcetSyncedLyrics: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let trackID: DulcetProviderItemID
     let document: DulcetLyricsDocument
     /// The row the instrumental dots stand at, while they stand.
     let gapIndex: Int?
     let cursor: DulcetLyricsCursor
     let status: String?
-    /// The tick's moment; the follow's resume is measured against it, so no timer is needed.
-    let now: Date
+    let following: Bool
+    let follow: Binding<DulcetLyricsFollow>
     let canSeek: Bool
     let onSeek: (Duration) -> Void
     let reduceMotion: Bool
@@ -440,7 +543,6 @@ private struct DulcetSyncedLyrics: View {
     let translated: (DulcetLyricsLine) -> String?
     let showsTranslation: Bool
     let foot: CGFloat
-    @State private var follow = DulcetLyricsFollow()
     // Keep the requested type size unless the laid-out sung line cannot fit even at the top.
     @State private var needsTypeLimit = false
 #if os(tvOS)
@@ -462,7 +564,12 @@ private struct DulcetSyncedLyrics: View {
 
     private static let followAnimation: Animation = .spring(duration: 0.55, bounce: 0.12)
 
-    private var following: Bool { follow.following(at: now) }
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.cursor == rhs.cursor && lhs.gapIndex == rhs.gapIndex && lhs.following == rhs.following
+            && lhs.trackID == rhs.trackID && lhs.document == rhs.document && lhs.status == rhs.status
+            && lhs.canSeek == rhs.canSeek && lhs.reduceMotion == rhs.reduceMotion && lhs.lineColor == rhs.lineColor
+            && lhs.showsTranslation == rhs.showsTranslation && lhs.foot == rhs.foot
+    }
 
     /// A blank line marks where the singing ends: the dots stand in its own row.
     private var dotsTakeBlankLine: Bool {
@@ -482,13 +589,13 @@ private struct DulcetSyncedLyrics: View {
                         if document.trimmed {
                             Text(DulcetStrings.lyricsTrimmed).font(.caption).dulcetForeground(.secondaryTextOnWindow)
                         }
-                        ForEach(Array(document.lines.enumerated()), id: \.offset) { index, line in
+                        ForEach(document.lines.indices, id: \.self) { index in
                             if gapIndex == index, !dotsTakeBlankLine {
                                 DulcetLyricsGapDots(reduceMotion: reduceMotion, color: lineColor)
                                     .id(Self.gapDotsID)
                                     .transition(.opacity)
                             }
-                            lineRow(index: index, line: line)
+                            lineRow(index: index, line: document.lines[index])
                                 .dynamicTypeSize(...(needsTypeLimit ? DynamicTypeSize.accessibility2 : .accessibility5))
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                                     if cursor.contains(index), dynamicTypeSize.isAccessibilitySize,
@@ -516,13 +623,13 @@ private struct DulcetSyncedLyrics: View {
 #if !os(tvOS)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 1)
-                        .onChanged { _ in follow.noteManualScroll() }
+                        .onChanged { _ in follow.wrappedValue.noteManualScroll() }
                 )
 #endif
                 // Wheel and trackpad scrolls raise no drag; scroll phases (where available)
                 // catch them. `.animating` is excluded: the follow's own spring is programmatic.
                 .modifier(DulcetLyricsScrollPhasePause {
-                    follow.noteManualScroll()
+                    follow.wrappedValue.noteManualScroll()
                 })
                 .onAppear {
                     if cursor.index >= 0 { proxy.scrollTo(cursor.index, anchor: followAnchor) }
@@ -563,7 +670,7 @@ private struct DulcetSyncedLyrics: View {
         // Moving the remote into the lines is a hand scroll: it pauses the follow, and the pause
         // runs out three seconds after the last move unless a line is selected first.
         .onChange(of: focusedLine) { _, line in
-            if line != nil { follow.noteManualScroll() }
+            if line != nil { follow.wrappedValue.noteManualScroll() }
         }
 #endif
     }
@@ -621,7 +728,7 @@ private struct DulcetSyncedLyrics: View {
         // the line's identifier -- a button's label text merges into its accessibility element,
         // so the identifier on the row reads as the line itself.
         return Button {
-            follow.lineTapped(line, canSeek: canSeek, seek: onSeek)
+            follow.wrappedValue.lineTapped(line, canSeek: canSeek, seek: onSeek)
         } label: {
             text
         }
@@ -635,7 +742,7 @@ private struct DulcetSyncedLyrics: View {
         return text
             .contentShape(Rectangle())
             .onTapGesture {
-                follow.lineTapped(line, canSeek: canSeek, seek: onSeek)
+                follow.wrappedValue.lineTapped(line, canSeek: canSeek, seek: onSeek)
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: distance)
             .accessibilityIdentifier(lit ? "dulcet.lyrics.line.current" : "dulcet.lyrics.line")

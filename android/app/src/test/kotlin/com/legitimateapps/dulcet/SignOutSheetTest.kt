@@ -20,6 +20,7 @@ import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchPresenter
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlinx.coroutines.CompletableDeferred
 import org.robolectric.RuntimeEnvironment
 import org.junit.Rule
@@ -142,7 +143,7 @@ class SignOutSheetTest {
             assertNull(store.load(), "The credential is deleted before anything is shown")
 
             data.removeGate?.complete(Unit)
-            compose.waitUntil(5_000) { journal.pending().isEmpty() }
+            waitOnMain("removal journal to clear", timeoutMillis = 5_000, compose = compose) { journal.pending().isEmpty() }
             // The connect form scrolls, so its button may sit below a small test window: it exists.
             compose.onNodeWithTag("account.submit").assertExists()
             compose.onNodeWithTag("signout.progress").assertDoesNotExist()
@@ -176,10 +177,12 @@ class SignOutSheetTest {
 
             // The form scrolls, so the button may sit below a small test window: click it semantically.
             compose.onNodeWithTag("account.signout-unreadable").performSemanticsAction(SemanticsActions.OnClick)
-            compose.waitUntil(5_000) { viewModel.signOut.state.value is SignOutState.Unknown }
+            waitOnMain("unknown sign-out state", timeoutMillis = 5_000, compose = compose) { viewModel.signOut.state.value is SignOutState.Unknown }
             compose.onNodeWithTag("signout.unknown").assertIsDisplayed()
             compose.onNodeWithTag("signout.anyway").performClick()
-            compose.waitUntil(5_000) { viewModel.signOut.state.value == SignOutState.Idle && journal.pending().isEmpty() }
+            waitOnMain("unreadable account sign-out completion", timeoutMillis = 5_000, compose = compose) {
+                viewModel.signOut.state.value == SignOutState.Idle && journal.pending().isEmpty()
+            }
 
             assertEquals(null, store.activeAccountId(), "The unreadable account is signed out")
             assertTrue(account.id !in cipher.keys, "Its key is deleted")

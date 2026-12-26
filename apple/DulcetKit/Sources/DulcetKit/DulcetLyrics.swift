@@ -77,8 +77,7 @@ public struct DulcetLyricsDocument: Sendable, Hashable {
     public let language: String?
     /// Some of the server's layers were too large to keep: say so.
     public let trimmed: Bool
-    /// Milliseconds a character is sung in, for the length of a line whose end no server gives.
-    let pace: Int64
+    let instrumentalGaps: [DulcetLyricsPresentation.Gap]
     private let cursorAt: @Sendable (Int64) -> DulcetLyricsCursor
 
     public init(
@@ -92,7 +91,7 @@ public struct DulcetLyricsDocument: Sendable, Hashable {
         self.lines = lines
         self.language = language
         self.trimmed = trimmed
-        pace = synced ? DulcetLyricsPresentation.pace(of: lines) : 0
+        instrumentalGaps = synced ? DulcetLyricsPresentation.instrumentalGaps(in: lines) : []
         cursorAt = cursor
     }
 
@@ -234,6 +233,13 @@ public final class DulcetLyricsModel {
             self.publication = live
             self.loading = false
         }
+    }
+
+    /// The server answers again: what came from this device is read again. What is missing is asked for anew,
+    /// since a plain read is answered from what the core remembers of the timeout.
+    public func serverAnswersAgain(from reader: (any DulcetLyricsReading)?) {
+        guard publication?.freshness != .live else { return }
+        if publication?.content == .unavailable { retry(from: reader) } else { reload(from: reader) }
     }
 
     /// Loads `request` from `reader`; a different track drops what the last one showed. `opened` when a person has just

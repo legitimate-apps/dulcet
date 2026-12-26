@@ -56,6 +56,7 @@ final class DulcetJoining {
         let device: JoinDevice
         let session: JoinSession
         let place: String?
+        let generation: Int
         /// The same one again, on a new connection.
         func isAgain(_ other: Helper) -> Bool { self != other && device == other.device && place == other.place }
         static func == (a: Helper, b: Helper) -> Bool { a.id == b.id }
@@ -72,7 +73,7 @@ final class DulcetJoining {
 
     private(set) var helpers: [Helper] = []
     private(set) var cards: [Card] = []
-    /// Six digits; nil after too many wrong tries, and on a phone.
+    /// Six digits; nil on a phone, and after too many wrong tries until `newCode`.
     private(set) var digits: String?
     /// What the QR says; nil until somebody could come in with it, so also away from home.
     private(set) var ticket: String?
@@ -91,6 +92,8 @@ final class DulcetJoining {
     @ObservationIgnored private let code = JoinScreen(.code)
     @ObservationIgnored private let qr = JoinScreen(.qr)
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var port: UInt16?
     @ObservationIgnored private var began = ContinuousClock.now
     @ObservationIgnored private var stopped = ContinuousClock.now
     /// One is in: from the right code until its sign-in is over, and for good once that worked.
@@ -109,7 +112,7 @@ final class DulcetJoining {
         taken = false; step = .waiting; began = .now
         // Away for longer, it may be another place by now.
         if stopped.duration(to: began) > .seconds(120) { cards = [] } else { tidySoon() }
-        let kind = me.kind
+        let kind = me.kind, visit = generation
         task = Task { [weak self] in
 #if os(macOS)
             let asking = Task { [weak self] in await self?.hearRefusal() }
@@ -124,7 +127,7 @@ final class DulcetJoining {
                         self?.refused = false
 #endif
                         let fresh = Task { [weak self] in while !Task.isCancelled { self?.refresh(port); try? await Task.sleep(for: .seconds(5)) } }
-                        for await connection in beacon.connections { Task { [weak self] in await self?.meet(connection, port) } }
+                        for await connection in beacon.connections { Task { [weak self] in await self?.meet(connection, port, visit) } }
                         fresh.cancel()
                     } onCancel: { beacon.stop() }
                     beacon.stop()
@@ -153,6 +156,7 @@ final class DulcetJoining {
 #endif
 
     func stop() {
+        generation += 1
         if task != nil { stopped = .now }
         task?.cancel(); task = nil
         digits = nil; ticket = nil
@@ -167,47 +171,63 @@ final class DulcetJoining {
     /// The same digits and the same QR until one is used up or too old.
     private func refresh(_ port: UInt16) {
         guard showsCode, task?.isCancelled == false else { return }
+        self.port = port
         let at = JoinHome.addresses()
         isAway = at.isEmpty
         ticket = at.isEmpty || taken ? nil : qr.show().map { JoinTicket(kind: me.kind, port: port, addresses: at, secret: $0).text }
         digits = ticket == nil ? nil : code.show()?.digits
     }
 
-    private func meet(_ connection: JoinConnection, _ port: UInt16) async {
+    /// Somebody at this screen asked for one, after too many wrong tries.
+    func newCode() {
+        code.openedByPerson()
+        if let port { refresh(port) }
+    }
+
+    private func meet(_ connection: JoinConnection, _ port: UInt16, _ visit: Int) async {
         let session = JoinSession(role: .joiner, me: me, app: JoinDevice.app, channel: connection)
-        guard let (peer, way) = try? await session.greet() else { session.close(); return }
+        guard let (peer, way) = try? await session.greet(), generation == visit else { session.close(); return }
         if way == .init(shows: .helper, by: .code), me.kind != .tv {
-            let helper = Helper(device: peer, session: session, place: connection.place)
+            let helper = Helper(device: peer, session: session, place: connection.place, generation: visit)
             show(helper)
             connection.whenClosed { [weak self] in Task { @MainActor in self?.helpers.removeAll { $0 == helper }; self?.gone(helper) } }
             return
         }
-        defer { session.close(); refresh(port) }
+        defer { session.close(); if generation == visit { refresh(port) } }
         // A phone never shows a code to somebody who comes along.
         guard showsCode, way.shows == .joiner else { return }
         let screen = way.by == .qr ? qr : code
         guard (try? await session.show(screen, wanted: { await MainActor.run { [weak self] in
-            guard let self, !taken else { return nil }
+            guard let self, generation == visit, !taken else { return nil }
             let secret = screen.show(); refresh(port); return secret
         } })) != nil else { return }
         // Whoever read or photographed the other one doesn't come in after this device was let in.
-        guard !taken else { return }
+        guard generation == visit, !taken else { return }
         step = .signingIn
-        do { arrived(try await signIn(session)) } catch { step = .ended(Self.words(error, there: nil)) }
+        do { try await signIn(session, visit: visit) }
+        catch { if generation == visit { step = .ended(Self.words(error, there: nil)) } }
     }
 
     /// The line is proven, whichever way: this device gets in.
-    func signIn(_ session: JoinSession) async throws -> JoinArrival {
+    func signIn(_ session: JoinSession, visit: Int) async throws {
+        guard generation == visit, !Task.isCancelled, !taken else { session.close(); return }
         taken = true; code.discard(); qr.discard()
-        do {
-            switch try await session.signIn(as: me, with: serving) {
-            case .signedIn(let new): return .signedIn(await beside(new.joined))
-            case .password(let new):
-                let account = await beside(new.joined)
-                taken = false; step = .waiting
-                return .password(account)
-            }
-        } catch { taken = false; throw error }
+        var signedIn = false
+        defer { if generation == visit, !signedIn { taken = false } }
+        switch try await session.signIn(as: me, with: serving) {
+        case .signedIn(let new):
+            guard generation == visit, !Task.isCancelled else { serving.end(new.joined); return }
+            let account = await beside(new.joined)
+            guard generation == visit, !Task.isCancelled else { serving.end(new.joined); return }
+            signedIn = true
+            arrived(.signedIn(account))
+        case .password(let new):
+            guard generation == visit, !Task.isCancelled else { return }
+            let account = await beside(new.joined)
+            guard generation == visit, !Task.isCancelled else { return }
+            step = .waiting
+            arrived(.password(account))
+        }
     }
 
     private func show(_ helper: Helper) {

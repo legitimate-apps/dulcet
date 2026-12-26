@@ -110,6 +110,11 @@ internal class ServerIdentityGate(
     private val database: DulcetDatabase,
     private val serverId: String,
     private val request: AccountConnectionRequest,
+    /**
+     * Who must answer. A saved sign-in looks for the server this device knows; after a password the person typed it is the one that has
+     * just let them in, and what is kept here is compared with that one.
+     */
+    private val signedInTo: String? = null,
     /** The test seam for the song lookups, beside [connect]. */
     private val askSongs: (suspend (List<String>) -> HeldSongResult)? = null,
     private val connect: (suspend (AccountConnectionRequest) -> AccountConnectionResult)? = null,
@@ -118,7 +123,8 @@ internal class ServerIdentityGate(
 
     suspend fun validate(): DomainError? {
         val previous = store.read(serverId)
-        val result = connect?.invoke(request) ?: AccountConnector().identify(request, previous)
+        KnownServers.shared.know(request.serverUrl, request.username, previous)
+        val result = connect?.invoke(request) ?: AccountConnector().identify(request, signedInTo ?: previous)
         if (result is AccountConnectionResult.Failed) return result.error
         val answered = (result as AccountConnectionResult.Connected).account.serverIdentity
         val error = database.transactionWithResult {
@@ -138,7 +144,10 @@ internal class ServerIdentityGate(
         val outcome = if (error == DomainError.Protocol.ServerIdentityChanged &&
             ServerIdentityPolicy.mayHoldTheSameLibrary(previous, answered)
         ) songCheck.withLock { continueOnTheSameLibrary(previous, answered) } else error
-        if (outcome == null) ConnectionEnrollmentStore(database).followAcceptedIdentity(serverId, answered)
+        if (outcome == null) {
+            ConnectionEnrollmentStore(database).followAcceptedIdentity(serverId, answered)
+            KnownServers.shared.know(request.serverUrl, request.username, answered)
+        }
         return outcome
     }
 
@@ -152,7 +161,7 @@ internal class ServerIdentityGate(
         if (!holdsNothing) {
             val answers = if (held.isEmpty()) emptyMap() else {
                 val ids = held.map { it.rawId }
-                when (val result = askSongs?.invoke(ids) ?: AccountConnector().heldSongs(request, previous, ids)) {
+                when (val result = askSongs?.invoke(ids) ?: AccountConnector().heldSongs(request, answered, ids)) {
                     is HeldSongResult.Failed -> return result.error
                     is HeldSongResult.Answered ->
                         if (result.answers.serverIdentity == answered) result.answers.songs else return DomainError.Transport.Cancelled

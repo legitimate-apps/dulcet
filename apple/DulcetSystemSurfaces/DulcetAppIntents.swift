@@ -1,6 +1,11 @@
 import AppIntents
 import DulcetKit
 
+/// What Siri says when it didn't work.
+extension DulcetSystemActions.Failure: CustomLocalizedStringResourceConvertible {
+    public var localizedStringResource: LocalizedStringResource { "\(errorDescription ?? "That didn't work. Try again.")" }
+}
+
 // Compiled into the app and its widget extension. AudioPlaybackIntent runs in the app process.
 enum DulcetMusicKind: String, AppEnum {
     case album, artist, playlist, song
@@ -8,18 +13,18 @@ enum DulcetMusicKind: String, AppEnum {
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
         .album: "Album", .artist: "Artist", .playlist: "Playlist", .song: "Song"
     ]
-    var readerKind: DulcetReaderItemKind {
-        switch self { case .album: .album; case .artist: .artist; case .playlist: .playlist; case .song: .track }
+    var spokenKind: DulcetSpokenRequest.Kind {
+        switch self { case .album: .album; case .artist: .artist; case .playlist: .playlist; case .song: .song }
     }
 }
 struct DulcetPlayMusicIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play Music"
-    static let description = IntentDescription("Play an album, artist, playlist or song from your connected server by its exact name.")
+    static let description = IntentDescription("Play an album, artist, playlist or song from your music.")
     @Parameter(title: "Music type", default: .album) var kind: DulcetMusicKind
     @Parameter(title: "Name") var name: String
     static var parameterSummary: some ParameterSummary { Summary("Play \(\.$kind) named \(\.$name)") }
     @MainActor func perform() async throws -> some IntentResult {
-        try await DulcetSystemActions.shared.play(kind: kind.readerKind, name: name)
+        try await DulcetSystemActions.shared.play(kind: kind.spokenKind, name: name)
         return .result()
     }
 }
@@ -51,13 +56,13 @@ struct DulcetPlaySongIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play Song"
     @Parameter(title: "Song name") var name: String
     @MainActor func perform() async throws -> some IntentResult {
-        try await DulcetSystemActions.shared.play(kind: .track, name: name)
+        try await DulcetSystemActions.shared.play(kind: .song, name: name)
         return .result()
     }
 }
 struct DulcetResumeIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Resume Dulcet"
-    @MainActor func perform() async throws -> some IntentResult { try await DulcetSystemActions.shared.transport(.play); return .result() }
+    @MainActor func perform() async throws -> some IntentResult { try await DulcetSystemActions.shared.playSomething(); return .result() }
 }
 struct DulcetTogglePlaybackIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play or Pause Dulcet"
@@ -89,9 +94,9 @@ struct DulcetShortcuts: AppShortcutsProvider {
         AppShortcut(intent: DulcetPlayArtistIntent(), phrases: ["Play an artist in \(.applicationName)"], shortTitle: "Play Artist", systemImageName: "person")
         AppShortcut(intent: DulcetPlayPlaylistIntent(), phrases: ["Play a playlist in \(.applicationName)"], shortTitle: "Play Playlist", systemImageName: "music.note.list")
         AppShortcut(intent: DulcetPlaySongIntent(), phrases: ["Play a song in \(.applicationName)"], shortTitle: "Play Song", systemImageName: "music.note")
-        AppShortcut(intent: DulcetResumeIntent(), phrases: ["Resume \(.applicationName)"], shortTitle: "Resume", systemImageName: "play.fill")
-        AppShortcut(intent: DulcetShuffleLibraryIntent(), phrases: ["Shuffle my library in \(.applicationName)"], shortTitle: "Shuffle Library", systemImageName: "shuffle")
-        AppShortcut(intent: DulcetFavouritesIntent(), phrases: ["Play my favorites in \(.applicationName)"], shortTitle: "Play Favorites", systemImageName: "heart.fill")
+        AppShortcut(intent: DulcetResumeIntent(), phrases: ["Resume \(.applicationName)", "Play \(.applicationName)", "Play music in \(.applicationName)", "Play some music in \(.applicationName)"], shortTitle: "Resume", systemImageName: "play.fill")
+        AppShortcut(intent: DulcetShuffleLibraryIntent(), phrases: ["Shuffle my library in \(.applicationName)", "Shuffle my music in \(.applicationName)", "Play my music in \(.applicationName)"], shortTitle: "Shuffle Library", systemImageName: "shuffle")
+        AppShortcut(intent: DulcetFavouritesIntent(), phrases: ["Play my favorites in \(.applicationName)", "Play my favorite songs in \(.applicationName)"], shortTitle: "Play Favorites", systemImageName: "heart.fill")
         AppShortcut(intent: DulcetAddCurrentToPlaylistIntent(), phrases: ["Add this song to a playlist in \(.applicationName)"], shortTitle: "Add to Playlist", systemImageName: "text.badge.plus")
         AppShortcut(intent: DulcetFavouriteCurrentIntent(), phrases: ["Favorite this song in \(.applicationName)"], shortTitle: "Favorite Song", systemImageName: "heart")
     }

@@ -6,6 +6,16 @@ package com.legitimateapps.dulcet.core
 public object ConnectionRequestAuthorization {
     private val belongs = Remembered<Pair<String, String>, String>()
 
+    internal fun canStartDownload(anchorBaseUrl: String, username: String, routeBaseUrl: String,
+        generation: Long?, attemptGeneration: Long,
+    ): Boolean {
+        if (!isCurrent(anchorBaseUrl, username, routeBaseUrl, generation)) return false
+        if (generation == null) return true
+        val selected = ConnectionRouteRegistry.leaseFor(anchorBaseUrl, username) ?: return false
+        return selected.baseUrl == routeBaseUrl && selected.generation == generation &&
+            selected.attemptGeneration == attemptGeneration
+    }
+
     public fun isCurrent(anchorBaseUrl: String, username: String, routeBaseUrl: String, generation: Long?): Boolean {
         val enrolled = ConnectionRouteRegistry.isEnrolled(anchorBaseUrl, username)
         return if (generation == null) {

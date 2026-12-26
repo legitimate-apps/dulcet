@@ -1,8 +1,11 @@
 package com.legitimateapps.dulcet.tv
 
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -13,21 +16,30 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -35,12 +47,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.OutlinedButton
+import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AndroidOwnDevice
+import com.legitimateapps.dulcet.core.StreamingFind
 import com.legitimateapps.dulcet.join.JoinArrival
 import com.legitimateapps.dulcet.join.JoinHelping
 import com.legitimateapps.dulcet.join.JoinKind
+import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.JoinNewDevice
 import com.legitimateapps.dulcet.join.JoinSquare
 import com.legitimateapps.dulcet.join.NewDeviceHere
@@ -51,10 +67,16 @@ import com.legitimateapps.dulcet.join.joinEndedWords
 import com.legitimateapps.dulcet.join.joinKind
 import com.legitimateapps.dulcet.join.lines
 import com.legitimateapps.dulcet.join.needsSignIn
+import com.legitimateapps.dulcet.join.serverInstance
 import com.legitimateapps.dulcet.join.title
 import com.legitimateapps.dulcet.join.words
+import com.legitimateapps.dulcet.library.StreamingServicesSession
+import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
+import com.legitimateapps.dulcet.ui.ArtworkEntity
 import com.legitimateapps.dulcet.ui.DulcetIcons
+import com.legitimateapps.dulcet.ui.serviceNames
+import kotlinx.coroutines.delay
 
 /** Three and three, read out one by one. */
 @Composable
@@ -72,7 +94,8 @@ private fun TvJoinDigits(digits: String, style: TextStyle, modifier: Modifier = 
  * television's own key, [onPassword] one that only lacks the password.
  */
 @Composable
-internal fun TvJoinPanel(onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword: (AccountConnectionRequest) -> Unit, connecting: Boolean, modifier: Modifier = Modifier) {
+internal fun TvJoinPanel(onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword: (AccountConnectionRequest) -> Unit, connecting: Boolean, modifier: Modifier = Modifier,
+    newCode: FocusRequester = remember { FocusRequester() }, onNewCode: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val here = remember { NewDeviceHere(context) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -91,11 +114,12 @@ internal fun TvJoinPanel(onSignedIn: (JoinArrival.SignedIn) -> Unit, onPassword:
         }
     }
     val ended = (step as? JoinNewDevice.Step.Ended)?.let { joinEndedWords(context, it.arrival, here.me, there = null) }
-    TvJoinPanelContent(shown, step == JoinNewDevice.Step.SigningIn, ended, here.me.kind.here(context), modifier)
+    TvJoinPanelContent(shown, step == JoinNewDevice.Step.SigningIn, ended, here.me.kind.here(context), here.television::newCode, modifier, newCode, onNewCode)
 }
 
 @Composable
-internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean, ended: String?, here: String, modifier: Modifier = Modifier) {
+internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean, ended: String?, here: String, newCode: () -> Unit, modifier: Modifier = Modifier,
+    focus: FocusRequester = remember { FocusRequester() }, onNewCode: (Boolean) -> Unit = {}) {
     if (shown == null && !signingIn) return
     val colors = MaterialTheme.colorScheme
     Column(modifier.testTag("tv.join.panel"), verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
@@ -109,7 +133,67 @@ internal fun TvJoinPanelContent(shown: JoinNewDevice.Shown?, signingIn: Boolean,
         if (shown != null && !signingIn) {
             // The digits first: with large text the page may end inside the square, and nothing here takes the remote down to it.
             shown.code?.let { TvJoinDigits(it, MaterialTheme.typography.headlineLarge) }
+                ?: run {
+                    // The fields beside it send the remote here themselves: by its place on the screen Left would find the switch below them.
+                    DisposableEffect(focus) { onNewCode(true); onDispose { onNewCode(false) } }
+                    OutlinedButton(newCode, Modifier.focusRequester(focus).testTag("tv.join.newCode")) { Text(stringResource(SharedR.string.join_new_code)) }
+                }
             JoinSquare(shown.ticket, TV_JOIN_SQUARE)
+        }
+    }
+}
+
+@Composable
+internal fun TvServiceCovers(account: SearchAccount?, songs: List<StreamingFind>, size: Int) {
+    if (songs.isEmpty()) return
+    Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(-size.dp / 3)) {
+        songs.take(3).forEach { TvArtwork(account, it.coverArt, size, ArtworkEntity.Song) }
+    }
+}
+
+/** The phone handles sign-in. The square identifies only the server both devices already know. */
+@Composable
+internal fun TvConnectService(account: SearchAccount, services: StreamingServicesSession, songs: List<StreamingFind>, leave: () -> Unit) {
+    val context = LocalContext.current
+    var link by remember(account) { mutableStateOf<String?>(null) }
+    LaunchedEffect(account) {
+        val instance = serverInstance(context, account.providerInstanceId) ?: return@LaunchedEffect
+        link = "${context.getString(R.string.phone_link_scheme)}://services/#s=$instance".takeIf { JoinLink.read(it) == JoinLink.Services(instance) }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(services) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                services.refreshed()
+                delay(4_000)
+            }
+        }
+    }
+    val state by services.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.connections) { if (state.connections.any { it.working }) leave() }
+    Dialog(onDismissRequest = leave, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        KeepScreenOn()
+        val focus = remember { FocusRequester() }
+        FocusWhenWindowFocused(focus)
+        Surface(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxSize().focusRequester(focus).focusable().testTag("tv.services.square")
+                .padding(horizontal = TV_PAGE_GUTTER, vertical = TV_SAFE_VERTICAL),
+                horizontalArrangement = Arrangement.spacedBy(TvSpacing.xxl), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).tvInkColumn(), verticalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
+                    TvServiceCovers(account, songs, TV_SERVICES_COVER)
+                    Text(stringResource(R.string.tv_streaming_stations), Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    serviceNames(state.available, 3)?.let {
+                        Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
+                    link?.let { JoinSquare(it, TV_SERVICES_SQUARE, spoken = stringResource(R.string.tv_streaming_square)) }
+                    Text(stringResource(R.string.tv_streaming_with_phone), style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.tv_streaming_on_phone), style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
 }
@@ -129,12 +213,17 @@ internal fun TvAddDeviceScreen(leave: () -> Unit) {
         here.start()
         onStopOrDispose { here.stop() }
     }
+    KeepScreenOn()
+    TvAddDeviceContent(step, here.helping::sendAway, here.helping::back, leave)
+}
+
+@Composable
+private fun KeepScreenOn() {
     val view = LocalView.current
     DisposableEffect(view) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
     }
-    TvAddDeviceContent(step, here.helping::sendAway, here.helping::back, leave)
 }
 
 @Composable

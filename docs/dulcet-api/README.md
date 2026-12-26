@@ -576,6 +576,8 @@ POST /dulcet/v1/playback/decisions
 
 - `GET /media/{grant}` serves the bytes, with `Range` support. The grant is an opaque path segment
   that authorizes one resource, for one user, until `expiresAt`.
+- A song's answer names a strong `ETag`, and a part is given only while `If-Range` still names it.
+  *Why:* without a mark iOS begins a cut download again at zero.
 - Lifetime is at least an hour (`limits.mediaUrlTtlSeconds`; six hours on Dulcet Server), so a
   paused track still resumes. Expiry is checked when a request starts; a response already flowing
   is not cut off. An expired grant answers `403` `media-grant-expired`, and the client asks for a

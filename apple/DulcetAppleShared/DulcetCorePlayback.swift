@@ -190,6 +190,7 @@ enum DulcetCorePlaybackPlanFactory {
             resource: wrapResource?(resource, expectedContainer) ?? resource,
             metadata: metadata
         )
+        plan.mediaTimeOffset = Double(corePlan.mediaTimeOffsetMilliseconds) / 1_000
         plan.duration = duration
         return plan
     }
@@ -241,11 +242,14 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
     }
 
     var receivedPlaybackBytes: UInt64 { sessionResource.receivedPlaybackBytes }
+    var waitingForServerCapacity: Bool { sessionResource.waitingForServerCapacity }
     func beginPlaybackSeek() { sessionResource.beginPlaybackSeek() }
     func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
         sessionResource.observeTransfers(observer)
     }
-    func holdTransfers(_ held: Bool) { sessionResource.holdTransfers(held) }
+    func holdTransfers(_ held: Bool, interrupting: Bool) {
+        sessionResource.holdTransfers(held, interrupting: interrupting)
+    }
 
     func wakeTransportRetries(topologyChanged: Bool) {
         sessionResource.wakeTransportRetries(topologyChanged: topologyChanged)
@@ -330,7 +334,8 @@ private final class DulcetCorePlaybackRequestContext: DulcetPlaybackRequestAutho
             return .rejected(error: .transport, refreshReason: nil)
         }
         let outcome = selected.client.validateResponsePrefix(plan: plan, statusCode: Int32(response.statusCode),
-            contentType: response.contentType, contentLength: length, body: response.body)
+            contentType: response.contentType, contentLength: length, body: response.body,
+            acceptRanges: response.acceptRanges, contentRange: response.contentRange)
         guard outcome.accepted, outcome.contentLength > 0 else {
             return .rejected(error: Self.failure(for: outcome.errorKind), refreshReason: .validationFailed)
         }
@@ -527,26 +532,33 @@ extension DulcetPlaybackFailure {
 final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     static let defaultsKey = "dulcet.streamingQuality"
 
+    private var chosePreference = false
     private let policy = StreamingQualityPolicy(
         preference: StreamingQualityPreference(unmetered: .automatic, metered: .automatic)
     )
     private let defaults: UserDefaults
     /// Sendable, so the nonisolated deinit may cancel it.
     private nonisolated let monitor: NWPathMonitor?
-    private var previousPath: NWPath?
+    private var previousRoute: DulcetRouteKey?
+    private var lastUsableRoute: DulcetRouteKey?
     /// Called when the quality the next resolve would use has changed.
     var onQualityChange: (@MainActor () -> Void)?
-    /// A network can change without changing cost class. Forget the old throughput in either case.
+    /// Another network, whatever it costs: what the one before carried says nothing any more.
     var onPathChange: (@MainActor () -> Void)?
 
     init(defaults: UserDefaults = .standard, monitorsNetwork: Bool = true) {
         self.defaults = defaults
         monitor = monitorsNetwork ? NWPathMonitor() : nil
+        restorePreference()
+        startMonitoring()
+    }
+
+    func restorePreference() {
+        guard !chosePreference else { return }
         // A saved Original is explicit, including when only the other field was changed.
         if let stored = defaults.string(forKey: Self.defaultsKey) {
-            _ = policy.restore(stored: stored)
+            if policy.restore(stored: stored) { onQualityChange?() }
         }
-        startMonitoring()
     }
 
     deinit {
@@ -565,6 +577,7 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     }
 
     func setPreference(_ preference: DulcetStreamingQualityPreference) {
+        chosePreference = true
         let changed = policy.setPreference(preference: StreamingQualityPreference(
             unmetered: Self.core(preference.unmetered),
             metered: Self.core(preference.metered)
@@ -582,16 +595,20 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     private func startMonitoring() {
         guard let monitor else { return }
         monitor.pathUpdateHandler = { [weak self] path in
+            let route = DulcetRouteKey(path: path)
             Task { @MainActor in
                 guard let self else { return }
-                guard self.previousPath != path else { return }
-                let changed = self.previousPath != nil
-                self.previousPath = path
-                let qualityChanged = path.status == .satisfied && self.policy.setNetwork(
-                    network: path.isExpensive || path.isConstrained ? .metered : .unmetered)
-                if changed { self.onPathChange?() }
+                guard self.previousRoute != route else { return }
+                let changed = self.previousRoute != nil
+                self.previousRoute = route
+                let qualityChanged = route.status == .satisfied && self.policy.setNetwork(
+                    network: route.isExpensive || route.isConstrained ? .metered : .unmetered)
+                if route.status == .satisfied {
+                    if let last = self.lastUsableRoute, !route.isSameNetwork(as: last) { self.onPathChange?() }
+                    self.lastUsableRoute = route
+                }
                 if qualityChanged { self.onQualityChange?() }
-                ConnectionNetworkEvents.shared.topologyChanged()
+                if changed { ConnectionNetworkEvents.shared.topologyChanged() }
             }
         }
         monitor.start(queue: .main)
@@ -622,19 +639,26 @@ final class DulcetCoreDownloadQuality: DulcetDownloadQualitySetting {
     static let defaultsKey = "dulcet.downloadQuality"
 
     private let defaults: UserDefaults
-    private(set) var quality: DulcetDownloadQuality
+    private var choseQuality = false
+    private(set) var quality: DulcetDownloadQuality = .original
     /// Called when the person changes the download quality.
     var onQualityChange: (@MainActor (DulcetDownloadQuality) -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        restoreQuality()
+    }
+
+    func restoreQuality() {
+        guard !choseQuality else { return }
         let decoded = DownloadQuality.Companion.shared.decode(stored: defaults.string(forKey: Self.defaultsKey))
-        self.quality = Self.presentation(decoded)
+        quality = Self.presentation(decoded)
     }
 
     var coreQuality: DownloadQuality { Self.core(quality) }
 
     func setQuality(_ quality: DulcetDownloadQuality) {
+        choseQuality = true
         let changed = self.quality != quality
         self.quality = quality
         defaults.set(Self.core(quality).wireName, forKey: Self.defaultsKey)

@@ -42,10 +42,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,30 +59,42 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import com.legitimateapps.dulcet.ui.streamingServiceName
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
 import com.legitimateapps.dulcet.core.StreamingField
+import com.legitimateapps.dulcet.core.StreamingServiceKind
 import com.legitimateapps.dulcet.core.StreamingStep
 import com.legitimateapps.dulcet.library.StreamingProblem
 import com.legitimateapps.dulcet.library.StreamingServicesSession
+import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
+import com.legitimateapps.dulcet.ui.rememberArtwork
 
 /** Account, Streaming services: what Radio plays new songs from. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StreamingServicesPage(services: StreamingServicesSession, back: () -> Unit) {
+internal fun StreamingServicesPage(services: StreamingServicesSession, account: SearchAccount, back: () -> Unit) {
     val state by services.state.collectAsState()
     LaunchedEffect(services) { services.refresh() }
+    var leaving by remember { mutableStateOf<StreamingConnection?>(null) }
     val step = state.step
-    if (step != null) { StreamingStepPage(services, step, state.sending); return }
+    if (step != null) {
+        // Even the fields' own state must stay out of the activity bundle.
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+            StreamingStepPage(services, step, state.sending)
+        }
+        return
+    }
     // Leaving the page while a service is still asked for its first step gives that up.
     val leave = { if (state.connecting != null) services.cancel(); back() }
     BackHandler(onBack = leave)
@@ -92,18 +105,35 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, back: () 
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             state.connections.forEachIndexed { index, connection ->
-                ConnectedService(connection, busy = state.connecting != null, connecting = state.connecting == connection.service,
+                ConnectedService(connection, { ServiceIcon(connection.service, state.kinds[connection.service], account) }, busy = state.connecting != null, connecting = state.connecting == connection.service,
                     connect = { services.connect(connection.service) },
                     moveUp = if (index > 0) { { services.move(index, index - 1) } } else null,
                     moveDown = if (index < state.connections.lastIndex) { { services.move(index, index + 1) } } else null,
-                    disconnect = if (connection.own) { { services.disconnect(connection) } } else null)
+                    disconnect = if (connection.own) { { leaving = connection } } else null)
             }
             if (state.connections.isNotEmpty() && state.offered.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = DulcetSpacing.s))
-            state.offered.forEach { service ->
-                SettingRow(title = streamingServiceName(service), leading = { ServiceIcon(service) }, tag = "streaming.offered.$service",
+            val offer: @Composable (String) -> Unit = { service ->
+                val kind = state.kinds[service]
+                SettingRow(title = streamingServiceName(service),
+                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\u00A0· "),
+                    leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
                     trailing = { ConnectButton(service, stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
             }
+            state.offered.forEach { offer(it) }
+            if (state.offeredBelow.isNotEmpty()) {
+                Text(stringResource(R.string.streaming_more), Modifier.padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.s).semantics { heading() },
+                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                state.offeredBelow.forEach { offer(it) }
+            }
         }
+    }
+    leaving?.let { connection ->
+        AlertDialog(onDismissRequest = { leaving = null }, modifier = Modifier.testTag("streaming.disconnect.ask"),
+            title = { Text(stringResource(R.string.streaming_disconnect_ask, streamingServiceName(connection.service))) },
+            confirmButton = {
+                TextButton({ leaving = null; services.disconnect(connection) }) { Text(stringResource(R.string.streaming_disconnect), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton({ leaving = null }) { Text(stringResource(R.string.cancel)) } })
     }
     state.problem?.let { problem ->
         AlertDialog(onDismissRequest = services::dismissProblem, modifier = Modifier.testTag("streaming.problem"),
@@ -126,13 +156,13 @@ private fun ConnectButton(service: String, label: String, connecting: Boolean, e
 }
 
 @Composable
-private fun ConnectedService(connection: StreamingConnection, busy: Boolean, connecting: Boolean, connect: () -> Unit,
+private fun ConnectedService(connection: StreamingConnection, icon: @Composable () -> Unit, busy: Boolean, connecting: Boolean, connect: () -> Unit,
                              moveUp: (() -> Unit)?, moveDown: (() -> Unit)?, disconnect: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     val lost = connection.own && !connection.working
     SettingRow(title = streamingServiceName(connection.service),
         supporting = listOfNotNull(connection.account, if (lost) null else stringResource(R.string.streaming_connected)).metadataLine(),
-        leading = { ServiceIcon(connection.service) }, tag = "streaming.connected.${connection.service}",
+        leading = icon, tag = "streaming.connected.${connection.service}",
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (lost) ConnectButton(connection.service, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
@@ -154,9 +184,9 @@ private fun ConnectedService(connection: StreamingConnection, busy: Boolean, con
         })
 }
 
-/** The service's own mark on its own color. */
+/** The service's own mark on its own color: the one this app has, else the server's, else its first letter. */
 @Composable
-private fun ServiceIcon(service: String) {
+private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: SearchAccount) {
     val mark = when (service) {
         "apple_music" -> R.drawable.service_apple_music
         "spotify" -> R.drawable.service_spotify
@@ -167,9 +197,11 @@ private fun ServiceIcon(service: String) {
         "soundcloud" -> R.drawable.service_soundcloud
         else -> null
     }
-    Box(Modifier.size(DulcetSizes.genreTile).background(DulcetServiceColors.of(service), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
+    val sent = rememberArtwork(account, if (mark == null) kind?.symbol else null, 96, transparent = true)
+    Box(Modifier.size(DulcetSizes.genreTile).background(DulcetServiceColors.of(service, kind?.color), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
         if (mark != null) Icon(painterResource(mark), null, Modifier.size(DulcetSizes.icon), tint = Color.White)
-        else Icon(DulcetIcons.MusicNote, null, tint = Color.White)
+        else if (sent != null) Icon(sent, null, Modifier.size(DulcetSizes.icon), tint = Color.White)
+        else Text(streamingServiceName(service).take(1), color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -178,8 +210,8 @@ private fun ServiceIcon(service: String) {
 @Composable
 private fun StreamingStepPage(services: StreamingServicesSession, step: StreamingStep, sending: Boolean) {
     BackHandler(onBack = services::cancel)
-    val typed = remember(step.id, step.fields) { mutableStateMapOf<String, String>() }
-    val cookies = step.fields.mapNotNull { field -> field.cookie?.let { ServiceCookie(field.key, it, field.required) } }
+    val typed = services.typed
+    val cookies = step.fields.mapNotNull { field -> field.cookie?.let { ServiceCookie(field.key, it, field.required, field.whole) } }
     val signInUrl = step.url?.takeIf { step.type == "form" && cookies.isNotEmpty() && it.startsWith("https://") }
     fun value(field: StreamingField) = typed[field.key] ?: field.text
     val complete = step.fields.all { !it.required || it.type == "note" || !value(it).isNullOrBlank() }
@@ -189,7 +221,7 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
         }, actions = {
             if (step.type == "form" && signInUrl == null) TextButton({
                 services.answer(step.fields.filter { it.type != "note" }.mapNotNull { field ->
-                    value(field)?.let { StreamingAnswer(field.key, if (field.type == "text" || field.type == "secret") it.trim() else it, field.type == "switch") }
+                    value(field)?.let { StreamingAnswer(field.key, if (field.type == "text") it.trim() else if (field.type == "secret") it.trim('\n', '\r') else it, field.type == "switch") }
                 })
             }, Modifier.testTag("streaming.step.send"), enabled = complete && !sending) { Text(stringResource(R.string.connect)) }
         })
@@ -198,16 +230,15 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
             when {
                 sending || step.type == "wait" -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l)) {
                     CircularProgressIndicator()
-                    step.progress?.let { Text(it) }
+                    step.progress?.let { Text(it, Modifier.padding(horizontal = DulcetSpacing.xl), textAlign = TextAlign.Center) }
                 }
                 signInUrl != null -> Column(Modifier.fillMaxSize()) {
-                    // The service's words for it are about cookies, which nobody here has seen.
-                    if (step.error != null) Text(stringResource(R.string.streaming_refused), Modifier.padding(DulcetSpacing.l), color = MaterialTheme.colorScheme.error)
+                    (step.error ?: step.fields.firstNotNullOfOrNull { it.error })?.let { Text(it, Modifier.padding(DulcetSpacing.l), color = MaterialTheme.colorScheme.error) }
                     ServiceSignIn(signInUrl, cookies, Modifier.fillMaxSize()) { found ->
                         services.answer(found.map { StreamingAnswer(it.key, it.value) })
                     }
                 }
-                step.type == "open" -> StreamingOpen(step)
+                step.type == "open" -> StreamingOpen(services, step)
                 else -> StreamingForm(step, ::value) { field, text -> typed[field.key] = text }
             }
         }
@@ -216,9 +247,11 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
 
 /** The service's page, in a tab of the browser the person already uses; the server hears from it how it went. */
 @Composable
-private fun StreamingOpen(step: StreamingStep) {
+private fun StreamingOpen(services: StreamingServicesSession, step: StreamingStep) {
     val context = LocalContext.current
-    LaunchedEffect(step.url) { step.url?.let { openTab(context, it) } }
+    LaunchedEffect(services, step) {
+        step.url?.let { if (services.shouldOpenBrowser(step)) openTab(context, it) }
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l)) {
         step.code?.let { code -> SelectionContainer { Text(code, Modifier.testTag("streaming.code"), style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace) } }
         step.url?.let { url -> Button({ openTab(context, url) }, Modifier.testTag("streaming.open")) { Text(stringResource(R.string.streaming_sign_in)) } }
@@ -264,7 +297,7 @@ private fun StreamingForm(step: StreamingStep, value: (StreamingField) -> String
                             keyboardType = if (field.type == "secret") KeyboardType.Password else KeyboardType.Text))
                 }
                 field.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                field.link?.let { link -> TextButton({ openTab(context, link) }) { Text(stringResource(R.string.streaming_help)) } }
+                field.link?.let { link -> TextButton({ openTab(context, link) }) { Text(field.linkTitle ?: stringResource(R.string.streaming_help)) } }
             }
         }
         step.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

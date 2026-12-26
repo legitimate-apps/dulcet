@@ -1,8 +1,11 @@
 package com.legitimateapps.dulcet.core
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,6 +13,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * A playlist flush run while the reader is OFFLINE — a reconnect's first step (§16.14), which flushes
@@ -162,6 +166,31 @@ class PlaylistReconnectFlushTest {
         assertEquals(listOf("getPlaylists", "getScanStatus", "getMusicFolders", "getPlaylist", "getPlaylists"), endpoints, "the owed re-read is made")
         val made = env.server.playlists.single { it.name == "Road" }
         assertEquals(PlaylistEditRecord.Pending, session.playlists.delete(made.id), "the candidate is known")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aBusyPlaylistListStillUpdatesAfterReconnectAndClose() = playlistTest { env ->
+        val session = env.session(config = LibraryReaderConfig(monotonic = testScheduler.timeSource))
+        val reader = session.reader
+        reader.connect()
+        reader.setForeground(true)
+        env.server.failWithError["getPlaylists"] = DomainError.Server.Busy(90.seconds)
+        val list = reader.open(LibraryQuery.Playlists) {}
+        runCurrent()
+        env.server.failWithError.clear()
+        session.playlists.create("Road", listOf("song-1"))
+        runCurrent()
+        val made = env.server.playlists.single()
+        env.server.log.clear()
+        assertIs<ReaderConnectionOutcome.Read>(reader.reconnect())
+        list.close()
+        advanceTimeBy(90_000)
+        assertEquals(0, env.server.count("getPlaylists"))
+        runCurrent()
+        assertEquals(1, env.server.count("getPlaylists"))
+        assertTrue(env.open(session, LibraryQuery.Playlists).last.items.any { it.rawId == made.id })
+        reader.setForeground(false)
     }
 
     @Test

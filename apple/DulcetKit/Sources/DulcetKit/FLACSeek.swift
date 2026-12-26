@@ -87,7 +87,7 @@ struct FLACIndex: Sendable {
         guard assignment <= 10, (assignment >= 8 ? 2 : assignment+1) == channels,
               depth == 0 || Self.depths[depth] == bits,
               r < Self.rates.count, r == 0 || Self.rates[r] == rate,
-              Self.blocks[size] == block || size == 6 || size == 7 else { return nil }
+              size != 0 else { return nil }
         let first = b[i+4], n = (~first).leadingZeroBitCount
         guard n != 1, n <= 6, i+4+max(n,1) < b.count else { return nil }
         var frame = Int(first & (127 >> n))
@@ -103,7 +103,7 @@ struct FLACIndex: Sendable {
             frameSamples = size == 6 ? Int(b[j])+1 : Int(b[j])*256+Int(b[j+1])+1
             j += size == 6 ? 1 : 2
         }
-        guard frameSamples == block || frame * block + frameSamples == samples else { return nil }
+        guard frameSamples == min(block, samples - frame * block) else { return nil }
         guard frame >= [0,0,128,2048,65536,2097152,67108864][n], frame*block < samples,
               Self.crc(b[i..<j], width: 8, polynomial: 7) == b[j] else { return nil }
         return frame
@@ -208,6 +208,8 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     /// Where the player itself is reading. At times it does go on in the next song, and then nothing is read twice.
     private var reads: [Int] = []
     private var contiguousEnd = 0
+    typealias MetadataRefill = @Sendable () -> Void
+    private let scheduleRefill: @Sendable (@escaping MetadataRefill) -> Void
     private var metadataStarted = false
     /// Metadata the start skipped over, read later so that a complete listen can keep the file.
     private var skipped: [Range<Int>] = []
@@ -229,13 +231,19 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     /// Nine of ten lossless songs are smaller.
     private static let mostWhole = 48 * 1024 * 1024
 
-    init(_ source: any DulcetPlaybackResourceLoading) { self.source = source }
+    init(_ source: any DulcetPlaybackResourceLoading,
+         scheduleRefill: @escaping @Sendable (@escaping MetadataRefill) -> Void = { $0() }) {
+        self.source = source
+        self.scheduleRefill = scheduleRefill
+    }
 
     nonisolated func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
         source.observeTransfers(observer)
     }
     /// Its own reads and the refill go through the source too, so they wait there.
-    nonisolated func holdTransfers(_ held: Bool) { source.holdTransfers(held) }
+    nonisolated func holdTransfers(_ held: Bool, interrupting: Bool) {
+        source.holdTransfers(held, interrupting: interrupting)
+    }
 
     private final class Read: DulcetPlaybackResourceLoadOperation {
         let task: Task<Void, Never>
@@ -262,6 +270,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
 
     private func fetch(_ start: Int, _ count: Int) async throws -> (Data, DulcetPlaybackContentInformation) {
         try Task.checkCancellation()
+        abandonSkippedMetadataIfNeeded()
         let range = DulcetPlaybackByteRange(start: Int64(start), endInclusive: Int64(start + count - 1))
         let result = await FLACProbe().read(source, range)
         guard case let .loaded(data, info) = result else { throw Failure(result) }
@@ -278,11 +287,16 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         return min(idx.length - start, max(count, min(2 * last.bytes.count, four, Int(DulcetPlaybackPieces.largest))))
     }
 
+    enum ReadAhead: Sendable {
+        case beginning, whole, limit, cancelled
+        case failed(DulcetPlaybackFailure, DulcetPlaybackSourceRefreshReason?)
+    }
+
     /// Reads the song's beginning before anyone asks for it, or all of it. AVFoundation opens the song behind the one
     /// that plays, looks at its first moments and then asks for nothing more until its turn has come. One piece for
     /// each call, so that the link is judged anew for the next: nil when more is to come, else how it ended.
     /// The metadata comes last. With it the file is complete, and the cache keeps it even if its turn never comes.
-    func readOn(whole: Bool = false) async -> DulcetPlaybackResourceLoadOutcome? {
+    func readOn(whole: Bool = false) async -> ReadAhead? {
         guard let idx = try? await opening?.value else { return .cancelled }
         guard ahead == nil else { return nil }
         let rate = (idx.length - idx.audio) / max(1, idx.samples / max(1, idx.rate))
@@ -291,28 +305,29 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         var start = max(idx.audio, contiguousEnd)
         while let hit = block(at: start) { start = hit.start + hit.bytes.count }
         guard !reads.contains(start) else { return nil }
-        let done = DulcetPlaybackResourceLoadOutcome.loaded(data: Data(), contentInformation: .init(
-            contentLength: Int64(idx.length), supportsByteRanges: true))
         let isMusic = start < goal
         let count: Int
         if isMusic {
             count = piece(start, min(131072, idx.length - start), idx)
         } else {
-            guard whole, start == idx.length, let gap = skipped.first, !metadataStarted,
-                  source is DulcetCachingPlaybackResource else { return done }
+            guard whole else { return .beginning }
+            guard start == idx.length else { return .limit }
+            guard let gap = skipped.first, !metadataStarted, mayRefillMetadata else { return .whole }
             (start, count) = (gap.lowerBound, min(262144, gap.count))
         }
-        var ended: DulcetPlaybackResourceLoadOutcome?
+        var ended: ReadAhead?
         let piece = Task {
             defer { ahead = nil }
             do {
                 let (data, info) = try await fetch(start, count)
-                // A file that changed meanwhile is found out by the song's own read.
-                guard info.contentLength == idx.length, data.count <= count else { return ended = .cancelled }
+                guard info.contentLength == idx.length, data.count <= count else { throw Failure() }
                 if isMusic { return early.append((start, Array(data))) }
                 guard let gap = skipped.first, gap.lowerBound == start else { return }
                 skipped.replaceSubrange(0..<1, with: data.count < gap.count ? [start + data.count..<gap.upperBound] : [])
-            } catch let failure as Failure { ended = isMusic ? failure.outcome : done } catch { ended = .cancelled }
+            } catch let failure as Failure {
+                if case let .failed(error, reason) = failure.outcome { ended = .failed(error, reason) }
+                else { ended = .cancelled }
+            } catch { ended = .cancelled }
         }
         ahead = (start..<(start + count), piece)
         await withTaskCancellationHandler { await piece.value } onCancel: { piece.cancel() }
@@ -356,24 +371,41 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
             }
         }
         // Artwork can be much larger than the header. Skip it on startup,
-        // but let a complete sequential listen promote an original file.
+        // and only refill once the song's audio is wholly loaded and not competing with the next song.
         // A tail probe or a jump over a hole must never start a refill.
         if start <= max(idx.audio, contiguousEnd) { contiguousEnd = max(contiguousEnd, end) }
-        if contiguousEnd >= min(idx.length, idx.audio + 524288), idx.audio > Self.firstRead, !metadataStarted,
-           source is DulcetCachingPlaybackResource {
-            metadataStarted = true
-            refill(skipped)
-        }
+        if contiguousEnd >= idx.length { startMetadataRefillIfReady() }
         return result
     }
 
-    // A short track may hand off immediately after the last audio byte.
-    // Retain only the original resource until the skipped metadata arrives.
-    private func refill(_ gaps: [Range<Int>]) {
-        Task(priority: .utility) { [source] in
+    private func abandonSkippedMetadataIfNeeded() {
+        if !skipped.isEmpty, DulcetLowDataMode.isOn {
+            (source as? DulcetCachingPlaybackResource)?.cacheWrite?.abandon()
+            skipped.removeAll()
+        }
+    }
+
+    private var mayRefillMetadata: Bool {
+        abandonSkippedMetadataIfNeeded()
+        return (source as? DulcetCachingPlaybackResource)?.cachesRemoteResponses == true
+    }
+
+    private func startMetadataRefillIfReady() {
+        guard !metadataStarted, !skipped.isEmpty, mayRefillMetadata else { return }
+        metadataStarted = true
+        // A short track can hand off immediately. Keep only the source and the missing ranges.
+        scheduleRefill { [source, skipped] in Self.refill(skipped, from: source) }
+    }
+
+    private static func refill(_ gaps: [Range<Int>], from source: any DulcetPlaybackResourceLoading) {
+        Task(priority: .utility) {
             for gap in gaps {
                 var at = gap.lowerBound
                 while at < gap.upperBound, !Task.isCancelled {
+                    if DulcetLowDataMode.isOn {
+                        (source as? DulcetCachingPlaybackResource)?.cacheWrite?.abandon()
+                        return
+                    }
                     let range = DulcetPlaybackByteRange(start: Int64(at),
                         endInclusive: Int64(min(gap.upperBound, at + 262144)-1))
                     guard case let .loaded(data, _) = await FLACProbe().read(source, range),
@@ -471,6 +503,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
               idx.frames == 1 || idx.find(first, offset: idx.audio)?.frame == 0 else {
             return nil
         }
+        abandonSkippedMetadataIfNeeded()
         offsets[0] = idx.audio
         head = nil
         return idx
@@ -527,9 +560,10 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                             let footer = try await bytes(idx.length-160, 160, idx)
                             j = Self.audioEnd(raw, from: i, footer: footer, length: j)
                             if !trailerStarted, contiguousEnd >= point.offset + raw.count,
-                               contiguousEnd < idx.length-160, source is DulcetCachingPlaybackResource {
+                               contiguousEnd < idx.length-160 {
                                 trailerStarted = true
-                                refill([contiguousEnd..<(idx.length-160)])
+                                skipped.append(contiguousEnd..<(idx.length-160))
+                                startMetadataRefillIfReady()
                             }
                         }
                     } else {
@@ -609,6 +643,12 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                    bytes[(end-32)...].starts(with: "APETAGEX".utf8) { end -= 32 }
             }
         }
-        return min(end, bytes.count)
+        // A tag signature can be part of the samples. Keep a complete frame, and trim only
+        // when the proposed boundary itself ends a frame with a valid checksum.
+        guard end < bytes.count, end - start >= 10,
+              FLACIndex.crc(bytes[start..<end], width: 16, polynomial: 0x8005) == 0,
+              footer != nil || FLACIndex.crc(bytes[start...], width: 16, polynomial: 0x8005) != 0
+        else { return bytes.count }
+        return end
     }
 }

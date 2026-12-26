@@ -11,6 +11,16 @@ public enum DulcetCatalogIndex {
         "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "#",
     ]
 
+    /// Stands between two letters where there isn't room for all.
+    nonisolated static let gap = "•"
+
+    /// What a strip of `rows` rows shows: letters evenly from A to #, a dot (nil) between each two when there
+    /// isn't room for all. The strip stands for every letter all the same.
+    nonisolated static func marks(rows: Int) -> [String?] {
+        guard rows < letters.count, rows > 2 else { return letters }
+        return (0..<rows).map { $0.isMultiple(of: 2) ? letters[$0 * (letters.count - 1) / (rows - 1)] : nil }
+    }
+
     /// Maps a vertical position inside the index strip to its letter, clamped to the strip bounds.
     public nonisolated static func letter(atY y: CGFloat, height: CGFloat, letters: [String] = Self.letters) -> String? {
         guard !letters.isEmpty, height > 0 else { return nil }
@@ -155,20 +165,12 @@ struct DulcetCatalogIndexBar: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DulcetCatalogIndexMetrics.badgeCornerRadius, style: .continuous))
                         .accessibilityHidden(true)
                 }
-                VStack(spacing: 0) {
-                    ForEach(DulcetCatalogIndex.letters, id: \.self) { letter in
-                        Text(letter)
-                            .font(.system(size: DulcetCatalogIndexMetrics.letterFontSize, weight: .semibold))
-                            .dulcetForeground(.accentTextOnWindow)
-                            .frame(width: DulcetCatalogIndexMetrics.barWidth, height: DulcetCatalogIndexMetrics.letterRowHeight)
-                            .contentShape(Rectangle())
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityLabel(letter)
-                            .accessibilityIdentifier("dulcet.catalog.index.\(letter)")
-                            .accessibilityAction {
-                                dispatchImmediate(letter)
-                            }
-                    }
+                // An iPhone held sideways is too low for all of them.
+                ViewThatFits(in: .vertical) {
+                    strip(rows: 27)
+                    strip(rows: 19)
+                    strip(rows: 13)
+                    strip(rows: 9)
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.size.height
@@ -199,6 +201,23 @@ struct DulcetCatalogIndexBar: View {
             .onDisappear {
                 pendingJumpTask?.cancel()
                 badgeDismissTask?.cancel()
+            }
+        }
+    }
+
+    private func strip(rows: Int) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(DulcetCatalogIndex.marks(rows: rows).enumerated()), id: \.offset) { _, letter in
+                Text(letter ?? DulcetCatalogIndex.gap)
+                    .font(.system(size: DulcetCatalogIndexMetrics.letterFontSize, weight: .semibold))
+                    .dulcetForeground(.accentTextOnWindow)
+                    .frame(width: DulcetCatalogIndexMetrics.barWidth, height: DulcetCatalogIndexMetrics.letterRowHeight)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(letter == nil)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(letter ?? DulcetCatalogIndex.gap)
+                    .accessibilityIdentifier("dulcet.catalog.index.\(letter ?? "dot")")
+                    .accessibilityAction { if let letter { dispatchImmediate(letter) } }
             }
         }
     }

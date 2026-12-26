@@ -53,7 +53,9 @@ public class AppleDiscoverClient(private val reader:AppleLibraryReaderClient) {
 
     public fun setQuery(query:String)=command {it.setQuery(query)}
     public fun loadMore(kind:String)=command {it.loadMore(kind)}
+    public fun detect()=command {it.detect()}
     public fun refreshWishlist(filter:AppleWishFilter)=command {it.refreshWishlist(filter.common())}
+    public fun closeWishlist()=command {it.closeWishlist()}
     private fun command(work:(DiscoverClient)->Unit) {
         if(closed.load() || reader.isClosed)return
         reader.onSession {session ->
@@ -72,6 +74,7 @@ public class AppleDiscoverClient(private val reader:AppleLibraryReaderClient) {
     public fun completeAlbum(id:String,completion:(AppleDiscoverPageResult)->Unit):AppleLibraryReaderOperation =
         operation(completion,{it.appleDiscoverPageResult()}) {target,done ->target.completeAlbum(id,done)}
     public fun openHome()=command {it.openHome()}
+    public fun closeHome()=command {it.closeHome()}
     public fun refreshHome()=command {it.refreshHome()}
     public fun shelf(id:String,cursor:String?,completion:(AppleDiscoverShelfPageResult)->Unit):AppleLibraryReaderOperation =
         operation(completion,{it.appleDiscoverShelfPageResult()}) {target,done -> target.shelf(id,cursor,done)}

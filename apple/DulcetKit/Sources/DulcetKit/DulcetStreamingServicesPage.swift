@@ -7,7 +7,12 @@ import SafariServices
 /// Account > Streaming Services: what Radio plays new songs from.
 struct DulcetStreamingServicesPage: View {
     @Bindable var services: DulcetStreamingServices
+    /// Opened over the player, with nothing to go back to.
+    var isSheet = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// Asked about before it goes: the menu opens where Connect stood a moment ago.
+    @State private var leaving: DulcetStreamingConnection?
 
     var body: some View {
         Form {
@@ -21,11 +26,14 @@ struct DulcetStreamingServicesPage: View {
             if !services.offered.isEmpty {
                 Section { ForEach(services.offered, id: \.self) { offered($0) } }
             }
+            if !services.offeredBelow.isEmpty {
+                Section(DulcetStrings.streamingMore) { ForEach(services.offeredBelow, id: \.self) { offered($0) } }
+            }
         }
         .formStyle(.grouped)
         .dulcetNavigationTitle(DulcetStrings.streamingServices)
         .accessibilityIdentifier("dulcet.settings.streaming")
-        .modifier(DulcetAccountSheetClose(pushed: true))
+        .modifier(DulcetAccountSheetClose(pushed: !isSheet))
         .task { await services.refresh() }
         .refreshable { await services.refresh() }
         .sheet(item: Binding(get: { services.step }, set: { if $0 == nil, services.step != nil { services.cancel() } })) { _ in
@@ -34,17 +42,38 @@ struct DulcetStreamingServicesPage: View {
         .alert(DulcetStrings.streamingNotConnected, isPresented: Binding(get: { services.problem != nil }, set: { if !$0 { services.problem = nil } })) {
             Button(DulcetStrings.close, role: .cancel) {}
         } message: { if let problem = services.problem { Text(problem) } }
+        .alert(
+            DulcetStrings.streamingDisconnectAsk(leaving.map { DulcetStreamedSong.name(of: $0.service) } ?? DulcetStrings.streamingServices),
+            isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving
+        ) { connection in
+            Button(DulcetStrings.streamingDisconnect, role: .destructive) { Task { await services.disconnect(connection) } }
+            Button(DulcetStrings.cancel, role: .cancel) {}
+        }
     }
 
+    @ViewBuilder
     private func row(_ service: String, account: String? = nil, @ViewBuilder trailing: () -> some View) -> some View {
-        HStack(spacing: DulcetSpacing.md) {
-            DulcetStreamingServiceIcon(service: service)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(DulcetStreamedSong.name(of: service)).dulcetForeground(.primaryTextOnWindow)
-                if let account { Text(account).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
+        let kind = services.kinds[service]
+        let words = VStack(alignment: .leading, spacing: 0) {
+            Text(DulcetStreamedSong.name(of: service)).dulcetForeground(.primaryTextOnWindow)
+            if let account { Text(account).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
+        }
+        if dynamicTypeSize >= .xxxLarge {
+            // Large text: the name has the whole width, and what can be done stands under it.
+            VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                HStack(spacing: DulcetSpacing.md) {
+                    DulcetStreamingServiceIcon(service: service, kind: kind)
+                    words
+                }
+                trailing()
             }
-            Spacer(minLength: DulcetSpacing.sm)
-            trailing()
+        } else {
+            HStack(spacing: DulcetSpacing.md) {
+                DulcetStreamingServiceIcon(service: service, kind: kind)
+                // A spacer beside it would take half the room.
+                words.frame(maxWidth: .infinity, alignment: .leading)
+                trailing().fixedSize()
+            }
         }
     }
 
@@ -82,11 +111,18 @@ struct DulcetStreamingServicesPage: View {
     }
 
     private func disconnect(_ connection: DulcetStreamingConnection) -> some View {
-        Button(DulcetStrings.streamingDisconnect, systemImage: "xmark.circle", role: .destructive) { Task { await services.disconnect(connection) } }
+        Button(DulcetStrings.streamingDisconnect, systemImage: "xmark.circle", role: .destructive) { leaving = connection }
+    }
+
+    /// What the service asks of a person, and whether anybody has heard it play here.
+    private func needs(_ service: String) -> String? {
+        guard let kind = services.kinds[service] else { return nil }
+        let words = [kind.needs, kind.isTried ? nil : DulcetStrings.streamingUntested].compactMap { $0 }
+        return words.isEmpty ? nil : words.joined(separator: "\u{00A0}· ")
     }
 
     private func offered(_ service: String) -> some View {
-        row(service) {
+        row(service, account: needs(service)) {
             if services.connecting == service {
                 ProgressView().controlSize(.small)
             } else {
@@ -103,6 +139,9 @@ struct DulcetStreamingServicesPage: View {
 
 struct DulcetStreamingServiceIcon: View {
     let service: String
+    var kind: DulcetStreamingKind?
+    @Environment(DulcetPresentationStore.self) private var store
+    @State private var symbol: Image?
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32 // design-token: allow the size of an app icon in Settings
 
     var body: some View {
@@ -110,15 +149,39 @@ struct DulcetStreamingServiceIcon: View {
             .fill(color)
             .frame(width: size, height: size)
             .overlay {
-                Image("service-\(service)", bundle: .module).resizable().scaledToFit().padding(size * 0.2)
-                    .foregroundStyle(.white) // dulcet-contrast-waiver: decorative-artwork-overlay
+                Group {
+                    if let symbol {
+                        symbol.resizable().scaledToFit().padding(size * 0.2)
+                    } else {
+                        Text(DulcetStreamedSong.name(of: service).prefix(1)).font(.system(size: size * 0.5, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(.white) // dulcet-contrast-waiver: decorative-artwork-overlay
             }
+            .task(id: kind?.symbolID) { await load() }
             .accessibilityHidden(true)
+    }
+
+    /// The symbols this app has, else the server's.
+    private func load() async {
+#if os(macOS)
+        let own = Bundle.module.image(forResource: "service-\(service)") != nil
+#else
+        let own = UIImage(named: "service-\(service)", in: .module, with: nil) != nil
+#endif
+        if own { symbol = Image("service-\(service)", bundle: .module).renderingMode(.template); return }
+        guard let id = kind?.symbolID, let server = store.librarySession?.account?.providerInstanceID else { return }
+        let reference = DulcetArtworkReference(serverID: server, artworkKey: id)
+        store.loadArtwork(reference, sizeBucket: .pixels96) { outcome in
+            guard let picture = store.cachedArtwork(reference, loadedAs: outcome, requested: .pixels96) else { return }
+            symbol = Image(decorative: picture, scale: 1).renderingMode(.template)
+        }
     }
 
     // The services' own colours.
     private var color: Color {
-        switch service {
+        if let (red, green, blue) = kind?.rgb { return Color(red: red, green: green, blue: blue) }
+        return switch service {
         case "apple_music": Color(red: 0.98, green: 0.18, blue: 0.29)
         case "spotify": Color(red: 0.12, green: 0.84, blue: 0.38)
         case "ytmusic": Color(red: 1, green: 0, blue: 0)
@@ -146,7 +209,9 @@ private struct DulcetStreamingStepSheet: View {
                 case .form where services.step?.isSignIn == true: signIn
                 case .form: form
                 case .open: page
-                default: ProgressView(services.step?.progress ?? "").frame(maxWidth: .infinity, maxHeight: .infinity)
+                default:
+                    ProgressView { if let progress = services.step?.progress { Text(progress).font(.body).multilineTextAlignment(.center).padding(.top, DulcetSpacing.md) } }
+                        .padding(.horizontal, DulcetSpacing.xl).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .dulcetNavigationTitle(DulcetStreamedSong.name(of: services.step?.service ?? ""))
@@ -203,14 +268,13 @@ private struct DulcetStreamingStepSheet: View {
     private var signIn: some View {
         if let step = services.step, let url = step.url {
             VStack(spacing: 0) {
-                // The words for it are about cookies, which nobody here has seen.
-                if step.error != nil {
-                    Text(DulcetStrings.serverProblemRefused).font(.footnote).dulcetForeground(.dangerIconOnWindow).padding(DulcetSpacing.md)
+                if let error = step.error ?? step.fields.lazy.compactMap(\.error).first {
+                    Text(error).font(.footnote).dulcetForeground(.dangerIconOnWindow).padding(DulcetSpacing.md)
                 }
                 if services.isSending {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    DulcetServiceSignIn(url: url, cookies: Dictionary(uniqueKeysWithValues: step.fields.compactMap { field in field.cookie.map { (field.id, (name: $0, isRequired: field.isRequired)) } }), back: back) { found in
+                    DulcetServiceSignIn(url: url, cookies: Dictionary(uniqueKeysWithValues: step.fields.compactMap { field in field.cookie.map { (field.id, (name: $0, isRequired: field.isRequired, isWhole: field.isWhole)) } }), back: back) { found in
                         services.answer(found.map { .init(key: $0.key, value: $0.value, isSwitch: false) })
                     }
                     .ignoresSafeArea(edges: .bottom)
@@ -255,7 +319,7 @@ private struct DulcetStreamingStepSheet: View {
 #endif
             }
             if let error = field.error { Text(error).font(.footnote).dulcetForeground(.dangerIconOnWindow) }
-            if let link = field.link { Link(DulcetStrings.streamingHelp, destination: link).font(.footnote) }
+            if let link = field.link { Button(field.linkTitle ?? DulcetStrings.streamingHelp) { show(link) }.buttonStyle(.borderless).font(field.linkTitle == nil ? .footnote : .body) }
         }
         .accessibilityIdentifier("dulcet.streaming.field.\(field.id)")
     }
@@ -266,7 +330,7 @@ private struct DulcetStreamingStepSheet: View {
 
     private func send() {
         services.answer((services.step?.fields ?? []).filter { $0.kind != .note }.compactMap { field in
-            (typed[field.id] ?? field.value).map { .init(key: field.id, value: field.kind == .secret || field.kind == .text ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : $0, isSwitch: field.kind == .switch) }
+            (typed[field.id] ?? field.value).map { .init(key: field.id, value: field.kind == .text ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : field.kind == .secret ? $0.trimmingCharacters(in: .newlines) : $0, isSwitch: field.kind == .switch) }
         })
     }
 }

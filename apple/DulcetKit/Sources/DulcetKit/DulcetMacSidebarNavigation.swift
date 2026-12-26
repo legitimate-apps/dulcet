@@ -125,20 +125,42 @@ public final class DulcetMacSidebarMemory {
     }
 }
 
-/// Back, on the player: it has no row in the sidebar, so this is the way to the page it covers.
-struct DulcetMacPlayerBackButton: ViewModifier {
+/// Close and Mini Player on the player, where Music has them. It covers the whole window, and Escape closes it too.
+struct DulcetMacPlayerWindowButtons: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
     let store: DulcetPresentationStore
+    let isShown: Bool
 
     func body(content: Content) -> some View {
         content.toolbar {
-            if store.playerCoversPlace {
-                ToolbarItem(placement: .navigation) {
-                    Button(DulcetStrings.menuBack, systemImage: "chevron.backward") { store.goBackInLibrary() }
-                        .help(DulcetStrings.menuBack)
-                        .accessibilityIdentifier("dulcet.player.back")
+            if isShown, store.playerCoversPlace {
+                ToolbarItemGroup(placement: .navigation) {
+                    Button { store.goBackInLibrary() } label: { mark(DulcetStrings.close, "xmark") }
+                        .keyboardShortcut(.cancelAction)
+                        .help(DulcetStrings.close)
+                        .accessibilityIdentifier("dulcet.player.close")
+                    if isOnBackdrop {
+                        Button {
+                            openWindow(id: DulcetMacMiniPlayer.windowID)
+                            DulcetMacMainWindow.shared.putAway()
+                        } label: { mark(DulcetStrings.miniPlayerSwitch, "pip.enter") }
+                            .help(DulcetStrings.miniPlayerSwitch)
+                            .accessibilityIdentifier("dulcet.player.miniPlayer")
+                    }
                 }
             }
         }
+    }
+
+    /// The cover's dark colours are behind the toolbar; a song that loads or failed stands on the plain window.
+    private var isOnBackdrop: Bool {
+        store.snapshot.nowPlaying != nil && store.snapshot.state != .nowPlayingPreparing && store.snapshot.state != .nowPlayingFailed
+    }
+
+    private func mark(_ title: String, _ symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .dulcetForeground(.primaryTextOnWindow)
+            .transformEnvironment(\.colorScheme) { if isOnBackdrop { $0 = .dark } }
     }
 }
 #endif

@@ -295,6 +295,9 @@ public protocol DulcetPlaybackControlling: AnyObject {
     func setServerAvailable(_ available: Bool)
     /// The server answers after a silence: what waits for its next try is asked for at once.
     func serverAnswersAgain()
+    /// Sends waiting offline plays once when the app returns to the foreground.
+    func drainPendingPlays()
+    func retirePlayDelivery(serverID: String) async
     /// Whether the app has just opened and is still signing in to the saved account. A song asked
     /// for meanwhile waits for the sign-in instead of failing. `triesAgain`: it ended because the
     /// server did not answer, and will be tried again; what already waits goes on waiting.
@@ -320,6 +323,8 @@ public extension DulcetPlaybackControlling {
     func setNetworkAvailable(_ available: Bool) {}
     func setServerAvailable(_ available: Bool) {}
     func serverAnswersAgain() {}
+    func drainPendingPlays() {}
+    func retirePlayDelivery(serverID: String) async {}
     func setConnectionPending(_ pending: Bool, triesAgain: Bool) {}
     func localMediaChanged() {}
     func rejectServerIdentity() { setServerAvailable(false) }

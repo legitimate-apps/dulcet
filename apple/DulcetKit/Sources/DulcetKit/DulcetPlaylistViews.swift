@@ -35,7 +35,6 @@ struct DulcetReaderItemArtwork: View {
     }
 }
 
-#if !os(tvOS)
 /// Play and Shuffle for a library track collection that has a name but no server playlist ID.
 struct DulcetTrackCollectionActions: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -53,7 +52,15 @@ struct DulcetTrackCollectionActions: View {
     }
 
     var body: some View {
-#if os(iOS)
+#if os(tvOS)
+        Button(action: playOrPause) { DulcetPlayLabel(isPlaying: isPlaying) }
+            .disabled(tracks.isEmpty)
+            .dulcetTakesFocusOnArrival(isEnabled: !tracks.isEmpty)
+            .accessibilityIdentifier("\(identifier).play")
+        Button { play(shuffle: true) } label: { Label(DulcetStrings.shuffle, systemImage: "shuffle") }
+            .disabled(tracks.isEmpty)
+            .accessibilityIdentifier("\(identifier).shuffle")
+#elseif os(iOS)
         if isOverList {
             DulcetListPlayActions(identifier: identifier, shuffleName: "shuffle", isEnabled: !tracks.isEmpty, isPlaying: isPlaying,
                                   play: playOrPause) { play(shuffle: true) }
@@ -65,6 +72,7 @@ struct DulcetTrackCollectionActions: View {
 #endif
     }
 
+#if !os(tvOS)
     private var underCover: some View {
         DulcetCollectionActions {
             DulcetHeaderPlayAction(isEnabled: !tracks.isEmpty, isCollectionAction: true, isPlaying: isPlaying, action: playOrPause)
@@ -74,6 +82,7 @@ struct DulcetTrackCollectionActions: View {
             .accessibilityIdentifier("\(identifier).shuffle")
         }
     }
+#endif
 
     private func playOrPause() {
         if isPlaying { store.sendPlaybackControl(.pause) } else { play(shuffle: false) }
@@ -83,7 +92,6 @@ struct DulcetTrackCollectionActions: View {
         store.playReaderTracks(tracks, shuffle: shuffle, sourceKind: .library, sourceID: nil, sourceName: sourceName)
     }
 }
-#endif
 
 // MARK: - The Playlists section
 
@@ -477,6 +485,7 @@ private struct DulcetPlaylistPageContent: View {
         let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
         let item = window.header
         let playable = window.playableTracks
+        let download = store.playlistDownload(for: id)
         DulcetDetailHeader(
             title: item?.displayTitle ?? DulcetStrings.playlistUntitledName,
             titleIdentifier: "dulcet.playlist.title",
@@ -506,12 +515,12 @@ private struct DulcetPlaylistPageContent: View {
                     .dulcetForeground(.secondaryTextOnWindow)
                     .accessibilityIdentifier("dulcet.playlist.status")
             }
-            DulcetPlaylistDownloadStatus(id: id)
+            DulcetPlaylistDownloadStatus(download: download)
 #if !os(tvOS)
             if let item { DulcetPlaylistUpdateStatus(item: item) }
 #endif
         } actions: {
-            if !playable.isEmpty {
+            if !window.items.isEmpty {
 #if os(iOS)
                 DulcetSongListActions {
                     shuffleButton(window, playable: playable)
@@ -519,7 +528,7 @@ private struct DulcetPlaylistPageContent: View {
                     playButton(window, playable: playable, fillsWidth: true)
                 } download: {
                     if store.offersPlaylistDownloads {
-                        DulcetCollectionDownloadAction(state: .init(playlist: store.playlistDownload(for: id)),
+                        DulcetCollectionDownloadAction(state: .init(playlist: download),
                                                        identifier: "dulcet.playlist.downloadAction") { now in
                             if now { store.downloadPlaylistNow(id) } else { store.setPlaylistDownload(id, wanted: true) }
                         } remove: {
@@ -539,7 +548,8 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func playButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack], fillsWidth: Bool = false) -> some View {
-        DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
+        DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: fillsWidth, isCollectionAction: true,
+                               isPlaying: store.playsTarget(playTarget(window))) {
             store.pressPlay(playTarget(window)) {
                 store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
             }
@@ -548,7 +558,7 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func shuffleButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack]) -> some View {
-        DulcetHeaderShuffleAction(isEnabled: true) {
+        DulcetHeaderShuffleAction(isEnabled: !playable.isEmpty) {
             store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
         }
         .accessibilityIdentifier("dulcet.playlist.shuffle")
@@ -733,7 +743,6 @@ private struct DulcetPlaylistPageContent: View {
 
     @ViewBuilder
     private func trackRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
-        let playable = window.playableTracks
 #if os(iOS)
         let showsDuration = false
 #else
@@ -751,9 +760,11 @@ private struct DulcetPlaylistPageContent: View {
                                         sourceID: playlistSourceID(window), sourceDisplayName: window.header?.displayTitle ?? "")
                 }
             ) { track in
+                let picked = window.items.playableStarting(at: index)
                 store.playReaderTracks(
-                    playable,
+                    picked.tracks,
                     startingAt: track,
+                    startIndex: picked.startIndex,
                     sourceKind: playlistSourceKind(window),
                     sourceID: playlistSourceID(window),
                     sourceName: window.header?.displayTitle ?? ""
@@ -1093,11 +1104,10 @@ struct DulcetPlaylistDownloadMenuItem: View {
 /// A downloaded playlist's state under its header: how far its download has come, or that it is
 /// all here. Nothing while the playlist is not downloaded.
 struct DulcetPlaylistDownloadStatus: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    let id: DulcetProviderItemID
+    let download: DulcetPlaylistDownload?
 
     var body: some View {
-        if let download = store.playlistDownload(for: id), download.wanted, download.songCount > 0 || !download.songsKnown {
+        if let download, download.wanted, download.songCount > 0 || !download.songsKnown {
             Group {
 #if os(iOS)
                 // The circle after Play says the rest.

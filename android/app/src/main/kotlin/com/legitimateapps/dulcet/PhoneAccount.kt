@@ -1,7 +1,9 @@
 package com.legitimateapps.dulcet
 
 import com.legitimateapps.dulcet.join.listsDevices
+import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.joinWorks
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.produceState
 import androidx.activity.compose.BackHandler
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.legitimateapps.dulcet.library.StreamingServicesSession
+import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
 
@@ -63,18 +66,20 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
  * to the account root first.
  */
 @Composable
-internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? = null) {
+internal fun AccountPage(back: () -> Unit, services: StreamingServicesSession? = null, account: SearchAccount? = null) {
     val actions = LocalAccountActions.current ?: return
     var section by rememberSaveable { mutableStateOf("root") }
     BackHandler(enabled = section != "root") { section = "root" }
     val joining = LocalJoining.current
+    val link = joining?.link?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(link) { if (link is JoinLink.NewDevice) section = "add" }
     when (section) {
         "add" -> if (joining != null) AddDevicePage(joining, back = { section = "root" })
         "devices" -> DevicesPage(onSignOut = { section = "root"; actions.requestSignOut() }, back = { section = "root" })
         "playback" -> PlaybackSettingsPage(back = { section = "root" })
         "connections" -> ConnectionSettingsPage(back = { section = "root" })
         "storage" -> DownloadsStoragePage(back = { section = "root" })
-        "streaming" -> if (services != null) StreamingServicesPage(services, back = { section = "root" })
+        "streaming" -> if (services != null && account != null) StreamingServicesPage(services, account, back = { section = "root" })
         else -> AccountHome(actions, back, services, openStreaming = { section = "streaming" },
             openAdd = if (joining != null && joinWorks) ({ section = "add" }) else null, openDevices = { section = "devices" },
             openConnections = { section = "connections" }, openPlayback = { section = "playback" }, openStorage = { section = "storage" })
@@ -115,7 +120,7 @@ private fun AccountHome(actions: AccountActions, back: () -> Unit, services: Str
             )
             AccountHeading(stringResource(R.string.settings_servers))
             actions.savedServers.forEach { server ->
-                val active = actions.isActiveServer(server)
+                val active = server.id == actions.activeServerId
                 SettingRow(
                     title = server.serverName,
                     leading = { Icon(DulcetIcons.LibraryMusic, null) },
@@ -213,11 +218,6 @@ private fun AccountHeading(text: String) {
         color = MaterialTheme.colorScheme.primary,
     )
 }
-
-/** The saved server the app is signed in to: the same user on the same host the account holds. */
-private fun AccountActions.isActiveServer(server: StoredAccount): Boolean =
-    server.username == username &&
-        (runCatching { java.net.URI(server.serverUrl).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: server.serverUrl) == serverName
 
 @Composable
 private fun AccountMonogram(username: String) {

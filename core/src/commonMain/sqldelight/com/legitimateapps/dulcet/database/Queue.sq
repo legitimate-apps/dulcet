@@ -54,6 +54,12 @@ UPDATE queue_state
 SET current_position = ?, repeat_mode = ?, shuffle_enabled = ?
 WHERE server_id = ?;
 
+updateQueuePosition:
+UPDATE queue_state SET current_position = ? WHERE server_id = ?;
+
+selectQueueEntryPosition:
+SELECT playback_position FROM queue_entry WHERE server_id = ? AND queue_entry_id = ?;
+
 selectQueueState:
 SELECT current_position, repeat_mode, shuffle_enabled,
   station_source, station_id, station_title, station_session, station_next_offset
@@ -61,7 +67,7 @@ FROM queue_state
 WHERE server_id = ?;
 
 selectRepeatBeforeStation:
-SELECT station_repeat_before
+SELECT station_repeat_before, repeat_mode
 FROM queue_state
 WHERE server_id = ?;
 
@@ -84,6 +90,16 @@ deleteQueueEntries:
 DELETE FROM queue_entry
 WHERE server_id = ?;
 
+deleteQueueEntry:
+DELETE FROM queue_entry WHERE server_id = ? AND queue_entry_id = ?;
+
+selectOriginalQueueOrder:
+SELECT queue_entry_id FROM queue_entry WHERE server_id = ? ORDER BY original_position;
+
+moveOriginalQueueEntry:
+UPDATE queue_entry SET original_position = ?
+WHERE server_id = ? AND queue_entry_id = ?;
+
 insertQueueEntry:
 INSERT INTO queue_entry(
   server_id,
@@ -99,6 +115,14 @@ INSERT INTO queue_entry(
   album_raw_id
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+moveQueueEntry:
+UPDATE queue_entry SET original_position = :position, playback_position = :position
+WHERE server_id = :server_id AND queue_entry_id = :entry_id;
+
+moveShuffledQueueEntry:
+UPDATE queue_entry SET playback_position = ?
+WHERE server_id = ? AND queue_entry_id = ?;
 
 selectQueueEntriesByOriginalPosition:
 SELECT

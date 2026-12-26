@@ -23,7 +23,7 @@ internal actual fun createAccountHttpClient(
         "The injected forward-proxy transport is not supported on JVM"
     }
     val pool = ConnectionPool()
-    val observedTopology = AtomicLong(ConnectionNetworkEvents.generation())
+    val observedTopology = AtomicLong(ConnectionNetworkEvents.connections())
     HttpClient(OkHttp) {
         engine {
             // Every HTTPS request needs hostname validation, including numeric IP SANs.
@@ -34,7 +34,7 @@ internal actual fun createAccountHttpClient(
                 addInterceptor { chain ->
                     // Retire idle sockets only. Active held responses keep their captured route and
                     // finish normally; the next demand after a topology change dials afresh.
-                    val version = ConnectionNetworkEvents.generation()
+                    val version = ConnectionNetworkEvents.connections()
                     while (true) {
                         val previous = observedTopology.get()
                         if (version <= previous) break

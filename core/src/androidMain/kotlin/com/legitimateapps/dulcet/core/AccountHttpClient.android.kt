@@ -35,6 +35,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.withContext
 
+/** From Ktor to OkHttp, inside this process only: the first interceptor takes it off. */
+private const val ASKED_ON_HEADER = "X-Dulcet-Asked-On"
+private class AskedOn(val network: Long)
+
 private const val MAX_IDLE_CONNECTIONS = 5
 private const val IDLE_CONNECTION_SECONDS = 30L
 
@@ -46,7 +50,7 @@ internal actual fun createAccountHttpClient(
     // A request is never sent again by itself, so none may go out on a connection the server has already
     // closed: the next song would fail after a long one. Dulcet Server closes an idle one after 45 seconds.
     val pool = ConnectionPool(MAX_IDLE_CONNECTIONS, IDLE_CONNECTION_SECONDS, TimeUnit.SECONDS)
-    val observedTopology = AtomicLong(ConnectionNetworkEvents.generation())
+    val observedTopology = AtomicLong(ConnectionNetworkEvents.connections())
     HttpClient(OkHttp) {
         engine {
             // Use one hostname-validating transport for account and media requests.
@@ -59,7 +63,7 @@ internal actual fun createAccountHttpClient(
                 addInterceptor { chain ->
                     // Retire idle sockets only. Active held responses keep their captured route and
                     // finish normally; the next demand after a topology change dials afresh.
-                    val version = ConnectionNetworkEvents.generation()
+                    val version = ConnectionNetworkEvents.connections()
                     while (true) {
                         val previous = observedTopology.get()
                         if (version <= previous) break
@@ -69,6 +73,10 @@ internal actual fun createAccountHttpClient(
                         }
                     }
                     chain.proceed(chain.request())
+                }
+                addInterceptor { chain ->
+                    val askedOn = chain.request().header(ASKED_ON_HEADER)?.toLong() ?: return@addInterceptor chain.proceed(chain.request())
+                    chain.proceed(chain.request().newBuilder().removeHeader(ASKED_ON_HEADER).tag(AskedOn::class.java, AskedOn(askedOn)).build())
                 }
                 eventListenerFactory { Http10PersistenceListener() }
                 followRedirects(false)
@@ -87,6 +95,9 @@ internal actual fun createAccountHttpClient(
                     status.original?.let { response.newBuilder().code(it).build() } ?: response
                 }
                 addNetworkInterceptor { chain ->
+                    // The connection stands. A request may have waited in line for it, and what an address said about itself is true on
+                    // one network only.
+                    if (!ConnectionNetworkEvents.stillOn(chain.request().tag(AskedOn::class.java)?.network)) throw NetworkChangedFailure()
                     val response = chain.proceed(chain.request())
                     if (response.code == 503 || response.code == 407) {
                         val status = requireNotNull(chain.request().tag(ExplicitStatusPolicy::class.java))
@@ -105,6 +116,10 @@ internal actual fun createAccountHttpClient(
         installProxyChallengeMarker(transport)
         configure()
     }.also { client ->
+        client.plugin(HttpSend).intercept { request ->
+            request.attributes.getOrNull(ASKED_ON_ATTRIBUTE)?.let { request.headers[ASKED_ON_HEADER] = it.toString() }
+            execute(request)
+        }
         if (transport is AccountClientTransport.ForwardProxy) {
             // An HTTPS request through the proxy starts with CONNECT. Both engines can fail that
             // tunnel with an IOException before exposing its status, so the response observer

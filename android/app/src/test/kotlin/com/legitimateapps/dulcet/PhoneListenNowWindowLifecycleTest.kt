@@ -1,24 +1,22 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -32,10 +30,7 @@ class PhoneListenNowWindowLifecycleTest {
 
     @After fun close() {
         if (::session.isInitialized) session.close()
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
@@ -49,15 +44,15 @@ class PhoneListenNowWindowLifecycleTest {
                 LibraryLifecycle(session)
             }
         }
-        await { recentReads() > 0 && exists("listenNow.resume") }
+        await("initial recent playlist read and resume card") { recentReads() > 0 && exists("listenNow.resume") }
         // A loaded-empty shelf is never composed now; its window must still receive Refresh.
         compose.onNodeWithTag("listenNow.recentPlaylists").assertDoesNotExist()
         val before = recentReads()
         server.homePlaylists = listOf("played-playlist" to "Just Played Playlist", "played-2" to "Second Playlist", "played-3" to "Third Playlist")
         compose.runOnIdle { session.refresh() }
         // The window must receive Refresh before its lazy row is composed again.
-        await { recentReads() > before }
-        await { exists("listenNow.recentPlaylists.item.0") }
+        await("refreshed recent playlist read") { recentReads() > before }
+        await("refreshed recent playlist tile") { exists("listenNow.recentPlaylists.item.0") }
         compose.onNodeWithText("Just Played Playlist").assertIsDisplayed()
     }
 
@@ -71,7 +66,7 @@ class PhoneListenNowWindowLifecycleTest {
                 LibraryLifecycle(session)
             }
         }
-        await { exists("listenNow.resume") && exists("listenNow.recent.item.0") }
+        await("resume card and recent album shelf") { exists("listenNow.resume") && exists("listenNow.recent.item.0") }
         fun titled(title: String) = compose.onAllNodes(hasText(title, substring = true), useUnmergedTree = true).fetchSemanticsNodes().size
         val newest = server.albumTitle("recent", 1)
         kotlin.test.assertEquals(1, titled(newest), "the card, and no tile below it")
@@ -88,19 +83,19 @@ class PhoneListenNowWindowLifecycleTest {
                 LibraryLifecycle(session)
             }
         }
-        await { exists("listenNow.resume") }
-        await { server.requests("getAlbum").isNotEmpty() }
+        await("resume card") { exists("listenNow.resume") }
+        await("offered album read") { server.requests("getAlbum").isNotEmpty() }
         kotlin.test.assertEquals(setOf("recent-1"), server.requests("getAlbum").map { it["id"] }.toSet(), "the offered album, and only it")
     }
 
     private fun recentReads() = server.requests("getDulcetHome").count { it["shelf"] == "recentPlaylists" }
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
-    private fun await(condition: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!condition()) {
-            compose.waitForIdle()
-            check(System.nanoTime() < deadline) { "Timed out; recent playlist reads=${recentReads()}: " + compose.onRoot().printToString() }
-            Thread.sleep(10)
-        }
+    private fun await(what: String, condition: () -> Boolean) {
+        waitOnMain(
+            what,
+            compose = compose,
+            detail = { "recent playlist reads=${recentReads()}: " + compose.onRoot().printToString() },
+            condition = condition,
+        )
     }
 }

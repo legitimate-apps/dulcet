@@ -633,6 +633,22 @@ class PlaylistEditingTest {
     }
 
     @Test
+    fun anotherAppendAfterALostReplyDoesNotRepeatOurSongs() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.applyThenLose += "updatePlaylist"
+        session.playlists.append(p.id, listOf("song-2", "song-2"))
+        advanceUntilIdle()
+        p.entries.add("song-3")
+        env.server.applyThenLose.clear()
+        session.playlists.flush()
+        assertEquals(1, env.server.count("updatePlaylist"))
+        assertEquals(0L, session.playlists.pendingCount())
+    }
+
+    @Test
     fun anAppendAfterAnAppendInDoubtSendsOnlyTheRest() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1"))
         val session = env.session()
@@ -733,6 +749,43 @@ class PlaylistEditingTest {
         session.playlists.create("Shared")
         assertEquals(0L, session.favourites.pendingCount())
         assertEquals(1L, session.playlists.pendingCount())
+    }
+
+    @Test
+    fun aPrivateChangeAfterAnInterruptedCreateFollowUpIsNotMadePublic() = playlistTest { env ->
+        val session = env.session()
+        env.server.failWithError["updatePlaylist"] = DomainError.Transport.Unreachable
+        env.server.failWithError["getPlaylist"] = DomainError.Transport.Unreachable
+        val localId = assertNotNull(session.playlists.create("Mix", listOf("song-1"), comment = "Draft", isPublic = true).localId)
+        advanceUntilIdle()
+        assertEquals(1, env.server.playlists.size)
+        val created = env.server.playlists.single()
+        assertEquals(false, created.isPublic)
+
+        session.setOnline(false)
+        assertEquals(PlaylistEditRecord.Pending, session.playlists.setPublic(localId, false))
+        env.server.failWithError.clear()
+        session.setOnline(true)
+        session.playlists.flush()
+        advanceUntilIdle()
+        assertEquals(false, created.isPublic, "the later private choice must not be overwritten")
+        assertEquals("Draft", created.comment)
+        assertEquals(0L, session.playlists.pendingCount())
+    }
+
+    @Test
+    fun aLongNewPlaylistAppendsRemainingSongsWhenOneInTheFirstPartIsGone() = playlistTest { env ->
+        val session = env.session(formPost = false)
+        val songs = (1..600).map { "song-$it" }
+        env.server.songs -= "song-5"
+        assertNotNull(session.playlists.create("Long", songs).localId)
+        advanceUntilIdle()
+        val created = env.server.playlists.single()
+        assertEquals(songs - "song-5", created.entries)
+        assertEquals(1, env.server.count("createPlaylist"))
+        assertTrue(env.server.count("updatePlaylist") >= 1)
+        assertTrue(env.outcomes.none { it is PlaylistEditOutcome.NotSaved })
+        assertEquals(0L, session.playlists.pendingCount())
     }
 }
 

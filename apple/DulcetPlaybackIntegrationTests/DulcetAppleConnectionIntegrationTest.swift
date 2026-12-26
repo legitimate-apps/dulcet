@@ -15,6 +15,65 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
     private var operations: [any ApplePlaybackWireOperation] = []
     private var artworkOperations: [any AppleArtworkFetchOperation] = []
 
+    private final class HeldRequest: NSObject, ApplePlaybackWireOperation, AppleLibraryBrowseOperation {
+        private(set) var cancelled = false
+        func cancel() { cancelled = true }
+    }
+
+    func testPauseWhileAutoplayWaitsKeepsALateAnswerFromStartingMusic() throws {
+        try checkPauseWhileWaiting(station: nil)
+    }
+
+    func testPauseWhileAStationWaitsKeepsALatePageFromStartingMusic() throws {
+        try checkPauseWhileWaiting(station: .init(source: "server", id: "x:1", title: "Rock", session: "p", nextOffset: 1))
+    }
+
+    private func checkPauseWhileWaiting(station: DulcetStationQueue?) throws {
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: DulcetAVPlayerEngine(), catalog: [])
+        defer { controller.disconnect(); queue.close() }
+        let suite = "dulcet-autoplay-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = DulcetCoreListeningSettings(defaults: defaults)
+        settings.setListeningPreference(.init(autoplayEnabled: station == nil, crossfadeSeconds: 0))
+        controller.listeningSettings = settings
+        controller.configure(account: .init(providerInstanceID: "library", normalizedServerURL: "http://127.0.0.1:9",
+            username: "fixture", password: "fixture", allowLocalHTTP: true))
+        XCTAssertNil(queue.configureOfflineDelivery().errorKind)
+        queue.setNetworkAvailable(available: true)
+
+        let request = HeldRequest()
+        var answer: ((DulcetCorePlaybackController.AutoplayAnswer) -> Void)?
+        controller.startAutoplayCandidates = { _, _, _, _, completion in
+            answer = completion
+            return request
+        }
+        controller.resolvePlayback = { _, _, _ in HeldRequest() }
+        func track(_ id: String) -> DulcetTrack {
+            DulcetTrack(id: .init(providerInstanceID: "library", rawID: id), title: id, credits: [], albumTitle: nil,
+                duration: .seconds(120), sourceContainer: .mp3, mediaSourceID: nil, artwork: .init(seed: id, palette: .indigoCoral))
+        }
+        controller.replaceQueueAndPlay(.init(tracks: [track("last")], sourceKind: .album,
+            sourceID: .init(providerInstanceID: "library", rawID: "album"), sourceDisplayName: "Album", startIndex: 0, shuffle: false, station: station))
+        let session = try XCTUnwrap(queue.snapshot().snapshot?.currentSession)
+        let attempt = DulcetPlaybackAttemptID(session.attemptId)
+        controller.receiveEngineEvent(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+        controller.receiveEngineEvent(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 1))
+        let respond = try XCTUnwrap(answer)
+        controller.receiveEngineEvent(.endedNaturally(attemptID: attempt, finalPosition: 120))
+        XCTAssertNil(queue.snapshot().snapshot?.currentSession)
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.phase, .buffering)
+
+        controller.send(.pause)
+        XCTAssertTrue(request.cancelled)
+        respond(.init(tracks: [track("late")], errorKind: nil, retryAfterMilliseconds: nil,
+            station: station.map { (1, $0.session) }))
+        XCTAssertNil(queue.snapshot().snapshot?.currentSession)
+        XCTAssertEqual(queue.snapshot().snapshot?.entries.map(\.rawId), ["last"])
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.phase, .paused)
+    }
+
     #if !os(tvOS)
     func testMP10PreservingHTTPSAdoptionNeverReturnsNativeEnginesToHTTP() async throws {
         let fixture = try ConnectionProofFixture.load()

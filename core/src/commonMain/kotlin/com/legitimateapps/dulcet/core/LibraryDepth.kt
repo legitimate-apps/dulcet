@@ -221,8 +221,22 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
     return filtered.map(::Row).sortedWith(comparator.thenBy { it.item.rawId }).map { it.item }
 }
 
+internal fun List<CacheTrackRecord>.albumFromSongs(rawId: String): CacheAlbumRecord? {
+    val title = firstNotNullOfOrNull { it.albumTitle?.takeIf(String::isNotBlank) } ?: return null
+    val credits = map { song ->
+        song.credits.filter { it.role == CreditRole.AlbumArtist }.ifEmpty { song.credits }
+    }.distinct().singleOrNull().orEmpty()
+    return CacheAlbumRecord(rawId, title, credits, genre = mapNotNull { it.genre }.distinct().singleOrNull(),
+        artworkKey = firstNotNullOfOrNull { it.artworkKey })
+}
+
 /** Local collections and optional artist recommendations; never a whole-library mirror. */
-internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, listener: (LibraryPublication) -> Unit) : ReaderHandle(reader, query, listener) {
+internal class LibraryDepthWindow(
+    reader: LibraryReader,
+    query: LibraryQuery,
+    listener: (LibraryPublication) -> Unit,
+    forCar: Boolean = false,
+) : ReaderHandle(reader, query, listener, forCar) {
     private val topSongsHeld = (query as? LibraryQuery.ArtistTopSongs)?.let { reader.topSongsRead[it.rawId] }
     private var serverTopSongs: List<String>? = topSongsHeld?.first
     private var readAt: Long? = topSongsHeld?.second
@@ -230,32 +244,38 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
 
     /** Whether the read has ended. Until then a page says it loads: the songs played here would stand for a moment and then change. */
     private var answered = false
-    override fun needsRevalidation(): Boolean = query is LibraryQuery.ArtistTopSongs && !attempted
+    override fun needsRevalidation(): Boolean = query is LibraryQuery.ArtistTopSongs && (!attempted || hasUnansweredRead)
     override suspend fun performRevalidate(requested: RevalidateCause) {
         val current = query
         if (current !is LibraryQuery.ArtistTopSongs || !reader.online) { emitSnapshot(); return }
         attempted = true
+        readOwed = false
         try {
-            // getTopSongs names the artist, so the name must be known. An artist page opened from an
-            // album, a song or search opens this window alongside the artist's own read, before the
-            // artist's row is in the cache; read it here rather than give up on Top Songs for good.
-            val name = cache.artist(current.rawId)?.record?.name ?: run {
-                val parameters = mapOf("id" to current.rawId)
-                val sent = reader.send("getArtist", parameters).requireOk("getArtist", parameters)
-                val (artist, _) = parseReaderArtist(sent.response.body, current.rawId)
-                cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist)))
-                artist.name
+            live {
+                // getTopSongs names the artist, so the name must be known. An artist page opened from an
+                // album, a song or search opens this window alongside the artist's own read, before the
+                // artist's row is in the cache; read it here rather than give up on Top Songs for good.
+                val name = cache.artist(current.rawId)?.record?.name ?: run {
+                    val parameters = mapOf("id" to current.rawId)
+                    val sent = reader.send("getArtist", parameters).requireOk("getArtist", parameters)
+                    val (artist, _) = parseReaderArtist(sent.response.body, current.rawId)
+                    cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist)))
+                    artist.name
+                }
+                val parameters = mapOf("artist" to name, "count" to "20")
+                val sent = reader.send("getTopSongs", parameters).requireOk("getTopSongs", parameters)
+                val tracks = parseReaderTopSongs(sent.response.body)
+                cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.ListPage, CacheEntities(tracks = tracks))
+                serverTopSongs = tracks.map { it.rawId }.takeIf { it.isNotEmpty() }
+                readAt = cache.now()
+                serverTopSongs?.let { reader.topSongsRead[current.rawId] = it to cache.now() } ?: reader.topSongsRead.remove(current.rawId)
+                failure = null
+                readSucceeded()
             }
-            val parameters = mapOf("artist" to name, "count" to "20")
-            val sent = reader.send("getTopSongs", parameters).requireOk("getTopSongs", parameters)
-            val tracks = parseReaderTopSongs(sent.response.body)
-            cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.ListPage, CacheEntities(tracks = tracks))
-            serverTopSongs = tracks.map { it.rawId }.takeIf { it.isNotEmpty() }
-            readAt = cache.now()
-            serverTopSongs?.let { reader.topSongsRead[current.rawId] = it to cache.now() } ?: reader.topSongsRead.remove(current.rawId)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (thrown: Throwable) { readFailed(thrown) }
         answered = true
+        revalidationPending = false
         emitSnapshot()
     }
     override fun snapshot(): LibraryPublication {
@@ -271,16 +291,13 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                 val tracks = reader.downloads.downloadedTrackRawIds(cache.serverId).mapNotNull(cache::track)
                 if (current == LibraryQuery.DownloadedAlbums) {
                     tracks.mapNotNull { it.record }.albums()
-                        .sortedWith(compareBy<CachedAlbum> { catalogSortKey(it.record.title, stripArticles = true) }.thenBy { it.record.rawId })
+                        .sortedByCatalogKey(stripArticles = true, { it.record.title }, { it.record.rawId })
                         .map { CachedListRow(0, CacheItemKind.Album, album = it) }
                 } else {
                     // The album artist, as the albums are shelved; a song without one by its artist.
                     val byArtist = tracks.mapNotNull { track ->
                         val record = track.record ?: return@mapNotNull null
-                        val credits = record.albumRawId?.let(cache::album)?.record?.credits.orEmpty() + record.credits
-                        val credit = credits.firstOrNull { it.role == CreditRole.AlbumArtist && it.artistRawId != null }
-                            ?: credits.firstOrNull { it.role == CreditRole.Artist && it.artistRawId != null }
-                            ?: return@mapNotNull null
+                        val credit = cache.downloadedArtist(record) ?: return@mapNotNull null
                         credit to record.albumRawId
                     }.groupBy { (credit, _) -> requireNotNull(credit.artistRawId) }
                     byArtist.map { (rawId, songs) ->
@@ -290,7 +307,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                         val releases = songs.mapNotNull { it.second }.distinct()
                         artist.copy(record = artist.record.copy(albumCount = releases.size.takeIf { it > 0 }))
                     }
-                        .sortedWith(compareBy<CachedArtist> { catalogSortKey(it.record.name, stripArticles = true) }.thenBy { it.record.rawId })
+                        .sortedByCatalogKey(stripArticles = true, { it.record.name }, { it.record.rawId })
                         .map { CachedListRow(0, CacheItemKind.Artist, artist = it) }
                 }
             }
@@ -325,15 +342,10 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
             if (query is LibraryQuery.ArtistTopSongs) LibraryCoverage.Open else LibraryCoverage.Complete,
             items.size, null, items, if (awaited) LibraryItemsState.Loading else LibraryItemsState.Present, LibraryItemsOrder.LocalView)
     }
-    /** The albums of these songs. One this device hasn't read yet is named from its first song: its music is here. */
-    private fun List<CacheTrackRecord>.albums(): List<CachedAlbum> = distinctBy { it.albumRawId }.mapNotNull { song ->
-        val rawId = song.albumRawId ?: return@mapNotNull null
-        cache.album(rawId) ?: song.albumTitle?.takeIf(String::isNotBlank)?.let { title ->
-            val albumArtists = song.credits.filter { it.role == CreditRole.AlbumArtist }
-            CachedAlbum(
-                CacheAlbumRecord(rawId, title, albumArtists.ifEmpty { song.credits }, genre = song.genre, artworkKey = song.artworkKey),
-                CacheRowState(null, null, 0, 0, false), detailComplete = false,
-            )
+    private fun List<CacheTrackRecord>.albums(): List<CachedAlbum> = groupBy { it.albumRawId }.mapNotNull { (rawId, songs) ->
+        if (rawId == null) return@mapNotNull null
+        cache.album(rawId) ?: songs.albumFromSongs(rawId)?.let {
+            CachedAlbum(it, CacheRowState(null, null, 0, 0, false), detailComplete = false)
         }
     }
     override fun mentionsAny(rawIds: Set<String>): Boolean = true
@@ -430,9 +442,10 @@ internal fun LibraryReader.arrangeCategory(
     } }
 }
 
-internal fun <T> LibraryReader.applyMyLibraryCategory(items: List<T>, category: String, id: (T) -> String, rank: (T) -> Long, fallbackSort: String = "title", item: (T) -> LibraryItem): List<T> {
+internal fun <T> LibraryReader.applyMyLibraryCategory(items: List<T>, category: String, name: (T) -> String, stripArticles: Boolean, id: (T) -> String, rank: (T) -> Long, fallbackSort: String = "title", item: (T) -> LibraryItem): List<T> {
     val state = cache.libraryDepthState()
-    val base = if (state.sort(category) == "recentlyAdded") items.sortedByDescending(rank) else items
+    // Every other order is made below and ends with the id. What was added at the same time stands by name.
+    val base = if (state.sort(category) == "recentlyAdded") items.sortedByCatalogKey(stripArticles, name, id).sortedByDescending(rank) else items
     val byId = base.associateBy(id)
     return applyCategory(base.map(item), category, fallbackSort = fallbackSort).mapNotNull { byId[it.rawId] }
 }

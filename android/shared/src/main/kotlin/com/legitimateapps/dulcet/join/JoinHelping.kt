@@ -62,7 +62,8 @@ class JoinHelping internal constructor(
 
         data object Working : Step
 
-        class Ended(val name: String, val kind: JoinKind, val username: String, val outcome: Outcome) : Step
+        /** [by]: the id this device lets others in as, where the server gives each its own key. */
+        class Ended(val name: String, val kind: JoinKind, val username: String, val outcome: Outcome, val by: String?) : Step
 
         class Failed(val why: Why, val device: JoinDevice? = null) : Step
     }
@@ -87,6 +88,7 @@ class JoinHelping internal constructor(
     /** From opening the page until it's gone, or until who was agreed to is in. */
     private var account: JoinAccount? = null
     private var instanceId: String? = null
+    private var own: String? = null
 
     /** The server doesn't take this device itself any more, so it can't let anybody in. */
     private var notIn = false
@@ -151,7 +153,7 @@ class JoinHelping internal constructor(
             val account = account ?: return
             try {
                 val id = account.offeredBy()
-                if (id != null) account.check()
+                own = if (id != null) account.check() else null
                 instanceId = id
                 keys.value = id != null
             } catch (e: AndroidDeviceProblemException) {
@@ -256,6 +258,13 @@ class JoinHelping internal constructor(
     }
 
     /** From this page's camera. */
+    /** From a link: whoever is being let in right now comes first. */
+    fun read(text: String) {
+        if (handingOver || current != null || steps.value is Step.Showing) return
+        back()
+        scan(text)
+    }
+
     fun scan(text: String) {
         if (current != null || steps.value != Step.Looking) return
         val ticket = JoinTicket.parse(text)
@@ -321,7 +330,7 @@ class JoinHelping internal constructor(
                 (yes == true).also { handingOver = it }
             }
             when {
-                outcome != null -> end(session, Step.Ended(name, device.kind, account.username, outcome))
+                outcome != null -> end(session, Step.Ended(name, device.kind, account.username, outcome, own))
                 // Whoever was sent away hangs up; that is no broken line.
                 gone.isCompleted && !declined && current === session -> end(session, Step.Failed(Why.BROKE_OFF))
                 current === session -> if (shown === session) sendAway() else back()

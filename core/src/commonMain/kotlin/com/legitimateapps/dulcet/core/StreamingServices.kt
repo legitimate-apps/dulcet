@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /** A streaming service this person has connected, or somebody shares with them ([own] false). */
 @Serializable
@@ -25,6 +26,25 @@ public data class StreamingServicesPage(
     public val service: List<StreamingConnection> = emptyList(),
     /** Empty where the server plays from no service. */
     public val available: List<String> = emptyList(),
+    /** What else can be connected, for a place below those. */
+    public val more: List<String> = emptyList(),
+    /** How each service is shown; empty on a server that leaves that to the app. */
+    public val about: List<StreamingServiceKind> = emptyList(),
+)
+
+/** A streaming service as the server describes it, so that one this app has never heard of can be connected too. */
+@Serializable
+public data class StreamingServiceKind(
+    public val service: String,
+    public val name: String,
+    /** `#RRGGBB`, behind the symbol. */
+    public val color: String? = null,
+    /** What somebody needs there, in a few words. */
+    public val needs: String? = null,
+    /** False until a song of it has been heard. */
+    public val tried: Boolean = true,
+    /** For `getCoverArt`: a white symbol on nothing. */
+    public val symbol: String? = null,
 )
 
 @Serializable
@@ -39,9 +59,13 @@ public data class StreamingField(
     public val type: String = "text",
     /** At a service that is signed in to on its own page, [StreamingStep.url]: the cookie that holds this value then. */
     public val cookie: String? = null,
+    /** Once [cookie] is there, the value is all of that site's cookies, as a browser sends them. */
+    public val whole: Boolean = false,
     public val label: String? = null,
     public val help: String? = null,
     public val link: String? = null,
+    /** What the link is called; the app has a word for it where nothing is said. */
+    public val linkTitle: String? = null,
     public val required: Boolean = false,
     public val advanced: Boolean = false,
     public val value: JsonPrimitive? = null,
@@ -81,11 +105,29 @@ public class StreamingTaste(public val artist: String, public val weight: Double
 /** How much somebody plays a song outside this server. */
 public class StreamingPlayed(public val artist: String, public val title: String, public val weight: Double)
 
+/** What a station has, or with a service would have, beside the library's songs. [brings] is false for one that plays only those. */
+@Serializable
+public class StreamingFinds(public val brings: Boolean = false, public val song: List<StreamingFind> = emptyList())
+
+/** A song to show. It can be played once its [id] is a service song's. */
+@Serializable
+public class StreamingFind(public val id: String, public val title: String, public val artist: String, public val coverArt: String? = null, public val playable: Boolean = false)
+
+/** A song the library lacks, to be looked for at the person's services. [key] is the app's own, to know it again. */
+public class StreamingWanted(public val key: String, public val artist: String, public val title: String, public val isrc: String? = null)
+
+/** The album those songs are on: with it a service is asked for the album instead of for each song. */
+public class StreamingWantedAlbum(public val title: String, public val artist: String, public val tracks: Int? = null)
+
+/** What the services have of the songs asked for. [waiting] are still being looked for. */
+internal class StreamingFound(val found: List<Pair<String, CacheTrackRecord>>, val waiting: List<String>, val missing: List<String>, val albumFound: Boolean?)
+
 /** The person's streaming services, over the server's `dulcetStreaming`. */
 internal class StreamingServicesSource(private val send: suspend (endpoint: String, parameters: List<Pair<String, String>>) -> LibraryEndpointResponse) {
     suspend fun page(): StreamingServicesPage = page("getDulcetStreaming")
     suspend fun order(ids: List<String>): StreamingServicesPage = page("orderDulcetStreaming", ids.map { "id" to it })
     suspend fun disconnect(id: String): StreamingServicesPage = page("disconnectDulcetStreaming", listOf("id" to id))
+    suspend fun finds(station: String): StreamingFinds = read(StreamingFinds.serializer(), "getDulcetStreamingFinds", "dulcetStreamingFinds", listOf("station" to station))
     suspend fun connect(service: String): StreamingStep = step("connectDulcetStreaming", listOf("service" to service))
     suspend fun step(id: String): StreamingStep = step("getDulcetStreamingStep", listOf("id" to id))
     suspend fun answer(id: String, answers: List<StreamingAnswer>): StreamingStep = step(
@@ -102,6 +144,32 @@ internal class StreamingServicesSource(private val send: suspend (endpoint: Stri
         )))
     }
 
+    /** At most [MOST] songs, in the order they would play. */
+    suspend fun find(songs: List<StreamingWanted>, album: StreamingWantedAlbum?): StreamingFound {
+        val asked = JsonArray(songs.take(MOST).map { song ->
+            JsonObject(listOfNotNull("key" to song.key, "artist" to song.artist, "title" to song.title, song.isrc?.let { "isrc" to it }).associate { it.first to JsonPrimitive(it.second) })
+        })
+        val on = album?.let {
+            JsonObject(buildMap { put("title", JsonPrimitive(it.title)); put("artist", JsonPrimitive(it.artist)); it.tracks?.let { count -> put("tracks", JsonPrimitive(count)) } })
+        }
+        val answer = payload(send("findDulcetStreamingSongs", listOfNotNull("songs" to asked.toString(), on?.let { "album" to it.toString() })))["dulcetStreamingSongs"] as? JsonObject
+            ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
+        fun keys(name: String) = (answer[name] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }
+        return StreamingFound(
+            found = (answer["found"] as? JsonArray).orEmpty().mapNotNull { row ->
+                val key = ((row as? JsonObject)?.get("key") as? JsonPrimitive)?.content ?: return@mapNotNull null
+                val song = row["song"] as? JsonObject ?: return@mapNotNull null
+                val id = (song["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val title = songs.firstOrNull { it.key == key }?.title
+                // Only what a service plays belongs here; anything else would pass for the library's. Uploads carry
+                // additions such as "(CC-BY)", so it goes by the name the page shows.
+                song.lookupTrack(id).takeIf { it.service != null }?.let { key to if (title.isNullOrBlank()) it else it.copy(title = title) }
+            },
+            waiting = keys("waiting"), missing = keys("missing"),
+            albumFound = (answer["albumFound"] as? JsonPrimitive)?.booleanOrNull,
+        )
+    }
+
     private suspend fun page(endpoint: String, parameters: List<Pair<String, String>> = emptyList()) = read(StreamingServicesPage.serializer(), endpoint, "dulcetStreaming", parameters)
     private suspend fun step(endpoint: String, parameters: List<Pair<String, String>>) = read(StreamingStep.serializer(), endpoint, "dulcetStreamingStep", parameters)
 
@@ -116,6 +184,7 @@ internal class StreamingServicesSource(private val send: suspend (endpoint: Stri
     companion object {
         const val EXTENSION = "dulcetStreaming"
         const val VERSION = 1
+        const val MOST = 25
         val WIRE = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     }
 }
@@ -130,9 +199,11 @@ internal class StreamingServicesReader(private val reader: LibraryReader) {
 
     suspend fun order(ids: List<String>) = source.order(ids)
     suspend fun disconnect(id: String) = source.disconnect(id)
+    suspend fun finds(station: String) = source.finds(station)
     suspend fun connect(service: String) = source.connect(service)
     suspend fun step(id: String) = source.step(id)
     suspend fun answer(id: String, answers: List<StreamingAnswer>) = source.answer(id, answers)
     suspend fun cancel(id: String) = source.cancel(id)
+    suspend fun find(songs: List<StreamingWanted>, album: StreamingWantedAlbum?) = source.find(songs, album)
     suspend fun playedElsewhere(artists: List<StreamingTaste>, songs: List<StreamingPlayed>) = source.playedElsewhere(artists, songs)
 }

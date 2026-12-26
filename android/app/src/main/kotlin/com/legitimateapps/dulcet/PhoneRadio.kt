@@ -58,6 +58,7 @@ import com.legitimateapps.dulcet.core.AndroidRadioSection
 import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.library.LibrarySubject
 import com.legitimateapps.dulcet.library.RadioSession
@@ -68,6 +69,9 @@ import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
 import com.legitimateapps.dulcet.playback.PlaybackBinding
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
+import com.legitimateapps.dulcet.ui.DISCOVERY_PLACE
+import com.legitimateapps.dulcet.ui.discoveryOutline
+import com.legitimateapps.dulcet.ui.withDiscovery
 import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.library.libraryResources
@@ -102,8 +106,10 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
     val starting by radio.starting.collectAsState()
     val connection by session.connection.collectAsState()
     val offline = connection is LibraryConnectionState.Offline || (connection as? LibraryConnectionState.Failed)?.readerOffline == true
-    val online = connection is LibraryConnectionState.Online
+    val online = connection.isReading
     LaunchedEffect(radio, online) { radio.refresh(online) }
+    // Discovery's place depends on them, and nothing else may have read them yet.
+    LaunchedEffect(session, online) { if (online) session.streamingServices.opened() }
     var pulled by remember { mutableStateOf(false) }
     LaunchedEffect(page.loading) { if (!page.loading) pulled = false }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -121,7 +127,8 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
         contentWindowInsets = WindowInsets(0),
         topBar = { PhoneRootTopBar(stringResource(R.string.tab_radio), scrollBehavior) },
     ) { padding ->
-        val sections = page.sections
+        val services by session.streamingServices.state.collectAsState()
+        val sections = page.sections?.let { withDiscovery(it, services) }
         val resources = libraryResources()
         PullToRefreshBox(isRefreshing = pulled, onRefresh = {
             if (offline) session.retry() else { pulled = true; radio.refresh(online = true) }
@@ -152,7 +159,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
                             itemsIndexed(section.stations, key = { _, station -> "${section.id}:${station.id}" }) { index, station ->
                                 StationRow(station, actions(station), Modifier.testTag("radio.${section.id}.$index"))
                             }
-                        } else item(section.id) { StationShelf(account, section, ::actions) }
+                        } else item(section.id) { StationShelf(account, section, services.connections.isNotEmpty(), ::actions) }
                     }
                 }
             }
@@ -161,13 +168,14 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
 }
 
 @Composable
-private fun StationShelf(account: SearchAccount, section: AndroidRadioSection, actions: (AndroidRadioStation) -> StationActions) {
+private fun StationShelf(account: SearchAccount, section: AndroidRadioSection, connected: Boolean, actions: (AndroidRadioStation) -> StationActions) {
     Column(Modifier.fillMaxWidth().testTag("radio.${section.id}")) {
         DulcetSectionHeader(section.title)
         LazyRow(state = rememberRailState(section.stations.firstOrNull()?.id), contentPadding = PaddingValues(horizontal = DulcetSpacing.pageGutter),
             horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.cardGap)) {
             itemsIndexed(section.stations, key = { _, station -> station.id }) { index, station ->
-                StationTile(account, station, actions(station), Modifier.railTileWidth().testTag("radio.${section.id}.$index"))
+                val tile = Modifier.railTileWidth().testTag("radio.${section.id}.$index")
+                if (station.id == DISCOVERY_PLACE) DiscoveryPlace(station, connected, tile) else StationTile(account, station, actions(station), tile)
             }
         }
     }
@@ -206,6 +214,24 @@ private fun StationTile(account: SearchAccount, station: AndroidRadioStation, ac
         // "Gorillaz Station" under "Gorillaz"; nothing under a name it would only repeat.
         if (station.queueTitle != station.title) Text(station.queueTitle, Modifier.padding(top = DulcetSpacing.xs).clearAndSetSemantics {},
             style = MaterialTheme.typography.bodyMedium, maxLines = if (isLargeText()) 2 else 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Discovery's place while no streaming service is connected: outlined in dots, as what isn't there yet. */
+@Composable
+private fun DiscoveryPlace(station: AndroidRadioStation, waiting: Boolean, modifier: Modifier) {
+    val hint = LocalServiceHint.current ?: return
+    val line = stringResource(SharedR.string.streaming_hint_connect)
+    val outline = MaterialTheme.colorScheme.primary
+    val shape = MaterialTheme.shapes.medium
+    Box(modifier.aspectRatio(1f).clip(shape).clickable(enabled = !waiting) { hint.connecting = true }
+        .discoveryOutline(outline, shape, DulcetSizes.outlineDot, DulcetSizes.outlineDotSpacing).semantics(mergeDescendants = true) {}) {
+        if (waiting) CircularProgressIndicator(Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m).size(DulcetSizes.progressIndicator), strokeWidth = DulcetPlayerSizes.miniProgressThickness)
+        else Icon(StationLook.glyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m), tint = outline)
+        Column(Modifier.align(Alignment.BottomStart).padding(DulcetSpacing.m)) {
+            Text(station.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!waiting) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

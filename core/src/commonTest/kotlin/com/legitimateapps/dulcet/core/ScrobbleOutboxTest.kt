@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -440,6 +441,42 @@ class ScrobbleOutboxTest {
         assertEquals(60.seconds, worker.onForeground().nextRetryAfter)
         assertEquals(0, worker.onForeground().attemptedCount)
         assertEquals(1, probes, "a trigger inside the floor asks nothing")
+    }
+
+    @Test
+    fun twoWorkersOverTheSameOutboxSendEachPlayOnce() = runTest {
+        val fixture = fixture()
+        fixture.outbox.persistForAtLeastOnceDelivery(play("track-1", startOffset = 0L))
+        fixture.outbox.persistForAtLeastOnceDelivery(play("track-2", startOffset = 1_000L))
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val sentIds = mutableListOf<String>()
+        val transport = object : ScrobbleEndpointTransport {
+            override suspend fun request(parameters: Map<String, String>): AuthenticatedEndpointResponse {
+                val id = parameters.getValue("id")
+                sentIds += id
+                if (sentIds.size == 1) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+                return okResponse()
+            }
+        }
+        val firstWorker = worker(fixture.outbox, transport)
+        val secondWorker = worker(fixture.outbox, transport)
+
+        val firstResult = async { firstWorker.onForeground() }
+        entered.await()
+        val secondResult = async { secondWorker.onForeground() }
+        runCurrent()
+        assertEquals(listOf("track-1"), sentIds, "the second worker waits while the first is mid-send")
+        release.complete(Unit)
+
+        assertEquals(2, firstResult.await().deliveredCount)
+        assertEquals(0, secondResult.await().attemptedCount)
+        assertEquals(listOf("track-1", "track-2"), sentIds)
+        assertTrue(fixture.outbox.pending(SERVER_ID).isEmpty())
+        fixture.close()
     }
 
     @Test

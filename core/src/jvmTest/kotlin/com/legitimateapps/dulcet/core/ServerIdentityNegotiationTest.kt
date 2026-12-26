@@ -54,7 +54,11 @@ class ServerIdentityNegotiationTest {
         }).error
         f.pingStatus = 503
         f.pingBody = "<html>maintenance</html>"
+        // With a wait named the server is busy; without one it is only unavailable (spec §18.6).
+        assertEquals(7_000L, assertIs<DomainError.Server.Busy>(probe()).retryAfter?.inWholeMilliseconds)
+        f.retryAfter = null
         assertEquals(DomainError.Server.HttpStatus(503), probe())
+        f.retryAfter = "7"
         f.pingStatus = 429
         f.pingBody = """{"subsonic-response":{"status":"failed","error":{"code":0}}}"""
         assertEquals(7_000L, assertIs<DomainError.Server.Busy>(probe()).retryAfter?.inWholeMilliseconds)
@@ -76,6 +80,7 @@ class ServerIdentityNegotiationTest {
         var foreignRequests = 0
         var pingStatus = 200
         var pingBody: String? = null
+        var retryAfter: String? = "7"
         val paths = mutableListOf<String>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/") { exchange ->
@@ -101,7 +106,7 @@ class ServerIdentityNegotiationTest {
                 val bytes = body.toByteArray()
                 exchange.requestBody.use { it.readBytes() }
                 exchange.responseHeaders.add("Content-Type", "application/json")
-                exchange.responseHeaders.add("Retry-After", "7")
+                retryAfter?.let { exchange.responseHeaders.add("Retry-After", it) }
                 val status = if (path == "/rest/ping.view") pingStatus else if (redirect && path == "/.well-known/dulcet") 302 else 200
                 exchange.sendResponseHeaders(status, bytes.size.toLong())
                 exchange.responseBody.use { it.write(bytes) }

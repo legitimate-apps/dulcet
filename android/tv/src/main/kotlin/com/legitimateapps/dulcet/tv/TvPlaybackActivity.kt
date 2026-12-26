@@ -5,11 +5,12 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -59,7 +60,10 @@ import androidx.compose.ui.platform.LocalContext
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
 import com.legitimateapps.dulcet.core.AndroidQueueEntry
+import com.legitimateapps.dulcet.core.StreamingFind
+import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.rememberServiceHint
 import com.legitimateapps.dulcet.library.connectionLine
 import com.legitimateapps.dulcet.library.rememberStatedConnection
 import com.legitimateapps.dulcet.library.savedAccountLine
@@ -178,14 +182,21 @@ internal interface TvPlayerActions {
     fun clearUpcoming(): Boolean
 }
 
-private class ControllerActions(private val controller: AndroidPlaybackController) : TvPlayerActions {
+private class ControllerActions(
+    private val controller: AndroidPlaybackController,
+    private val context: android.content.Context,
+) : TvPlayerActions {
     override fun togglePlayPause() = controller.togglePlayPause()
     override fun previous() = controller.skipToPrevious()
     override fun next() = controller.next()
     override fun setShuffle(enabled: Boolean) = controller.setShuffle(enabled)
     override fun cycleRepeatMode() = controller.cycleRepeatMode()
     override fun seek(positionMilliseconds: Long) = controller.seek(positionMilliseconds)
-    override fun jumpTo(queueEntryId: String) = controller.jumpTo(queueEntryId)
+    override fun jumpTo(queueEntryId: String) {
+        if (!controller.jumpTo(queueEntryId) && controller.state.value.queue.any { it.queueEntryId == queueEntryId }) {
+            android.widget.Toast.makeText(context, SharedR.string.library_plays_on_reconnect, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     override fun moveEntry(queueEntryId: String, toIndex: Int) = controller.moveEntry(queueEntryId, toIndex)
     override fun removeEntry(queueEntryId: String) = controller.removeEntry(queueEntryId)
     override fun clearUpcoming() = controller.clearUpcoming()
@@ -238,23 +249,50 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
         null
     }
     val lyrics: (@Composable () -> Unit)? = library?.let { session -> { TvLyricsPanel(session, state) } }
-    val saved = if (library != null && account != null) {
-        val connection = rememberStatedConnection(library.connection.collectAsState().value)
+    val currentConnection = library?.connection?.collectAsState()?.value
+    val saved = if (library != null && account != null && currentConnection != null) {
+        val connection = rememberStatedConnection(currentConnection)
         val line = if (state.needsReconnect) context.getString(SharedR.string.now_playing_needs_reconnect)
             else context.resources.savedAccountLine(connection, account) ?: context.resources.connectionLine(connection)
         line?.let { TvPlayerSaved(it, library::connectSavedAccount) }
     } else {
         null
     }
-    TvNowPlayingScreen(account, state, remember(playback) { playback?.let(::ControllerActions) }, favourite, lyrics, saved,
+    val hint = if (library != null && account != null) {
+        val notes = remember { runCatching { context.getSharedPreferences("dulcet.ui", 0) }.getOrNull() }
+        val online = currentConnection is LibraryConnectionState.Online
+        val hint = rememberServiceHint(library.streamingServices, notes, account.providerInstanceId, state, online, playback)
+        if (hint.connecting) TvConnectService(account, library.streamingServices, hint.songs) { hint.connecting = false }
+        if (hint.shown) TvPlayerHint(hint.songs, { hint.connecting = true }, hint::close) else null
+    } else null
+    TvNowPlayingScreen(account, state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
         listening = playback?.let { controller -> { TvListeningSessionButton(state, controller::setAutoplay,
             controller::setSleepTimer, controller::setCrossfade, rating) } },
+        hint = hint,
         request = current?.takeIf { it.service != null }?.let { track -> { TvSongRequest(wishlist, track) } })
 }
 
 /** The upcoming entries: what follows the playing track; the queue panel lists exactly these. */
 internal fun AndroidPlaybackState.upcoming(): List<AndroidQueueEntry> =
     queue.drop((currentIndex ?: -1) + 1)
+
+internal class TvPlayerHint(val songs: List<StreamingFind>, val connect: () -> Unit, val close: () -> Unit)
+
+@Composable
+private fun TvHintOnCover(account: SearchAccount?, hint: TvPlayerHint, focus: FocusRequester) {
+    Column(Modifier.fillMaxWidth().padding(TvSpacing.s).background(Color.Black.copy(alpha = .78f), RoundedCornerShape(TV_CARD_RADIUS))
+        .padding(TvSpacing.m), verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(TvSpacing.m), verticalAlignment = Alignment.CenterVertically) {
+            // At the largest text the words need the whole width.
+            if (LocalDensity.current.fontScale <= 1.3f) TvServiceCovers(account, hint.songs, TV_HINT_COVER) // design-token: allow a limit, not a size
+            Text(stringResource(SharedR.string.streaming_hint_station), style = MaterialTheme.typography.titleMedium, color = Color.White)
+        }
+        val spoken = stringResource(SharedR.string.streaming_hint_connect)
+        Button(hint.connect, Modifier.fillMaxWidth().focusRequester(focus).testTag("tv.player.hint.connect").semantics { contentDescription = spoken }) {
+            Text(stringResource(R.string.tv_connect))
+        }
+    }
+}
 
 /** Lean-back Now Playing for [state]; null [playback] before the service is bound or without an account. */
 @Composable
@@ -268,6 +306,7 @@ internal fun TvNowPlayingScreen(
     listening: (@Composable () -> Unit)? = null,
     /** Stands where the heart is for a song a streaming service plays. */
     request: (@Composable () -> Unit)? = null,
+    hint: TvPlayerHint? = null,
 ) {
     val playFocus = remember { FocusRequester() }
     val queueFocus = remember { FocusRequester() }
@@ -279,8 +318,12 @@ internal fun TvNowPlayingScreen(
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var restoreQueueFocus by remember { mutableStateOf(false) }
     val hasUpcoming = state.upcoming().isNotEmpty()
-    LaunchedEffect(playback != null, state.hasSession) {
-        if (state.hasSession) {
+    val hintFocus = remember { FocusRequester() }
+    val card = hint?.takeIf { state.hasSession && !queueOpen }
+    LaunchedEffect(playback != null, state.hasSession, card != null) {
+        if (card != null) {
+            firstFocus.give(hintFocus)
+        } else if (state.hasSession) {
             if (playback != null) firstFocus.give(playFocus)
         } else {
             firstFocus.give(emptyFocus)
@@ -291,14 +334,22 @@ internal fun TvNowPlayingScreen(
         // (its button is gone), on Play/Pause.
         if (!queueOpen && restoreQueueFocus) {
             restoreQueueFocus = false
-            runCatching { (if (hasUpcoming && playback != null) queueFocus else playFocus).requestFocus() }
+            if (card == null) runCatching { (if (hasUpcoming && playback != null) queueFocus else playFocus).requestFocus() }
         }
     }
     if (!state.hasSession) {
         TvPlayerEmpty(account != null, emptyFocus, saved, needsReconnect = state.needsReconnect)
         return
     }
-    Surface(Modifier.fillMaxSize()) {
+    if (card != null) BackHandler(onBack = card.close)
+    Surface(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+        if (card == null) return@onPreviewKeyEvent false
+        when (event.key) {
+            Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown -> true
+            Key.Back -> { if (event.type == KeyEventType.KeyDown) card.close(); true }
+            else -> false
+        }
+    }) {
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(
             MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), MaterialTheme.colorScheme.surface)))) {
             Row(
@@ -315,9 +366,12 @@ internal fun TvNowPlayingScreen(
                             TV_PLAYER_COVER_REQUEST, ArtworkEntity.Song,
                         )
                         // Keep the skip notice on the cover, clear of all focus stops (spec §12.12 rule 8).
-                        SkipNoticeRegion(state.skipNotice, visible = true, MaterialTheme.colorScheme.inverseSurface,
-                            MaterialTheme.colorScheme.inverseOnSurface, MaterialTheme.typography.titleMedium,
-                            Modifier.matchParentSize())
+                        Column(Modifier.matchParentSize()) {
+                            SkipNoticeRegion(state.skipNotice, visible = true, MaterialTheme.colorScheme.inverseSurface,
+                                MaterialTheme.colorScheme.inverseOnSurface, MaterialTheme.typography.titleMedium,
+                                Modifier.fillMaxWidth().weight(1f))
+                            if (card != null) TvHintOnCover(account, card, hintFocus)
+                        }
                     }
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {

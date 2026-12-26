@@ -63,21 +63,17 @@ public interface AccountDataGateway {
     public suspend fun sweepSaved(savedAccountIds: () -> Set<String>, activeAccountId: () -> String?): Set<String> = sweep(activeAccountId)
 }
 
-/**
- * The production gateway. The changes' count and their flush are the account's library reader's —
- * its session count, which is unknown when a queued change cannot be decoded, and its reconnect,
- * which flushes the outboxes first — so there is one definition of both. Plays are the scrobble
- * outbox's, which the reader does not own.
- */
 public class CoreAccountDataGateway(context: Context) : AccountDataGateway {
     private val context = context.applicationContext
 
     override suspend fun pendingChanges(account: StoredAccount): PendingChanges? {
-        val plays = AndroidAccountData(context, account.id).pendingPlays() ?: return null
-        val edits = suspendCancellableCoroutine<Long?> { continuation ->
-            reader(account).pendingChangeCount { count -> if (continuation.isActive) continuation.resume(count) }
-        } ?: return null
-        return PendingChanges(plays, edits)
+        val data = AndroidAccountData(context, account.id)
+        val plays = data.pendingPlays() ?: return null
+        val reader = AndroidLibraryReader.currentFor(account.id)
+        val edits = if (reader == null) data.pendingEdits() else suspendCancellableCoroutine<Long?> { continuation ->
+            reader.pendingChangeCount { count -> if (continuation.isActive) continuation.resume(count) }
+        }
+        return PendingChanges(plays, edits ?: return null)
     }
 
     override suspend fun send(account: StoredAccount, changes: Boolean): PendingChanges? {
@@ -181,6 +177,35 @@ public class AccountRemovalJournal(private val preferences: SharedPreferences) {
         private const val REMOVING = "removing"
         private const val KEYS = "keysLeft"
     }
+}
+
+/** What each sign-out dialog button does. */
+public class SignOutCallbacks(
+    val send: (() -> Unit)?,
+    val signOut: () -> Unit,
+    val signOutAnyway: () -> Unit,
+    val stay: () -> Unit,
+    val retry: () -> Unit,
+    val dismissFailure: () -> Unit,
+    val replacementName: String? = null,
+)
+
+public fun AccountSignOut.callbacks() = SignOutCallbacks(
+    send = ::send,
+    signOut = ::signOut,
+    signOutAnyway = ::signOutAnyway,
+    stay = ::stay,
+    retry = ::request,
+    dismissFailure = ::dismissFailure,
+)
+
+/** A read that fails is unknown, never zero. */
+internal suspend fun readPendingChanges(block: suspend () -> PendingChanges?): PendingChanges? = try {
+    block()
+} catch (failure: CancellationException) {
+    throw failure
+} catch (_: Exception) {
+    null
 }
 
 /** Where a sign-out stands. The account stays on screen unless [hidesAccount]. */
@@ -289,7 +314,7 @@ public class AccountSignOut(
         target = chosen
         mutableState.value = SignOutState.Checking
         job = scope.launch {
-            val pending = stored?.let { account -> read { accountData.pendingChanges(account) } }
+            val pending = stored?.let { account -> readPendingChanges { accountData.pendingChanges(account) } }
             offered = pending
             mutableState.value = when {
                 stored == null || pending == null -> SignOutState.Unknown(hidesAccount = false)
@@ -306,6 +331,14 @@ public class AccountSignOut(
         reset(SignOutState.Idle)
     }
 
+    private fun removing(chosen: Target, work: suspend () -> Unit) {
+        job = scope.launch {
+            AndroidAccountData.duringRemoval(chosen.id) {
+                if (playback.release()) work() else reset(SignOutState.Failed)
+            } ?: reset(SignOutState.Failed)
+        }
+    }
+
     /** Send what is owed — plays, and changes when there are any — then sign out if nothing is left. */
     public fun send() {
         val chosen = target ?: return
@@ -313,9 +346,8 @@ public class AccountSignOut(
         if (mutableState.value !is SignOutState.Offer) return
         val changes = (offered?.edits ?: 0L) > 0L
         mutableState.value = SignOutState.Sending
-        job = scope.launch {
-            if (!playback.release()) return@launch reset(SignOutState.Failed)
-            val remaining = read { accountData.send(stored, changes) }
+        removing(chosen) {
+            val remaining = readPendingChanges { accountData.send(stored, changes) }
             offered = remaining
             when {
                 remaining == null -> mutableState.value = SignOutState.Unknown(hidesAccount = true)
@@ -332,9 +364,8 @@ public class AccountSignOut(
         val current = mutableState.value
         if (current !is SignOutState.Confirm && current !is SignOutState.Offer) return
         mutableState.value = SignOutState.Removing
-        job = scope.launch {
-            if (!playback.release()) return@launch reset(SignOutState.Failed)
-            val now = read { accountData.pendingChanges(stored) }
+        removing(chosen) {
+            val now = readPendingChanges { accountData.pendingChanges(stored) }
             val seen = offered ?: PendingChanges(emptySet(), 0)
             when {
                 now == null -> mutableState.value = SignOutState.Unknown(hidesAccount = true)
@@ -352,8 +383,7 @@ public class AccountSignOut(
         val chosen = target ?: return
         if (mutableState.value !is SignOutState.Unknown) return
         mutableState.value = SignOutState.Removing
-        job = scope.launch {
-            if (!playback.release()) return@launch reset(SignOutState.Failed)
+        removing(chosen) {
             remove(chosen)
         }
     }
@@ -463,15 +493,6 @@ public class AccountSignOut(
         } catch (_: Exception) {
             // The credential is already gone; the entry stays, so a later launch finishes this.
         }
-    }
-
-    /** A read that fails is unknown, never zero. */
-    private suspend fun read(block: suspend () -> PendingChanges?): PendingChanges? = try {
-        block()
-    } catch (failure: CancellationException) {
-        throw failure
-    } catch (_: Exception) {
-        null
     }
 
     private fun reset(next: SignOutState) {

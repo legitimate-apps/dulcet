@@ -19,7 +19,7 @@ parser.add_argument('--control', choices=['membership-cancellation-before-enumer
     'identity-validation-holds-promotion-and-retains-payload',
     'enrolled-restored-delivery-restarts-without-promoting',
     'late-delivery-retains-the-new-attempt', 'revoked-preparation-cannot-promote',
-    'current-preparation-promotes'])
+    'current-preparation-promotes', 'timeout-before-reconciliation', 'unreadable-receipt'])
 args = parser.parse_args()
 path = 'apple/DulcetAppleShared/DulcetCoreDownloads.swift'
 source = (subprocess.check_output(['git', 'show', f'{args.source_ref}:{path}'], cwd=ROOT, text=True)
@@ -39,10 +39,25 @@ if 'private func removeSecuredDownload(' in source:
     names.append('removeSecuredDownload')
 if 'private func promoteSecuredDownload(' in source:
     names.append('promoteSecuredDownload')
+for helper in ['requeueRefusedSecuredDownload', 'restoredDeliveryAddress', 'restoredDeliveryFitsAccount',
+               'restoredDeliveryMismatchesAccount', 'canPromoteRestoredDeliveryOffline']:
+    if f'private func {helper}(' in source:
+        names.append(helper)
 bodies = '\n'.join(method(name) for name in names)
 if '    private func cancelFramingVerifications(' in source:
     bodies += '\n' + method('cancelFramingVerifications', 'downloadIdentifiers:')
-harness = r'''
+timeout = 'private func secureEarlyEnds(' in source
+if timeout:
+    for name in ['TransferEnd', 'SecuredInterruption']:
+        start = source.index(f'    private struct {name}')
+        bodies += '\n' + source[start:source.index('\n    }', start) + 6].replace('private struct', 'struct')
+    bodies += '\n' + '\n'.join(method(name) for name in ('secureEarlyEnds', 'restoreInterruptions',
+                                                       'finishBackgroundEventsAfterFramingTimeout'))
+retirement = '    nonisolated static func removeRetiredDeliveries('
+if retirement in source:
+    start = source.index(retirement)
+    bodies += '\n' + source[start:source.index('\n    }', start) + 6]
+harness = (r'''
 import Foundation
 let selectedControl: String? = __CONTROL__
 struct AppleOfflineLibraryChangeDto {
@@ -51,18 +66,34 @@ struct AppleOfflineLibraryChangeDto {
     var hasChanges = true
 }
 struct DulcetProviderItemID { let providerInstanceID: String; let rawID: String }
-struct Account { let providerInstanceID = "account" }
+struct Account { var providerInstanceID = "account" }
+typealias AppleDownloadStatusOutcomeDto = Outcome
+''' + source[source.index('private struct DownloadTaskStamp {'):source.index('private extension URL {')].replace('private struct DownloadTaskStamp', 'struct DownloadTaskStamp') + r'''
 enum DulcetDownloadState: String { case interrupted, queued, downloaded, stale, failed }
 struct Target { var temporaryFilePath: String?; var rawId: String?; var errorKind: String? }
-struct Outcome { var state = "downloaded"; var retryNotBeforeWallClock: NSNumber? = nil; var retryExhausted = false }
+struct Outcome { var state = "downloaded"; var retryNotBeforeWallClock: NSNumber? = nil; var retryExhausted = false; var errorKind: String? = nil }
 struct Status { var state = "downloading" }
 @MainActor final class Client {
     let targetRoot: URL
     var targets: [String: Target] = [:]
     var finishes: [String] = []
     var failures: [String] = []
+    var resumptions: [Data] = []
+    func allowsResume(downloadIdentifier: String) -> Bool { true }
+    func matchesInterruptedDownload(downloadIdentifier: String, credentialGeneration: Int64, routeBaseUrl: String) -> Bool {
+        ownsDownloadTask(downloadIdentifier: downloadIdentifier) && credentialGeneration == 3 &&
+            routeBaseUrl == "https://home.example.test/music" && addressMatches
+    }
+    func recordResumeData(downloadIdentifier: String, data: Data, routeBaseUrl: String?,
+                          receivedBytes: Int64, wallClockMilliseconds: Int64) -> Outcome {
+        precondition(downloadIdentifier == "song" && receivedBytes == 42 && routeBaseUrl == "https://home.example.test/music")
+        resumptions.append(data)
+        return Outcome(state: "interrupted")
+    }
     var connectionsEnrolled = false
     var preparedCurrent = true
+    var acceptedServerIdentity: String? = nil
+    var addressMatches = false
     var statuses: [String: String] = [:]
     init(_ root: URL) { targetRoot = root }
     func ownsDownloadTask(downloadIdentifier: String) -> Bool { targets[downloadIdentifier] != nil }
@@ -79,10 +110,17 @@ struct Status { var state = "downloading" }
     }
     func status(rawId: String) -> Status { Status(state: statuses[rawId] ?? "downloading") }
     func isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Int64) -> Bool { preparedCurrent }
+    func matchesAccountAddress(url: String) -> Bool { addressMatches }
+    func hasMeteredOverride(downloadIdentifier: String) -> Bool { false }
+    func restoredDownloadMatchesCredentials(downloadIdentifier: String, credentialGeneration: Int64) -> Bool { false }
 }
+typealias AppleDownloadClient = Client
 final class SessionTask: @unchecked Sendable {
     let taskIdentifier: Int
     var taskDescription: String?
+    var downloadTaskStamp: DownloadTaskStamp? { taskDescription.flatMap(DownloadTaskStamp.decode) }
+    var countOfBytesReceived: Int64 = 42
+    var downloadIdentifier: String? { downloadTaskStamp?.downloadIdentifier }
     var response: URLResponse?
     var cancellations = 0
     init(_ id: Int, _ description: String) { taskIdentifier = id; taskDescription = description }
@@ -93,6 +131,7 @@ final class SessionTask: @unchecked Sendable {
     func invalidateAndCancel() { cancellations += 1 }
 }
 typealias URLSessionDownloadTask = SessionTask
+typealias URLSessionTask = SessionTask
 @MainActor final class Session {
     var pending: (@Sendable ([SessionTask]) -> Void)?
     func getAllTasks(completionHandler: @escaping @Sendable ([SessionTask]) -> Void) { pending = completionHandler }
@@ -109,18 +148,32 @@ struct DulcetSecuredDownload: Codable {
     var deliveryToken: UUID? = nil
     var routeBaseURL: String? = nil
     var routeGeneration: Int64? = nil
+    var requestURL: String? = nil
+    var credentialGeneration: Int64? = nil
+    var serverIdentity: String? = nil
     var exactContentLength: Int64? { contentLength.flatMap(Int64.init) }
     var retryAfterMilliseconds: Int64 { -1 }
     func payloadURL(in inbox: URL) -> URL { inbox.appendingPathComponent("\(identifier).download") }
     func metadataURL(in inbox: URL) -> URL { inbox.appendingPathComponent("\(identifier).json") }
 }
+extension URL {
+    var downloadAddressWithoutQuery: String? {
+        guard var components = URLComponents(url: self, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme, !scheme.isEmpty,
+              let host = components.host, !host.isEmpty else { return nil }
+        components.user = nil; components.password = nil; components.query = nil; components.fragment = nil
+        return components.url?.absoluteString
+    }
+}
 extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
 @MainActor final class Controller {
     struct FramingTransfer { let downloadIdentifier: String; let session: FramingSession }
+    struct PendingFramingDownload { let task: SessionTask }
     struct DeliveryAuthority {
         let downloadIdentifier: String; let token: UUID; let routeBaseURL: String; let routeGeneration: Int64
     }
     var framingVerificationSessions: [UUID: FramingTransfer] = [:]
+    var pendingFramingDownloads: [PendingFramingDownload] = []
     let downloadInboxURL: URL
     var client: Client?
     var account: Account? = Account()
@@ -134,26 +187,45 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     var latestDeliveryTokens: [String: UUID] = [:]
     var deliveryAuthorities: [Int: DeliveryAuthority] = [:]
     var completedDownloadDelivery: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
+    var authenticationFailureHandler: (@MainActor () -> Void)?
+    var credentialGeneration: Int64 = 0
     var reconciliationGeneration = 1
     var stateRefreshHandler: (() -> Void)?
     func notifyDownloadStateChanged() { stateRefreshHandler?() }
+    var earlyEnds: [TransferEnd] = []
+    var isAppActive = false, reconciled = false, hasActiveFramingVerifications = false, backgroundEventsDidFinish = true
+    var acknowledged = false
+    func completeBackgroundEvents() {
+        let files = try? FileManager.default.contentsOfDirectory(at: downloadInboxURL, includingPropertiesForKeys: nil)
+        acknowledged = files?.contains { $0.pathExtension == "interruption" } == true
+    }
+    func deferDownloadAfterFramingCutOff(identifier: String) {}
+    func requeuePendingFramingDownloads() {}
     var securedAttempts = 0
     var identityRejected = false
     var remoteEligible = true
     var validatingDeliveries: Set<String> = []
+    var waitingDeliveries: Set<String> = []
+    func beginRemoteValidation() {}
     var securedDownloadValidationDelivery: (@MainActor (String, @escaping @MainActor () -> Void) -> Void)?
     var identityValidationSucceeds = true
     var identityValidations = 0
     var stoppedNoticeRawIDs: Set<String> = []
+    var pausedForWiFi: [String] = []
+    var scheduledNextCount = 0
     init(_ root: URL) { downloadInboxURL = root.appendingPathComponent(".incoming"); client = Client(root) }
-    func scheduleNextDownload() {}
+    func scheduleNextDownload() { scheduledNextCount += 1 }
     func resumePendingDownloads() { scheduleNextDownload() }
+    func pauseDownloadForWiFi(identifier: String) { pausedForWiFi.append(identifier) }
+    func clearFramingCutOffCount(for identifier: String) {}
+    func finishBackgroundEventsIfReady() {}
     func refreshArtworkBudget() {}
     func scheduleDownloadedAssetsSync() {}
     func fillMixes() {}
-    func fetchCover(of rawID: String) {}
+    func fetchCover(of rawID: String, allowOnCellular: Bool = false) {}
     func notifyDownloadStopped(rawID: String) {}
     func scheduleRetry(at: Int64?) {}
+    func discardWaitingStarts(_ identifiers: Set<String>) {}
     func publish(_ state: DulcetDownloadState, for id: DulcetProviderItemID) {}
     func probe(_ message: @autoclosure () -> String) {}
     func validateRemoteAccess(_ completion: @escaping @MainActor (Bool) -> Void) {
@@ -182,9 +254,11 @@ struct Failure: Error, CustomStringConvertible { let description: String }
     print("PASS \(name)")
 }
 @MainActor func seed(_ controller: Controller, download: String, identifier: String = UUID().uuidString,
-                     token: UUID? = nil, base: String? = nil, generation: Int64? = nil) throws -> DulcetSecuredDownload {
+                     token: UUID? = nil, base: String? = nil, generation: Int64? = nil,
+                     credentialGeneration: Int64? = nil, serverIdentity: String? = nil) throws -> DulcetSecuredDownload {
     let secured = DulcetSecuredDownload(identifier: identifier, downloadIdentifier: download,
-        deliveryToken: token, routeBaseURL: base, routeGeneration: generation)
+        deliveryToken: token, routeBaseURL: base, routeGeneration: generation,
+        credentialGeneration: credentialGeneration, serverIdentity: serverIdentity)
     try FileManager.default.createDirectory(at: controller.downloadInboxURL, withIntermediateDirectories: true)
     try Data("wavebody".utf8).write(to: secured.payloadURL(in: controller.downloadInboxURL))
     try JSONEncoder().encode(secured).write(to: secured.metadataURL(in: controller.downloadInboxURL))
@@ -196,26 +270,90 @@ struct Failure: Error, CustomStringConvertible { let description: String }
         try await MainActor.run {
             for mode in ["enrolled-restored-delivery-restarts-without-promoting", "late-delivery-retains-the-new-attempt",
                          "revoked-preparation-cannot-promote", "current-preparation-promotes"] {
-                try run(mode) { controller, root in
-                    controller.client!.connectionsEnrolled = true
-                    let target = root.appendingPathComponent("explicit.part")
-                    controller.client!.targets["explicit"] = Target(temporaryFilePath: target.path, rawId: "track")
-                    let old = UUID(), new = UUID()
-                    let secured = try seed(controller, download: "explicit", token: old,
-                        base: "https://home.example.test/music", generation: 7)
-                    if mode != "enrolled-restored-delivery-restarts-without-promoting" {
-                        controller.latestDeliveryTokens["explicit"] = mode == "late-delivery-retains-the-new-attempt" ? new : old
+                try run(mode) { _, _ in
+                    let addressCases = (mode == "revoked-preparation-cannot-promote" && __HAS_REQUEUE__) ? [true, false] : [false]
+                    for addressFits in addressCases {
+                        let caseRoot = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-inbox-case-\(UUID())")
+                        try FileManager.default.createDirectory(at: caseRoot, withIntermediateDirectories: true)
+                        defer { try? FileManager.default.removeItem(at: caseRoot) }
+                        let controller = Controller(caseRoot)
+                        controller.client!.connectionsEnrolled = true
+                        let target = caseRoot.appendingPathComponent("explicit.part")
+                        controller.client!.targets["explicit"] = Target(temporaryFilePath: target.path, rawId: "track")
+                        let old = UUID(), new = UUID()
+                        let stamped = mode == "revoked-preparation-cannot-promote"
+                        if stamped {
+                            controller.credentialGeneration = 3
+                            controller.client!.acceptedServerIdentity = "server-lineage"
+                            controller.client!.addressMatches = addressFits
+                        }
+                        let secured = try seed(controller, download: "explicit", token: old,
+                            base: "https://home.example.test/music", generation: 7,
+                            credentialGeneration: stamped ? 3 : nil,
+                            serverIdentity: stamped ? "server-lineage" : nil)
+                        if mode != "enrolled-restored-delivery-restarts-without-promoting" {
+                            controller.latestDeliveryTokens["explicit"] = mode == "late-delivery-retains-the-new-attempt" ? new : old
+                        }
+                        controller.client!.preparedCurrent = mode != "revoked-preparation-cannot-promote"
+                        _ = controller.processSecuredDownload(secured, authorizedGeneration: controller.reconciliationGeneration)
+                        let promotes = mode == "current-preparation-promotes" || (mode == "revoked-preparation-cannot-promote" && addressFits)
+                        try require(controller.client!.finishes == (promotes ? ["explicit"] : []) && exists(target) == promotes,
+                            "only a current or still-fitting saved-route delivery may install bytes")
+                        let restarts = mode == "enrolled-restored-delivery-restarts-without-promoting" || (mode == "revoked-preparation-cannot-promote" && !addressFits)
+                        if __HAS_REQUEUE__ {
+                            try require(controller.client!.failures.isEmpty,
+                                "a refused file must not spend a retry attempt")
+                            try require(controller.pausedForWiFi == (restarts ? ["explicit"] : []),
+                                "a refused file must leave its song waiting; a stale delivery must leave its replacement untouched")
+                            try require(!restarts || controller.scheduledNextCount > 0,
+                                "a refused file must schedule the next download")
+                        } else {
+                            try require(controller.client!.failures == (restarts ? ["explicit"] : []),
+                                "restored/revoked delivery must restart; stale delivery must leave its replacement untouched")
+                        }
+                        try require(!exists(secured.payloadURL(in: controller.downloadInboxURL)) && !exists(secured.metadataURL(in: controller.downloadInboxURL)),
+                            "delivery must consume or discard only its own inbox files")
                     }
-                    controller.client!.preparedCurrent = mode != "revoked-preparation-cannot-promote"
-                    _ = controller.processSecuredDownload(secured, authorizedGeneration: controller.reconciliationGeneration)
-                    let promotes = mode == "current-preparation-promotes"
-                    try require(controller.client!.finishes == (promotes ? ["explicit"] : []) && exists(target) == promotes,
-                        "only the current prepared delivery may install bytes")
-                    let restarts = mode == "enrolled-restored-delivery-restarts-without-promoting" || mode == "revoked-preparation-cannot-promote"
-                    try require(controller.client!.failures == (restarts ? ["explicit"] : []),
-                        "restored/revoked delivery must restart; stale delivery must leave its replacement untouched")
-                    try require(!exists(secured.payloadURL(in: controller.downloadInboxURL)) && !exists(secured.metadataURL(in: controller.downloadInboxURL)),
-                        "delivery must consume or discard only its own inbox files")
+                }
+            }
+            try run("unreadable-receipt") { controller, root in
+                let inbox = controller.downloadInboxURL
+                let old = try seed(controller, download: "old")
+                let other = try seed(controller, download: "other")
+                let unreadable = inbox.appendingPathComponent("unknown.json")
+                try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: false)
+                try require(Controller.removeRetiredDeliveries(root: root.path, serverID: "gone", names: ["old.part"]),
+                            "an unreadable receipt must not hold up cleanup")
+                try require(!exists(old.payloadURL(in: inbox)) && exists(other.payloadURL(in: inbox)) && exists(unreadable),
+                            "only the retired delivery may go")
+            }
+            try run("timeout-before-reconciliation") { _, root in
+                for mismatch in ["none", "account", "generation", "identity", "address", "download", "active"] {
+                    let first = Controller(root)
+                    first.account = nil
+                    let stamp = DownloadTaskStamp(downloadIdentifier: "song", credentialGeneration: 3,
+                        serverIdentity: "server", routeBaseURL: "https://home.example.test/music", providerInstanceID: "account")
+                    let bytes = Data([0, 255, 7])
+                    let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost,
+                        userInfo: [NSURLSessionDownloadTaskResumeData: bytes])
+                    first.earlyEnds = [.init(task: SessionTask(1, stamp.encoded), error: error,
+                                             allowsResume: nil, base: nil, generation: nil, attempt: nil)]
+                    __SAVE_RECEIPTS__
+                    first.finishBackgroundEventsAfterFramingTimeout()
+                    try require(first.acknowledged, "the receipt must exist when the session is released")
+                    let next = Controller(root)
+                    next.reconciled = true
+                    next.account = Account(providerInstanceID: mismatch == "account" ? "other" : "account")
+                    next.credentialGeneration = mismatch == "generation" ? 4 : 3
+                    let client = next.client!
+                    client.connectionsEnrolled = true
+                    client.acceptedServerIdentity = mismatch == "identity" ? "other" : "server"
+                    client.addressMatches = mismatch != "address"
+                    if mismatch != "download" { client.targets["song"] = Target(rawId: "track") }
+                    next.restoreInterruptions(interrupted: mismatch == "active" ? [] : ["song"])
+                    next.restoreInterruptions(interrupted: ["song"])
+                    try require(client.resumptions == (mismatch == "none" ? [bytes] : []) && client.failures.isEmpty,
+                                "only the original orphaned download may resume once (\(mismatch))")
                 }
             }
             try run("membership-cancellation-before-enumeration") { controller, root in
@@ -298,8 +436,24 @@ struct Failure: Error, CustomStringConvertible { let description: String }
         print("Adapter controls passed; no app/runtime claim")
     }
 }
-'''.replace('__BODIES__', bodies).replace('__CONTROL__', '"' + args.control + '"' if args.control else 'nil').replace(
-    '__HAS_FRAMING__', 'true' if '    private func cancelFramingVerifications(' in source else 'false')
+''').replace('__BODIES__', bodies).replace('__CONTROL__', '"' + args.control + '"' if args.control else 'nil').replace(
+    '__HAS_FRAMING__', 'true' if '    private func cancelFramingVerifications(' in source else 'false').replace(
+    '__HAS_REQUEUE__', 'true' if 'private func requeueRefusedSecuredDownload(' in source else 'false')
+save_receipts = r'''
+                    if mismatch == "none" {
+                        try Data().write(to: first.downloadInboxURL)
+                        try require(!first.secureEarlyEnds() && first.earlyEnds.count == 1,
+                                    "a blocked inbox must leave the interruption available to retry")
+                        try FileManager.default.removeItem(at: first.downloadInboxURL)
+                    }
+                    try require(first.secureEarlyEnds(), "receipt persistence failed")
+''' if 'private func secureEarlyEnds() -> Bool' in source else ''
+harness = harness.replace('__SAVE_RECEIPTS__', save_receipts)
+if retirement not in source:
+    harness = harness[:harness.index('            try run("unreadable-receipt")')] + harness[harness.index('            try run("timeout-before-reconciliation")'):]
+if not timeout:
+    harness = harness.replace('    var earlyEnds: [TransferEnd] = []', '')
+    harness = harness[:harness.index('            try run("timeout-before-reconciliation")')] + harness[harness.index('            try run("membership-cancellation-before-enumeration")'):]
 with tempfile.TemporaryDirectory(prefix='dulcet-inbox-adapter-') as directory:
     swift = Path(directory) / 'controls.swift'
     binary = Path(directory) / 'controls'

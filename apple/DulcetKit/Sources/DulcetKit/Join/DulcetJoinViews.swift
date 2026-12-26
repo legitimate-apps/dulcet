@@ -27,6 +27,7 @@ struct DulcetJoinDigits: View {
 struct DulcetJoinQR: View {
     let text: String
     let side: CGFloat
+    var label = DulcetStrings.joinPanelQR
 
     private var picture: CGImage? {
         let filter = CIFilter.qrCodeGenerator()
@@ -44,13 +45,13 @@ struct DulcetJoinQR: View {
                 .padding(side / 16)
                 .background(.white, in: RoundedRectangle(cornerRadius: DulcetMetrics.joinSquareCornerRadius, style: .continuous))
                 .accessibilityElement()
-                .accessibilityLabel(DulcetStrings.joinPanelQR)
+                .accessibilityLabel(label)
         }
     }
 }
 
 /// What a new television or Mac shows: whoever is signed in elsewhere scans the square or types the code there. Nothing until somebody
-/// could come in with it, and nothing the remote stops on.
+/// could come in with it, and nothing the remote stops on but a new code after too many wrong tries.
 struct DulcetJoinPanel: View {
     let joining: DulcetJoining
 #if os(tvOS)
@@ -69,7 +70,9 @@ struct DulcetJoinPanel: View {
             } else if let ticket = joining.ticket {
                 if case .ended(let how) = joining.step { words(DulcetStrings.joinPanelTitle, how) } else { words(DulcetStrings.joinPanelTitle, DulcetStrings.joinPanelBody) }
                 DulcetJoinQR(text: ticket, side: DulcetMetrics.joinSquareSize)
-                if let digits = joining.digits { DulcetJoinDigits(digits: digits, size: DulcetMetrics.joinDigitsSize) }
+                if let digits = joining.digits { DulcetJoinDigits(digits: digits, size: DulcetMetrics.joinDigitsSize) } else {
+                    Button(DulcetStrings.joinNewCode) { joining.newCode() }.accessibilityIdentifier("dulcet.join.newCode")
+                }
             } else if case .ended(let how) = joining.step {
                 words(DulcetStrings.joinPanelTitle, how)
             } else if joining.isAway {
@@ -151,7 +154,7 @@ private struct DulcetJoinButton: View {
     }
 }
 
-private extension View {
+extension View {
     /// Somebody looks from one screen to another here: neither goes dark meanwhile.
     @ViewBuilder func staysOn(_ on: Bool = true) -> some View {
 #if os(macOS)
@@ -260,6 +263,7 @@ struct DulcetJoinPage: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .multilineTextAlignment(.leading)
             .dulcetForeground(.primaryTextOnControl)
             .disabled(card.goneSince != nil)
             .accessibilityIdentifier("dulcet.join.helper")
@@ -273,6 +277,7 @@ struct DulcetJoinCodePage: View {
     let joining: DulcetJoining
     /// The connection to it: after a break the same device comes back on a new one.
     @State private var line: DulcetJoining.Helper
+    @State private var attempt: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
     private enum Stage: Equatable { case waiting, quiet, ready, checking, signingIn, ended(String) }
     @State private var stage: Stage = .waiting
@@ -305,7 +310,7 @@ struct DulcetJoinCodePage: View {
         .task(id: line.id) { if stage == .waiting || stage == .quiet { await ask() } }
         .onChange(of: joining.helpers) { _, now in if !now.contains(line), stage == .waiting || stage == .quiet || stage == .ready { comeBack() } }
         .staysOn()
-        .onDisappear { line.session.close() }
+        .onDisappear { attempt?.cancel(); line.session.close() }
     }
 
     /// Has the other screen bring up its code, again and again while it can't.
@@ -327,7 +332,7 @@ struct DulcetJoinCodePage: View {
     private func enter(_ secret: JoinSecret) {
         guard stage == .ready else { return }
         stage = .checking; note = nil
-        Task {
+        attempt = Task {
             do {
                 switch try await line.session.enter(secret) {
                 case .wrong(let fresh):
@@ -338,7 +343,7 @@ struct DulcetJoinCodePage: View {
                     await ask()
                 case .proven:
                     stage = .signingIn
-                    joining.arrived(try await joining.signIn(line.session))
+                    try await joining.signIn(line.session, visit: line.generation)
                 }
             } catch JoinSession.Failure.tooManyTries { stage = .ended(DulcetStrings.joinTooManyTries) } catch {
                 // Nothing was given away yet, so the other device may simply come back.
@@ -360,11 +365,11 @@ struct DulcetAddDevicePage: View {
     /// Nothing was found for a while.
     @State private var long = false
     @State private var digits = ""
-    private let tell: (String) -> Void
+    private let model: DulcetJoinModel
 
-    init(serving: any DulcetJoinServing, tell: @escaping (String) -> Void) {
-        _helping = State(initialValue: DulcetHelping(serving: serving))
-        self.tell = tell
+    init(model: DulcetJoinModel) {
+        _helping = State(initialValue: DulcetHelping(serving: model.serving))
+        self.model = model
     }
 
     var body: some View {
@@ -374,8 +379,16 @@ struct DulcetAddDevicePage: View {
             // Back would look like stopping it, and after the yes nothing does.
             .navigationBarBackButtonHidden(helping.handingOver)
             .onAppear {
-                helping.tell = tell
+                helping.tell = { model.notice = $0 }
+#if !os(tvOS)
+                helping.isIn = model.newDevices.letIn(as:)
+#endif
                 helping.start()
+            }
+            .onChange(of: model.linkedCode, initial: true) { _, code in
+                guard let code else { return }
+                model.linkedCode = nil
+                helping.read(code)
             }
             .onDisappear { helping.stop() }
             // The system closes every door of an app that isn't on screen; the new device hears of it at once.
@@ -456,6 +469,7 @@ struct DulcetAddDevicePage: View {
                         Label(new.device.title, systemImage: new.device.symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .multilineTextAlignment(.leading)
                     .dulcetForeground(.primaryTextOnControl)
                     .accessibilityIdentifier("dulcet.addDevice.found")
                 }

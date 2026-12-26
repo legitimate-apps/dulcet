@@ -81,9 +81,9 @@ public class AndroidMyLibrary(private val reader: AndroidLibraryReader) {
 
     private fun publish(session: LibraryReaderSession, registration: AndroidMyLibraryRegistration) {
         val publication = try {
+            val downloaded = session.reader.downloads.localTrackRawIds(session.reader.cache.serverId)
             session.myLibrary.snapshot(registration.sort.toCore()).toAndroid { rawId ->
-                session.reader.trackPlayability(rawId,
-                    session.reader.downloads.localTrackRawIds(session.reader.cache.serverId)).toAndroid()
+                session.reader.trackPlayability(rawId, downloaded).toAndroid()
             }
         } catch (_: Throwable) {
             return
@@ -124,7 +124,7 @@ public class AndroidMyLibraryRegistration internal constructor(
     }
 }
 
-public enum class AndroidMyLibrarySort { RecentlyAdded, Alphabetical }
+public enum class AndroidMyLibrarySort { RecentlyAdded, Alphabetical, UnfilteredByName }
 
 /** Whether the account's server offers My Library: [Unknown] until detected on this device. */
 public enum class AndroidMyLibraryAvailability { Available, Unavailable, Unknown }
@@ -178,6 +178,8 @@ public data class AndroidMyLibrarySong(
     val artworkKey: String?,
     val pending: Boolean,
     val playability: AndroidLibraryPlayability = AndroidLibraryPlayability.Streamable,
+    val trackGainDb: Double? = null,
+    val trackPeak: Double? = null,
 )
 
 /** One state of My Library. Lists hold items whose details the device has; [membership] covers every item. */
@@ -211,6 +213,7 @@ public class AndroidMyLibraryPublication internal constructor(
 private fun AndroidMyLibrarySort.toCore(): MyLibrarySort = when (this) {
     AndroidMyLibrarySort.RecentlyAdded -> MyLibrarySort.RecentlyAdded
     AndroidMyLibrarySort.Alphabetical -> MyLibrarySort.Alphabetical
+    AndroidMyLibrarySort.UnfilteredByName -> MyLibrarySort.UnfilteredByName
 }
 
 internal fun MyLibraryAvailability.toAndroid(): AndroidMyLibraryAvailability = when (this) {
@@ -258,6 +261,7 @@ internal fun MyLibrarySnapshot.toAndroid(
             AndroidMyLibrarySong(
                 song.record.rawId, song.record.title, song.record.albumRawId, song.record.albumTitle,
                 song.record.credits.firstOrNull()?.name, song.record.durationMilliseconds, song.record.artworkKey, song.pending, playability(song.record.rawId),
+                song.record.trackGainDb, song.record.trackPeak,
             )
         },
         snapshot = this,

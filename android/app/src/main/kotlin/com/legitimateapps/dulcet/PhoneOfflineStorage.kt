@@ -94,10 +94,15 @@ internal fun ClearCacheRow(stats: OfflineLibraryStats, onClear: () -> Unit) {
 @Composable
 private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val freeBytes = remember { runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(0L) }
+    val freeBytes = remember(storage.stats) { runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(0L) }
     var budgetOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmAutomaticOff by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
+    fun toggleAutomatic(enabled: Boolean) {
+        if (enabled || storage.stats.automaticOnlyCount == 0) storage.actions.automatic(enabled)
+        else confirmAutomaticOff = true
+    }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     Box(modifier.fillMaxSize()) {
@@ -106,7 +111,7 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
             Modifier.padding(16.dp).testTag("offline.usage"), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         StorageSectionTitle(stringResource(R.string.restyle_downloads_section))
-        val queued = storage.stats.queuedAutomaticCount
+        val queued = if (storage.reachedAccountLimit) 0 else storage.stats.queuedAutomaticCount
         val automaticTotal = storage.stats.completedAutomaticCount + queued
         val waitingWiFi = storage.stats.waitingForWiFiAutomaticCount
         SettingRow(
@@ -117,6 +122,8 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
                         stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_waiting_for_wifi, storage.stats.completedAutomaticCount, waitingWiFi)
                     waitingWiFi > 0 ->
                         stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_waiting_for_wifi_only, waitingWiFi)
+                    storage.lacksSpace && queued > 0 ->
+                        stringResource(com.legitimateapps.dulcet.shared.R.string.download_not_enough_space)
                     else ->
                         stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_progress, storage.stats.completedAutomaticCount, automaticTotal)
                 }
@@ -125,11 +132,11 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
             trailing = {
                 Switch(
                     storage.settings.automaticDownloadsEnabled,
-                    storage.actions::automatic,
+                    ::toggleAutomatic,
                     Modifier.testTag("offline.automatic"),
                 )
             },
-            onClick = { storage.actions.automatic(!storage.settings.automaticDownloadsEnabled) },
+            onClick = { toggleAutomatic(!storage.settings.automaticDownloadsEnabled) },
         )
         SettingRow(
             title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_download_over_mobile_data),
@@ -170,6 +177,24 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
         }
     }
     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp).testTag("offline.cache.cleared"))
+    }
+    if (confirmAutomaticOff) {
+        val count = storage.stats.automaticOnlyCount
+        val songs = context.resources.getQuantityString(
+            com.legitimateapps.dulcet.shared.R.plurals.library_count_tracks, count, count.toString())
+        DulcetDialog(
+            title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_off_title),
+            onDismiss = { confirmAutomaticOff = false },
+            confirmLabel = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_off_action),
+            dismissLabel = stringResource(R.string.cancel),
+            confirmTag = "offline.automatic.off.confirm",
+            dismissTag = "offline.automatic.off.cancel",
+            destructive = true,
+            onConfirm = { confirmAutomaticOff = false; storage.actions.automatic(false) },
+        ) {
+            Text(stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_off_body,
+                songs, formatStorageSize(storage.stats.automaticOnlyBytes)))
+        }
     }
     if (confirmClear) {
         val clearable = storage.stats.clearableCacheBytes

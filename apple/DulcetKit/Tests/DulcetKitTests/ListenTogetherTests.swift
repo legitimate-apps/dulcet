@@ -80,6 +80,26 @@ import Testing
         #expect(reply == nil && queue.state.entries == [songs[0]])
     }
 
+    @MainActor @Test func removingSeveralSongsAndRefillingTheSharedQueueSendsOneMessage() throws {
+        let rows = (0..<201).map { DulcetListenRows.Row(id: String($0), track: track(String($0))) }
+        let player = Player(rows: DulcetListenRows(rows: rows, current: "0", session: "1", plays: true))
+        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        link.startWithOwnQueue()
+        var other = DulcetListenQueue(me: Self.b)
+        _ = other.receive(link.queue.state)
+        var sent: [DulcetListenState] = []
+        link.onSend = { sent.append($0) }
+
+        player.listenRows?.rows.removeSubrange(1...120)
+        link.queueChanged()
+
+        #expect(sent.count == 1)
+        let state = try #require(sent.first)
+        _ = other.receive(state)
+        #expect(other.state.current == "0")
+        #expect(other.state.upcoming.map(\.id) == rows.dropFirst(121).map(\.id))
+    }
+
     @Test func aWholeLibraryStillFitsInOneMessage() throws {
         let long = String(repeating: "Ä long title ", count: 6)
         let token = DulcetListenEntry.serverToken(serverIdentity: "server", session: Self.a)
@@ -128,10 +148,12 @@ import Testing
         #expect(player.setAside.isEmpty)
         let state2 = others.perform(.go(leaving: others.state.turn, to: second.id, playing: true, ended: true))
         link.receive(try #require(state2))
+        for _ in 0..<4_000 where player.setAside.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         #expect(player.setAside == [true])
         #expect(link.missing == nil)
         let state3 = others.perform(.go(leaving: others.state.turn, to: third.id, playing: true, ended: false))
         link.receive(try #require(state3))
+        for _ in 0..<4_000 where link.missing == nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(link.missing == .init(title: "Third", hasNext: false))
         #expect(player.setAside == [true])
     }

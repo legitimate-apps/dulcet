@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /*
@@ -45,9 +46,26 @@ internal object DulcetSpacing {
 
 /** Element sizes. Media rows follow the restyle spec: 56 dp art, 48 dp targets. */
 internal object DulcetSizes {
+    /** The dotted outline of what isn't there yet: a dot, and from one to the next. */
+    val outlineDot = 3.dp
+    val outlineDotSpacing = 8.dp
     /** Signing in with another device: the page's column, and the most a camera's picture is tall. */
     val joinPage = 560.dp
     val joinCamera = 420.dp
+    /** The hint that a station would play new songs: its covers on the player and above the small player, how far each lies over the next, and the ring that parts them. */
+    val hintCover = 48.dp
+    val hintSmallCover = 42.dp
+    val hintCoverOverlap = 15.dp
+    val hintCoverRing = 2.dp
+    /** The hint's words beside the covers get at least this, or a cover goes. */
+    val hintWords = 106.dp
+    val hintMaxWidth = 420.dp
+    val hintClose = 48.dp
+    val hintCloseDisc = 28.dp
+    val hintCloseSymbol = 16.dp
+    /** On a cover narrower than the first, the hint stands past its edges, as wide as the second. */
+    val hintSmallestCover = 240.dp
+    val hintWidthPastCover = 300.dp
     /** The minimum size of anything a finger presses. */
     val touchTarget = 48.dp
     /** Every Material glyph, including a row's status glyph and its reserved box. */
@@ -72,9 +90,14 @@ internal object DulcetSizes {
     val heroMax = 280.dp
     /** A glyph on a line of small text. */
     val inlineIcon = 14.dp
+    /** The check in a chosen filter chip. */
+    val chipIcon = 18.dp
     /** The capsule that asks for a song, in a row and in the player. */
     val requestWidth = 48.dp
     val requestHeight = 32.dp
+    /** The disc a mark or a menu stands in on a cover, and the glyph in it. */
+    val coverDisc = 32.dp
+    val coverMark = 20.dp
     /** The widest a column of chart songs gets, on a wide screen. */
     val twoLineBarLargeText = 112.dp
     val songColumnMax = 420.dp
@@ -94,6 +117,24 @@ internal object DulcetSizes {
     const val heroFractionLarge = 0.45f
     /** The most a rail tile widens with the font. */
     const val tileMaxScale = 1.5f
+}
+
+/** The letters beside a long list, and the bubble that names the one under the finger. */
+internal object DulcetIndexSizes {
+    val bar = 24.dp
+    /** What a list keeps free for the bar, so that a row's menu button stands clear of it. */
+    val reserve = 26.dp
+    val edge = 2.dp
+    /** A letter's own size, which grows with the text; a line is never lower than this. */
+    val letter = 11.sp
+    val letterLine = 12.sp
+    val minRow = 15.dp
+    val bubble = 48.dp
+    val bubbleCorner = 14.dp
+    val bubbleElevation = 4.dp
+    /** A row or a grid's line before any of them has been measured. */
+    val rowGuess = 72.dp
+    val gridLineGuess = 210.dp
 }
 
 /** Sizes specific to the phone playback surface. */

@@ -5,7 +5,9 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -135,7 +137,7 @@ internal data class LibraryEndpointResponse(
      * it opportunistically as its total and never as its termination signal (spec §16.9, §16.12).
      */
     val totalCount: Int? = null,
-    /** The server's `Retry-After` header, raw; read only with an HTTP 429 (spec §18.6). */
+    /** The server's `Retry-After` header, raw. A write only honours it on a 429 (§18.6). */
     val retryAfter: String? = null,
 )
 
@@ -176,7 +178,7 @@ internal fun interface LibraryEndpointTransport {
     suspend fun request(endpoint: String, parameters: Map<String, String>, maxBodyBytes: Int): LibraryEndpointResponse {
         val response = request(endpoint, parameters)
         if (response.body.encodeToByteArray().size > maxBodyBytes) {
-            throw LibraryRequestFailure(bodyBeyondLimit(response.statusCode, response.retryAfter))
+            throw LibraryRequestFailure(bodyBeyondLimit(response.statusCode, response.retryAfter, endpoint.isLibraryRead))
         }
         return response
     }
@@ -189,12 +191,32 @@ internal fun interface LibraryEndpointTransport {
  * [okPayload] gives it — a 429 is the server asking for quiet, with its `Retry-After`, and a 401
  * refused credentials — since a body that large is never an envelope this client reads.
  */
-internal fun bodyBeyondLimit(statusCode: Int, retryAfter: String?): DomainError =
-    if (statusCode in 200..299) DomainError.Protocol.TooLarge else statusWithoutEnvelope(statusCode, retryAfter)
+internal fun bodyBeyondLimit(statusCode: Int, retryAfter: String?, read: Boolean = false): DomainError = when {
+    statusCode in 200..299 -> DomainError.Protocol.TooLarge
+    read -> readBusyStatus(statusCode, retryAfter) ?: statusWithoutEnvelope(statusCode, retryAfter)
+    else -> statusWithoutEnvelope(statusCode, retryAfter)
+}
 
 /** A 429, named from the status whatever the body: the server asking for quiet (spec §18.6). */
-private fun busyStatus(statusCode: Int, retryAfter: String?): DomainError? =
+internal fun busyStatus(statusCode: Int, retryAfter: String?): DomainError.Server.Busy? =
     if (statusCode == 429) DomainError.Server.Busy(parseRetryAfterSeconds(retryAfter)) else null
+
+internal val String.isLibraryRead: Boolean
+    get() = startsWith("get") || startsWith("search") || this == "ping" || this == "listenNow"
+
+/** Only reads can treat a 503 as busy. A write may already have taken effect (§18.6). */
+internal fun readBusyStatus(
+    statusCode: Int, retryAfter: String?, body: String? = null, envelopeCode: Int? = null,
+): DomainError.Server.Busy? {
+    if (statusCode != 503) return busyStatus(statusCode, retryAfter)
+    val wait = parseRetryAfterSeconds(retryAfter) ?: return null
+    val code = envelopeCode ?: body?.let {
+        val envelope = parseLibraryEnvelope(it)?.takeIf { answer -> answer.status == "failed" }
+        (envelope?.payload?.get("error") as? JsonObject).int("code")
+    }
+    if (code != null && AccountConnectionContract.mapSubsonicError(code, "", "") is DomainError.Auth) return null
+    return DomainError.Server.Busy(wait)
+}
 
 /**
  * What a status says of a response whose body is no envelope (spec §18.6): a 429 is busy, a 401
@@ -487,11 +509,39 @@ internal class KtorLibraryEndpointTransport(
         )
     }
     private val client = newClient()
+    private val secondAsk = Mutex()
 
     override suspend fun request(
         endpoint: String,
         parameters: Map<String, String>,
-    ): LibraryEndpointResponse = client.request(endpoint, parameters).toLibraryResponse()
+    ): LibraryEndpointResponse = ask(endpoint, parameters, null)
+
+    /** A read is asked again on a connection of its own when it stays silent ([askAgainWhenSilent]); a write goes out once. */
+    private suspend fun ask(endpoint: String, parameters: Map<String, String>, maxBodyBytes: Int?): LibraryEndpointResponse {
+        if (!endpoint.startsWith("get") && !endpoint.startsWith("search")) {
+            return client.request(endpoint, parameters, AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes)).toLibraryResponse()
+        }
+        var own: AuthenticatedEndpointClient? = null
+        try {
+            return askAgainWhenSilent(secondAsk, ping = {
+                own?.close()
+                val fresh = newClient().also { own = it }
+                try {
+                    // Whatever it says, it has answered.
+                    withTimeoutOrNull(PING_MILLIS) { fresh.request("ping", emptyMap()) } != null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    false
+                }
+            }) { again, answering ->
+                val options = AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes, answering = answering)
+                (own?.takeIf { again } ?: client).request(endpoint, parameters, options).toLibraryResponse()
+            }
+        } finally {
+            own?.close()
+        }
+    }
 
     override suspend fun ping(): LibraryEndpointResponse {
         val own = newClient()
@@ -511,11 +561,7 @@ internal class KtorLibraryEndpointTransport(
         endpoint: String,
         parameters: Map<String, String>,
         maxBodyBytes: Int,
-    ): LibraryEndpointResponse = client.request(
-        endpoint,
-        parameters,
-        AuthenticatedEndpointRequestOptions(maxBodyBytes = maxBodyBytes),
-    ).toLibraryResponse()
+    ): LibraryEndpointResponse = ask(endpoint, parameters, maxBodyBytes)
 
     override suspend fun requestRepeated(
         endpoint: String,
@@ -542,6 +588,10 @@ internal class KtorLibraryEndpointTransport(
     override fun close() {
         client.close()
     }
+
+    private companion object {
+        const val PING_MILLIS = 6_000L
+    }
 }
 
 private fun LibraryBrowseRequest.endpointCredentials() = AuthenticatedEndpointCredentials(
@@ -565,7 +615,7 @@ internal suspend fun LibraryEndpointTransport.checkedRequest(
     parameters: Map<String, String> = emptyMap(),
 ): String {
     val response = request(endpoint, parameters)
-    response.okPayload()
+    response.okPayload(read = endpoint.isLibraryRead)
     return response.body
 }
 
@@ -578,10 +628,11 @@ internal suspend fun LibraryEndpointTransport.checkedRequest(
  * HTTP request itself, and is named as such, never as a malformed answer (spec §18.6): a 401 as
  * refused credentials, as playback names it; anything else — a 414 for a URL too long, a 502 from
  * a gateway, a 403 or 407 from a proxy — by its status. Any other body that is not an envelope is
- * malformed. An envelope, whatever the status, is judged as an envelope.
+ * malformed. A read also honours a 503 wait unless the envelope refuses authentication.
  */
-internal fun LibraryEndpointResponse.okPayload(): JsonObject {
-    busyStatus(statusCode, retryAfter)?.let { throw LibraryRequestFailure(it) }
+internal fun LibraryEndpointResponse.okPayload(read: Boolean = true): JsonObject {
+    val busy = if (read) readBusyStatus(statusCode, retryAfter, body) else busyStatus(statusCode, retryAfter)
+    if (busy != null) throw LibraryRequestFailure(busy)
     val envelope = parseLibraryEnvelope(body) ?: throw LibraryRequestFailure(statusWithoutEnvelope(statusCode, retryAfter))
     if (envelope.status != "ok") {
         val error = envelope.payload["error"] as? JsonObject
@@ -800,14 +851,16 @@ private fun malformed(): Nothing =
 // these map absence to false/0, while rows seeded on upgrade keep them unknown (NULL).
 
 /** One `getScanStatus` reading. [lastScan] is the raw string; it is compared, never parsed. */
-internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean)
+/** [songs]: how many the server has written by now. A first import grows for hours under one [lastScan]. */
+internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean, val songs: Long? = null)
 
 internal fun parseScanStatus(body: String): ScanStatusReading {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val status = payload["scanStatus"] as? JsonObject ?: malformed()
     val scanning = (status["scanning"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
         ?: malformed()
-    return ScanStatusReading(lastScan = status.string("lastScan")?.takeIf(String::isNotBlank), scanning = scanning)
+    val songs = (status["count"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+    return ScanStatusReading(lastScan = status.string("lastScan")?.takeIf(String::isNotBlank), scanning = scanning, songs = songs)
 }
 
 internal fun parseReaderMusicFolderIds(body: String): Set<String> =
@@ -879,10 +932,20 @@ internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<Cach
 internal fun parseReaderStarred(body: String): CacheEntities {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val starred = payload["starred2"] as? JsonObject ?: malformed()
+    // Membership is explicit even on servers that omit the starred timestamp.
     return CacheEntities(
-        artists = starred.arrayOrEmpty("artist").map { (it as? JsonObject ?: malformed()).readerArtist() },
-        albums = starred.arrayOrEmpty("album").map { (it as? JsonObject ?: malformed()).readerAlbum() },
-        tracks = starred.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) },
+        artists = starred.arrayOrEmpty("artist").map {
+            val artist = (it as? JsonObject ?: malformed()).readerArtist()
+            artist.copy(userState = artist.userState.copy(starred = true))
+        },
+        albums = starred.arrayOrEmpty("album").map {
+            val album = (it as? JsonObject ?: malformed()).readerAlbum()
+            album.copy(userState = album.userState.copy(starred = true))
+        },
+        tracks = starred.arrayOrEmpty("song").map {
+            val track = (it as? JsonObject ?: malformed()).readerTrack(null)
+            track.copy(userState = track.userState.copy(starred = true))
+        },
     )
 }
 
@@ -1048,6 +1111,7 @@ private fun JsonObject.lookupV1Track(rawId: String): CacheTrackRecord? {
         trackGainDb = songGainDb(),
         trackPeak = songPeak(),
         sourceSizeBytes = audio?.long("sizeBytes")?.takeIf { it >= 0 },
+        sourceBitRateKbps = audio?.int("bitrate")?.div(1_000)?.takeIf { it > 0 },
         artworkKey = (this["artwork"] as? JsonObject)?.string("id"),
         userState = CacheUserState(
             starred = state?.let { favorite != null },
@@ -1076,8 +1140,12 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
     if ("subsonic-response" !in root) return root.lookupV1Track(rawId)
     val payload = root["subsonic-response"] as? JsonObject ?: return null
     if (payload.string("status") != "ok") return null
-    val song = payload["song"] as? JsonObject ?: return null
-    if (song.string("id") != rawId) return null
+    return (payload["song"] as? JsonObject)?.takeIf { it.string("id") == rawId }?.lookupTrack(rawId)
+}
+
+/** An OpenSubsonic `song` as [parseLookupSong] reads it. */
+internal fun JsonObject.lookupTrack(rawId: String): CacheTrackRecord {
+    val song = this
     val title = song.string("title").orEmpty()
     fun lenientId(name: String): String? =
         (song[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf(String::isNotBlank)
@@ -1102,6 +1170,7 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         genre = song.string("genre")?.takeIf(String::isNotBlank),
         service = song.string("dulcetService")?.takeIf(String::isNotBlank), isrc = song.streamedIsrc(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
+        sourceBitRateKbps = song.int("bitRate")?.takeIf { it > 0 },
         artworkKey = lenientId("coverArt"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
     )
@@ -1183,6 +1252,7 @@ private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = Cach
     trackPeak = songPeak(),
     genre = string("genre")?.takeIf(String::isNotBlank),
     sourceSizeBytes = long("size")?.takeIf { it >= 0 },
+    sourceBitRateKbps = int("bitRate")?.takeIf { it > 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),
 )

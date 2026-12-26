@@ -91,11 +91,13 @@ import com.legitimateapps.dulcet.join.JoinArrival
 import com.legitimateapps.dulcet.join.JoinDevice
 import com.legitimateapps.dulcet.join.JoinHelping
 import com.legitimateapps.dulcet.join.JoinKind
+import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.JoinNewPhone
 import com.legitimateapps.dulcet.join.JoinSecret
 import com.legitimateapps.dulcet.join.JoinSession
 import com.legitimateapps.dulcet.join.JoinTicket
 import com.legitimateapps.dulcet.join.NewDeviceHere
+import com.legitimateapps.dulcet.join.NewDevices
 import com.legitimateapps.dulcet.join.OwnDevices
 import com.legitimateapps.dulcet.join.here
 import com.legitimateapps.dulcet.join.isGood
@@ -118,7 +120,17 @@ internal class JoinViewModel(application: Application) : AndroidViewModel(applic
     /** What has to be said when no page is there to say it. */
     val notice = MutableStateFlow<String?>(null)
 
+    /** What a link brought, until the page that wants it is there. */
+    val link = MutableStateFlow<JoinLink?>(null)
+
     val helping = HelpingHere(application, viewModelScope) { notice.value = it }
+
+    /** Others that were let in elsewhere as the person signed in here. */
+    val newDevices = NewDevices(application)
+
+    init {
+        viewModelScope.launch { helping.helping.step.collect { if (it is JoinHelping.Step.Ended && it.outcome == JoinSession.Outcome.SIGNED_IN) it.by?.let(newDevices::letInAs) } }
+    }
 
     /** This phone as a new device, from opening its page until that is left. */
     var newDevice by mutableStateOf<NewDeviceHere?>(null)
@@ -423,6 +435,12 @@ internal fun AddDevicePage(model: JoinViewModel, back: () -> Unit) {
         fresh = false
     }
     OnScreen(here::start, here::stop)
+    val link by model.link.collectAsStateWithLifecycle()
+    LaunchedEffect(link) {
+        val code = (link as? JoinLink.NewDevice ?: return@LaunchedEffect).code
+        model.link.value = null
+        if (code != null) scope.launch { here.read(code) }
+    }
     // While somebody opens Dulcet on the new device, and whenever there is a code to read.
     var early by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {

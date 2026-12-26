@@ -151,6 +151,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     /// One album list in one order: a home row's "See All".
     case albumList(DulcetAlbumListType)
     case listenNowShelf(DulcetListenNowShelf)
+    /// The songs of such a shelf as the mix its card on Home names.
+    case mix(DulcetListenNowShelf)
     case songs
     case downloaded
     /// One of the lists Downloaded opens on iPhone and iPad.
@@ -194,6 +196,10 @@ public final class DulcetPresentationStore {
     @ObservationIgnored private let source: any DulcetDataSource
     public var connectionsManager: (any DulcetAccountConnectionsManaging)?
     @ObservationIgnored private var isApplyingSourceSnapshot = false
+#if os(macOS)
+    /// Whether the Settings window is open, so account alerts present there instead of the main window.
+    var settingsWindowOpen = false
+#endif
 
     /// Reading the snapshot keeps account chrome invalidated by source publications.
     public var savedServers: [DulcetSavedServer] {
@@ -209,10 +215,19 @@ public final class DulcetPresentationStore {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.offersSignOutWhileRefused ?? false
     }
+    var canSignOut: Bool {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.canSignOut ?? snapshot.accountConnection.isConnected
+    }
     public var pendingDownloadRemovalCount: Int? {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.pendingDownloadRemovalCount
     }
+    public var pendingReplacementChanges: DulcetSignOutOffer? {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.pendingReplacementChanges
+    }
+    var downloadsOfAccount: Int { (source as? any DulcetSavedServerManaging)?.downloadsOfAccount ?? 0 }
     /// Read with the snapshot, which the retry publishes as `.connecting`.
     public var quietReconnectServerName: String? {
         _ = snapshot
@@ -224,16 +239,23 @@ public final class DulcetPresentationStore {
     }
     /// Signs in with what another device handed over.
     func signIn(_ account: DulcetJoinedAccount) {
-        // Or it would take the place of the account that is open here, with its music.
-        if account.isAnother { addServer() }
-        fillIn(account.request)
-        (source as? any DulcetSavedServerManaging)?.willTry(account.joined)
+        fillIn(account)
         submitAccountConnection()
     }
     public func selectSavedServer(_ id: String) {
         (source as? any DulcetSavedServerManaging)?.selectSavedServer(id)
     }
+#if os(macOS)
+    /// The account page can stand in the main window and in Settings at once. Questions and pages come up where somebody last did something.
+    var accountInSettings = false
+#endif
+    public var plainHTTPOffer: String? {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.plainHTTPOffer
+    }
+    public func answerPlainHTTPOffer(connect: Bool) { (source as? any DulcetSavedServerManaging)?.answerPlainHTTPOffer(connect: connect) }
     public func confirmServerReplacement() { (source as? any DulcetSavedServerManaging)?.confirmServerReplacement() }
+    public func sendChangesThenConfirmReplacement() { (source as? any DulcetSavedServerManaging)?.sendChangesThenConfirmReplacement() }
     public func cancelServerReplacement() { (source as? any DulcetSavedServerManaging)?.cancelServerReplacement() }
 
     /// What the source published last.
@@ -267,6 +289,11 @@ public final class DulcetPresentationStore {
         access(keyPath: \.nowPlayingTrackID)
         return storedSnapshot.nowPlaying?.current.id
     }
+    /// The current track where a streaming service plays it.
+    var nowPlayingStreamed: DulcetTrack? {
+        access(keyPath: \.nowPlayingTrackID)
+        return storedSnapshot.nowPlaying.flatMap { $0.current.streamed == nil ? nil : $0.current }
+    }
     // A page's Play button follows only the collection or song it represents. Moving to
     // another song on the same album leaves the album's button alone.
     private var playingSong: DulcetPlayTarget?
@@ -284,7 +311,7 @@ public final class DulcetPresentationStore {
         didSet {
             navigationWrite(oldDestination: oldValue)
 #if os(macOS)
-            if selectedDestination != oldValue { leavePage() }
+            if selectedDestination != oldValue { pageChanged(from: oldValue) }
 #endif
         }
     }
@@ -528,6 +555,20 @@ public final class DulcetPresentationStore {
     @ObservationIgnored let songSelection = DulcetMacSongSelection()
     /// Called before the views of another page replace the ones showing.
     @ObservationIgnored var pageWillShow: (() -> Void)?
+    /// The place whose selection waits under the player.
+    @ObservationIgnored private var coveredPlace: DulcetSidebarDestination?
+    private func pageChanged(from old: DulcetSidebarDestination) {
+        if selectedDestination == .nowPlaying {
+            coveredPlace = old
+            songSelection.cover()
+            pageWillShow?()
+        } else if old == .nowPlaying, selectedDestination == coveredPlace {
+            songSelection.uncover()
+            pageWillShow?()
+        } else {
+            leavePage()
+        }
+    }
     private func leavePage() {
         songSelection.clear()
         pageWillShow?()
@@ -539,8 +580,12 @@ public final class DulcetPresentationStore {
     var refreshablePages = 0
     /// Dulcet's own volume on the Mac.
     @ObservationIgnored public let playerVolume = DulcetMacPlayerVolume()
+    @ObservationIgnored public let songInfo = DulcetMacSongInfo()
     /// What the player bar has open beside the page.
     var sidePanel: DulcetMacSidePanel?
+    /// What the player shows beside its song, and what a key asked it to show or hide.
+    var playerPanel: DulcetMacSidePanel?
+    var askedPlayerPanel: DulcetMacSidePanel?
     /// What the window remembers between launches, installed by the app that keeps it.
     @ObservationIgnored public var sidebarMemory: DulcetMacSidebarMemory?
     @ObservationIgnored var hasRestoredSidebar = false
@@ -579,6 +624,10 @@ public final class DulcetPresentationStore {
     /// The sign-out offer on screen, if one is.
     public private(set) var signOutOffer: DulcetSignOutOffer?
     @ObservationIgnored private var signOutOfferSequence = 0
+    @ObservationIgnored private var signOutOwner: String?
+    private var signOutAccountID: String? {
+        (source as? any DulcetSavedServerManaging)?.signOutAccountID ?? librarySession?.account?.providerInstanceID
+    }
     /// The lock screen's heart, kept for the store's lifetime by the app that installs it.
     @ObservationIgnored public var likeCommandDriver: DulcetLikeCommandDriver?
 #if os(iOS) || os(macOS)
@@ -635,6 +684,15 @@ public final class DulcetPresentationStore {
         return dismissedPlaybackFailure == (snapshot.playbackFailure ?? .undescribed).identity
     }
     public var downloadsEnabled: Bool { source.downloadsEnabled }
+    var offersOfflineStorage: Bool { downloadsEnabled && source is any DulcetOfflineLibraryControlling }
+    var downloadsLackSpace: Bool {
+        _ = downloadStateRevision
+        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true
+    }
+    var downloadsLibraryAdditions: Bool {
+        _ = downloadStateRevision
+        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.downloadsLibraryAdditions == true
+    }
     public var offlineLibraryStorage: DulcetOfflineLibraryStorage? {
         let revision = downloadStateRevision
         guard downloadsEnabled, let source = source as? any DulcetOfflineLibraryControlling else { return nil }
@@ -709,7 +767,7 @@ public final class DulcetPresentationStore {
         source.send(.editAccountForm(accountFormRequest))
     }
 
-    private var accountFormRequest: DulcetAccountConnectRequest {
+    var accountFormRequest: DulcetAccountConnectRequest {
         DulcetAccountConnectRequest(
             serverURL: accountServerURL,
             username: accountUsername,
@@ -737,6 +795,9 @@ public final class DulcetPresentationStore {
         accountPassword = initialSnapshot.accountForm.password
         accountAllowLocalHTTP = initialSnapshot.accountForm.allowLocalHTTP
 
+        (source as? DulcetAccountDataSource)?.onQueueRemoved = { [weak self] id in
+            if self?.queueFeeder.provider == id { self?.queueFeeder.stop() }
+        }
         source.setSnapshotHandler { [weak self] snapshot in
             self?.receive(snapshot)
         }
@@ -914,6 +975,24 @@ public final class DulcetPresentationStore {
         }
     }
 
+    func fillIn(_ account: DulcetJoinedAccount) {
+        if let manager = source as? any DulcetSavedServerManaging { return manager.willTry(account) }
+        fillIn(account.request)
+    }
+
+    func fillIn(_ request: DulcetAccountConnectRequest) {
+        accountServerURL = request.serverURL
+        accountUsername = request.username
+        accountPassword = request.password
+        accountAllowLocalHTTP = request.allowLocalHTTP
+    }
+
+    func submitDemo(_ request: DulcetAccountConnectRequest) {
+        // Keep the previous form intact in the submission snapshot in case the guest cancels.
+        if let account = source as? DulcetAccountDataSource { account.submitDemo(request) }
+        else { source.send(.submitAccountConnection(request)) }
+    }
+
     public func submitAccountConnection() {
         source.send(.submitAccountConnection(accountFormRequest))
     }
@@ -974,14 +1053,31 @@ public final class DulcetPresentationStore {
         source.send(.setSleepTimer(choice))
     }
 
+    func retryAccountRemoval() {
+        guard snapshot.accountRemoval == .failed else { return }
+        if (source as? any DulcetSavedServerManaging)?.retryFailedReplacement() != true { removeAccount() }
+    }
+
     public func removeAccount() {
-        guard let session = librarySession, session.reader != nil else {
-            removeAccountNow()
+        signOutOffer = nil
+        signOutOfferSequence += 1
+        let attempt = signOutOfferSequence
+        let owner = signOutAccountID
+        signOutOwner = owner
+        guard let session = librarySession, session.reader != nil, session.account?.providerInstanceID == owner else {
+            let pending = (source as? any DulcetSavedServerManaging)?.pendingAccountChangeCount()
+            if pending == 0 {
+                removeAccountNow()
+            } else {
+                offerSignOut(pending: pending, phase: .asking(online: false))
+            }
             return
         }
         // Changes that have not reached the server are offered first: signing out discards them.
+        let reader = session.readerGeneration
         session.pendingChangeCount { [weak self] pending in
-            guard let self else { return }
+            guard let self, self.signOutOfferSequence == attempt, self.signOutAccountID == owner,
+                  session.readerGeneration == reader, session.account?.providerInstanceID == owner else { return }
             if pending.count == 0 {
                 self.removeAccountNow()
             } else {
@@ -990,32 +1086,56 @@ public final class DulcetPresentationStore {
         }
     }
 
-    private func removeAccountNow() {
-        // The names and ids of what it was playing go with it.
-        queueFeeder.stop()
-        source.send(.removeAccount)
+    private func removeAccountNow(discarding count: Int64? = 0) {
+        guard signOutOwner == signOutAccountID else { return }
+        guard let manager = source as? any DulcetSavedServerManaging else {
+            queueFeeder.stop()
+            source.send(.removeAccount)
+            return
+        }
+        manager.signOut(discarding: count) { [weak self] pending in
+            guard let self, self.signOutOwner == self.signOutAccountID else { return }
+            self.offerSignOut(pending: pending, phase: .asking(online: self.librarySession?.isOnline == true))
+        }
     }
 
     /// Keeps the account: the offer's default.
     public func dismissSignOutOffer() {
+        signOutOfferSequence += 1
         signOutOffer = nil
     }
 
     /// Signs out, discarding the unsent changes the offer counted.
     public func signOutDiscardingChanges() {
+        guard let offer = signOutOffer, offer.phase != .sending else { return }
         signOutOffer = nil
-        removeAccountNow()
+        removeAccountNow(discarding: offer.pendingCount)
+    }
+
+    /// Counts the demos begun here. The account page, which a sign-in opens on the iPhone, closes with it.
+    var demosBegun = 0
+
+    /// Leaves the demo. A guest is asked nothing: what they changed there goes with the demo.
+    func leaveDemo(opening form: DulcetAccountConnectRequest? = nil) {
+        guard isDemoGuest else { return }
+        dismissSignOutOffer()
+        (source as? any DulcetSavedServerManaging)?.leaveDemo(opening: form)
     }
 
     /// Sends the unsent changes, then signs out once none are left. If the server cannot be
     /// reached the offer comes back saying so, and the account stays.
     public func sendChangesThenSignOut() {
-        guard let session = librarySession, let offer = signOutOffer else { return }
+        guard let session = librarySession, let offer = signOutOffer, offer.phase != .sending,
+              signOutOwner == signOutAccountID, session.account?.providerInstanceID == signOutOwner else { return }
         offerSignOut(pending: offer.pendingCount, phase: .sending)
+        let attempt = signOutOfferSequence
+        let reader = session.readerGeneration
         session.submitPendingChanges { [weak self] reached in
-            guard let self, self.signOutOffer?.phase == .sending else { return }
+            guard let self, self.signOutOffer?.id == attempt, self.signOutAccountID == self.signOutOwner,
+                  session.readerGeneration == reader, session.account?.providerInstanceID == self.signOutOwner else { return }
             session.pendingChangeCount { [weak self] pending in
-                guard let self, self.signOutOffer?.phase == .sending else { return }
+                guard let self, self.signOutOffer?.id == attempt, self.signOutAccountID == self.signOutOwner,
+                      session.readerGeneration == reader, session.account?.providerInstanceID == self.signOutOwner else { return }
                 if reached, pending.count == 0 {
                     self.signOutOffer = nil
                     self.removeAccountNow()
@@ -1052,32 +1172,54 @@ public final class DulcetPresentationStore {
     /// Bumped by every playback choice made through the store: playing something, a transport
     /// control, a jump or a clear. A request that started earlier (a station's first page) plays
     /// only if no choice came after it.
-    public private(set) var playbackChoice = 0
+    public private(set) var playbackChoice = 0 {
+        didSet {
+#if os(iOS) || os(macOS)
+            discoverSongsPlaying?.cancel()
+            if serviceSongs?.looking != nil { serviceSongs?.looking = nil }
+#endif
+        }
+    }
     /// Adds songs to a queue started from a whole list before it runs out.
     @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 
-    /// A playback choice that sends nothing yet: a station tapped, whose songs are still loading.
-    public func notePlaybackChoice() {
+    @ObservationIgnored public var onPendingPlaybackChoice: (@MainActor () -> Void)?
+
+    /// A playback choice whose songs are still loading.
+    @discardableResult
+    public func notePlaybackChoice() -> Int {
         playbackChoice += 1
+        onPendingPlaybackChoice?()
+        return playbackChoice
+    }
+
+    func beginReaderPlay() -> @MainActor () -> Bool {
+        let choice = notePlaybackChoice()
+        let session = librarySession
+        let generation = session?.readerGeneration
+        return { [weak self, weak session] in
+            guard let self, let session else { return false }
+            return playbackChoice == choice && librarySession === session && session.readerGeneration == generation
+        }
     }
 
     public func playLibrary(shuffle: Bool) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playLibrary(shuffle: shuffle))
     }
 
     public func playAlbum(_ id: DulcetProviderItemID, shuffle: Bool) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playAlbum(id, shuffle: shuffle))
     }
 
     public func activateTrack(albumID: DulcetProviderItemID, trackID: DulcetProviderItemID) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.activateTrack(albumID: albumID, trackID: trackID))
     }
@@ -1087,7 +1229,10 @@ public final class DulcetPresentationStore {
     }
 
     public func sendPlaybackControl(_ intent: DulcetPlaybackControlIntent) {
-        playbackChoice += 1
+        switch intent {
+        case .seek, .setShuffle, .cycleRepeat: break
+        case .play, .pause, .toggle, .next, .previous, .retry: playbackChoice += 1
+        }
         dismissedPlaybackFailure = nil
         source.send(.playbackControl(intent))
     }
@@ -1131,10 +1276,18 @@ public final class DulcetPresentationStore {
     /// none, it pauses the song or goes on with it.
     func remotePlayPressed() {
         let player = snapshot.nowPlaying
-        if let music = musicUnderRemote, !playerCoversPage, music.target == nil || music.target != player?.sourceCollection {
+        if let music = musicUnderRemote, !playerCoversPage, !matchesCurrent(music.target, in: player) {
             music.play()
         } else if let player {
             sendPlaybackControl(player.isPlaying ? .pause : .play)
+        }
+    }
+
+    private func matchesCurrent(_ target: DulcetPlayTarget?, in player: DulcetNowPlaying?) -> Bool {
+        guard let target, let player else { return false }
+        switch target {
+        case .collection: return target == player.sourceCollection
+        case let .song(id): return player.current.id == id
         }
     }
 #endif
@@ -1381,13 +1534,16 @@ public final class DulcetPresentationStore {
         popReader(to: Array(readerPath.dropLast()))
     }
 
+    /// Tells whoever listens to a station without a streaming service what one would bring.
+    let serviceHint = DulcetServiceHint()
+
     /// The playing track as a favourite: offered only while the reader holds the account the
     /// track came from, with what the person currently sees on its heart.
     public var playingTrackFavourite: (target: DulcetFavouriteTarget, isFavourite: Bool)? {
         guard let session = librarySession,
               let track = snapshot.nowPlaying?.current,
               let favourite = nowPlayingFavourite(for: track) else { return nil }
-        return (favourite.target, session.isFavourite(track.id, published: favourite.published))
+        return (favourite.target, session.isFavourite(favourite.target, published: favourite.published))
     }
 
     /// The heart Now Playing draws for `track`, on every Apple platform: offered only while the
@@ -1401,7 +1557,7 @@ public final class DulcetPresentationStore {
               track.id.providerInstanceID == session.account?.providerInstanceID else { return nil }
         return (
             DulcetFavouriteTarget(kind: .track, id: track.id),
-            session.knownFavourites[track.id] ?? track.isFavorite
+            session.knownFavourites[DulcetFavouriteKey(kind: .track, id: track.id)] ?? track.isFavorite
         )
     }
 
@@ -1450,9 +1606,20 @@ public final class DulcetPresentationStore {
     /// Plays tracks a reader screen resolved.
     public func playTracks(_ intent: DulcetPlaybackQueueIntent) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playTracks(intent))
+    }
+
+    func currentQueueCheck() -> @MainActor () -> Bool {
+        let queue = (source as? any DulcetQueueIdentifying)?.queueGeneration
+        let session = librarySession
+        let reader = session?.readerGeneration
+        return { [weak self, weak session] in
+            guard let self, let session else { return false }
+            return librarySession === session && session.readerGeneration == reader
+                && (source as? any DulcetQueueIdentifying)?.queueGeneration == queue
+        }
     }
 
     /// Whether the playback controller can edit the live queue. Play Next and Add to Queue are
@@ -1508,9 +1675,10 @@ public final class DulcetPresentationStore {
     /// Play Next, Play Later, reorder, remove, clear upcoming, and jump to a queue row.
     public func editQueue(_ intent: DulcetQueueEditIntent) {
         switch intent {
-        case .move, .remove, .goOn: break
-        // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
-        case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
+        case .move, .moveEntries, .removeEntries, .goOn, .place, .renewStation: break
+        case .playNext, .playLater:
+            if !hasPlayer && snapshot.playbackFailure?.queueEntryID == nil { playbackChoice += 1 }
+        case .clearUpcoming, .jump: playbackChoice += 1
         }
         if intent == .clearUpcoming { queueFeeder.stop() }
         source.send(.editQueue(intent))
@@ -1598,6 +1766,11 @@ public final class DulcetPresentationStore {
     }
 
     private func receive(_ snapshot: DulcetSnapshot) {
+        if snapshot.accountRemoval == .removing, storedSnapshot.accountRemoval != .removing,
+           (source as? DulcetAccountDataSource)?.removingActiveAccount == true {
+            queueFeeder.pause()
+        }
+        if signOutOffer != nil, signOutOwner != signOutAccountID { dismissSignOutOffer() }
         if Self.isPlaybackTick(snapshot, after: storedSnapshot) {
             withMutation(keyPath: \.playbackElapsed) { storedSnapshot = snapshot }
             return
@@ -1651,7 +1824,12 @@ public final class DulcetPresentationStore {
     }
 
     private func feedQueue() {
-        guard queueFeeder.isFed, let session = librarySession else { return }
+        guard queueFeeder.isFed, let session = librarySession,
+              (source as? DulcetAccountDataSource)?.removingActiveAccount != true else { return }
+        if session.account?.providerInstanceID != queueFeeder.provider {
+            queueFeeder.pause()
+            return
+        }
         let playing = storedSnapshot.nowPlaying
         let entries = playing?.queueEntries ?? []
         let index = playing?.currentEntryIndex.flatMap { entries.indices.contains($0) ? $0 : nil }
@@ -1661,10 +1839,10 @@ public final class DulcetPresentationStore {
             repeatsAll: playing?.repeatMode == .all,
             stopsAtEnd: playing?.sleepTimer?.choice == .endOfQueue
         ), in: session) { [weak self] tracks, name in
-            self?.source.send(.editQueue(.goOn(
+            (self?.source as? DulcetAccountDataSource)?.continueQueue(.goOn(
                 DulcetQueueAddition(tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: name),
                 keepingHeard: DulcetQueueFeeder.keptHeard
-            )))
+            )) == true
         }
     }
 

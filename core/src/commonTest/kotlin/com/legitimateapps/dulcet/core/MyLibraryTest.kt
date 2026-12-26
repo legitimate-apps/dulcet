@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -12,6 +13,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 
 /**
  * A Dulcet Server's `dulcetLibrary` in process (wire contract
@@ -270,12 +272,13 @@ class MyLibraryTest {
         config: MyLibraryConfig = MyLibraryConfig(),
         binding: CacheBinding = SessionEnv.BINDING,
         downloads: DownloadedTrackSource = DownloadedTrackSource.None,
+        monotonic: TimeSource.WithComparableMarks = TimeSource.Monotonic,
     ): LibraryReaderSession = LibraryReaderSession(
         database = env.database.database,
         cache = env.store.bind(binding),
         transport = server,
         scope = env.scope,
-        config = LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+        config = LibraryReaderConfig(lookAheadMaxPerViewport = 0, monotonic = monotonic),
         downloads = downloads,
         formPost = false,
         foreground = false,
@@ -289,6 +292,39 @@ class MyLibraryTest {
     }
 
     private fun MyLibrarySnapshot.albumIds() = albums.map { it.record.rawId }
+
+    // ---- When the lists are built --------------------------------------------------------------------
+
+    @Test
+    fun quickTriggersAreOneRebuildNoneIsLostAndARemovalShowsAtOnce() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        server.serverAdd("album", album3.rawId)
+        server.serverAdd("album", album5.rawId)
+        val library = online(session(env, server, monotonic = testScheduler.timeSource)).myLibrary
+        library.refresh()
+        advanceUntilIdle()
+        val shown = mutableListOf<List<String>>()
+        library.addChangeListener { shown += library.snapshot(MyLibrarySort.Alphabetical).albumIds() }
+        library.snapshot(MyLibrarySort.Alphabetical)
+
+        repeat(5) { library.changedSoon() }
+        assertEquals(0, shown.size, "the lists were built this moment")
+        advanceUntilIdle()
+        assertEquals(1, shown.size, "five triggers are one rebuild, and it comes")
+        assertTrue(album5.rawId in shown.single())
+
+        library.changedSoon()
+        library.remove(album3)
+        library.remove(album5)
+        runCurrent()
+        assertEquals(listOf(emptyList()), shown.drop(1), "a removal waits for nothing, and two together show as one")
+        val removed = shown.size
+        library.refresh()
+        library.changedSoon()
+        advanceUntilIdle()
+        assertTrue(shown.size > removed)
+        assertTrue(shown.drop(removed).none { album5.rawId in it }, "no older list comes back")
+    }
 
     // ---- Detection --------------------------------------------------------------------------------
 
@@ -753,9 +789,11 @@ class MyLibraryTest {
 
         val album = LibraryEntityRef(LibraryEntityKind.Album, albumId(9))
         session.myLibrary.add(album)
+        runCurrent()
         assertEquals(listOf(albumId(9)), mine.last.ids(), "an added album appears in the open search at once")
         advanceUntilIdle()
         session.myLibrary.remove(album)
+        runCurrent()
         assertTrue(mine.last.rows.isEmpty(), "and leaves it when it is taken out")
         advanceUntilIdle()
 
@@ -1572,6 +1610,76 @@ class MyLibraryTest {
         offline.myLibrary.add(album5)
         assertEquals(MyLibraryMembership.Added, offline.myLibrary.membership(album5))
         assertEquals(1, env.database.database.protectedReservedDataQueries.selectPendingMutations(SessionEnv.BINDING.serverId).executeAsList().size)
+    }
+
+    @Test
+    fun removingASongAlsoChecksArtistsChangedElsewhere() = sessionTest { env ->
+        val server = albumSongsServer()
+        server.serverAdd("artist", "artist-2")
+        server.serverAdd("song", song(3, 1))
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        server.serverRemove("artist", "artist-2")
+        server.serverAdd("artist", "artist-1")
+        session.myLibrary.remove(track(3, 1))
+        advanceUntilIdle()
+        assertEquals(listOf("artist-1"), session.library().artists.filter { it.explicitlyAdded }.map { it.record.rawId })
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
+    }
+
+    /**
+     * Downloaded-album rechecks, missing artist pictures and full-catalog Songs walks wait for an
+     * unmetered network; a stamp-less server skips periodic album rechecks; and removing one song
+     * avoids a full library re-read when the incremental read accounts for all members.
+     */
+    @Test
+    fun bulkWalksWaitForUnmeteredNetworkAndSingleSongRemovalAvoidsFullRead() = sessionTest { env ->
+        val server = albumSongsServer()
+        server.serverAdd("album", albumId(3))
+        val session = session(env, server, downloads = CountingDownloads(setOf(song(3, 0))))
+        session.reader.setNetworkConstrained(true)
+        online(session)
+        session.myLibrary.refresh()
+        advanceUntilIdle()
+        assertEquals(0, server.count("getArtists"), "artist pictures wait for an unmetered network")
+
+        // A person who sorts Songs gets them all sorted, on a metered network too.
+        val songsHandle = session.reader.open(LibraryQuery.Songs(sort = "artist"), Recorder(server.inner))
+        advanceUntilIdle()
+        assertTrue(
+            server.requests.any { it.endpoint == "search3" && it.parameters["songOffset"] == "${session.reader.config.wholeSongsLimit}" },
+            "a chosen order needs the whole list",
+        )
+        songsHandle.close()
+
+        // An epoch change while metered defers recheckDownloadedAlbums until unmetered.
+        server.inner.base.lastScan = "2026-09-25T10:00:00Z"
+        session.reader.refreshEpoch()
+        advanceUntilIdle()
+        assertEquals(0, server.count("getAlbum"), "downloaded-album recheck waits for an unmetered network")
+
+        session.reader.setNetworkConstrained(false)
+        advanceUntilIdle()
+        assertEquals(1, server.count("getAlbum"), "owed downloaded-album recheck runs once unmetered")
+        assertEquals(1, server.count("getArtists"), "artist pictures run once unmetered")
+
+        // A server without lastScan does not recheck downloaded albums on periodic epoch ticks.
+        val albumsBeforeNoEpoch = server.count("getAlbum")
+        server.inner.base.lastScan = null
+        session.reader.refreshEpoch()
+        advanceUntilIdle()
+        assertEquals(albumsBeforeNoEpoch, server.count("getAlbum"), "stamp-less server skips periodic album recheck")
+
+        // Removing one song updates locally and verifies changes since the previous read without reading everything again.
+        server.inner.base.lastScan = "2026-09-25T10:00:00Z"
+        val beforeRemove = server.requests.size
+        session.myLibrary.remove(track(3, 1))
+        advanceUntilIdle()
+        val libraryAfter = server.requests.drop(beforeRemove).filter { it.endpoint == "getDulcetLibrary" }
+        assertTrue(libraryAfter.isNotEmpty(), "fixture: probe ran after removal")
+        assertTrue(libraryAfter.all { it.parameters["size"] == "1" || "since" in it.parameters }, "single-song removal must not trigger a full walk: $libraryAfter")
+        assertEquals(setOf(song(3, 0), song(3, 2)), session.library().songIds().toSet())
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
     }
 }
 

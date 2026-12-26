@@ -418,6 +418,20 @@ WHERE server_id = :server_id AND gone = 0 AND album_raw_id IN (
   SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1
 );
 
+-- The added albums the same way.
+selectLibraryAlbums:
+SELECT * FROM cache_album
+WHERE server_id = :server_id AND raw_id IN (
+  SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1
+);
+
+selectLibraryAlbumCredits:
+SELECT owner_raw_id, role, name, artist_raw_id FROM cache_credit
+WHERE server_id = :server_id AND owner_kind = 'album' AND owner_raw_id IN (
+  SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1
+)
+ORDER BY owner_raw_id, role, ordinal;
+
 -- A complete read of the library's songs says which album each is on, as a detail read would.
 updateTrackAlbum:
 UPDATE cache_track SET album_raw_id = :album_raw_id, album_ordinal = NULL
@@ -608,6 +622,15 @@ UPDATE cache_track SET last_access_wall = ? WHERE server_id = ? AND album_raw_id
 
 -- Batched publication reads: one statement per item kind for a whole window ------------------
 
+selectNewFavouriteArtists:
+SELECT * FROM cache_artist WHERE server_id = ? AND starred = 1 AND gone = 0 AND issue_seq > ?;
+
+selectNewFavouriteAlbums:
+SELECT * FROM cache_album WHERE server_id = ? AND starred = 1 AND gone = 0 AND issue_seq > ?;
+
+selectNewFavouriteTracks:
+SELECT * FROM cache_track WHERE server_id = ? AND starred = 1 AND gone = 0 AND issue_seq > ?;
+
 selectListAlbumRows:
 SELECT m.position, a.* FROM cache_list_member AS m
 JOIN cache_album AS a ON a.server_id = m.server_id AND a.raw_id = m.raw_id
@@ -789,6 +812,29 @@ ORDER BY title COLLATE NOCASE, raw_id LIMIT ?;
 selectLocalArtists:
 SELECT * FROM cache_artist WHERE server_id = ? AND gone = 0
 ORDER BY name COLLATE NOCASE, raw_id;
+
+-- An artist's albums as far as any list has brought them here.
+selectAlbumsByArtist:
+SELECT * FROM cache_album WHERE server_id = :server_id AND gone = 0 AND (artist_raw_id = :artist_raw_id OR raw_id IN (
+  SELECT owner_raw_id FROM cache_credit
+  WHERE server_id = :server_id AND owner_kind = 'album' AND role = 'album_artist' AND artist_raw_id = :artist_raw_id
+));
+
+selectCreditedName:
+SELECT name FROM cache_credit WHERE server_id = ? AND artist_raw_id = ? LIMIT 1;
+
+-- Artists this device knows only by the albums any list has brought.
+selectAlbumArtists:
+SELECT artist_raw_id, artist_name FROM cache_album
+WHERE server_id = :server_id AND gone = 0 AND artist_raw_id IS NOT NULL AND artist_name IS NOT NULL
+  AND artist_raw_id NOT IN (SELECT raw_id FROM cache_artist WHERE server_id = :server_id)
+GROUP BY artist_raw_id;
+
+-- A genre's songs as far as any page has brought them here, album by album.
+selectTracksByGenre:
+SELECT raw_id FROM cache_track
+WHERE server_id = ? AND gone = 0 AND metadata_missing = 0 AND genre COLLATE NOCASE = ?
+ORDER BY normalized_album_title, album_raw_id, disc_number, track_number, raw_id LIMIT ?;
 
 countSearchableAlbums:
 SELECT count(*) FROM cache_album WHERE server_id = ? AND gone = 0;

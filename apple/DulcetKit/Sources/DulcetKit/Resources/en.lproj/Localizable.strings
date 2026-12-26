@@ -25,6 +25,7 @@
 "action.reconnect" = "Reconnect";
 "action.tryAgain" = "Try Again";
 "action.signInAgain" = "Sign In Again";
+"action.learnMore" = "Learn More";
 "action.connectionSettings" = "Review Connection Settings";
 "action.certificateHelp" = "Open CA Installation Guide";
 "action.more" = "More";
@@ -101,8 +102,6 @@
 "control.on" = "On";
 "control.off" = "Off";
 "player.buffering" = "Buffering…";
-"player.paused" = "Paused";
-"player.ready" = "Ready to play";
 "action.favorite" = "Add to Favorites";
 "action.unfavorite" = "Remove from Favorites";
 "action.volume" = "Volume";
@@ -198,6 +197,9 @@
 "account.savedServers.title" = "Servers";
 "account.savedServers.current" = "Current server";
 "account.savedServers.add" = "Add Server";
+"account.plainHTTP.title" = "Connect Without Encryption?";
+"account.plainHTTP.connect" = "Connect";
+"account.plainHTTP.body" = "%@ has no encrypted connection. Others on this network could listen in and get into your account. Connect only if this is your server at home.";
 "account.replace.confirm.title" = "Replace This Server’s Local Data?";
 "account.replace.confirm.action" = "Remove Downloads and Connect";
 "account.replace.confirm.body" = "Connecting will remove %@ downloads and rebuild this server’s library, queue and saved position. Other saved servers are kept.";
@@ -213,22 +215,17 @@
 "settings.streamingQuality.limitedNetworks" = "Streaming on Limited Networks";
 "settings.downloadQuality.row" = "Downloads";
 "settings.streamingQuality.limitedFootnote" = "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song.";
-"settings.streamingQuality.footnote" = "Changes apply to the next song.";
 "settings.streamingQuality.automatic" = "Automatic";
 "settings.streamingQuality.automaticFootnote" = "Automatic plays the original when your connection can keep up, and a lighter version when it can't.";
-"settings.audioQuality.downloadsFootnote" = "Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.";
-"settings.audioQuality.limitedDownloadsFootnote" = "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.";
-"settings.audioQuality.automaticDownloadsFootnote" = "Automatic plays the original when your connection can keep up, and a lighter version when it can't. Download quality is for new downloads. Songs already on this device stay as they are.";
-"settings.audioQuality.onlyDownloadsFootnote" = "Download quality is for new downloads. Songs already on this device stay as they are.";
 "settings.streamingQuality.original" = "Original";
 "settings.streamingQuality.kbps" = "%@ kbps";
 "account.remove.confirm.title" = "Sign Out of This Server?";
 "account.remove.confirm.titleNamed" = "Sign Out of %@?";
-"account.remove.confirm.body" = "Dulcet will delete this account’s Keychain credential and clear its loaded library from this app.";
+"account.remove.confirm.body.one" = "Its download will be removed from this device.";
+"account.remove.confirm.body.many" = "Its %@ downloads will be removed from this device.";
 "account.remove.progress.title" = "Signing out…";
-"account.remove.progress.body" = "Dulcet is deleting the saved credential before clearing account data.";
 "account.remove.error.title" = "Dulcet Couldn’t Finish Signing Out";
-"account.remove.error.body" = "The account is still connected and its loaded library has not been cleared.";
+"account.remove.error.body" = "You’re still signed in.";
 "account.remove.keep" = "Keep Account";
 "account.connect.connected" = "Connected to %@";
 "account.error.invalidServerURL.title" = "Check the Server Address";
@@ -406,9 +403,6 @@
 "reader.section.playlists" = "Playlists";
 "reader.section.favorites" = "Favorites";
 "reader.section.songs" = "Songs";
-"reader.home.recentlyAdded" = "Recently Added";
-"reader.home.recentlyPlayed" = "Recently Played";
-"reader.home.mostPlayed" = "Most Played";
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
 "songs.column.time" = "Time";
@@ -502,6 +496,9 @@
 
 "action.library.add" = "Add to My Library";
 "action.library.remove" = "Remove from My Library";
+"action.remove" = "Remove";
+"library.remove.song.question" = "Remove “%@” from My Library?";
+"menu.help" = "Dulcet Help";
 "action.library.removeAlbum" = "Remove Album from My Library";
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
@@ -532,6 +529,10 @@
 "sidebar.home" = "Home";
 "sidebar.new" = "New";
 "home.empty.title" = "Nothing Played Yet";
+"home.scanning.title" = "Your Server Is Adding Music";
+"filter.noFavorites" = "No Favorites";
+"filter.nothingDownloaded" = "Nothing Downloaded";
+"filter.showAll" = "Show All";
 "home.hearTheRest" = "Hear the Rest";
 "home.because" = "Because You Play";
 "home.becauseArtist" = "Because You Play %@";
@@ -612,7 +613,7 @@
 "settings.crossfade.title" = "Crossfade";
 "settings.crossfade.off" = "Off";
 "settings.equalizer" = "EQ";
-"settings.equalizerFootnote" = "EQ doesn’t apply to songs playing in Dolby Atmos.";
+"settings.siri" = "Siri";
 "settings.soundCheck" = "Sound Check";
 "settings.soundCheckFootnote" = "Evens out volume between songs.";
 "settings.dolbyAtmos.title" = "Dolby Atmos";
@@ -678,7 +679,6 @@
 "offline.automaticOff.action" = "Turn Off";
 "offline.automaticOff.body" = "%1$@ (%2$@) will be removed from this device. Music you downloaded yourself stays.";
 "offline.automaticDownloads.cellular" = "Download Over Cellular";
-"offline.automaticHint" = "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
 "offline.downloads" = "Downloads";
 "offline.streamingCache" = "Streaming Cache";
 "offline.cache.section" = "Cache";
@@ -689,7 +689,6 @@
 "offline.cache.512mb" = "512 MB";
 "offline.cache.1gb" = "1 GB";
 "offline.cache.2gb" = "2 GB";
-"offline.cache.hint" = "Downloaded music stays protected when the streaming cache is cleared.";
 "offline.cache.clear" = "Clear Streaming Cache";
 "offline.storage" = "Storage";
 "action.download.keep" = "Keep Download";
@@ -811,8 +810,9 @@
 "account.error.localPersistenceFailed.recovery" = "Quit and reopen Dulcet, then try again. If it keeps happening, update Dulcet.";
 
 "reader.page.offline" = "You’re offline";
-"reader.page.signInRefused" = "Your sign-in wasn’t accepted";
+"reader.page.signInRefused" = "Sign-in wasn’t accepted";
 "reader.page.deviceRemoved" = "This device was removed";
+"reader.page.differentServer" = "A different server answered";
 "reader.page.serverUnreachable" = "Can’t reach your server";
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";
 
@@ -976,6 +976,15 @@
 "smart.order.mostPopular" = "Most Popular";
 
 /* Letting another device in */
+"demo.try" = "Try with Demo Music";
+"demo.note" = "14 free albums. No server needed.";
+"demo.name" = "Demo Music";
+"demo.end" = "Connect Your Server";
+"demo.full" = "The demo is full right now. Try again later.";
+"demo.over" = "This demo has ended.";
+"demo.unreachable" = "Can’t reach the demo. Check your internet connection.";
+"demo.random" = "Explore";
+"demo.newest" = "New";
 "join.title" = "Sign In with Another Device";
 "join.note" = "If Dulcet is already signed in on another device, you only need a six-digit code.";
 "join.open" = "On the device that’s signed in, open Account in Dulcet and choose Add a Device.";
@@ -996,6 +1005,7 @@
 "join.panel.title" = "Already have Dulcet on another device?";
 "join.panel.body" = "Open Account there and choose Add a Device. Scan this, or type the code.";
 "join.panel.qr" = "Square code for Dulcet on your other device";
+"join.newCode" = "New Code";
 "join.continueThere" = "Continue on your other device";
 "join.tooManyTries" = "That wasn’t the code. Check that you chose the right device.";
 "join.yourOtherDevice" = "your other device";
@@ -1021,6 +1031,7 @@
 "join.add.another" = "Add Another Device";
 "join.add.notReached" = "Couldn’t reach it. Check that both devices are on the same Wi-Fi.";
 "join.add.unreadable" = "That code can’t be read here. Update Dulcet on both devices, then scan it again.";
+"join.add.signInFirst" = "To let a new device in, sign in on this %@ first. Then scan its code again.";
 "join.add.signInAgain" = "Your server no longer accepts this %@, so it can’t let anybody in. Sign in again on it first.";
 "join.add.serverNo" = "Your server didn’t let it in. Try again with a new code. If it happens again, sign in there with your password.";
 "join.add.notValid" = "That code isn’t valid any more. Use the one on the screen now.";
@@ -1060,4 +1071,25 @@
 "devices.letInBy" = "Let in by %1$@ on %2$@";
 "devices.letIn" = "Let in on %@";
 "devices.lastUsed" = "Last used %@";
+"devices.new.title" = "New Device: %@";
+"devices.new.keep" = "It’s Mine";
+"devices.new.body.by" = "%1$@ let it in on %2$@. It’s signed in as %3$@. If you don’t know it, remove it.";
+"devices.new.body" = "It was let in on %1$@ and is signed in as %2$@. If you don’t know it, remove it.";
 "devices.remove.question" = "Remove %@?";
+"action.getInfo" = "Get Info";
+"info.track" = "Track";
+"info.disc" = "Disc";
+"info.year" = "Year";
+"info.composer" = "Composer";
+"info.added" = "Date Added";
+"info.kind" = "Kind";
+"info.bitRate" = "Bit Rate";
+"info.sampleRate" = "Sample Rate";
+"info.bitDepth" = "Bit Depth";
+"info.channels" = "Channels";
+"info.mono" = "Mono";
+"info.stereo" = "Stereo";
+"info.size" = "Size";
+"info.comment" = "Comments";
+"info.kbps" = "%lld kbps";
+"info.bits" = "%lld-bit";

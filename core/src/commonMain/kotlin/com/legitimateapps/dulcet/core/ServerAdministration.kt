@@ -344,10 +344,13 @@ internal class HttpServerAdminExchange(
         if (enrolled && lease == null) throw ServerAdminFailure(ServerAdminFailureKind.Unreachable)
         val base = (lease?.baseUrl ?: credentials.normalizedBaseUrl).trimEnd('/')
         try {
+            // Before a token or a password proof goes there, like every other sign-in.
+            val askedOn = if (lease == null) rest.value.askSavedAddress() else null
             val target = localHttpPolicy.targetFor(base + request.path, credentials.allowLocalHttp)
             if (request.encryptedOnly && !target.url.startsWith("https://", ignoreCase = true)) throw ServerAdminFailure(ServerAdminFailureKind.Unencrypted)
             return client.prepareRequest(target.url) {
                 method = request.method
+                askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                 target.hostHeader?.let { header(HttpHeaders.Host, it) }
                 request.query.forEach { (name, value) -> parameter(name, value) }
                 request.bearer?.let { header(HttpHeaders.Authorization, "Bearer $it") }

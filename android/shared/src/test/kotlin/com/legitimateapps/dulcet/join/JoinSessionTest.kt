@@ -168,6 +168,8 @@ class JoinSessionTest {
             helper.meet()
             helper.answer(Way(Role.JOINER, Secret.QR))
             helper.askForCode()
+            val asTheFirstVersionShowsIt = ticket.text.replace("https://getdulcet.com/join/#", "dulcet-join:")
+            assertEquals(ticket, JoinTicket.parse(asTheFirstVersionShowsIt))
             assertEquals(Answer.PROVEN, helper.enter(JoinTicket.parse(ticket.text)!!.secret))
             helper.joinerName()
             helper.handOver(server) { true }
@@ -230,6 +232,14 @@ class JoinSessionTest {
         val last = screen.show()!!
         assertEquals(1, screen.attempt(last) { 1 })
         assertNull(screen.attempt(last) { 1 }, "Works once")
+        val typed = screen.show()!!
+        screen.typing(true)
+        now += JoinScreen.LIFETIME
+        assertEquals(typed, screen.show(), "Doesn't change under the fingers")
+        assertTrue(wrong(typed))
+        now += JoinScreen.LIFETIME
+        assertNotEquals(typed, screen.show(), "Ten minutes are the end")
+        screen.typing(false)
         assertEquals("482913", JoinSecret.typed("٤٨٢ ٩١٣")?.digits)
         listOf("48291", "4829131", "48291a", "½82913", "").forEach { assertNull(JoinSecret.typed(it), it) }
         assertFalse("0000" in "$last ${JoinTicket(JoinKind.TV, 1, emptyList(), last)} $server", "Nothing of it in a log")

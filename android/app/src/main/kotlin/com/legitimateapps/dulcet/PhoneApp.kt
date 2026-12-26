@@ -19,6 +19,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import com.legitimateapps.dulcet.join.JoinLink
+import com.legitimateapps.dulcet.join.serverInstance
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -64,7 +66,11 @@ import com.legitimateapps.dulcet.library.playPlaylist
 import com.legitimateapps.dulcet.library.queuePlaylistTrack
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.library.LibrarySession
+import com.legitimateapps.dulcet.library.rememberServiceHint
+import com.legitimateapps.dulcet.library.ServiceHint
+import com.legitimateapps.dulcet.library.StreamingServicesOwner
 import com.legitimateapps.dulcet.library.LibraryConnectionState
+import com.legitimateapps.dulcet.library.isReading
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
 import com.legitimateapps.dulcet.library.MyLibraryAvailability
@@ -120,6 +126,7 @@ internal fun PhoneApp(
     restoredAccount: Boolean = false,
     /** The account's My Library; the session's own unless a test seats one. */
     myLibrary: MyLibrarySession? = null,
+    streamingOwner: StreamingServicesOwner? = null,
 ) {
     val context = LocalContext.current
     val preferences = remember { runCatching { context.getSharedPreferences("dulcet.ui", 0) }.getOrNull() }
@@ -144,7 +151,8 @@ internal fun PhoneApp(
             } catch (_: Throwable) { }
         }
     }
-    val library = remember(account) { LibrarySession(context, account, foreground, restoredAccount) }
+    com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId)
+    val library = remember(account, streamingOwner) { LibrarySession(context, account, foreground, restoredAccount, streamingOwner) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // over the server's; without it, Library is the server's one list.
     val myLibrarySession = myLibrary ?: library.myLibrary
@@ -175,6 +183,13 @@ internal fun PhoneApp(
     }
     val showRequests by requests.show.collectAsState()
     LaunchedEffect(showRequests) { if (showRequests > 0) playerOpen = true }
+    // Another device's code, read by the phone's own camera: Add a device is on the account's page.
+    val link = LocalJoining.current?.link?.collectAsState()?.value
+    LaunchedEffect(link) {
+        if (link !is JoinLink.NewDevice) return@LaunchedEffect
+        playerOpen = false
+        if (routes.lastOrNull() != "account") routes += "account"
+    }
 
     val provider = account.providerInstanceId
     val libraryName = stringResource(R.string.tab_library)
@@ -199,6 +214,8 @@ internal fun PhoneApp(
         },
         openAlbum = { routes += "album:$it" },
         openArtist = { routes += "artist:$it" },
+        openDownloadedAlbum = { routes += "downloadedAlbum:$it" },
+        openDownloadedArtist = { routes += "downloadedArtist:$it" },
         back = { if (routes.isNotEmpty()) routes.removeAt(routes.lastIndex) },
         playAlbum = { album, start, shuffle -> playAlbumFrom(plays, provider, album, start, shuffle) },
         playArtist = { artist, shuffle, done -> playArtist(plays, library, provider, artist, shuffle, done) },
@@ -283,11 +300,26 @@ internal fun PhoneApp(
     // A station is made on the server as it plays: without one there is nothing to start.
     val createStation = StationMaker(provider) { artist, title, first ->
         startStation(context, library.radio, AndroidRadioStation.ofArtist(artist, title), plays, first)
-    }.takeIf { connected is LibraryConnectionState.Online }
+    }.takeIf { connected.isReading }
     val goTo: (String) -> Unit = { page -> playerOpen = false; if (routes.lastOrNull() != page) routes += page }
+    val hint = rememberServiceHint(library.streamingServices, preferences, provider, playbackState, connected is LibraryConnectionState.Online, playback)
+    // The square of a television: Streaming services when both are at the same server, and the account's page otherwise.
+    val joining = LocalJoining.current
+    LaunchedEffect(link, hint) {
+        val services = link as? JoinLink.Services ?: return@LaunchedEffect
+        val here = serverInstance(context, provider)
+        if (services.server != null && services.server == here) {
+            library.streamingServices.opened()
+            hint.connecting = true
+        } else {
+            playerOpen = false
+            if (routes.lastOrNull() != "account") routes += "account"
+        }
+        joining?.link?.value = null
+    }
     PhoneFrame(account, playbackState, playback, playerOpen, { playerOpen = it },
         places = PlayerPlaces({ goTo("album:$it") }, { goTo("artist:$it") }, createStation),
-        back = if (routes.isNotEmpty()) { { routes.removeAt(routes.lastIndex) } } else null, library = library, hideBottomBar = playlistEditing || routes.lastOrNull() == "account", tabs = {
+        back = if (routes.isNotEmpty()) { { routes.removeAt(routes.lastIndex) } } else null, library = library, hint = hint, hideBottomBar = playlistEditing || routes.lastOrNull() == "account", tabs = {
         NavigationBar {
             NavigationBarItem(
                 selected = tab == PhoneTab.ListenNow,
@@ -342,7 +374,7 @@ internal fun PhoneApp(
             route in LibraryRouteIds -> saved.SaveableStateProvider(route!!) {
                 LibraryRoutePage(route, account, library, actions, playingRawId, myLibrarySession.takeIf { split })
             }
-            route == "account" -> saved.SaveableStateProvider(route) { AccountPage(back = actions.back, services = library.streamingServices) }
+            route == "account" -> saved.SaveableStateProvider(route) { AccountPage(back = actions.back, services = library.streamingServices, account = account) }
             route?.startsWith("discoverShelf:") == true -> saved.SaveableStateProvider(route) {
                 PhoneDiscoverShelf(discoverSession, route.removePrefix("discoverShelf:"), actions, discoverMemory)
             }
@@ -378,9 +410,15 @@ internal fun PhoneApp(
             route?.startsWith("album:") == true ->
                 AlbumScreen(account, library, route.removePrefix("album:"), playingRawId, actions,
                     myLibrary = myLibrarySession.takeIf { split })
+            route?.startsWith("downloadedAlbum:") == true ->
+                AlbumScreen(account, library, route.removePrefix("downloadedAlbum:"), playingRawId, actions,
+                    myLibrary = myLibrarySession.takeIf { split }, downloadedOnly = true)
             route?.startsWith("artist:") == true ->
                 ArtistScreen(account, library, route.removePrefix("artist:"), actions,
                     myLibrary = myLibrarySession.takeIf { split })
+            route?.startsWith("downloadedArtist:") == true ->
+                ArtistScreen(account, library, route.removePrefix("downloadedArtist:"), actions,
+                    myLibrary = myLibrarySession.takeIf { split }, playingRawId = playingRawId, downloadedOnly = true)
             route?.startsWith("genre:") == true ->
                 GenreScreen(account, library, route.removePrefix("genre:"), playingRawId, actions,
                     myLibrary = myLibrarySession.takeIf { split })
@@ -439,6 +477,7 @@ internal fun PhoneFrame(
     library: LibrarySession? = null,
     hideBottomBar: Boolean = false,
     places: PlayerPlaces? = null,
+    hint: ServiceHint? = null,
     tabs: @Composable () -> Unit,
     page: @Composable () -> Unit,
 ) {
@@ -453,7 +492,7 @@ internal fun PhoneFrame(
     // The player is in front from the moment it is asked open until its exit slide has finished.
     val player = remember { MutableTransitionState(covered) }.apply { targetState = covered }
     val inFront = player.currentState || player.targetState
-    Box(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalServiceHint provides hint) { Box(Modifier.fillMaxSize()) {
         Scaffold(
             // While the full player covers them -- entering, open, or sliding away -- a screen
             // reader must reach nothing of the page, the now-playing bar or the tabs, so there is
@@ -463,6 +502,7 @@ internal fun PhoneFrame(
             contentWindowInsets = WindowInsets(0),
             bottomBar = {
                 if (!hideBottomBar) Column {
+                    if (playbackState.hasSession) ServiceHintAbovePlayer(account)
                     if (playbackState.hasSession) MiniPlayer(account, playbackState, playback) { setPlayerOpen(true) }
                     tabs()
                 }
@@ -482,7 +522,8 @@ internal fun PhoneFrame(
         ) {
             if (playback != null) NowPlayingScreen(account, playbackState, playback, library, places) { setPlayerOpen(false) }
         }
-    }
+        if (hint != null && library != null) ServiceHintServices(hint, library.streamingServices, account)
+    } }
 }
 
 private fun saveTab(preferences: android.content.SharedPreferences?, tab: PhoneTab) {
@@ -544,6 +585,8 @@ internal data class PhoneActions(
      */
     val queueEditing: Boolean = true,
     val openRoute: (String) -> Unit = NoPhoneRoute,
+    val openDownloadedAlbum: (String) -> Unit = openAlbum,
+    val openDownloadedArtist: (String) -> Unit = openArtist,
 ) {
     fun playlistTrackQueue(track: AndroidLibraryItem.Track, playlist: AndroidLibraryItem.Playlist?): TrackQueue? =
         if (!queueEditing || !track.canBeQueued() || playlist == null) null

@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.stringResource
 import com.legitimateapps.dulcet.core.AndroidTrack
 import com.legitimateapps.dulcet.core.DiscoverAvailability
 import com.legitimateapps.dulcet.core.DiscoverItem
@@ -25,11 +27,16 @@ import com.legitimateapps.dulcet.core.DiscoverTarget
 import com.legitimateapps.dulcet.core.WishFilter
 import com.legitimateapps.dulcet.core.WishRow
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
+import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/** A streaming service's name as it writes it itself; an id the app doesn't know reads as words. */
-public fun streamingServiceName(id: String): String = when (id) {
+/** The names servers gave, for the songs in the player and in Up Next, which name only the service. */
+private val serverNames = mutableStateMapOf<String, String>()
+internal fun rememberStreamingServiceNames(names: Map<String, String>) { serverNames.putAll(names) }
+
+/** A streaming service's name as it writes it itself; an id nobody named reads as words. */
+public fun streamingServiceName(id: String): String = serverNames[id] ?: when (id) {
     "apple_music" -> "Apple Music"
     "spotify" -> "Spotify"
     "tidal" -> "TIDAL"
@@ -38,6 +45,13 @@ public fun streamingServiceName(id: String): String = when (id) {
     "qobuz" -> "Qobuz"
     "soundcloud" -> "SoundCloud"
     else -> id.split('_').joinToString(" ") { word -> word.replaceFirstChar(Char::uppercase) }
+}
+
+/** The first services by name, and whether there are more; null without any. */
+@Composable
+public fun serviceNames(services: List<String>, most: Int): String? {
+    val names = services.take(most).map(::streamingServiceName).ifEmpty { return null }.joinToString(", ")
+    return if (services.size > most) stringResource(R.string.streaming_hint_more, names) else names
 }
 
 /** Keeps the requests of [tracks] current while a player is on screen; asks nothing while no service plays any of them. */

@@ -166,6 +166,7 @@ struct DulcetSearchMissing: View {
             }
             .onChange(of: inResults, initial: true) { _, items in rest?.reader = source.reader; rest?.items = items }
             .onChange(of: answer, initial: true) { _, found in if let found { onAnswer?(found) } }
+            .dulcetServiceSongs()
             .onAppear { model.open() }
             .onDisappear { model.close() }
             .onChange(of: query) { _, _ in showsAll = false; places = [] }
@@ -242,7 +243,7 @@ struct DulcetSearchMissing: View {
             LazyVGrid(columns: Self.columns,
                       alignment: .leading, spacing: 0) {
                 ForEach(showsAll ? items : Array(items.prefix(DulcetSearchMissingItems.shown)), id: \.id) { item in
-                    DulcetSearchMissingRow(item: item, model: model) { source.open(DulcetDiscoverDestination(item: item)) }
+                    DulcetSearchMissingRow(item: item, model: model, openPage: source.open) { source.open(DulcetDiscoverDestination(item: item)) }
                 }
             }
             if !showsAll, items.count > DulcetSearchMissingItems.shown {
@@ -274,16 +275,43 @@ struct DulcetSearchMissing: View {
 
 /// Something from outside the server's library: what it is, and the button that asks for it.
 struct DulcetSearchMissingRow: View {
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let item: DulcetDiscoverItem
     let model: DulcetDiscoverModel
     /// The artist whose page this row stands on; its rows don't repeat the name.
     let artistPage: String?
     let open: () -> Void
+    /// Opens another page from the row's menu.
+    let openPage: ((DulcetDiscoverDestination) -> Void)?
     private var metrics = DulcetSongRowMetrics()
 
-    init(item: DulcetDiscoverItem, model: DulcetDiscoverModel, artistPage: String? = nil, open: @escaping () -> Void) {
-        self.item = item; self.model = model; self.artistPage = artistPage; self.open = open
+    init(item: DulcetDiscoverItem, model: DulcetDiscoverModel, artistPage: String? = nil,
+         openPage: ((DulcetDiscoverDestination) -> Void)? = nil, open: @escaping () -> Void) {
+        self.item = item; self.model = model; self.artistPage = artistPage; self.openPage = openPage; self.open = open
+    }
+
+    /// Set where a tap plays the song from the person's streaming service.
+    private var service: DulcetServiceSongs? { item.kind == "song" ? store?.serviceSongs : nil }
+
+    private func tap() {
+        guard let store, service != nil else { return open() }
+        store.playOutside([DulcetOutsideSong(item: item)], sourceKind: .search, name: DulcetStrings.search) { open() }
+    }
+
+    /// Where a tap led before it played.
+    @ViewBuilder private var pages: some View {
+        if service != nil {
+            Button(DulcetStrings.goToAlbum, systemImage: "square.stack", action: open)
+            if let artist = item.artistItem {
+                Button(DulcetStrings.goToArtist, systemImage: "music.mic") { store?.openDiscoverLibrary(artist) }
+            } else if let target = item.artistTarget, let name = item.artist, let openPage {
+                Button(DulcetStrings.goToArtist, systemImage: "music.mic") {
+                    openPage(.artist(mbid: target.mbid, known: .init(id: target.mbid, kind: "artist", target: target, title: name,
+                                                                     availability: .init(status: "unknown", completeness: "unknown"))))
+                }
+            }
+        }
     }
 
     private var kind: String {
@@ -311,10 +339,14 @@ struct DulcetSearchMissingRow: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: DulcetSpacing.xs))
             : AnyLayout(HStackLayout(spacing: DulcetSpacing.xs))
         layout {
-            Button(action: open) {
+            Button(action: tap) {
                 HStack(spacing: DulcetSpacing.xs) {
                     DulcetDiscoverArtworkView(reader: model.reader, artworkId: item.artworkId, size: metrics.artworkSize,
                                               shape: item.kind == "artist" ? .circle : .rounded, title: item.title)
+                        .overlay {
+                            DulcetOutsideSongMark(isPlaying: store?.isPlayingOutside(item) == true,
+                                                  isLooking: service?.looking == item.id, size: metrics.artworkSize)
+                        }
                     VStack(alignment: .leading, spacing: 0) {
                         Text(verbatim: item.title)
                             .font(DulcetSongRowMetrics.coverRowTitleFont)
@@ -334,6 +366,7 @@ struct DulcetSearchMissingRow: View {
             DulcetRequestButton(item: item, model: model, source: artistPage == nil ? nil : .init(type: "artist", id: item.id))
         }
         .modifier(DulcetSongRowHeight(artwork: true))
+        .contextMenu { pages }
     }
 }
 #endif
