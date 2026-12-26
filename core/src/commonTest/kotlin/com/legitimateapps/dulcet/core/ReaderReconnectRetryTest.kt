@@ -130,6 +130,27 @@ class ReaderReconnectRetryTest {
         reader.setForeground(false)
     }
 
+    @Test
+    fun aChangedEpochWaitsForTheBusyListAndReadsItOnce() = sessionTest { env ->
+        val reader = env.session(config = LibraryReaderConfig(monotonic = testScheduler.timeSource)).reader
+        reader.connect()
+        reader.setForeground(true)
+        val list = reader.open(LibraryQuery.Playlists) {}
+        runCurrent()
+        env.server.failWithError["getPlaylists"] = DomainError.Server.Busy(90.seconds)
+        list.refresh()
+        runCurrent()
+        env.server.failWithError.clear()
+        advanceTimeBy(10_000)
+        env.server.base.lastScan = "2026-09-24T10:00:00Z"
+        reader.refreshEpoch()
+        advanceTimeBy(80_000)
+        assertEquals(2, env.server.count("getPlaylists"))
+        runCurrent()
+        assertEquals(3, env.server.count("getPlaylists"))
+        reader.setForeground(false)
+    }
+
     // ---- A transient failure is retried, in the foreground only ----------------------------------------
 
     /**
