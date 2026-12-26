@@ -2306,6 +2306,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             retireStart()
             engine.stopForAccountChange()
             routePlaybackWanted = false
+            emitPresentation(.unavailable)
         }
         let name = (started.snapshot?.currentSession).flatMap { link.audioName(of: $0.queueEntryId, next: false) }
         engine.joinGroup(currentName: name, connect)
@@ -3247,7 +3248,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            let currentPreload = preload,
            currentPreload.attemptID == newAttemptID.rawValue {
             adopt(currentPreload)
-            listenLink?.preloadAdvanced()
         }
         if case let .playbackProgressBegan(attemptID, _, mediaPosition) = event,
            let session = transition.snapshot?.currentSession,
@@ -3280,6 +3280,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 requestPreloadIfNeeded()
             }
         }
+        defer { if case .advancedToPreloaded = event { listenLink?.preloadAdvanced() } }
         if recovering && routePlaybackWanted { publishPreparing() }
         else if !(holdingForPreload && transition.startDirective == nil) {
             publish(transition)
@@ -3324,8 +3325,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             let transition = queueClient.setAutoplay(enabled: enabled)
             if !enabled && transition.snapshot?.station == nil { cancelAutoplay(clearRetry: false) }
             let remaining = Set(listenRows?.rows.map(\.id) ?? [])
-            listenLink.queueChanged(removing: automatic.filter { !remaining.contains($0) }, clear: false)
             applyEdit(transition)
+            listenLink.queueChanged(removing: automatic.filter { !remaining.contains($0) }, clear: false)
             return
         }
         let preference = listeningSettings?.listeningPreference
