@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okio.FileSystem
 import platform.Foundation.NSUUID
 import platform.posix.time
@@ -417,7 +418,10 @@ public class ApplePlaybackQueueClient private constructor(
         if (available && wasOffline) drainPendingPlays(clearTransportBackoff = true)
     }
 
-    /** Stop queued events and retries before joining sends that already read their rows. */
+    /**
+     * Stop queued events and retries before joining sends that already read their rows. A send on a dead line is
+     * left behind after a few seconds: its play is still there to be counted.
+     */
     public fun retirePlayDelivery(providerInstanceId: String, completion: () -> Unit) {
         val id = ServerId(providerInstanceId)
         val retiring = delivery?.takeIf { it.serverId == id }
@@ -426,8 +430,11 @@ public class ApplePlaybackQueueClient private constructor(
             retiring.retry?.cancel()
         }
         deliveryScope.launch {
-            awaitScrobbleDrain(id)
-            nowPlayingSend.withLock { retiring?.sender?.close() }
+            withTimeoutOrNull(8.seconds) {
+                awaitScrobbleDrain(id)
+                nowPlayingSend.withLock { }
+            }
+            retiring?.sender?.close()
             completion()
         }
     }
