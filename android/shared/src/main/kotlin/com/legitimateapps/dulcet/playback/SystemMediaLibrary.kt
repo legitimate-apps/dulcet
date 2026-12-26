@@ -718,7 +718,7 @@ internal class SystemMediaLibrary(
                         }
                         val cachedReason = (pub.freshness as? AndroidLibraryFreshness.Cached)?.reason
                         val offlineOrFailed = cachedReason is AndroidLibraryCachedReason.Offline || cachedReason is AndroidLibraryCachedReason.Failed
-                        val canGrow = isOnline(reader) && !offlineOrFailed && pub.coverage in GROWING_COVERAGE
+                        val canGrow = isOnline(reader) && !offlineOrFailed && !pub.atEnd && pub.coverage in GROWING_COVERAGE
                         if (pub.items.size >= minimum || !canGrow) {
                             if (cachedReason is AndroidLibraryCachedReason.Failed && cachedReason.error is DomainError.Transport) noteTransportFailure(reader)
                             answer.complete(pub)

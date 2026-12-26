@@ -1457,6 +1457,7 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             coverage: publication.coverage,
             total: publication.total?.intValue,
             leadingOffset: Int(publication.leadingOffset),
+            atEnd: publication.atEnd,
             header: publication.header.flatMap(copy(_:)),
             items: items ?? publication.items.compactMap(copy(_:)),
             itemsState: publication.itemsState,

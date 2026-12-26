@@ -689,14 +689,8 @@ internal data class PageRead(
     val issueSeq: Long,
 )
 
-private fun PageRead.windowTotal(coverage: CacheCoverage): Int? =
-    totalCount ?: if (coverage == CacheCoverage.UnverifiedNoEpoch && parsed.members.size < requested) {
-        offset + parsed.members.size
-    } else null
-
-// Reaching the end says nothing about whether the catalog is current.
-private val CachedListState.atUnverifiedEnd: Boolean
-    get() = coverage == CacheCoverage.UnverifiedNoEpoch && total != null && endLoadedOffset >= total
+private val CachedListState.atEnd: Boolean
+    get() = total != null && endLoadedOffset >= total
 
 /** A short answer can be a server limit. Fill a connected range by advancing only past rows received. */
 internal suspend fun LibraryReader.listPage(spec: ListRequestSpec, offset: Int, size: Int, fill: Boolean): PageRead {
@@ -719,6 +713,7 @@ internal suspend fun LibraryReader.listPage(spec: ListRequestSpec, offset: Int, 
         entities += page.entities
         if (!fill || page.members.isEmpty() || members.size == size || (total != null && offset + members.size >= total)) {
             val parsed = if (entities.size == 1) page else ParsedList(members, entities.merge())
+            if (fill && page.members.isEmpty() && total == null) total = at
             return PageRead(offset, size, parsed, total, before, null, null, sent.issueSeq)
         }
     }
@@ -1380,7 +1375,7 @@ internal class ListWindow(
     private suspend fun revalidateViewport(epoch: CatalogEpoch) {
         for (offset in viewportPageOffsets()) {
             val gen = generation
-            val read = readPage(offset, fill = true) ?: return
+            val read = readPage(offset) ?: return
             if (gen != generation || closed) return
             when (checkPage(epoch.stamp, read.before, read.after)) {
                 PageCheck.Unread -> {
@@ -1416,7 +1411,7 @@ internal class ListWindow(
         val gen = generation
         val serial = viewportSerial
         val offsets = viewportPageOffsets()
-        val reads = coroutineScope { offsets.map { offset -> async { readPage(offset, fill = offsets.size > 1 || viewport.first > offset) } }.awaitAll() }
+        val reads = coroutineScope { offsets.map { offset -> async { readPage(offset) } }.awaitAll() }
         if (gen != generation || closed) return false
         val pages = reads.filterNotNull().sortedBy { it.offset }
         if (pages.size != reads.size) return false
@@ -1442,15 +1437,13 @@ internal class ListWindow(
         val ids = mutableSetOf<Pair<CacheItemKind, String>>()
         var end = first
         val entities = mutableListOf<CacheEntities>()
-        var lastRows = 0
         for (page in pages) {
             if (page.offset > end) break // a gap: keep the contiguous run only
             page.parsed.members.forEach { if (ids.add(it.kind to it.rawId)) members += it }
             end = page.offset + page.parsed.members.size
-            lastRows = page.parsed.members.size
             entities += page.parsed.entities
         }
-        val total = pages.lastOrNull { it.totalCount != null }?.totalCount ?: pages.last().windowTotal(coverage)
+        val total = pages.mapNotNull { it.totalCount }.minOrNull()
         if (first > 0 && (members.isEmpty() || (total != null && first >= total))) {
             // The anchor lies at or past the list's end — it shrank. Re-anchor on the last page that
             // exists, so no stored row at or beyond the total the server just reported is kept,
@@ -1469,7 +1462,7 @@ internal class ListWindow(
             return rebase(next, attempt, anchorBefore)
         }
         val complete = coverage == CacheCoverage.Open && first == 0 &&
-            (lastRows == 0 || (total != null && end >= total))
+            total != null && end >= total
         val now = cache.now()
         val seq = pages.maxOf { it.issueSeq }
         cache.writeWindowPage(
@@ -1510,14 +1503,13 @@ internal class ListWindow(
         fail: (DomainError) -> Unit = { failure = it },
         /** False for one page of several bracketed together: its caller makes the *after* reading. */
         bracketed: Boolean = true,
-        fill: Boolean = false,
     ): PageRead? {
         if (!reader.online) {
             owe()
             return null
         }
         val page = try {
-            reader.listPage(spec, offset, size, fill)
+            reader.listPage(spec, offset, size, fill = bracketed)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (thrown: Throwable) {
@@ -1570,13 +1562,8 @@ internal class ListWindow(
             PageMode.Replace -> maxOf(state?.endLoadedOffset ?: (read.offset + rows), read.offset + rows)
             PageMode.Prepend -> state?.endLoadedOffset ?: (read.offset + rows)
         }
-        val total = read.windowTotal(coverage) ?: state?.total
-        val complete = first == 0 && (
-            (rows == 0 && mode == PageMode.Append) ||
-                (total != null && end >= total) ||
-                // Re-reading a page of a complete window keeps it complete only if the page kept its size.
-                (mode == PageMode.Replace && state?.coverage == CacheCoverage.Complete && members.size == cache.countMembersInPage(spec.listKey, read.offset, pageEnd))
-            )
+        val total = read.totalCount ?: state?.total
+        val complete = first == 0 && total != null && end >= total
         val mergedCoverage = when {
             coverage != CacheCoverage.Open -> coverage
             state != null && state.coverage != CacheCoverage.Open && state.coverage != CacheCoverage.Complete -> state.coverage
@@ -1663,9 +1650,9 @@ internal class ListWindow(
      * the rebased window is what they see, and the extend is owed to the next revalidation (CONF-82).
      */
     private suspend fun makeExtend(mode: PageMode, readFirstIfUnread: Boolean, retryDiscarded: Boolean) {
-        var result = extend(mode, confirming = false, readFirstIfUnread = readFirstIfUnread)
+        var result = extend(mode, readFirstIfUnread = readFirstIfUnread)
         if (retryDiscarded && result == ExtendResult.Discarded && !closed && reader.online) {
-            result = extend(mode, confirming = false, readFirstIfUnread = false)
+            result = extend(mode, readFirstIfUnread = false)
         }
         when (result) {
             ExtendResult.Made, ExtendResult.NotNeeded -> {
@@ -1685,13 +1672,13 @@ internal class ListWindow(
      * A window this session has not read live is read first when [readFirstIfUnread] (tear rule 2),
      * then extended if that read made it live; otherwise the extend is [ExtendResult.NotMade].
      */
-    private suspend fun extend(mode: PageMode, confirming: Boolean, readFirstIfUnread: Boolean): ExtendResult {
+    private suspend fun extend(mode: PageMode, readFirstIfUnread: Boolean): ExtendResult {
         val state = cache.listState(spec.listKey) ?: return ExtendResult.NotMade
         val offset = when (mode) {
             PageMode.Append -> {
-                if (state.coverage == CacheCoverage.Complete || state.atUnverifiedEnd || holdsAllSongs(state)) return ExtendResult.NotNeeded
+                if (state.coverage == CacheCoverage.Complete || state.atEnd || holdsAllSongs(state)) return ExtendResult.NotNeeded
                 // Never more than one page beyond the viewport (§16.12).
-                if (!confirming && state.endLoadedOffset > viewport.last + pageSize) return ExtendResult.NotNeeded
+                if (state.endLoadedOffset > viewport.last + pageSize) return ExtendResult.NotNeeded
                 state.endLoadedOffset
             }
             PageMode.Prepend -> {
@@ -1711,14 +1698,14 @@ internal class ListWindow(
             if (!readFirstIfUnread) return ExtendResult.NotMade
             revalidateAutomatically(RevalidateCause.Open)
             if (closed || !liveThisSession) return ExtendResult.NotMade
-            return extend(mode, confirming, readFirstIfUnread = false)
+            return extend(mode, readFirstIfUnread = false)
         }
         val result = live {
             val gen = generation
             // The extend's own failure is its own ([extendFailures]), never the window's.
             val before = mode == PageMode.Prepend
             val size = if (before) state.firstLoadedOffset - offset else pageSize
-            val read = readPage(offset, size, owe = { owedExtends += mode }, fail = { extendFailures[mode] = it }, fill = before)
+            val read = readPage(offset, size, owe = { owedExtends += mode }, fail = { extendFailures[mode] = it })
                 ?: return@live ExtendResult.NotMade
             if (before && read.parsed.members.size != size) {
                 extendFailures[mode] = DomainError.Protocol.MalformedEnvelope
@@ -1743,18 +1730,6 @@ internal class ListWindow(
                     if (rebase(reader.sessionEpoch ?: epoch, attempt = 1)) ExtendResult.Discarded else ExtendResult.NotMade
                 } else {
                     madeBy { writePage(read, CacheCoverage.Open, epoch, mode) }
-                    val rows = read.parsed.members.size
-                    val after = cache.listState(spec.listKey)
-                    // A short page is only a CANDIDATE end: with no total it is confirmed by one
-                    // more request, and only an empty page (or the total) completes the window.
-                    if (mode == PageMode.Append && !confirming && rows in 1 until read.requested &&
-                        after?.total == null && after?.coverage != CacheCoverage.Complete
-                    ) {
-                        // Unconfirmed, the end is still owed: the next extend starts past this page.
-                        extend(PageMode.Append, confirming = true, readFirstIfUnread = false)
-                    } else {
-                        ExtendResult.Made
-                    }
                 }
             }
         }
@@ -2184,7 +2159,8 @@ internal class ListWindow(
             query = query,
             sequence = 0,
             freshness = cachedFreshness(state.fetchedAtWall, liveUnderCurrent),
-            coverage = if (state.atUnverifiedEnd) LibraryCoverage.Complete else state.coverage.toPublic(),
+            coverage = state.coverage.toPublic(),
+            atEnd = state.atEnd,
             total = if (query == LibraryQuery.Starred) items.size else state.total,
             header = null,
             items = items,

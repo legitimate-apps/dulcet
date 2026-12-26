@@ -515,6 +515,7 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     public let total: Int?
     /// The server position of `items[0]`. Above zero, rows precede the window that are not loaded.
     public let leadingOffset: Int
+    public let atEnd: Bool
     /// A detail screen's own entity: the album, artist or playlist.
     public let header: DulcetReaderItem?
     public let items: [DulcetReaderItem]
@@ -535,6 +536,7 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         coverage: String?,
         total: Int?,
         leadingOffset: Int,
+        atEnd: Bool = false,
         header: DulcetReaderItem?,
         items: [DulcetReaderItem],
         itemsState: String,
@@ -551,6 +553,7 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         self.freshness = freshness
         self.coverage = DulcetReaderCoverage(coreName: coverage)
         self.total = total
+        self.atEnd = atEnd
         self.leadingOffset = max(0, leadingOffset)
         self.header = header
         self.items = items
@@ -571,19 +574,20 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     func showing(_ items: [DulcetReaderItem]) -> DulcetLibraryWindow {
         guard items != self.items else { return self }
         return DulcetLibraryWindow(sequence: sequence, freshness: freshness, coverage: coverage, total: total,
-            leadingOffset: leadingOffset, header: header, items: items, itemsState: .present, order: order,
+            leadingOffset: leadingOffset, atEnd: atEnd, header: header, items: items, itemsState: .present, order: order,
             anchorID: anchorID, anchorIndex: anchorIndex, anchorIsChosen: anchorIsChosen, songsOrder: songsOrder,
             playlistFolders: playlistFolders)
     }
 
     private init(sequence: Int, freshness: DulcetReaderFreshness, coverage: DulcetReaderCoverage?, total: Int?,
-                 leadingOffset: Int, header: DulcetReaderItem?, items: [DulcetReaderItem], itemsState: DulcetReaderItemsState,
+                 leadingOffset: Int, atEnd: Bool, header: DulcetReaderItem?, items: [DulcetReaderItem], itemsState: DulcetReaderItemsState,
                  order: DulcetReaderItemsOrder, anchorID: String?, anchorIndex: Int?, anchorIsChosen: Bool, songsOrder: DulcetSongsOrder?,
                  playlistFolders: DulcetPlaylistFolderTree?) {
         self.sequence = sequence
         self.freshness = freshness
         self.coverage = coverage
         self.total = total
+        self.atEnd = atEnd
         self.leadingOffset = leadingOffset
         self.header = header
         self.items = items
@@ -602,7 +606,7 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     /// runs). Not a complete window, and not one whose stamp kept moving, which waits for the next
     /// epoch reading to rebase it. The reader decides whether a page is read at all (never offline).
     public var growsAtEnd: Bool {
-        if songsOrder?.whole == true { return false }
+        if atEnd || songsOrder?.whole == true { return false }
         return switch coverage {
         case .open, .unverifiedNoEpoch: true
         // While the server scans, an album's or a playlist's own page says so too, with every song already here.

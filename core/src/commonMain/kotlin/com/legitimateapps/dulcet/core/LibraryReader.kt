@@ -2393,7 +2393,7 @@ internal data class LibraryPublication(
     val freshness: LibraryFreshness,
     /** Lists only; null for a detail screen. */
     val coverage: LibraryCoverage?,
-    /** The server's `X-Total-Count` when known. */
+    /** The server's total, or the end confirmed by an empty page. */
     val total: Int?,
     /** A detail screen's entity (album, artist, playlist); null for a list. */
     val header: LibraryItem?,
@@ -2420,6 +2420,7 @@ internal data class LibraryPublication(
     val songsOrder: LibrarySongsOrder? = null,
     /** Lists of the person's playlists only: their folders, null where the server keeps none. */
     val playlistFolders: PlaylistFolderTree? = null,
+    val atEnd: Boolean = false,
 )
 
 private const val SONG_SORT_CATEGORY = "server.songSort"

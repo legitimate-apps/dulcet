@@ -276,6 +276,7 @@ public data class AndroidLibraryPublication(
     val songsOrder: AndroidSongsOrder? = null,
     /** Lists of the person's playlists only: their folders, null where the server keeps none (§29.9). */
     val playlistFolders: PlaylistFolderTree? = null,
+    val atEnd: Boolean = false,
 )
 
 /**
@@ -490,6 +491,7 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     coverage = coverage?.toAndroid(),
     total = total,
     leadingOffset = leadingOffset,
+    atEnd = atEnd,
     header = header?.toAndroid(),
     items = items.androidRows(),
     itemsState = when (itemsState) {
