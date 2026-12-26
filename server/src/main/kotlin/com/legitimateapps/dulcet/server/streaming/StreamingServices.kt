@@ -536,7 +536,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 }
                 // Nothing to decide on it: Apple Music's first page only leads to the next one. A sign-in that stopped working is
                 // asked for anew, though Music Assistant would do with the old one.
-                val asks = isSignIn || flow.spotifyForm in PLAYER_FORMS || flow.spotifyForm == SPOTIFY_KEY || fields.any { it.text("type") !in NOTES && it.text("advanced") != "true" && (it.text("required") == "true" || it["options"].objects().isNotEmpty()) }
+                val asks = isSignIn || flow.spotifyForm in SPOTIFY_QUESTIONS || fields.any { it.text("type") !in NOTES && it.text("advanced") != "true" && (it.text("required") == "true" || it["options"].objects().isNotEmpty()) }
                 if (!asks && errors.isEmpty() && flow.skipped++ < 3) return present(flow, submit(flow, JsonObject(emptyMap())), origin)
                 val url = browser?.page?.takeIf { isSignIn }
                 answer("form", "error" to ServiceWords.error(flow.service, errors.text("base")), "url" to url, "fields" to fields.map { field ->
@@ -663,6 +663,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private const val CONSENT = "soloist_download_consent"
         private const val SPOTIFY_KEY = "soloist_api_key"
         private val PLAYER_FORMS = setOf(PLAYER, DOWNLOAD, TERMS)
+        private val SPOTIFY_QUESTIONS = PLAYER_FORMS + setOf(SPOTIFY_KEY, "soloist_repair")
         private const val SPOTIFY_KEYS = "https://developer.spotify.com/dashboard/soloist"
         private const val CLIENT_ID = "client_id"
         private val SOUNDCLOUD_CLIENT = Regex(""""hydratable":"apiClient","data":\{"id":"(\w+)"""")

@@ -51,6 +51,7 @@ internal object ServiceWords {
         step == "playback_backend" -> "Choose a Spotify Player"
         step == "soloist_download" || step == "soloist_terms" -> "Download Spotify Soloist?"
         step == "soloist_api_key" -> "Your Spotify Key"
+        step == "soloist_repair" -> "Spotify Pairing"
         isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || step == "authenticate" || said == null -> "Sign In to ${ServiceKind.name(service)}"
         else -> plain(said)
     }
@@ -61,6 +62,7 @@ internal object ServiceWords {
         step == "playback_backend" -> "Spotify Soloist works with Premium. Choose librespot only if you used it in the past year."
         step == "soloist_download" || step == "soloist_terms" -> "Leave this off to choose another player."
         step == "soloist_api_key" -> "On Spotify's Soloist page, choose Generate API Key. Paste the key here."
+        step == "soloist_repair" -> "If playback stopped working, pair again with the same Spotify account."
         service == "tidal" && step == "device_login" -> TIDAL_CODE
         step == "device_login" -> "Check that ${ServiceKind.name(service)} shows this code"
         else -> plain(said)
@@ -69,6 +71,7 @@ internal object ServiceWords {
     fun label(key: String?, said: String?) = when (key) {
         "playback_backend" -> "Player"
         "soloist_download_consent" -> "Allow this server to download Spotify Soloist from Spotify, keep it and update it automatically."
+        "soloist_repair" -> "Pair again with Spotify"
         "soloist_api_key" -> "API key"
         "soloist_api_key_hint" -> "Leave this blank to keep your current key."
         else -> said
