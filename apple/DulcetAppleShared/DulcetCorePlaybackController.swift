@@ -1894,7 +1894,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publishBeforeFirstProgress(session)
             settleAtmosSwitchNext()
         case .toggle:
-            send(routePlaybackWanted ? .pause : .play)
+            // The button does what it shows; a song that can't be named yet goes by what was last asked for.
+            send(currentPresentation.nowPlaying?.isPlaying ?? routePlaybackWanted ? .pause : .play)
         case .next:
             clearCurrentEntryRecoveryBudget()
             let transition = queueClient.nextForSession(playbackSessionId: sessionID,
