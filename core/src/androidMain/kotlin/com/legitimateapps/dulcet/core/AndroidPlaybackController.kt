@@ -904,6 +904,8 @@ public class AndroidPlaybackController internal constructor(
     private var preloadPlan: PlaybackPlan? = null
     private var preloadModeIsOverlap = false
     private var preloadTriedBoundary: String? = null
+    /** The boundary whose next song looked kept on the device but has to come over the line. */
+    private var preloadNeedsLineBoundary: String? = null
     private var progressedAttempt: AttemptId? = null
     private var preloadBlockedUntilMillis = 0L
     private var preloadRetryAtMillis = 0L
@@ -3518,8 +3520,8 @@ public class AndroidPlaybackController internal constructor(
         // Near its end, too, a song with little in hand keeps the line: the next one begins once that is all here.
         val realExo = exo.asRealExoPlayer()
         val canBeginRemote = realExo == null || boundaries?.prepareSource != null || initialLimit > 0L
-        if (localPlans?.isLocallyPlayable(next.itemId.rawId) != true && !canBeginRemote) return
         val boundary = "${session.currentAttempt.attemptId}:${next.queueEntryId}:$overlapMs:${streamingQuality.currentQuality}:$soundCheckEnabled"
+        if (!canBeginRemote && (preloadNeedsLineBoundary == boundary || localPlans?.isLocallyPlayable(next.itemId.rawId) != true)) return
         if (preloadTriedBoundary == boundary) return
         val directive = queue.preloadNext(session.playbackSessionId).preloadDirective ?: return
         preloadTriedBoundary = boundary
@@ -3575,6 +3577,11 @@ public class AndroidPlaybackController internal constructor(
                     if (local != null) {
                         AndroidLocalPlaybackPlan(directive.playbackSessionId, directive.attemptId, directive.itemId, local)
                     } else {
+                        // What is kept is gone or too light: it waits for a free line like any other next song.
+                        if (!canBeginRemote) {
+                            preloadNeedsLineBoundary = boundary; preloadTriedBoundary = null
+                            discardPreload(directive.attemptId); return@launch
+                        }
                         val target = ANDROID_PROFILE.transcodingProfiles.first().container
                         val legacyPref = when {
                             automatic && requestedQuality != StreamingQuality.Original ->
