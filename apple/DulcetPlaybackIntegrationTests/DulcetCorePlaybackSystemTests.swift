@@ -4001,14 +4001,18 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         let next = try await fixture.waitForPreload(rawID: "b")
+        fixture.controller.noteSourceRate(2000, for: fixture.tracks[1].id)
         fixture.controller.send(.seek(.seconds(80)))
         fixture.emit(.seekCompleted(attemptID: first, from: 1, to: 80))
         fixture.emit(.buffering(attemptID: first, position: 80))
+        fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
+        fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
         fixture.emit(.bufferingEnded(attemptID: first, position: 80))
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.engine.count("discard"), 0)
         play(fixture, first, 81...83)
         fixture.emit(.buffering(attemptID: first, position: 83))
+        fixture.emit(.bufferingEnded(attemptID: first, position: 83))
         await fixture.waitFor { fixture.engine.count("discard") == 1 }
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "discard" }?.attempt, next.attempt.rawValue)
     }

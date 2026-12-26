@@ -428,40 +428,60 @@ internal class PersistentQueueStore(
         return load(serverId)
     }
 
-    fun remove(serverId: ServerId, queueEntryId: QueueEntryId): QueueState {
-        val state = load(serverId)
-        val active = if (state.shuffleState == QueueShuffleState.Enabled) {
-            selectByPlaybackPosition(serverId)
-        } else {
-            selectByOriginalPosition(serverId)
+    fun remove(serverId: ServerId, queueEntryId: QueueEntryId): QueueState =
+        removeAll(serverId, setOf(queueEntryId)) ?: load(serverId)
+
+    fun removeAll(serverId: ServerId, queueEntryIds: Set<QueueEntryId>): QueueState? = write {
+        database.transactionWithResult {
+            val state = load(serverId)
+            val current = state.currentIndex?.let { state.entries[it].queueEntryId }
+            val removed = queueEntryIds.filterTo(mutableSetOf()) { it != current && it in state.order.positions }
+            if (removed.isEmpty()) return@transactionWithResult null
+
+            val order = QueueOrder(serverId, state.entries.filterNot { it.queueEntryId in removed })
+            val updated = state.copy(order = order, currentIndex = current?.let { order.positions.getValue(it) })
+            val originalIds = if (state.shuffleState == QueueShuffleState.Enabled) {
+                database.queueQueries.selectOriginalQueueOrder(serverId.value).executeAsList()
+            } else {
+                null
+            }
+            if (removed.size == 1) {
+                deleteEntry(state, removed.single(), updated.currentIndex, originalIds)
+                return@transactionWithResult updated
+            }
+            val original = originalIds?.mapNotNull { order.positions[QueueEntryId(it)]?.let(order.entries::get) }
+                ?: order.entries
+            replaceQueueEntries(updated, original.mapIndexed { index, entry ->
+                StoredQueueEntry(entry, index.toLong(), order.positions.getValue(entry.queueEntryId).toLong())
+            })
+            updated
         }
-        val removeIndex = active.indexOfFirst { it.entry.queueEntryId == queueEntryId }
-        if (removeIndex < 0) return state
-        val oldCurrentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId
-        val remainingActive = active.filterNot { it.entry.queueEntryId == queueEntryId }
-        val currentEntryId = if (oldCurrentEntryId == queueEntryId) {
-            remainingActive.getOrNull(removeIndex)?.entry?.queueEntryId
-                ?: remainingActive.lastOrNull()?.entry?.queueEntryId
-        } else {
-            oldCurrentEntryId
+    }
+
+    private fun deleteEntry(state: QueueState, id: QueueEntryId, currentIndex: Int?, original: List<String>?) {
+        val queries = database.queueQueries
+        val server = state.serverId.value
+        check(queries.deleteQueueEntry(server, id.value).value == 1L)
+        // Fill the vacant position first in each unique order. Unshuffled, place closes both gaps.
+        for (index in state.order.positions.getValue(id) + 1 until state.entries.size) {
+            place(state, state.entries[index], index - 1)
         }
-        val original = selectByOriginalPosition(serverId)
-            .filterNot { it.entry.queueEntryId == queueEntryId }
-            .mapIndexed { index, row -> row.copy(originalPosition = index.toLong()) }
-        val playbackPositions = remainingActive.mapIndexed { index, row ->
-            row.entry.queueEntryId to index.toLong()
-        }.toMap()
-        val rewritten = original.map { row ->
-            row.copy(playbackPosition = checkNotNull(playbackPositions[row.entry.queueEntryId]))
+        if (original != null) {
+            for (index in original.indexOf(id.value) + 1 until original.size) {
+                check(queries.moveOriginalQueueEntry(index.toLong() - 1, server, original[index]).value == 1L)
+            }
         }
-        rewriteQueue(
-            serverId,
-            rewritten,
-            currentEntryId,
-            state.repeatMode,
-            state.shuffleState,
-        )
-        return load(serverId)
+        if (currentIndex != state.currentIndex) {
+            check(queries.updateQueuePosition(currentIndex?.toLong(), server).value == 1L)
+        }
+    }
+
+    private fun replaceQueueEntries(state: QueueState, stored: List<StoredQueueEntry>) {
+        database.queueQueries.deleteQueueEntries(state.serverId.value)
+        stored.forEach { row ->
+            insertEntry(state.serverId, row.entry, row.originalPosition, row.playbackPosition)
+        }
+        updateState(state)
     }
 
     /**
@@ -471,32 +491,24 @@ internal class PersistentQueueStore(
      * its identity, so the current index follows it rather than staying on a number.
      */
     fun move(serverId: ServerId, queueEntryId: QueueEntryId, toIndex: Int): QueueState {
-        val state = loadActive()?.takeIf { it.serverId == serverId } ?: load(serverId)
-        val from = requireNotNull(state.order.positions[queueEntryId]) { "Unknown queue entry" }
-        require(toIndex in state.entries.indices) { "Move target outside the queue" }
-        if (from == toIndex) return state
-        val step = if (from < toIndex) 1 else -1
-        val queries = database.queueQueries
-        fun place(index: Int, position: Int) {
-            val id = state.entries[index].queueEntryId.value
-            val changed = if (state.shuffleState == QueueShuffleState.Enabled) {
-                queries.moveShuffledQueueEntry(position.toLong(), serverId.value, id)
-            } else {
-                queries.moveQueueEntry(position.toLong(), serverId.value, id)
-            }
-            check(changed.value == 1L)
-        }
         write {
             database.transaction {
+                val state = load(serverId)
+                val from = requireNotNull(state.order.positions[queueEntryId]) { "Unknown queue entry" }
+                require(toIndex in state.entries.indices) { "Move target outside the queue" }
+                if (from == toIndex) return@transaction
+                val step = if (from < toIndex) 1 else -1
+                val queries = database.queueQueries
+                fun placeAt(index: Int, position: Int) = place(state, state.entries[index], position)
                 // Both positions are unique. Park the lifted entry just past the end,
                 // then fill the gap one neighbour at a time before putting it down.
-                place(from, state.entries.size)
+                placeAt(from, state.entries.size)
                 var gap = from
                 while (gap != toIndex) {
-                    place(gap + step, gap)
+                    placeAt(gap + step, gap)
                     gap += step
                 }
-                place(from, toIndex)
+                placeAt(from, toIndex)
                 state.currentIndex?.let { current ->
                     val moved = when {
                         current == from -> toIndex
@@ -508,6 +520,58 @@ internal class PersistentQueueStore(
             }
         }
         return loadActive()?.takeIf { it.serverId == serverId } ?: load(serverId)
+    }
+
+    fun moveAll(serverId: ServerId, queueEntryIds: Set<QueueEntryId>, beforeEntryId: QueueEntryId?) = write {
+        database.transaction {
+            val state = load(serverId)
+            val first = state.currentIndex?.plus(1) ?: 0
+            val (moved, rest) = state.entries.drop(first).partition { it.queueEntryId in queueEntryIds }
+            require(moved.isNotEmpty()) { "No upcoming queue entries to move" }
+            val gap = if (beforeEntryId == null) {
+                rest.indexOfFirst { it.addedBy == QueueAddedBy.Autoplay }.takeIf { it >= 0 } ?: rest.size
+            } else {
+                rest.indexOfFirst { it.queueEntryId == beforeEntryId }.also { require(it >= 0) }
+            }
+            moveBlock(state, first, moved, rest, gap)
+        }
+    }
+
+    /** A shared queue names the new order of the songs both listeners have. */
+    fun arrangeUpcoming(serverId: ServerId, queueEntryIds: List<QueueEntryId>) = write {
+        database.transaction {
+            val state = load(serverId)
+            val first = state.currentIndex?.plus(1) ?: 0
+            val upcoming = state.entries.drop(first).associateBy(QueueEntry::queueEntryId).toMutableMap()
+            val moved = queueEntryIds.mapNotNull { upcoming.remove(it) }
+            moveBlock(state, first, moved, upcoming.values.toList(), gap = 0)
+        }
+    }
+
+    private fun moveBlock(state: QueueState, first: Int, moved: List<QueueEntry>, rest: List<QueueEntry>, gap: Int) {
+        if (moved.indices.all { state.entries[first + gap + it] == moved[it] }) return
+        // Park the lifted rows beyond both unique position ranges. Close gaps to the left
+        // from the front, and open gaps to the right from the back.
+        moved.forEachIndexed { index, entry -> place(state, entry, state.entries.size + index) }
+        for (index in 0 until gap) {
+            val target = first + index
+            if (state.entries[target] != rest[index]) place(state, rest[index], target)
+        }
+        for (index in rest.lastIndex downTo gap) {
+            val target = first + moved.size + index
+            if (state.entries[target] != rest[index]) place(state, rest[index], target)
+        }
+        moved.forEachIndexed { index, entry -> place(state, entry, first + gap + index) }
+    }
+
+    private fun place(state: QueueState, entry: QueueEntry, position: Int) {
+        val queries = database.queueQueries
+        val changed = if (state.shuffleState == QueueShuffleState.Enabled) {
+            queries.moveShuffledQueueEntry(position.toLong(), state.serverId.value, entry.queueEntryId.value)
+        } else {
+            queries.moveQueueEntry(position.toLong(), state.serverId.value, entry.queueEntryId.value)
+        }
+        check(changed.value == 1L)
     }
 
     /**
@@ -560,15 +624,28 @@ internal class PersistentQueueStore(
     }
 
     fun setCurrentIndex(serverId: ServerId, currentIndex: Int?): QueueState {
+        val entryId = currentIndex?.let { load(serverId).entries[it].queueEntryId }
+        return setCurrentEntry(serverId, entryId) ?: load(serverId)
+    }
+
+    fun setCurrentEntry(serverId: ServerId, entryId: QueueEntryId?): QueueState? {
         val writes = QueueTableWrites.current()
         val cached = activeRead?.takeIf { it.writes == writes && it.state?.serverId == serverId }?.state
         var committed = false
         val updated = write {
             database.transactionWithResult {
-                val current = cached?.takeIf { QueueTableWrites.current() == writes }
-                val state = (current ?: load(serverId)).copy(currentIndex = currentIndex)
-                if (current == null) database.queueQueries.insertQueueStateIfMissing(serverId.value)
-                check(database.queueQueries.updateQueuePosition(currentIndex?.toLong(), serverId.value).value == 1L)
+                val queries = database.queueQueries
+                val position = entryId?.let {
+                    queries.selectQueueEntryPosition(serverId.value, it.value).executeAsOneOrNull()
+                        ?: return@transactionWithResult null
+                }
+                val current = cached?.takeIf {
+                    QueueTableWrites.current() == writes &&
+                        (entryId == null || it.order.positions[entryId] == position?.toInt())
+                }
+                val state = (current ?: load(serverId)).copy(currentIndex = position?.toInt())
+                if (current == null && entryId == null) queries.insertQueueStateIfMissing(serverId.value)
+                check(queries.updateQueuePosition(position, serverId.value).value == 1L)
                 afterCommit { committed = true }
                 state
             }
@@ -679,16 +756,7 @@ internal class PersistentQueueStore(
                         station?.nextOffset?.toLong(), repeatBefore, serverId.value,
                     )
                 }
-                database.queueQueries.deleteQueueEntries(serverId.value)
-                stored.forEach { row ->
-                    insertEntry(
-                        serverId,
-                        row.entry,
-                        row.originalPosition,
-                        row.playbackPosition,
-                    )
-                }
-                updateState(state)
+                replaceQueueEntries(state, stored)
                 if (activate) database.queueQueries.activateQueue(serverId.value)
             }
         }

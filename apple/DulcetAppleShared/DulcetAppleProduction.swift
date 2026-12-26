@@ -1552,13 +1552,22 @@ private final class DulcetCoreWindowListener: NSObject, AppleLibraryWindowListen
 
 private final class DulcetCoreSearchListener: NSObject, AppleLibrarySearchListener, @unchecked Sendable {
     private let handler: @MainActor (DulcetReaderSearchPublication) -> Void
+    private let lock = NSLock()
+    private var prepared: [Int32: DulcetReaderSearchPublication] = [:]
 
     init(handler: @escaping @MainActor (DulcetReaderSearchPublication) -> Void) {
         self.handler = handler
     }
 
-    func onSearchPublication(publication: AppleLibrarySearchPublication) {
+    func prepareSearchPublication(publication: AppleLibrarySearchPublication) {
         let copy = DulcetCoreLibraryReader.copy(publication)
+        lock.withLock { prepared[publication.sequence] = copy }
+    }
+
+    func onSearchPublication(publication: AppleLibrarySearchPublication) {
+        // A subscription opened on a closed client gets an empty answer without visiting the reader.
+        let copy = lock.withLock { prepared.removeValue(forKey: publication.sequence) }
+            ?? DulcetCoreLibraryReader.copy(publication)
         MainActor.assumeIsolated { handler(copy) }
     }
 }

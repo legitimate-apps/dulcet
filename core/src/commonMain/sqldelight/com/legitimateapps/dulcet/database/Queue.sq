@@ -57,6 +57,9 @@ WHERE server_id = ?;
 updateQueuePosition:
 UPDATE queue_state SET current_position = ? WHERE server_id = ?;
 
+selectQueueEntryPosition:
+SELECT playback_position FROM queue_entry WHERE server_id = ? AND queue_entry_id = ?;
+
 selectQueueState:
 SELECT current_position, repeat_mode, shuffle_enabled,
   station_source, station_id, station_title, station_session, station_next_offset
@@ -86,6 +89,16 @@ WHERE server_id = ?;
 deleteQueueEntries:
 DELETE FROM queue_entry
 WHERE server_id = ?;
+
+deleteQueueEntry:
+DELETE FROM queue_entry WHERE server_id = ? AND queue_entry_id = ?;
+
+selectOriginalQueueOrder:
+SELECT queue_entry_id FROM queue_entry WHERE server_id = ? ORDER BY original_position;
+
+moveOriginalQueueEntry:
+UPDATE queue_entry SET original_position = ?
+WHERE server_id = ? AND queue_entry_id = ?;
 
 insertQueueEntry:
 INSERT INTO queue_entry(

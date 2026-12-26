@@ -704,11 +704,10 @@ internal class PlaybackQueueController(
     private fun removeUpcomingAutoplay(serverId: ServerId) {
         val state = queues.load(serverId)
         val current = state.currentIndex ?: -1
-        state.entries.drop(current + 1)
+        val removed = state.entries.drop(current + 1)
             .filter { it.addedBy == QueueAddedBy.Autoplay }
-            .forEach {
-                queues.remove(serverId, it.queueEntryId)
-            }
+            .mapTo(mutableSetOf(), QueueEntry::queueEntryId)
+        if (removed.isNotEmpty()) queues.removeAll(serverId, removed)
     }
 
     /** Moves an entry to [toIndex] in the listener-visible order. The current session continues. */
@@ -719,19 +718,31 @@ internal class PlaybackQueueController(
         return editedTransition()
     }
 
+    fun moveAll(queueEntryIds: Set<QueueEntryId>, beforeEntryId: QueueEntryId?): PlaybackQueueTransition {
+        val serverId = queues.activeServerId() ?: return emptyTransition()
+        queues.moveAll(serverId, queueEntryIds, beforeEntryId)
+        skippedPastFailures.clear()
+        return editedTransition()
+    }
+
+    fun arrangeUpcoming(queueEntryIds: List<QueueEntryId>): PlaybackQueueTransition {
+        val serverId = queues.activeServerId() ?: return emptyTransition()
+        queues.arrangeUpcoming(serverId, queueEntryIds)
+        skippedPastFailures.clear()
+        return editedTransition()
+    }
+
     /**
      * Removes a queue entry that is not playing. Removing the current entry is refused rather than
      * interpreted: it would either stop the music or silently start something, and a listener who
      * wants either has Next and Pause.
      */
-    fun remove(queueEntryId: QueueEntryId): PlaybackQueueTransition {
+    fun remove(queueEntryId: QueueEntryId): PlaybackQueueTransition = removeAll(setOf(queueEntryId))
+
+    fun removeAll(queueEntryIds: Set<QueueEntryId>): PlaybackQueueTransition {
         val serverId = queues.activeServerId() ?: return emptyTransition()
-        val state = queues.load(serverId)
-        val current = state.currentIndex?.let(state.entries::get)
-        require(current?.queueEntryId != queueEntryId) { "The current entry cannot be removed" }
-        require(state.entries.any { it.queueEntryId == queueEntryId }) { "Unknown queue entry" }
+        requireNotNull(queues.removeAll(serverId, queueEntryIds)) { "No removable queue entries" }
         skippedPastFailures.clear()
-        queues.remove(serverId, queueEntryId)
         return editedTransition()
     }
 
@@ -1449,7 +1460,7 @@ internal class PlaybackQueueController(
         pausedStartAttempt = null
         val state = queues.loadActive()
         if (preload == null || state == null) return PlaybackQueueTransition(snapshot(), null, effects)
-        state.order.positions[preload.queueEntryId]?.let { queues.setCurrentIndex(state.serverId, it) }
+        queues.setCurrentEntry(state.serverId, preload.queueEntryId)
         // The handover is a start from the top (§15.5): clear the item's saved position after
         // the outgoing session's own write, as beginSession does, so a relaunch cannot restore it.
         return PlaybackQueueTransition(
@@ -1601,7 +1612,7 @@ internal class PlaybackQueueController(
     ): PlaybackQueueTransition {
         val entry = state.entries[index]
         if (!allowUnavailableCurrent && !canPlayItem(entry.providerItemId)) return emptyTransition(priorEffects)
-        queues.setCurrentIndex(state.serverId, index)
+        queues.setCurrentEntry(state.serverId, entry.queueEntryId) ?: return emptyTransition(priorEffects)
         val transition = beginSession(entry, replacingQueue = false, travel = travel, resume = resume,
             allowUnavailableCurrent = allowUnavailableCurrent)
         return transition.copy(effects = priorEffects + transition.effects)

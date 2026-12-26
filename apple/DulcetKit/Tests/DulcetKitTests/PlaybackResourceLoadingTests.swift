@@ -509,6 +509,30 @@ extension PlaybackResourceLoadingTests {
     }
 
     @Test
+    func aCut503KeepsTheServersWaitWithoutReportingTheAddress() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
+        let log = ScriptedRequestLog()
+        ScriptedPlaybackURLProtocol.install { request in
+            guard log.record(request) == 2 else { return partialAnswer() }
+            return .endedByLostConnection(status: 503, headers: [
+                "Content-Type": "text/plain", "Content-Length": "100", "Retry-After": "90"
+            ], body: Data("maintenance".utf8))
+        }
+        let authorizer = RouteFeedbackAuthorizer(url: URL(string: "https://source.invalid/stream")!, holdFeedback: false)
+        let validator = ShortBodyValidator(verdict: .accepted(contentInformation: .init(contentLength: 960, supportsByteRanges: true)))
+        let resource = DulcetURLSessionPlaybackResource(expectedContainer: .mp3, authorizer: authorizer,
+            validator: validator, redirectEvaluator: PreparedRouteEvaluator(current: true),
+            sessionConfiguration: configuration, transportRetry: fastRide)
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        let outcome = await load(resource, range: .init(start: 100, endInclusive: 195))
+        #expect(authorizer.reported == nil)
+        #expect(log.observed.count == 2)
+        guard case let .failed(error, _) = outcome else { Issue.record("the refusal reached the player"); return }
+        #expect(error == .serverBusy(retryAfter: 90))
+    }
+
+    @Test
     func busyResponsesSpendTheSameTransportBudget() async {
         let log = ScriptedRequestLog()
         let resource = ridingResource(policy: .init(delays: [1], budget: 1.5), log: log) { number in
@@ -600,6 +624,33 @@ extension PlaybackResourceLoadingTests {
         }
         #expect(data == first + second + last)
         #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=160-195"])
+    }
+
+    @Test(arguments: [
+        ("Mon, 01 Jun 2026 00:00:00 GMT", "Tue, 02 Jun 2026 00:00:00 GMT"),
+        ("Mon, 01 Jun 2026 00:00:00 GMT", nil),
+        (nil, "Tue, 02 Jun 2026 00:00:00 GMT")
+    ] as [(String?, String?)])
+    func aChangedLastModifiedRestartsTheRange(first: String?, next: String?) async {
+        let log = ScriptedRequestLog()
+        let replacement = Data(repeating: 2, count: 96)
+        let resource = ridingResource(log: log) { number in
+            let start = number == 3 ? 140 : 100
+            var headers = ["Content-Type": "audio/mpeg", "Content-Range": "bytes \(start)-195/960",
+                           "Content-Length": String(196 - start), "ETag": "W/\"weak\""]
+            headers["Last-Modified"] = number == 2 ? first : next
+            if number == 2 {
+                return .endedByLostConnection(status: 206, headers: headers, body: Data(repeating: 1, count: 40))
+            }
+            return .response(status: 206, headers: headers, body: Data(replacement.suffix(196 - start)))
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        guard case let .loaded(data, _) = await load(resource, range: .init(start: 100, endInclusive: 195)) else {
+            Issue.record("the replacement did not load")
+            return
+        }
+        #expect(log.observed == ["bytes=0-2", "bytes=100-195", "bytes=140-195", "bytes=100-195"])
+        #expect(data == replacement)
     }
 
     @Test
@@ -1481,7 +1532,7 @@ private final class ChunkedMediaServer: @unchecked Sendable {
                     completion: .contentProcessed { _ in connection.cancel() })
                 return
             }
-            let retryAfter = status == 429 ? "Retry-After: 7\r\n" : ""
+            let retryAfter = status == 429 || status == 503 ? "Retry-After: 7\r\n" : ""
             var wire = Data("HTTP/1.1 \(status) Response\r\n\(retryAfter)Content-Type: audio/mpeg\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".utf8)
             if ending == .completeWithExtensionsAndTrailers || ending == .incompleteTrailers {
                 wire.append(Data("3;first=chunk\r\nID3\r\n\(String(Self.body.count - 3, radix: 16));last=chunk\r\n".utf8))
@@ -1720,7 +1771,7 @@ struct PlaybackRouteAttemptFeedbackTests {
         #expect(capture.cancelled, "A late selector callback cannot revive a cancelled native load")
     }
 
-    @Test(arguments: [401, 403, 429])
+    @Test(arguments: [401, 403, 429, 503])
     func answeredSemanticFailureNeverCyclesAliasesEvenWhenItsBodyIsLost(status: Int) async throws {
         let server = try ChunkedMediaServer(ending: .midChunk, status: status)
         defer { server.stop() }
@@ -1769,8 +1820,8 @@ private final class RouteFeedbackAuthorizer: DulcetPlaybackRequestAuthorizing,
 private final class SemanticRefusalValidator: DulcetPlaybackResponseValidating, @unchecked Sendable {
     func validate(response: DulcetPlaybackHTTPResponse, expectedContainer: DulcetAudioContainer,
         requestedRange: DulcetPlaybackByteRange, requiresAudioSignature: Bool) -> DulcetPlaybackResponseValidation {
-        #expect([401, 403, 429].contains(response.statusCode), "Actual strict socket response must reach semantic validation")
-        if response.statusCode == 429 { #expect(response.retryAfter == "7") }
+        #expect([401, 403, 429, 503].contains(response.statusCode), "Actual strict socket response must reach semantic validation")
+        if response.statusCode == 429 || response.statusCode == 503 { #expect(response.retryAfter == "7") }
         let failure: DulcetPlaybackFailure = response.statusCode == 401 ? .authentication : response.statusCode == 403 ? .forbidden : .serverBusy(retryAfter: 7)
         return .rejected(error: failure, refreshReason: nil)
     }

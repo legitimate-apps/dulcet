@@ -7,6 +7,11 @@ struct DulcetMacQueueChoice {
     var rows: Set<DulcetQueueEntryID> = []
     var hasKeyboard = false
 
+    func menuEntries(for entry: DulcetQueueEntry, in model: DulcetUpNextModel) -> [DulcetQueueEntry] {
+        guard rows.count > 1, rows.contains(entry.id) else { return [entry] }
+        return (model.upcoming + model.autoplay).filter { rows.contains($0.id) }
+    }
+
     func surface(of row: DulcetQueueEntryID) -> DulcetTrackRowSurface {
         !rows.contains(row) ? .window : hasKeyboard ? .selection : .unfocusedSelection
     }
@@ -31,7 +36,7 @@ struct DulcetMacQueueMenu: View {
             Section {
                 Button(DulcetQueueStrings.removeFromQueue, systemImage: "minus.circle") {
                     DulcetHaptic.remove.play()
-                    entries.forEach { onEdit(.remove($0.id)) }
+                    onEdit(.removeEntries(entries.map(\.id)))
                 }
             }
             .dulcetMenuGlyphs()

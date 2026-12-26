@@ -333,8 +333,10 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
                 }
                 if isTryingKept {
                     if parser.status < 200, !eof, error == nil { receive(); return }
-                    // Whatever isn't this piece, a refusal too, is asked for again on a connection of its own.
-                    guard let piece, parser.isPiece(of: piece) else { lost(URLError(.networkConnectionLost)); return }
+                    guard parser.isBusy || piece.map({ parser.isPiece(of: $0) }) == true else {
+                        lost(URLError(.networkConnectionLost))
+                        return
+                    }
                     isTryingKept = false
                     refreshIdleTimeout()
                 }
@@ -349,10 +351,10 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
                     finish(error: nil)
                 } else { receive() }
             } catch {
-                if isTryingKept { lost(URLError(.networkConnectionLost)); return }
+                if isTryingKept, !parser.isBusy { lost(URLError(.networkConnectionLost)); return }
                 // A complete refusal header is authoritative even if its body is malformed or cut.
                 // URLSession can discard response metadata when a protocol reports an immediate error.
-                if parser.validatedHeaders, [401, 403, 429].contains(parser.status) { deliverReceivedBytes() }
+                if parser.validatedHeaders, [401, 403].contains(parser.status) || parser.isBusy { deliverReceivedBytes() }
                 if !finished { finish(error: URLError(.networkConnectionLost)) }
             }
         }
@@ -406,7 +408,7 @@ final class DulcetStrictMediaURLProtocol: URLProtocol, @unchecked Sendable {
         withTakenPorts.forEach { $0.close() }
         withTakenPorts = []
         guard notify else { return }
-        if let error { client?.urlProtocol(self, didFailWithError: error) }
+        if let error, !deliveredResponse || !parser.isBusy { client?.urlProtocol(self, didFailWithError: error) }
         else { client?.urlProtocolDidFinishLoading(self) }
     }
 }
@@ -424,6 +426,10 @@ private struct StrictMediaHTTPParser {
     var body = Data()
     var complete: Bool { if case .done = framing { true } else { false } }
     func header(_ name: String) -> String? { headers.first { $0.key.lowercased() == name }?.value }
+    var isBusy: Bool {
+        guard validatedHeaders else { return false }
+        return status == 429 || (status == 503 && TimeInterval.parsedRetryAfter(header("retry-after"), now: Date()) != nil)
+    }
     private enum Invalid: Error { case framing }
     /// The answer is [piece] or its beginning, and says how long it is.
     func isPiece(of piece: ClosedRange<Int>) -> Bool {

@@ -1905,8 +1905,8 @@ default. The preference is:
   quality, the lighter one is dropped and the playing one goes on.
   Only a track-owned failure of the Automatic MP3 retries the original, once in the same
   listen at the saved position. Connection and account failures retain normal recovery.
-  A foreground 429 waits Retry-After, capped at ten seconds per wait within the transport
-  retry budget. Pause stops polling until Play. Skip, stop and sign-out cancel the wait. Record delivered format
+  A foreground read honours a busy server's `Retry-After` within the transport retry budget (§12.9).
+  Pause stops polling until Play. Skip, stop and sign-out cancel the wait. Record delivered format
   and range support before handing bytes to the decoder. The controller decides seekability
   for both the app and remote controls. Prefer downloads. An online
   original request excludes lighter cache entries. Cache only complete validated representations
@@ -2241,10 +2241,13 @@ Listing route and interruption events is not a policy. The normative policy:
   15 s through 10 minutes, then every 60 s until 30 minutes have passed since the first loss on the
   monotonic clock (never persisted; a try already under way can still run to the request timeout).
   Finding none of the server's addresses ready is such a loss too, and so is a gateway that could not reach
-  the server (502–504, 520–524, 530) unless its body is JSON or XML: the song keeps what it has. A returning network
-  or path/topology change wakes any waiting or in-flight read immediately so the same item
+  the server (502–504, 520–524, 530) unless its body is JSON or XML. A 503 with a usable `Retry-After`
+  counts as busy like a 429 (§16.14), even if the body is cut short, unless its envelope reports an
+  authentication error. Neither refusal counts against the address. A foreground read waits at least
+  the requested interval or returns `Server.Busy` if it would exceed the remaining transport budget.
+  A returning network or path/topology change wakes a connectivity retry immediately so the same item
   resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
-  meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
+  meanwhile the engine shows buffering once buffered audio runs out. Any other refusal, rejected
   redirect, validation failure, or TLS/certificate error (`NSURLError` server-certificate family
   and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcode without such
   a tag is never asked again, and a stream that has answered no read fails at once. A connection cut during the
@@ -5377,6 +5380,9 @@ itself is retried by itself:
   - a gateway status with no envelope: 502, 503 or 504, or a CDN's origin error (520–524, 530).
     This is typically a reverse proxy's own page while the server behind it restarts. It is named by
     its status, never as a malformed envelope or "not a Subsonic server";
+    A 503 that names a wait in `Retry-After` answers a read as a 429 does: `Server.Busy` with that
+    floor, unless its envelope carries an authentication error. A write answered so stays
+    `Server.HttpStatus(503)`, since it may have taken effect;
   - an error code the protocol does not define.
 
   The reconnect runs again after 2 s, the wait doubling to a cap of 60 s (both figures ASSUMED).
@@ -9033,6 +9039,15 @@ grey to black, and the count in the header is of the songs that play. A list sta
 only for a missing one whose turn it is. What is found later goes into the queue at its place in the list (`place`): behind the
 nearest song before it that came from the same list, or ahead of the nearest one after it. A queue started from something else
 meanwhile, or cleared, takes none of them. Such a song is never kept, downloaded, counted as the library's or put in a playlist.
+
+**2026-12-25: A server that restarts or asks for quiet is "not now" (§16.14, §18.6).** A 503 with `Retry-After` is
+`Server.Busy` for reads: an endpoint whose name begins with `get` or `search`, `ping`, `listenNow`, a stream's first answer
+and a cover. Writes keep their status. A gateway's own page (502, 503 or 504, or a CDN's 520 to 524 and 530) never makes a
+verified address invalid, and it stays known for the next choice of address. Each open list has a wait of its own, 2 s
+doubling to 60 s with `Retry-After` as the floor, and one timer wakes for the earliest one due. Covers that failed this way
+share one wait, lengthened only by the cover that tries first, and end it when no view needs them any more. A search keeps
+its answer from the device and asks again while the app is in front.
+
 **2026-12-25: Library mobile data and battery while locked and in the car (§16.11, §16.13, §16.14, §29.9, §29.10).**
 A network change while the phone's own screens are not in front still flushes waiting changes at once, but re-reads only
 what the car shows; phone pages are marked stale and revalidated when the app returns to the foreground, where the

@@ -657,11 +657,16 @@ class OfflineLibraryPolicyTest {
             engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
             assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId, metadata())).record
         }
+        val kept = rows.last()
+        FileSystem.SYSTEM.write(engine.files.mixPath(kept)) { write(AUDIO) }
         policy.setProtectedIdentities(rows.map { it.identity }.toSet())
         policy.releaseExplicitDownloads("a", listOf("playing", "kept"))
         policy.markCacheAccess(rows.first().identity, 2)
         assertIs<OfflinePlaybackPlanResult.NotDownloaded>(policy.offlinePlaybackPlan("a", "playing", 2))
-        engine.enqueue(request("kept"))
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(engine.offlinePlaybackPlan(kept.identity))
+        engine.prepareManualRetryIfNeeded(kept.identity, 2)
+        assertEquals(kept.downloadId, engine.enqueue(request("kept")).downloadId)
+        assertEquals(AUDIO.size.toLong(), engine.files.mixBytes(kept))
         assertIs<OfflinePlaybackPlanResult.Available>(policy.offlinePlaybackPlan("a", "kept", 2))
         assertEquals(setOf("kept"), OnDeviceMedia.trackSets(database.database, "a", null, null).local)
         assertEquals(setOf("kept"), OnDeviceMedia.localTracks(database.database, "a", null, null, setOf("playing", "kept")))

@@ -1408,6 +1408,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             let addsToAQueue = playbackController?.currentPresentation.nowPlaying != nil
             if !editor.edit(intent) {
                 if case .move = intent { return }
+                if case .moveEntries = intent { return }
                 // Said out loud on the next publication: a swipe or a drag that changed nothing
                 // must not look as if it worked.
                 refusedQueueEdits += 1

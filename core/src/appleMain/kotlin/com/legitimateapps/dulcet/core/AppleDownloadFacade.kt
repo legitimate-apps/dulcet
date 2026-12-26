@@ -438,6 +438,16 @@ public class AppleDownloadClient(
             row.state == DownloadState.Downloading && !policy.isCacheOnly(row.identity)
     } catch (_: Throwable) { false }
 
+    public fun releasePreparedDownload(downloadIdentifier: String) {
+        try {
+            val policy = requireNotNull(engine)
+            val row = policy.record(DownloadId(downloadIdentifier)) ?: return
+            if (row.identity.serverId == account.providerInstanceId && row.state == DownloadState.Downloading) {
+                policy.pauseForUnmeteredNetwork(row.downloadId, null, row.updatedAtWallClock)
+            }
+        } catch (_: Throwable) { }
+    }
+
     public fun ownsDownloadTask(downloadIdentifier: String): Boolean = try {
         database?.database?.downloadsQueries?.selectDownloadById(downloadIdentifier)
             ?.executeAsOneOrNull()?.server_id == account.providerInstanceId
@@ -462,6 +472,18 @@ public class AppleDownloadClient(
             val anchor = canonicalConnectionBase(account.normalizedBaseUrl, allowHttp = true)
             ConnectionResourcePolicy.resolve(anchor, url) != null
         }
+    } catch (_: Throwable) { false }
+
+    public fun matchesInterruptedDownload(downloadIdentifier: String, credentialGeneration: Long, routeBaseUrl: String): Boolean = try {
+        requireReconciled()
+        val policy = requireNotNull(engine)
+        val row = policy.record(DownloadId(downloadIdentifier)) ?: return false
+        val base = if (connectionsEnrolled) {
+            restoredRequestRouteBase(routeBaseUrl) ?: return false
+        } else account.normalizedBaseUrl
+        row.identity.serverId == account.providerInstanceId && row.credentialGeneration == credentialGeneration &&
+            row.state == DownloadState.Interrupted && !policy.isCacheOnly(row.identity) &&
+            MediaBindingIdentity.sameEndpoint(base, routeBaseUrl)
     } catch (_: Throwable) { false }
 
     public val acceptedServerIdentity: String?
@@ -1208,10 +1230,16 @@ public class AppleDownloadClient(
         routeBaseUrl: String, routeGeneration: Long, routeAttemptGeneration: Long,
         completion: () -> Unit,
     ): AppleDownloadOperation = AppleDownloadOperationImpl(scope) {
-        ConnectionRouteRegistry.reportCapturedFailure(account.normalizedBaseUrl, account.username,
-            routeBaseUrl, routeGeneration, routeAttemptGeneration)
-        completion()
+        try {
+            ConnectionRouteRegistry.reportCapturedFailure(account.normalizedBaseUrl, account.username,
+                routeBaseUrl, routeGeneration, routeAttemptGeneration)
+        } finally {
+            completion()
+        }
     }
+
+    public val selectedDownloadRoute: String?
+        get() = ConnectionRouteRegistry.leaseFor(account.normalizedBaseUrl, account.username)?.baseUrl
 
     /** Every redirect stays under the lease captured by this task's preparation. */
     public val connectionsEnrolled: Boolean
@@ -1461,6 +1489,7 @@ public class AppleDownloadClient(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) { null }
+                currentCoroutineContext().ensureActive()
                 answered = true
                 try { completion(result) } catch (_: Throwable) { }
             }

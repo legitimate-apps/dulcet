@@ -1594,7 +1594,7 @@ public final class DulcetPresentationStore {
     /// Play Next, Play Later, reorder, remove, clear upcoming, and jump to a queue row.
     public func editQueue(_ intent: DulcetQueueEditIntent) {
         switch intent {
-        case .move, .remove, .goOn, .place, .renewStation: break
+        case .move, .moveEntries, .removeEntries, .goOn, .place, .renewStation: break
         case .playNext, .playLater:
             if !hasPlayer && snapshot.playbackFailure?.queueEntryID == nil { playbackChoice += 1 }
         case .clearUpcoming, .jump: playbackChoice += 1

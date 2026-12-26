@@ -1034,7 +1034,21 @@ internal class LibraryReader(
 
     private val carVisible: Boolean get() = handles.any { it.forCar }
 
-    internal inner class ReadRetry {
+    // A page can close and reopen on another handle before the server's wait ends.
+    private data class BusyRead(val error: DomainError.Server.Busy, val until: ComparableTimeMark)
+    private val busyReads = mutableMapOf<LibraryQuery, BusyRead>()
+
+    internal inner class ReadRetry(private val list: LibraryQuery? = null) {
+        private val hold: BusyRead?
+            get() = list?.let { busyReads[it] }?.takeUnless { it.until.hasPassedNow() }
+
+        val busy: DomainError.Server.Busy? get() = hold?.error
+
+        /** An answer ends the wait, also one that a person asked for before it was over. */
+        fun answered() {
+            list?.let { busyReads.remove(it) }
+        }
+
         var due: ComparableTimeMark? = null
             private set
         private var base = config.reconnectRetryInitialMillis
@@ -1046,8 +1060,18 @@ internal class LibraryReader(
                 due = null
                 base = config.reconnectRetryInitialMillis
             } else if (due == null || waitingFor !== error) {
-                val next = config.monotonic.markNow() + maxOf(base, floorMillis).milliseconds
-                due = maxOf(due ?: next, next)
+                val held = hold
+                if (held != null && held.error === error) {
+                    due = held.until
+                } else {
+                    val next = config.monotonic.markNow() + maxOf(base, floorMillis).milliseconds
+                    val until = maxOf(due ?: next, held?.until ?: next, next)
+                    due = until
+                    if (list != null && error is DomainError.Server.Busy) {
+                        busyReads.entries.removeAll { it.key !in owedListRereads && it.value.until.hasPassedNow() }
+                        busyReads[list] = BusyRead(error, until)
+                    }
+                }
             }
             waitingFor = error
             if (due != null) scheduleFailedReads()
@@ -1074,6 +1098,7 @@ internal class LibraryReader(
             if (foreground) {
                 if (retryOutboxes) outboxRetry.due?.let { add(it) }
                 myLibraryRetry.due?.let { add(it) }
+                for (query in owedListRereads) busyReads[query]?.let { add(it.until) }
             }
             for (handle in handles) {
                 if (foreground || handle.forCar) handle.retry.due?.let { add(it) }
@@ -1090,6 +1115,13 @@ internal class LibraryReader(
                 retryOutboxes = false
                 if (canSend && busyFor() == null) flushOutboxes()
                 if (!retryOutboxes) outboxRetry.update(null)
+            }
+            if (foreground && online && !serverUnreachable) {
+                for (query in owedListRereads.toList()) {
+                    if (busyReads[query]?.until?.hasPassedNow() != true) continue
+                    owedListRereads -= query
+                    rereadList(query)
+                }
             }
             for (handle in visibleHandles()) {
                 if (!online || serverUnreachable) return@launch
@@ -1119,7 +1151,8 @@ internal class LibraryReader(
      */
     fun setForeground(foreground: Boolean) {
         checkConfined()
-        if (foreground && !this.foreground) ConnectionNetworkEvents.recheckRequested()
+        val returning = foreground && !this.foreground
+        if (returning) ConnectionNetworkEvents.recheckRequested()
         this.foreground = foreground
         periodicEpoch?.cancel()
         periodicEpoch = null
@@ -1161,6 +1194,7 @@ internal class LibraryReader(
             if (asksAtOnce) suspectServerUnreachable()
         } else {
             scheduleFailedReads()
+            if (returning && online) retryFailedSearches?.invoke()
         }
         if (requestsOut > 0) watchSilence()
         watchScan()
@@ -1383,6 +1417,7 @@ internal class LibraryReader(
     }
 
     internal var localCollectionsChanged: (() -> Unit)? = null
+    internal var retryFailedSearches: (() -> Unit)? = null
     internal var localPlayabilityChanged: (() -> Unit)? = null
 
     /** The server answered after [serverUnreachable], while the reader stayed online: no reconnect follows. */
@@ -1466,8 +1501,10 @@ internal class LibraryReader(
         // back; dropped, the playlist the flush just wrote stays unknown here, and an edit of it — the
         // delete the person confirms of a playlist a lost create may have made — is refused as not
         // cached.
-        if (!online) {
+        // A detached window has no retry timer of its own. Keep the read here even if the page closes.
+        if (!online || busyReads[query]?.until?.hasPassedNow() == false) {
             owedListRereads += query
+            scheduleFailedReads()
             return
         }
         val open = visibleHandles().filter { it.query.serverList == query }
@@ -1484,8 +1521,7 @@ internal class LibraryReader(
     }
 
     /**
-     * The one-response lists [rereadList] could not re-read because the reader was offline, each
-     * owed once to the next successful reconnect.
+     * One-response lists [rereadList] owes when the reader reconnects or the server's wait ends.
      */
     private val owedListRereads = mutableSetOf<LibraryQuery>()
 
