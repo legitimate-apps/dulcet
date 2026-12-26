@@ -725,7 +725,8 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         controller.setNetworkExpensiveOrConstrained(false)
         try await assertBackgroundTasks(controller, count: tracks.count)
         server.releaseStreams()
-        try await waitUntil(timeout: .seconds(30), failureMessage: "the album did not finish") {
+        // The system takes the songs of a server it had to wait for six at a time, often 15 s apart: 2 to 88 s in all, whatever this app does.
+        try await waitUntil(timeout: .seconds(150), failureMessage: "the album did not finish") {
             tracks.allSatisfy { controller.status(for: $0.id) == .downloaded }
         }
     }
