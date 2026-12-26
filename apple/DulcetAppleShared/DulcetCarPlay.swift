@@ -416,22 +416,25 @@ private extension CPListTemplate {
 }
 
 /// A page's wait for its rows. A driver isn't left with a spinner: after five seconds the page says the
-/// server can't be reached, and it still fills when the rows come.
+/// server can't be reached, and it still fills when the rows come. Every new try would start the wait again, so
+/// the page doesn't go back to "Loading…" for one.
 @MainActor
 private final class DulcetCarPlayPatience {
     private var task: Task<Void, Never>?
+    private var gaveUp = false
 
     func wait(_ template: CPListTemplate, online: Bool) {
-        guard online else { end(); return template.sections.isEmpty ? template.sayUnreachable() : () }
-        guard task == nil else { return }
+        guard online else { return template.sections.isEmpty ? giveUp(template) : end() }
+        guard task == nil, !gaveUp else { return }
         template.wait()
-        task = Task { [weak template] in
+        task = Task { [weak self, weak template] in
             guard (try? await Task.sleep(for: .seconds(5))) != nil, let template, template.sections.isEmpty else { return }
-            template.sayUnreachable()
+            self?.giveUp(template)
         }
     }
 
-    func end() { task?.cancel(); task = nil }
+    func giveUp(_ template: CPListTemplate) { end(); gaveUp = true; template.sayUnreachable() }
+    func end() { task?.cancel(); task = nil; gaveUp = false }
 }
 
 /// A page can appear again before its one-shot observation has fired.
@@ -528,7 +531,7 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
         }
         let sections = model.sections, failed = model.hasFailed
         // Stations are made on the server as they play. A list that is open stays through a gap in the connection.
-        guard session.isOnline && !failed || shown != nil else { return template.sayUnreachable() }
+        guard session.isOnline && !failed || shown != nil else { return patience.giveUp(template) }
         guard let sections else { return patience.wait(template, online: true) }
         patience.end()
         guard sections.contains(where: { !$0.stations.isEmpty }) else { shown = nil; return template.say("No Stations Yet") }
@@ -713,7 +716,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                     template.clearList()
                     return template.say(reason.listMessage)
                 }
-                return template.sayUnreachable()
+                return patience.giveUp(template)
             }
             return template.say("Nothing here yet")
         }
