@@ -831,20 +831,25 @@ enum DulcetDownloadIndicator: Equatable {
     var isFailure: Bool { self == .failed }
 }
 
-#if os(macOS)
+#if os(macOS) || os(iOS)
 /// A row's menu button, there on every row as in Music: shown only under the pointer it left its column
 /// empty, and the times beside it looked out of line.
-struct DulcetMacRowMore<Items: View>: View {
+struct DulcetRowMore<Items: View>: View {
     let title: String
     let pair: DulcetRegisteredContrastPair
     let identifier: String
     @ViewBuilder let items: () -> Items
+#if os(macOS)
+    private let size = DulcetMetrics.macRowMoreButtonSize
+#else
+    private let size = DulcetMetrics.minimumTouchTarget
+#endif
 
     var body: some View {
         Menu(content: items) {
             Image(systemName: "ellipsis")
                 .font(.body)
-                .frame(width: DulcetMetrics.macRowMoreButtonSize, height: DulcetMetrics.macRowMoreButtonSize)
+                .frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
         // A plain button-style menu preserves SwiftUI label opacity when AppKit paints it.
@@ -1150,7 +1155,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                         itemTitle: track.title
                     )
                 }
-                DulcetMacRowMore(title: track.title, pair: drawnSurface.secondaryPair,
+                DulcetRowMore(title: track.title, pair: drawnSurface.secondaryPair,
                                  identifier: moreIdentifier) {
                     trackMenuItems
                 }

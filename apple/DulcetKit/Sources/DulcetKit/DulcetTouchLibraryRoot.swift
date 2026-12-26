@@ -5,6 +5,7 @@ import SwiftUI
 /// the music on the server, each under a heading that folds it.
 struct DulcetTouchLibraryRoot: View {
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Nothing was theirs when the page opened. The server's newest albums then stay for as long as the page
     /// does, so adding the first one doesn't take the others away.
     @State private var startedEmpty = false
@@ -67,23 +68,28 @@ struct DulcetTouchLibraryRoot: View {
 
     private func list(playlistCount: Int?, newest: DulcetLibraryWindow?, width: CGFloat) -> some View {
         List {
-            Section {
-                heading(.myLibrary, folds: .library)
-                if !store.foldedLists.contains(.library) {
-                    ForEach(shown(.myLibrary), id: \.self) { page in
-                        row(page.route(in: .myLibrary), count: page == .playlists && playlistCount != 0 ? playlistCount : nil)
-                    }
-                    if !(store.librarySession?.libraryDepth.pins.isEmpty ?? true) {
-                        DulcetPinnedLibraryItems()
-                            .padding(.top, DulcetSpacing.sm)
-                            .listRowSeparator(.hidden)
+            if width >= DulcetLibraryMetrics.compactWidthThreshold, !dynamicTypeSize.isAccessibilitySize {
+                HStack(alignment: .top, spacing: DulcetSpacing.xl) {
+                    column(.myLibrary, folds: .library, playlistCount: playlistCount)
+                    column(.server, folds: .server)
+                }
+                .listRowSeparator(.hidden)
+                if !store.foldedLists.contains(.library) { pinned }
+            } else {
+                Section {
+                    heading(.myLibrary, folds: .library)
+                    if !store.foldedLists.contains(.library) {
+                        ForEach(shown(.myLibrary), id: \.self) { page in
+                            row(page.route(in: .myLibrary), count: page == .playlists && playlistCount != 0 ? playlistCount : nil)
+                        }
+                        pinned
                     }
                 }
-            }
-            Section {
-                heading(.server, folds: .server)
-                if !store.foldedLists.contains(.server) {
-                    ForEach(shown(.server), id: \.self) { row($0.route(in: .server)) }
+                Section {
+                    heading(.server, folds: .server)
+                    if !store.foldedLists.contains(.server) {
+                        ForEach(shown(.server), id: \.self) { row($0.route(in: .server)) }
+                    }
                 }
             }
             if startedEmpty, let newest, newest.hasContent {
@@ -100,6 +106,43 @@ struct DulcetTouchLibraryRoot: View {
         .listStyle(.plain)
         .modifier(DulcetSystemScrollChrome())
         .dulcetRefreshable(store) { refresh() }
+    }
+
+    @ViewBuilder private var pinned: some View {
+        if !(store.librarySession?.libraryDepth.pins.isEmpty ?? true) {
+            DulcetPinnedLibraryItems()
+                .padding(.top, DulcetSpacing.sm)
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    /// One library's pages where both stand side by side. Buttons, because a list opens every link in a row at once.
+    private func column(_ place: DulcetLibraryPlace, folds list: DulcetMacSidebarSection.ID, playlistCount: Int? = nil) -> some View {
+        VStack(spacing: 0) {
+            heading(place, folds: list).padding(.bottom, DulcetSpacing.xs)
+            if !store.foldedLists.contains(list) {
+                ForEach(shown(place), id: \.self) { page in
+                    let route = page.route(in: place), name = DulcetLibraryRowName(route)
+                    let count = page == .playlists && playlistCount != 0 ? playlistCount ?? store.libraryCount(of: route) : store.libraryCount(of: route)
+                    Button { store.pushReaderPage(route) } label: {
+                        HStack(spacing: DulcetSpacing.xs) {
+                            Label(name.title, systemImage: name.symbol)
+                            Spacer(minLength: 0)
+                            if let count { Text(count, format: .number).monospacedDigit().dulcetForeground(.secondaryTextOnWindow) }
+                            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).dulcetForeground(.secondaryTextOnWindow)
+                                .accessibilityHidden(true)
+                        }
+                        .dulcetForeground(.primaryTextOnWindow)
+                        .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .dulcetRowButtonStyle()
+                    .accessibilityIdentifier(name.identifier)
+                    Divider()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     /// The pages there are right now, in the person's order.

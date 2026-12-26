@@ -65,6 +65,7 @@ struct DulcetMacPlayerTransport: View {
     /// The Mini Player puts more air between the buttons than the bar can.
     var spacing: CGFloat = 0
     var identifier = DulcetNowPlayingBar.identifier
+    private let openAccount = DulcetAccountOpener()
 
     private var player: DulcetNowPlaying? { store.snapshot.playbackFailed ? nil : store.snapshot.nowPlaying }
 
@@ -112,7 +113,9 @@ struct DulcetMacPlayerTransport: View {
     /// Try Again, Skip and Dismiss take the transport's place while the track has failed.
     @ViewBuilder private var failureActions: some View {
         let failure = store.snapshot.playbackFailure ?? .undescribed
-        if failure.canRetry {
+        if store.offersSignOutWhileRefused {
+            button("person.crop.circle", DulcetStrings.signInAgain, id: "sign-in-again", font: .title3) { openAccount(store) }
+        } else if failure.canRetry {
             button("arrow.clockwise", DulcetStrings.playbackRetry, id: "retry", font: .title3) {
                 store.sendPlaybackControl(.retry)
             }
@@ -221,7 +224,7 @@ private struct DulcetMacPlayerBarSong: View {
     private var player: DulcetNowPlaying? { store.snapshot.playbackFailed ? nil : store.snapshot.nowPlaying }
 
     var body: some View {
-        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : nil)
+        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot, waitsFor: isBuffering ? store.connectionTrouble : store.playbackFailureReason)
         let showsTimes = player != nil && (isHovering || isScrubbing)
         HStack(spacing: DulcetSpacing.xs) {
             if showsCover {

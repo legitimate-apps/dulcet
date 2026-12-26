@@ -94,8 +94,8 @@ public protocol DulcetStreamingConnecting: AnyObject {
     func orderStreamingServices(_ ids: [String]) async -> DulcetStreamingPage?
     func disconnectStreamingService(_ id: String) async -> DulcetStreamingPage?
     func callStreamingStep(_ call: DulcetStreamingCall) async -> DulcetStreamingStep?
-    /// Whom the person plays outside this server, for their own station. True once the server has it.
-    func sendPlayedElsewhere(_ artists: [String: Double]) async -> Bool
+    /// Whom and which songs the person plays outside this server, for their own station. True once the server has it.
+    func sendPlayedElsewhere(_ artists: [String: Double], songs: [DulcetPlayedElsewhere.Loved]) async -> Bool
     /// Where this account's own notes can be kept on the device.
     var streamingNotesKey: String { get }
 }
@@ -153,7 +153,7 @@ public final class DulcetStreamingServices {
         defer { isCounting = false }
         guard let library = await musicLibrary(), !library.isEmpty else { return }
         held.played.look(at: library, now: now)
-        guard await server.sendPlayedElsewhere(held.played.artists(of: library)) else { return }
+        guard await server.sendPlayedElsewhere(held.played.artists(of: library), songs: held.played.loved(of: library)) else { return }
         held.at = now
         notes.set(try? JSONEncoder().encode(held), forKey: key)
     }

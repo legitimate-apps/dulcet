@@ -34,7 +34,7 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
             subscriptions += subscription
             if (listeningTo !== session) {
                 listeningTo = session
-                session.myLibrary.addChangeListener { if (listeningTo === session) publishAll(session) }
+                session.myLibrary.addChangeListener { if (listeningTo === session) publishAll(session, onlyChanges = true) }
             }
             publish(session, subscription)
         }
@@ -129,16 +129,22 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
         reader.onSession { session -> if (subscription in subscriptions) publish(session, subscription) }
     }
 
-    private fun publishAll(session: LibraryReaderSession) {
-        subscriptions.toList().forEach { publish(session, it) }
+    /**
+     * [onlyChanges]: every song the player keeps or lets go of asks for this, and mostly nothing of My Library
+     * is different. The app copies the whole library for each publication, on its main thread.
+     */
+    private fun publishAll(session: LibraryReaderSession, onlyChanges: Boolean = false) {
+        subscriptions.toList().forEach { publish(session, it, onlyChanges) }
     }
 
-    private fun publish(session: LibraryReaderSession, subscription: AppleMyLibrarySubscription) {
+    private fun publish(session: LibraryReaderSession, subscription: AppleMyLibrarySubscription, onlyChanges: Boolean = false) {
         val publication = try {
             session.myLibrary.snapshot(subscription.sort).toApple(++sequence, session.reader)
         } catch (_: Throwable) {
             return
         }
+        if (onlyChanges && subscription.last?.let(publication::saysTheSameAs) == true) return
+        subscription.last = publication
         subscription.emit(publication)
     }
 }
@@ -159,6 +165,9 @@ public class AppleMyLibrarySubscription internal constructor(
     /** Reader thread only. */
     internal var sort: MyLibrarySort = initialSort
         private set
+
+    /** Reader thread only. */
+    internal var last: AppleMyLibraryPublication? = null
 
     /** Re-sorts: `recentlyAdded` or `alphabetical`. A new publication follows. */
     public fun setSort(sort: String) {
@@ -232,6 +241,11 @@ public class AppleMyLibraryPublication internal constructor(
         val entity = LibraryEntityKind.fromWireName(kind) ?: return "unknown"
         return snapshot.membership(entity.cacheKind, rawId, albumRawId).appleKind()
     }
+
+    /** The same library, and everything in it as playable as in [other]. */
+    internal fun saysTheSameAs(other: AppleMyLibraryPublication): Boolean = snapshot == other.snapshot &&
+        albums.map { it.playability } == other.albums.map { it.playability } &&
+        songs.map { it.playability to it.artistRawId } == other.songs.map { it.playability to it.artistRawId }
 
     /** How many songs of each album are members, by the album's id; music only downloaded here is not counted. */
     public val memberSongCounts: Map<String, Int> get() = snapshot.memberSongCounts

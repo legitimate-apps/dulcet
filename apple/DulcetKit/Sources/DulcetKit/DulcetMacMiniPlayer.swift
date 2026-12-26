@@ -68,7 +68,7 @@ public struct DulcetMacMiniPlayer: View {
     // MARK: The song
 
     private var song: some View {
-        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot)
+        let words = DulcetNowPlayingBarWords(snapshot: store.snapshot, waitsFor: store.playbackFailureReason)
         return VStack(spacing: DulcetSpacing.xs) {
             HStack(spacing: DulcetSpacing.sm) {
                 if !showsLargeCover { cover(size: DulcetMetrics.macMiniPlayerCoverSize) }

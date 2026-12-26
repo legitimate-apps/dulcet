@@ -2876,7 +2876,7 @@ private const val ROUTE_RECOVERY_RESTART_LIMIT = 5
 private const val STUCK_BUFFERING_TIMEOUT_MS = (AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS + 5 * 60 * 1_000L).toInt()
 
 private val ANDROID_PROFILE = PlaybackDeviceProfile("Dulcet", "Android", 1_411_200, 320_000,
-    listOf(DirectPlayAudioProfile(AudioContainer.entries, listOf("mp3", "aac", "flac", "opus", "vorbis", "pcm"), maxAudioChannels = 2)),
+    listOf(DirectPlayAudioProfile(PLAYABLE_CONTAINERS, listOf("mp3", "aac", "flac", "opus", "vorbis", "pcm"), maxAudioChannels = 2)),
     listOf(TranscodingAudioProfile(AudioContainer.Mp3, "mp3", maxAudioChannels = 2)))
 
 /** External boundaries only. Tests retain the real controller, engine, reducer and SQLDelight stores. */

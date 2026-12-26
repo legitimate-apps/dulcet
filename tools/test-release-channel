@@ -393,9 +393,13 @@ def without(document: dict, *path: str) -> dict:
 
 IOS_PROD = {**STAMPED, **IOS_ICONS, "CFBundleURLTypes": [], "LSRequiresIPhoneOS": True, "UIBackgroundModes": ["audio"], "UILaunchScreen": {},
             "MinimumOSVersion": "17.0", "UIDeviceFamily": [1, 2],
-            "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": True}}
+            "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": True},
+            "INIntentsSupported": ["INPlayMediaIntent"], "INSupportedMediaCategories": ["INMediaCategoryMusic"],
+            "NSSiriUsageDescription": "So you can ask Siri to play your music."}
 TV_DEV = {**STAMPED, **TV_ICONS, "UIBackgroundModes": ["audio"], "UIDeviceFamily": [3]}
 VALIDATIONS = [
+    ("iOS PROD that takes another request from Siri", "ios", "prod", {**IOS_PROD, "INIntentsSupported": ["INSendMessageIntent"]}, None, 1,
+     "PROD Info.plist INIntentsSupported must be ['INPlayMediaIntent']"),
     # (label, platform, channel, info, files, expected rc, reason in stderr)
     ("tvOS DEV with actool's string-form icon and both top-shelf images", "tvos", "dev", TV_DEV, None, 0, ""),
     ("tvOS DEV with the dictionary-form icon", "tvos", "dev",
@@ -851,7 +855,7 @@ MUTATIONS = [
     ("DEV macOS plist gaining a key PROD lacks", edit("apple/DulcetMacDev/Info.plist", "<dict>\n", "<dict>\n\t<key>LSUIElement</key>\n\t<true/>\n"),
      "Info.plist LSUIElement: DulcetMac and DulcetMacRelease must declare it identically"),
     ("DEV macOS entitlements drifting from PROD's", edit("apple/DulcetMac/DulcetMac.entitlements", "<dict>\n",
-                                                       "<dict>\n    <key>com.apple.security.network.server</key>\n    <true/>\n"),
+                                                       "<dict>\n    <key>com.apple.security.files.downloads.read-write</key>\n    <true/>\n"),
      "entitlements of DulcetMac and DulcetMacRelease must match"),
     # The server key lives in a DEV-only plist and nowhere else.
     ("the server key in shared code", lambda root: Path(root, "apple/DulcetAppleShared").mkdir(parents=True, exist_ok=True) or

@@ -838,6 +838,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             stop(reason: .user, withdrawsSystemEntry: .handOver)
             keepsOpeningSilence = false
             prepare(plan, replacing: false, playing: playing, commandID: commandID, completion: completion)
+            // Refused, nothing is left that would end the silence it was to take over.
+            if current == nil { openingSilence?.end() }
         case let .play(commandID):
             guard let current else {
                 completion(.rejected(commandID: commandID, reason: .invalidState))
@@ -2569,7 +2571,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     /// The song's own player is not counted as playing before its first bytes, so until Ready the
     /// system would offer Play for a song that is on its way. Ended by Ready and by `pausePlayer`,
-    /// which every Pause, stop, call, lost output and failure goes through.
+    /// which every Pause, stop, call, lost output and failure of a song the engine has goes through.
     private func holdPlayingWhileOpening(_ context: PlayerItemContext) {
         guard openingSilence != nil, !context.readyEmitted else { return }
         queue.asyncAfter(deadline: .now() + Self.openingSilenceDelay) { [weak self, weak context] in

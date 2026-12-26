@@ -205,7 +205,8 @@ internal fun DomainError.toAppleErrorPresentation(): AppleAccountErrorPresentati
     is DomainError.Server.Known -> applePresentation("knownServerError")
     is DomainError.Server.Unknown -> applePresentation("unknownServerError")
     is DomainError.Server.HttpStatus -> applePresentation("unknownServerError")
-    DomainError.Auth.InvalidCredentials, DomainError.Auth.DeviceRemoved -> applePresentation("invalidCredentials")
+    DomainError.Auth.InvalidCredentials -> applePresentation("invalidCredentials")
+    DomainError.Auth.DeviceRemoved -> applePresentation("deviceRemoved")
     DomainError.Auth.TokenAuthUnsupported -> applePresentation("tokenAuthenticationUnsupported")
     DomainError.Auth.Forbidden -> applePresentation("forbidden")
     DomainError.Auth.UnsupportedAuthenticationChallenge ->

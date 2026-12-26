@@ -134,6 +134,7 @@ private struct DulcetFindMenuItem: View {
     var body: some View {
         Button(title) { store.focusSearch() }
             .keyboardShortcut("f", modifiers: [.command])
+            .disabled(store.showsOnlySignIn)
     }
 
     private var title: String {

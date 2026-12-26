@@ -197,6 +197,34 @@ class AndroidDownloadControllerTest {
         }
     }
 
+    /** A WavPack file on the device would be silent, and nothing on screen says so before the song is played offline. */
+    @Test fun aSongInAFormatNoPlayerKnowsIsKeptAsTheFlacTheServerMakesOfIt() = runBlocking {
+        val flac = "fLaC".toByteArray() + ByteArray(8_188) { (it % 251).toByte() }
+        WireServer(lookup = { request ->
+            WireReply(200, """{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"${request.query["id"]?.single()}",
+                "title":"$TITLE","duration":3,"suffix":"wv","contentType":"audio/x-wavpack"}}}""".toByteArray(), contentType = "application/json")
+        }) { request ->
+            if (request.path.startsWith("/rest/getOpenSubsonicExtensions")) WireReply(200,
+                """{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true,
+                    "openSubsonicExtensions":[{"name":"dulcetMp3Ranges","versions":[1]}]}}""".toByteArray(), contentType = "application/json")
+            else if (request.headers["range"] != null) WireReply(206, flac.copyOf(1), contentType = "audio/flac",
+                headers = mapOf("Content-Range" to "bytes 0-0/${flac.size}"))
+            else WireReply(200, flac, contentType = "audio/flac")
+        }.use { server ->
+            val tasks = RecordingTasks()
+            val controller = controller(server, tasks)
+            controller.download(listOf(AndroidDownloadItem(RAW_ID, AudioContainer.Other, 3_000)))
+            assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(tasks.started.single()))
+
+            val transfers = server.requests.filter { it.path == "/rest/stream.view" }
+            assertEquals(listOf("bytes=0-0", null), transfers.map { it.headers["range"] }, "the server makes the whole song before it is fetched")
+            assertTrue(transfers.all { it.query["format"] == listOf("flac") && "maxBitRate" !in it.query })
+            assertContentEquals(flac, File(root, rows().single().file_relative_path).readBytes())
+            assertTrue(rows().single().file_relative_path.endsWith(".flac"), rows().single().file_relative_path)
+            assertEquals(AudioContainer.Flac, assertNotNull(controller.localPlan(RAW_ID)).container)
+        }
+    }
+
     /**
      * Spec §16.13: a downloaded track keeps its metadata. One asked for by its id alone — never read
      * by the library — is pinned as an identity when the row is written, has its metadata read with

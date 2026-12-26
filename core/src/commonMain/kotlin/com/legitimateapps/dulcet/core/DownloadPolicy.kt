@@ -395,10 +395,21 @@ internal class DownloadPolicyEngine(
         rows.forEach { row ->
             if (!files.destinationExists(row)) files.deleteMix(row)
             val currentCredentialGeneration = currentCredentialGenerations[row.identity.serverId]
+            // A file recorded complete was validated before it got its name. At its recorded length
+            // it stands, as in [verifyStoredFiles]: this runs before a library of thousands of files
+            // can be used, on Apple on the main thread, and playback validates what it opens.
+            val stands = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
+                row.exactByteLength != null && files.destinationExists(row) && files.destinationMatchesMetadata(row)
             if (
                 currentCredentialGeneration != null &&
                 currentCredentialGeneration != row.credentialGeneration
             ) {
+                // The songs on the device belong to the account, not to its password.
+                if (stands) {
+                    store.adoptCredentialGeneration(row, currentCredentialGeneration)
+                    recovered += row.downloadId
+                    return@forEach
+                }
                 if (row.downloadId in activeTaskIds) cancel += row.downloadId
                 store.requeueForCredentialChange(row, currentCredentialGeneration)
                 interrupted += row.downloadId
@@ -406,12 +417,7 @@ internal class DownloadPolicyEngine(
             }
 
             if (files.destinationExists(row)) {
-                // A file recorded complete was validated before it got its name. At its recorded length
-                // it stands, as in [verifyStoredFiles]: this runs before a library of thousands of files
-                // can be used, on Apple on the main thread, and playback validates what it opens.
-                val isSettled = (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
-                    row.exactByteLength != null
-                if (isSettled && files.destinationMatchesMetadata(row)) {
+                if (stands) {
                     recovered += row.downloadId
                 } else if (recoverDestination(row)) {
                     recovered += row.downloadId
@@ -458,7 +464,7 @@ internal class DownloadPolicyEngine(
             pinMetadata(it.identity, request.wallClockMilliseconds)
             if (it.state !in setOf(DownloadState.Complete, DownloadState.Stale) &&
                 it.transferQuality == null &&
-                it.expectedContainer != request.expectedContainer
+                it.expectedContainer.databaseValue() != request.expectedContainer.databaseValue()
             ) {
                 database.downloadsQueries.updateDownloadExpectedContainer(
                     request.expectedContainer.databaseValue(),
@@ -737,24 +743,24 @@ internal class DownloadPolicyEngine(
      * When the quality differs from a prior interrupted attempt, any saved resume data is cleared
      * so the transfer restarts from byte zero at the new quality.
      *
-     * [sourceContainer] is what an original answer will hold. A row that once finished as an MP3 and
+     * [arrivesAs] is what an answer without a cap will hold. A row that once finished as an MP3 and
      * lost its file still names MP3, and would refuse the FLAC it now asks for.
      */
     fun recordTransferQuality(
         downloadId: DownloadId,
         quality: DownloadQuality,
-        sourceContainer: AudioContainer? = null,
+        arrivesAs: AudioContainer? = null,
     ): DownloadRecord? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
         if (row.transferQuality != null && row.transferQuality != quality.wireName) {
             store.clearResumeData(downloadId)
         }
-        if (sourceContainer != null && quality.maxBitRateKbps == null && sourceContainer != row.expectedContainer &&
+        if (arrivesAs != null && quality.maxBitRateKbps == null && arrivesAs != row.expectedContainer &&
             row.state != DownloadState.Complete && row.state != DownloadState.Stale
         ) {
             database.downloadsQueries.updateDownloadExpectedContainer(
-                sourceContainer.databaseValue(),
+                arrivesAs.databaseValue(),
                 row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
             )
         }
@@ -1493,15 +1499,19 @@ private class SqlDownloadStore(private val database: DulcetDatabase) {
         )
     }
 
+    fun adoptCredentialGeneration(row: DownloadRecord, generation: Long) {
+        queries.updateDownloadCredentialGeneration(
+            auth_generation = generation,
+            updated_at_wall_clock = row.updatedAtWallClock,
+            server_id = row.identity.serverId,
+            raw_id = row.identity.rawId,
+            transcode_profile = row.identity.transcodeProfile,
+        )
+    }
+
     fun requeueForCredentialChange(row: DownloadRecord, generation: Long) {
         database.transaction {
-            queries.updateDownloadCredentialGeneration(
-                auth_generation = generation,
-                updated_at_wall_clock = row.updatedAtWallClock,
-                server_id = row.identity.serverId,
-                raw_id = row.identity.rawId,
-                transcode_profile = row.identity.transcodeProfile,
-            )
+            adoptCredentialGeneration(row, generation)
             queries.resetDownloadRetry(
                 updated_at_wall_clock = row.updatedAtWallClock,
                 server_id = row.identity.serverId,
@@ -1637,11 +1647,12 @@ private fun validateDownloadBytes(
     totalBodyLength = totalLength,
 )
 
+/** What a download will hold. A song in a format no player knows arrives as a FLAC (see [isKeptWhole]). */
 private fun AudioContainer.databaseValue(): String = when (this) {
     AudioContainer.Mp3 -> "mp3"
     AudioContainer.Mp4 -> "mp4"
     AudioContainer.Wav -> "wav"
-    AudioContainer.Flac -> "flac"
+    AudioContainer.Flac, AudioContainer.Other -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "adts_aac"
 }
@@ -1650,7 +1661,7 @@ private fun AudioContainer.codecWireName(): String = when (this) {
     AudioContainer.Mp3 -> "mp3"
     AudioContainer.Mp4 -> "mp4"
     AudioContainer.Wav -> "wav"
-    AudioContainer.Flac -> "flac"
+    AudioContainer.Flac, AudioContainer.Other -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "aac"
 }
@@ -1669,7 +1680,7 @@ private fun AudioContainer.fileExtension(): String = when (this) {
     AudioContainer.Mp3 -> "mp3"
     AudioContainer.Mp4 -> "m4a"
     AudioContainer.Wav -> "wav"
-    AudioContainer.Flac -> "flac"
+    AudioContainer.Flac, AudioContainer.Other -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "aac"
 }
