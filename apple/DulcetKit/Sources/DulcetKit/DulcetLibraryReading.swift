@@ -595,16 +595,17 @@ public final class DulcetLibrarySession {
             // Two readers over one namespace would write the same cache from two threads, so
             // the new one is made only once the old one's thread has stopped. Screens keep their
             // last rows meanwhile; nothing can be read or changed until it opens.
-            replaceReader(reader, with: OpenRequest(account: account, mode: requested), factory: factory)
+            replaceReader(reader, with: OpenRequest(account: account, mode: requested))
             return
         }
-        if awaitingOpen != nil {
+        if closesPending > 0 {
             // A close is still running: the newest request is the one made when it ends.
             awaitingOpen = OpenRequest(account: account, mode: requested)
             self.account = account
             mode = requested
             return
         }
+        awaitingOpen = nil
         makeAndOpen(account: account, mode: requested, factory: factory)
     }
 
@@ -616,18 +617,15 @@ public final class DulcetLibrarySession {
     /// Closes `reader` and, once its thread has stopped, makes the newest reader asked for
     /// meanwhile: `target`, or a later `open` that arrived during the close. A `close` in between
     /// makes none.
-    private func replaceReader(_ reader: any DulcetLibraryReading, with target: OpenRequest, factory: any DulcetLibraryReaderMaking) {
+    private func replaceReader(_ reader: any DulcetLibraryReading, with target: OpenRequest) {
         awaitingOpen = target
-        detachReader(reader) { [weak self] in
-            guard let self, let next = self.awaitingOpen else { return }
-            self.awaitingOpen = nil
-            self.makeAndOpen(account: next.account, mode: next.mode, factory: factory)
-        }
+        detachReader()
         // The session already speaks for the new account and mode, so the shells keep the
         // reader's surfaces through the swap rather than falling back to another path.
         self.reader = nil
         self.account = target.account
         mode = target.mode
+        closeDetachedReader(reader) {}
     }
 
     /// Retries a setup that failed (§16.18, the Apple paragraph): the failed reader is closed and a
@@ -635,10 +633,10 @@ public final class DulcetLibrarySession {
     /// open screen, the reachability and foreground reports, favourite outcomes and playlist
     /// editing are wired to it exactly as after a first setup.
     private func retrySetup() {
-        guard readerSetupFailed, let factory, let reader, let account else { return }
+        guard readerSetupFailed, let reader, let account else { return }
         reconnectTriggerCount += 1
         readerSetupFailed = false
-        replaceReader(reader, with: OpenRequest(account: account, mode: mode), factory: factory)
+        replaceReader(reader, with: OpenRequest(account: account, mode: mode))
     }
 
     private func makeAndOpen(
@@ -802,7 +800,7 @@ public final class DulcetLibrarySession {
         guard let reader else {
             account = nil
             mode = .none
-            if closesInFlight.isEmpty {
+            if closesPending == 0 {
                 completion()
             } else {
                 // The previous reader is still stopping; the rows may go only after it has.
@@ -810,7 +808,7 @@ public final class DulcetLibrarySession {
             }
             return
         }
-        detachReader(reader, completion: completion)
+        detachReader()
         self.reader = nil
         homePage = nil
         newPage = nil
@@ -834,9 +832,11 @@ public final class DulcetLibrarySession {
         for window in windows.allObjects {
             window.readerChanged()
         }
+        closeDetachedReader(reader, completion: completion)
     }
 
-    private func detachReader(_ reader: any DulcetLibraryReading, completion: @escaping @MainActor () -> Void) {
+    private func detachReader() {
+        closesPending += 1
         stopReachability()
         discoverSubscription?.cancel()
         discoverSubscription = nil
@@ -865,8 +865,10 @@ public final class DulcetLibrarySession {
         for window in windows.allObjects {
             window.dropSubscription()
         }
+    }
+
+    private func closeDetachedReader(_ reader: any DulcetLibraryReading, completion: @escaping @MainActor () -> Void) {
         closesInFlight.append(completion)
-        closesPending += 1
         reader.close { [weak self] in
             guard let self else {
                 completion()
@@ -877,6 +879,9 @@ public final class DulcetLibrarySession {
             let waiting = self.closesInFlight
             self.closesInFlight = []
             for waiter in waiting { waiter() }
+            guard self.closesPending == 0, let next = self.awaitingOpen else { return }
+            self.awaitingOpen = nil
+            self.open(account: next.account, mode: next.mode)
         }
     }
 
