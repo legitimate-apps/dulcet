@@ -3083,7 +3083,7 @@ internal fun CachedTrack.toItem(
         atmos = record?.atmos == true,
         trackGainDb = record?.trackGainDb, trackPeak = record?.trackPeak,
         genre = record?.genre, played = userState.played,
-        service = record?.service, isrc = record?.isrc,
+        service = record?.service, isrc = record?.isrc, mayPreload = record?.mayPreload == true,
         artworkKey = record?.artworkKey,
         starred = pending?.starred ?: userState.starred,
         userRating = pending?.userRating ?: userState.userRating,

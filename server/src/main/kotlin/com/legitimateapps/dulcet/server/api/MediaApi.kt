@@ -73,6 +73,10 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         return (if (call.param("rendition") == "atmos") atmos(id, call) else media(id, call)) ?: throw SubsonicError.notFound("Song")
     }
 
+    fun prefetch(call: Call) = listOf("Purpose", "Sec-Purpose").any {
+        call.ktor.request.headers[it]?.contains("prefetch", ignoreCase = true) == true
+    }
+
     val cacheRoot = ctx.transcodeCache
 
     /**
@@ -84,9 +88,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
      */
     suspend fun transcode(call: Call, media: Media, format: OutputFormat, bitrate: Int, channels: Int?, offset: Int, legacy: Boolean = false): Unit = ctx.wholeSongs.Conversion(media.path).use { conversion ->
         val type = ContentType.parse(format.contentType)
-        val prefetch = listOf("Purpose", "Sec-Purpose").any {
-            call.ktor.request.headers[it]?.contains("prefetch", ignoreCase = true) == true
-        }
+        val prefetch = prefetch(call)
         if (offset > 0) {
             val process = withContext(Dispatchers.IO) {
                 conversion.start()
@@ -150,11 +152,11 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
     return mapOf(
         "stream" to stream@{ call ->
             call.param("id")?.takeIf(ctx.serviceSongs::isId)?.let { id ->
-                ctx.serviceSongs.serve(call, id)
+                ctx.serviceSongs.serve(call, id, prefetch(call))
                 return@stream Reply.Handled
             }
             val media = requested(call)
-            ctx.serviceSongs.ahead(call.user.id, media.id)
+            if (!prefetch(call)) ctx.serviceSongs.ahead(call.user.id, media.id)
             val format = call.param("format")?.takeIf(String::isNotEmpty)
             val maxBitRate = call.int("maxBitRate", 0)
             val offset = call.int("timeOffset", 0)
@@ -221,7 +223,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 call.ktor.respondText("Bad Request\n", status = HttpStatusCode.BadRequest)
                 return@stream Reply.Handled
             }
-            ctx.serviceSongs.ahead(call.user.id, media.id)
+            if (!prefetch(call)) ctx.serviceSongs.ahead(call.user.id, media.id)
             transcode(call, media, decoded.format, decoded.bitrateKbps, decoded.channels, call.int("offset", 0))
             Reply.Handled
         },

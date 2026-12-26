@@ -227,6 +227,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         song.isrc?.let { strings("isrc", listOf(it)) }
         song.gain?.let { gain -> child("replayGain") { this["trackGain"] = Math.round(gain * 100) / 100.0 } }
         this["dulcetService"] = song.service
+        this["dulcetMayPreload"] = song.service !in WAIT_FOR_PLAY
     }
 
     /** One of [userId]'s new songs for Discovery's picture, or null while there are too few to begin with and more are looked for. It has the library's between them where they are few. */
@@ -355,8 +356,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         if (ahead && song.service in WAIT_FOR_PLAY) return null
         val it = opening.withLock {
             // A song keeps its id when a new connection takes the old one's place.
-            val held = playing.remove(song.id)?.let { held ->
-                if (held.broken || held.song.uri != song.uri || held.song.userId != song.userId) null.also { close(held) } else held
+            val held = playing[song.id]?.let { held ->
+                if (!held.broken && held.song.uri == song.uri && held.song.userId == song.userId) held
+                else if (ahead) return null else null.also { close(held) }
             }
             (held ?: run {
                 val players = players ?: throw SubsonicError.notFound("Song")
@@ -407,9 +409,6 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val coming = station.drop(place + 1).take(NEAR).filter(::isId).take(AHEAD)
         if (coming.isEmpty() || quiet(userId)) return
         scope.launch {
-            // What was passed makes room, all but the last one, which Back would want.
-            val passed = station.take(place).filter(::isId).dropLast(1)
-            opening.withLock { passed.forEach { gone -> playing[gone]?.takeIf { System.nanoTime() - it.used > PASSED_NANOS }?.let(::close) } }
             val songs = byId(userId, coming)
             for (next in coming) try { songs[next]?.let { open(it, ahead = true) } } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 log.info("a song could not be opened ahead: {}", reason(error))
@@ -507,16 +506,18 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         return if (error is MissingSong) SubsonicError.notFound("Song") else trouble
     }
 
-    suspend fun serve(call: Call, id: String) {
+    suspend fun serve(call: Call, id: String, prefetch: Boolean) {
         val user = call.user.id
         val song = find(user, id) ?: throw SubsonicError.notFound("Song")
-        suspend fun begin(retry: Boolean): OpenSong = try { open(song)!! } catch (error: Exception) {
+        suspend fun begin(retry: Boolean): OpenSong = try { open(song, prefetch) ?: throw SubsonicError(0, "Wait for playback") } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (prefetch) throw SubsonicError(0, "Wait for playback")
             if (!retry || !temporary(error)) throw failed(song, error)
             delay(500)
             begin(false)
         }
         val open = begin(true)
-        ahead(call.user.id, id)
+        if (!prefetch) ahead(user, id)
         val range = call.ktor.request.headers[HttpHeaders.Range]?.let { parseRange(it, open.size) }
         val headers = call.ktor.response.headers
         headers.append(HttpHeaders.AcceptRanges, "bytes")
@@ -532,6 +533,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         // Before the headers go out, so a song that never comes is an error and not half an answer.
         val first = try { open.read(start, minOf(PART.toLong(), end - start + 1).toInt()) } catch (error: Exception) {
             if (error !is java.io.IOException && error !is MusicAssistantFailure) throw error
+            if (prefetch) throw SubsonicError(0, "Wait for playback")
             opening.withLock { playing[id]?.takeIf { it.plays(open) }?.let(::close) }
             throw failed(song, error)
         }
@@ -661,8 +663,6 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         private const val NEAR = 5
         private const val SPARE = 3
         private const val QUIET_NANOS = 600_000_000_000L
-        /** A listener's own player reads on every few seconds, on a second device too. */
-        private const val PASSED_NANOS = 15_000_000_000L
         private const val BUSY_NANOS = 20_000_000_000L
         private fun newId() = PREFIX + UUID.randomUUID().toString().replace("-", "")
 

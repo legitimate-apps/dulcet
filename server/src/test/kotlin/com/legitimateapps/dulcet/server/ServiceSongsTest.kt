@@ -4,6 +4,7 @@ import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.streaming.ServiceSong
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.routing.routing
@@ -21,7 +22,7 @@ class ServiceSongsTest {
         fun song(track: String, instance: String = "tidal-a") = ctx.serviceSongs.keep(ServiceSong(
             "", user, "tidal", "$instance://track/$track", track, "artist", "", 100.0, null, null, null, false, null,
         ))
-        suspend fun play(id: String) = client.get("/rest/stream?u=listener&p=password&v=1.16.1&c=test&f=json&id=$id")
+        suspend fun play(id: String, ahead: Boolean = false) = client.get("/rest/stream?u=listener&p=password&v=1.16.1&c=test&f=json&id=$id") { if (ahead) header("Purpose", "prefetch") }
         suspend fun errorCode(id: String) = client.rest("stream", "listener", "password", "id" to id)["error"]!!.jsonObject["code"]!!.jsonPrimitive.int
     }
 
@@ -40,6 +41,19 @@ class ServiceSongsTest {
                 } }
             }
         } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun `opening ahead neither starts a restricted song nor takes the current song's place`() = station {
+        val first = song("first")
+        val next = song("next")
+        assertEquals("x".repeat(256), play(first).bodyAsText())
+        play(next, ahead = true).bodyAsText()
+        assertEquals(1, assistant.plays.size)
+        ctx.db.write { execute("UPDATE service_song SET service='soundcloud' WHERE id=?", next) }
+        assistant.status = { 409 }
+        play(next, ahead = true).bodyAsText()
+        assertEquals("x".repeat(256), play(first).bodyAsText())
+        assertEquals(listOf("first", "next"), assistant.plays.map { it.substringAfterLast('/') })
     }
 
     @Test fun `a busy connection makes room without disturbing another on the same service`() = station {

@@ -443,7 +443,7 @@ public class AndroidPlaybackController internal constructor(
     private var preloadJob: Job? = null
     private var preloadPumpJob: Job? = null
     private var activePumpJob: Job? = null
-    private var preloadAttempt: AttemptId? = null
+    @Volatile private var preloadAttempt: AttemptId? = null
     private var preloadPlan: PlaybackPlan? = null
     private var preloadModeIsOverlap = false
     private var preloadTriedBoundary: String? = null
@@ -596,7 +596,8 @@ public class AndroidPlaybackController internal constructor(
     internal fun httpPlaybackResource(plan: RemotePlaybackWirePlan): AndroidPlaybackResource {
         val resourceAccount = account
         return AndroidHttpPlaybackResource(resourceAccount, plan, requests,
-            fixtureRequestOrigin = boundaries?.fixtureRequestOrigin?.invoke(plan)) {
+            fixtureRequestOrigin = boundaries?.fixtureRequestOrigin?.invoke(plan),
+            prefetch = { preloadAttempt == plan.attemptId }) {
             if (!closed && !AndroidServerIdentity.isRejected(resourceAccount.providerInstanceId) &&
                 AndroidMediaBindingIdentity.sameAccount(store, resourceAccount, account)) requests else null
         }
@@ -1988,7 +1989,7 @@ public class AndroidPlaybackController internal constructor(
     }
 
     /** [container] is null for a format this device cannot play directly; it is then transcoded. */
-    private data class Song(val container: AudioContainer?, val duration: kotlin.time.Duration?, val track: AndroidTrack)
+    private data class Song(val container: AudioContainer?, val duration: kotlin.time.Duration?, val track: AndroidTrack, val mayPreload: Boolean)
     private suspend fun loadSong(rawId: String): Song {
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
         suspend fun fetch(): AuthenticatedEndpointResponse {
@@ -2054,7 +2055,7 @@ public class AndroidPlaybackController internal constructor(
             field("dulcetService"), song.streamedIsrc(), field("artistId")?.takeIf { it.isNotBlank() } ?: known?.artistRawId,
             song.songGainDb() ?: known?.trackGainDb, song.songPeak() ?: known?.trackPeak)
         if (authorizesRemoteReply(authorization)) remember(track)
-        return Song(container, duration, track)
+        return Song(container, duration, track, song.mayPreloadServiceSong())
     }
 
     /** [rawId]'s metadata as its download kept it, or null; never a request. */
@@ -2841,6 +2842,9 @@ public class AndroidPlaybackController internal constructor(
                     val song = loadSong(directive.itemId.rawId)
                     if (closed || preloadAttempt != directive.attemptId) return@launch
                     if (!authorizesRemoteReply(authorization)) { discardPreload(directive.attemptId); return@launch }
+                    if (metadata[directive.itemId]?.service != null && !song.mayPreload) {
+                        discardPreload(directive.attemptId); return@launch
+                    }
                     val target = ANDROID_PROFILE.transcodingProfiles.first().container
                     val request = PlaybackResolveRequest(directive.playbackSessionId, directive.attemptId,
                         directive.itemId, song.container ?: target, false, ANDROID_PROFILE,

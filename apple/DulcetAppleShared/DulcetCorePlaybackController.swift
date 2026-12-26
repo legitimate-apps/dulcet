@@ -881,7 +881,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The link won't bring the rest of the song in time. While what is here still plays, the lighter version is read from
     /// where that ends, and the original asks for nothing more. Only when the time for it has come: a link can recover.
     private func readLighterAhead(_ read: DulcetQualityRead) {
-        guard lighterAhead == nil, nextStreamingQuality == .automatic,
+        guard read.track.streamed == nil, lighterAhead == nil, nextStreamingQuality == .automatic,
               freshWindows.count == 3, freshWindows.allSatisfy({ isTooSlow($0.speed, for: read) }),
               routePlaybackWanted, pendingSeek == nil, unreportedJump == nil, let wireClient,
               let container = read.track.sourceContainer?.coreContainer,
@@ -3821,6 +3821,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         preloadLookupRetry = nil
+        if let streamed = track.streamed, streamed.mayPreload != true {
+            _ = queueClient.discardPreload(attemptId: directive.attemptId)
+            return
+        }
         guard let sourceContainer = track.sourceContainer?.coreContainer else {
             _ = queueClient.discardPreload(attemptId: directive.attemptId)
             preloadLog.append("declined-unresolvable")
@@ -5742,7 +5746,7 @@ extension DulcetReaderItem {
             trackGainDb: item.trackGainDb?.doubleValue,
             trackPeak: item.trackPeak?.doubleValue,
             lastPlayed: item.playedAtMilliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1_000) },
-            streamed: DulcetStreamedSong(service: item.service, isrc: item.isrc),
+            streamed: DulcetStreamedSong(service: item.service, isrc: item.isrc, mayPreload: item.mayPreload),
             standing: item.kind == "playlist" ? DulcetPlaylistStanding(
                 ownerName: item.ownerName, isOwn: item.own, inMyLibrary: item.inMyLibrary, inServerLibrary: item.inServerLibrary,
                 isKeepable: item.keepable, mayRename: item.mayRename, mayPublish: item.mayPublish, mayDelete: item.mayDelete,

@@ -676,6 +676,7 @@ internal class AndroidHttpPlaybackResource(
     private val authorizer: AuthenticatedEndpointClient,
     /** Internal fixture seam; absent from every production construction path. */
     private val fixtureRequestOrigin: String? = null,
+    private val prefetch: () -> Boolean = { false },
     private val currentAuthorizer: (() -> AuthenticatedEndpointClient?)? = null,
 ) : AndroidPlaybackResource {
     private val openingConnections = ConcurrentHashMap<HttpURLConnection, AtomicBoolean>()
@@ -742,6 +743,7 @@ internal class AndroidHttpPlaybackResource(
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 15_000
                 connection.useCaches = false
+                if (prefetch()) connection.setRequestProperty("Purpose", "prefetch")
                 hostHeader?.let { connection.setRequestProperty("Host", it) }
                 keyHeader?.let { connection.setRequestProperty("Authorization", it) }
                 range?.let { connection.setRequestProperty("Range", it) }

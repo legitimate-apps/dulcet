@@ -389,10 +389,13 @@ public struct DulcetStreamedSong: Sendable, Hashable, Codable {
     /// The recording code a request for the song names; nil when the service gave none.
     public let isrc: String?
 
-    public init?(service: String?, isrc: String?) {
+    public let mayPreload: Bool?
+
+    public init?(service: String?, isrc: String?, mayPreload: Bool = false) {
         guard let service, !service.isEmpty else { return nil }
         self.service = service
         self.isrc = isrc
+        self.mayPreload = mayPreload
     }
 
     public var serviceName: String { Self.name(of: service) }

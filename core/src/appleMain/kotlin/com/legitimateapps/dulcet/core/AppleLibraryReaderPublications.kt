@@ -134,6 +134,7 @@ public class AppleLibraryReaderItem internal constructor(
     /** A track only: the streaming service that plays it, and its recording code, for a song the server does not have. */
     public val service: String? = null,
     public val isrc: String? = null,
+    public val mayPreload: Boolean = false,
 )
 
 /**
@@ -448,7 +449,7 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         artistName = artistName, artistRawId = artistRawId, albumTitle = albumTitle, albumRawId = albumRawId,
         year = null, genre = genre, durationMilliseconds = durationMilliseconds, songCount = null,
         playedAtMilliseconds = played?.let(::parseIsoInstantMillis),
-        service = service, isrc = isrc,
+        service = service, isrc = isrc, mayPreload = mayPreload,
         albumCount = null, discNumber = discNumber, trackNumber = trackNumber,
         atmos = atmos,
         trackGainDb = trackGainDb, trackPeak = trackPeak, sourceContainer = sourceContainer?.appleKind(), artworkKey = artworkKey, owner = null,

@@ -316,6 +316,7 @@ internal data class CacheTrackRecord(
     /** Set only while a song from a streaming service is looked up; such a song is never cached. */
     val service: String? = null,
     val isrc: String? = null,
+    val mayPreload: Boolean = false,
 )
 
 internal data class CachePlaylistRecord(

@@ -73,6 +73,7 @@ internal data class LibraryTrack(
     val service: String? = null,
     /** Its recording code; what a request for the song names. */
     val isrc: String? = null,
+    val mayPreload: Boolean = false,
 )
 
 /**
@@ -768,6 +769,8 @@ internal fun JsonObject.songPeak(): Double? =
 // booleanOrNull also accepts quoted booleans. Only a JSON literal advertises a mix.
 internal fun JsonObject.hasAtmosMix(): Boolean = this["atmos"] == JsonPrimitive(true)
 
+internal fun JsonObject.mayPreloadServiceSong(): Boolean = this["dulcetMayPreload"] == JsonPrimitive(true)
+
 /** The recording code of a song from a streaming service, the first where a server names several. */
 internal fun JsonObject.streamedIsrc(): String? = if (string("dulcetService") == null) null else
     (this["isrc"] as? JsonArray)?.firstNotNullOfOrNull { (it as? JsonPrimitive)?.takeIf { code -> code.isString }?.content?.takeIf(String::isNotBlank) }
@@ -789,7 +792,7 @@ internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack =
     artworkKey = optionalOpaqueId("coverArt"),
     albumRawId = optionalOpaqueId("albumId"),
     service = string("dulcetService")?.takeIf(String::isNotBlank),
-    isrc = streamedIsrc(),
+    isrc = streamedIsrc(), mayPreload = mayPreloadServiceSong(),
 )
 
 private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): AudioContainer? =
@@ -1169,6 +1172,7 @@ internal fun JsonObject.lookupTrack(rawId: String): CacheTrackRecord {
         trackPeak = song.songPeak(),
         genre = song.string("genre")?.takeIf(String::isNotBlank),
         service = song.string("dulcetService")?.takeIf(String::isNotBlank), isrc = song.streamedIsrc(),
+        mayPreload = song.mayPreloadServiceSong(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
         sourceBitRateKbps = song.int("bitRate")?.takeIf { it > 0 },
         artworkKey = lenientId("coverArt"),
