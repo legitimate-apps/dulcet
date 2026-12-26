@@ -1,52 +1,268 @@
 #if os(tvOS)
 import SwiftUI
 
-/// Where a television connects a streaming service: the person's phone does it, as it has the keyboard and the service's own page.
-/// The square leads there, and the television goes on by itself.
 struct DulcetTVConnectService: View {
     @Environment(DulcetPresentationStore.self) private var store
-    private var hint: DulcetServiceHint { store.serviceHint }
 
     var body: some View {
-        HStack(spacing: DulcetSpacing.xxl) {
-            VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
-                DulcetServiceHintCovers(songs: Array(hint.songs.prefix(3)), size: 160, overlap: 44)
-                Text(DulcetStrings.serviceHintStations)
-                    .font(.title2.weight(.bold))
-                    .accessibilityAddTraits(.isHeader)
-                if let line = DulcetStrings.serviceNames(hint.offered, most: 3) {
-                    Text(line).font(.headline).dulcetForeground(.secondaryTextOnWindow)
+        if let services = store.librarySession?.streamingServices {
+            TVServices(services: services)
+                .id(ObjectIdentifier(services))
+                .staysOn()
+                .background(Color.dulcetWindow, ignoresSafeAreaEdges: .all)
+                .dulcetForeground(.primaryTextOnWindow)
+        }
+    }
+}
+
+private struct TVServices: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let services: DulcetStreamingServices
+    private enum Row: Hashable { case service(String), phone }
+    @FocusState private var focused: Row?
+    @State private var last: Row?
+    @State private var phone = false
+    @State private var covers: [DulcetStationFinds.Song] = []
+    private let phoneTitle = "Use Dulcet on your phone"
+    private let scan = "Scan with your phone's camera"
+
+    var body: some View {
+        ZStack {
+            if phone {
+                square(DulcetServicesLink.text(for: store), label: DulcetStrings.streamingSquare) {
+                    if let line = DulcetStrings.serviceNames(store.serviceHint.offered, most: 3) {
+                        Text(line).font(.headline).dulcetForeground(.secondaryTextOnWindow)
+                    }
                 }
+                .task {
+                    while !Task.isCancelled {
+                        await services.refresh()
+                        try? await Task.sleep(for: .seconds(4))
+                    }
+                }
+            } else if let problem = services.problem, case let .service(service) = last {
+                VStack(spacing: DulcetSpacing.lg) {
+                    heading(service)
+                    Text(problem).font(.body).multilineTextAlignment(.center)
+                    Button(DulcetStrings.tryAgain) { services.connect(service) }
+                        .buttonStyle(DulcetTVActionButtonStyle())
+                }
+            } else if let service = services.connecting {
+                setup(service)
+            } else {
+                choices
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(spacing: DulcetSpacing.sm) {
-                DulcetJoinQR(text: DulcetServicesLink.text(for: store), side: DulcetMetrics.servicesSquareSize, label: DulcetStrings.streamingSquare)
-                    .padding(.bottom, DulcetSpacing.sm)
-                Text(DulcetStrings.streamingWithPhone).font(.headline)
-                Text(DulcetStrings.streamingOnPhone).font(.caption).dulcetForeground(.secondaryTextOnWindow)
-            }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
         }
-        .dulcetForeground(.primaryTextOnWindow)
-        .padding(.horizontal, DulcetSpacing.xxl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // The remote has to rest somewhere, or Back would leave the app.
-        .focusable()
-        .focusEffectDisabled()
-        .background(Color.dulcetWindow, ignoresSafeAreaEdges: .all)
-        .onExitCommand { hint.isConnecting = false }
-        .staysOn()
-        // Connected on the phone: the page goes, and what plays goes on with a new song.
-        .task {
-            while !Task.isCancelled {
-                await store.librarySession?.streamingServices?.refresh()
-                try? await Task.sleep(for: .seconds(4))
+        .onExitCommand {
+            if phone || services.connecting != nil || services.problem != nil {
+                phone = false
+                services.problem = nil
+                services.cancel()
+            } else {
+                store.serviceHint.isConnecting = false
             }
         }
+        .task {
+            covers = store.serviceHint.songs
+            if covers.isEmpty { covers = await services.finds("discovery")?.songs ?? [] }
+        }
+        .onDisappear { services.cancel(); services.problem = nil }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.services.square")
+    }
+
+    private var choices: some View {
+        let first = services.offered.first ?? services.offeredBelow.first
+        return columns {
+            Button(phoneTitle) { last = .phone; phone = true }
+                .buttonStyle(DulcetTVActionButtonStyle())
+                .focused($focused, equals: .phone)
+        } right: {
+            ScrollViewReader { list in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
+                        Text(DulcetStrings.streamingServices).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        DulcetTVFormSection { rows(services.offered) }
+                        if !services.offeredBelow.isEmpty {
+                            DulcetTVFormSection(title: DulcetStrings.streamingMore) { rows(services.offeredBelow) }
+                        }
+                    }
+                    .padding(DulcetTVDetailMetrics.liftRoom)
+                }
+                .onAppear {
+                    if case let .service(service) = last { list.scrollTo(service, anchor: .center) }
+                }
+            }
+            .focusSection()
+        }
+        .defaultFocus($focused, last ?? first.map(Row.service) ?? .phone, priority: .userInitiated)
+        .onChange(of: first) { _, service in
+            if last == nil, let service { focused = .service(service) }
+        }
+        .task { if !services.isOffered { await services.refresh() } }
+    }
+
+    private func rows(_ offered: [String]) -> some View {
+        ForEach(offered, id: \.self) { service in
+            Button {
+                last = .service(service)
+                services.connect(service)
+            } label: {
+                HStack(spacing: DulcetSpacing.md) {
+                    DulcetStreamingServiceIcon(service: service, kind: services.kinds[service])
+                    VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                        Text(name(service)).font(.callout).dulcetForeground(.primaryTextOnWindow)
+                        if let needs = services.kinds[service]?.needs {
+                            Text(needs).font(.caption).dulcetForeground(.secondaryTextOnWindow)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(.caption).accessibilityHidden(true)
+                }
+                .padding(.vertical, DulcetSpacing.xs)
+            }
+            .focused($focused, equals: .service(service))
+            .id(service)
+        }
+    }
+
+    private func name(_ service: String) -> String {
+        services.kinds[service]?.name ?? DulcetStreamedSong.name(of: service)
+    }
+
+    private func heading(_ service: String) -> some View {
+        HStack(spacing: DulcetSpacing.md) {
+            DulcetStreamingServiceIcon(service: service, kind: services.kinds[service])
+            Text(name(service)).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    @ViewBuilder private func setup(_ service: String) -> some View {
+        let step = services.step
+        if let step, step.kind == .open, let url = step.shortURL, !url.absoluteString.isEmpty {
+            let title = (step.personName ?? services.personName).map { "Connecting \(name(service)) for \($0)" }
+            square(url.absoluteString, label: scan, title: title, code: step.code) { heading(service) }
+        } else if step?.kind == .open || step?.isSignIn == true {
+            // A camera can't return the cookies of a sign-in page to the television.
+            ProgressView().task { phone = true; services.cancel() }
+        } else if let step, step.kind == .form {
+            TVServiceForm(services: services, step: step, name: name(service)).id(step)
+        } else {
+            VStack(spacing: DulcetSpacing.lg) {
+                heading(service)
+                ProgressView()
+                if let words = step?.progress ?? step?.text ?? step?.title { Text(words).font(.body) }
+            }
+            .focusable().focusEffectDisabled()
+        }
+    }
+
+    private func columns(@ViewBuilder left: () -> some View, @ViewBuilder right: () -> some View) -> some View {
+        HStack(spacing: DulcetSpacing.xxl) {
+            VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
+                DulcetServiceHintCovers(songs: Array(covers.prefix(3)), size: 160, overlap: 44)
+                Text(DulcetStrings.serviceHintStations).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                left()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            right().frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, DulcetSpacing.xxl)
+    }
+
+    private func square(_ link: String, label: String, title: String? = nil, code: String? = nil,
+                        @ViewBuilder left: () -> some View) -> some View {
+        columns(left: left) {
+            VStack(spacing: DulcetSpacing.sm) {
+                if let title { Text(title).font(.headline) }
+                ViewThatFits(in: .vertical) {
+                    DulcetJoinQR(text: link, side: DulcetMetrics.servicesSquareSize, label: label)
+                    DulcetJoinQR(text: link, side: DulcetMetrics.joinSquareSize, label: label)
+                }
+                Text(phone ? phoneTitle : scan).font(.headline)
+                if let code { Text(code).font(.largeTitle.monospaced().bold()) }
+                if phone { Text(DulcetStrings.streamingOnPhone).font(.callout).dulcetForeground(.secondaryTextOnWindow) }
+            }
+            .multilineTextAlignment(.center)
+        }
+        .focusable().focusEffectDisabled()
+    }
+}
+
+private struct TVServiceForm: View {
+    typealias Field = DulcetStreamingStep.Field
+    let services: DulcetStreamingServices
+    let step: DulcetStreamingStep
+    let name: String
+    @State private var typed: [String: String] = [:]
+    @Namespace private var scope
+
+    private func value(_ field: Field) -> String? {
+        typed[field.id] ?? field.value
+    }
+
+    private var complete: Bool {
+        step.fields.allSatisfy { !$0.isRequired || $0.kind == .note || !(value($0) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    private func send() {
+        services.answer(step.fields.filter { $0.kind != .note }.compactMap { field in
+            guard let text = value(field) else { return nil }
+            let answer = field.kind == .text ? text.trimmingCharacters(in: .whitespacesAndNewlines)
+                : field.kind == .secret ? text.trimmingCharacters(in: .newlines) : text
+            return .init(key: field.id, value: answer, isSwitch: field.kind == .switch)
+        })
+    }
+
+    var body: some View {
+        let first = step.fields.first { $0.kind != .note }?.id
+        DulcetTVFormPage {
+            Text(step.title ?? name).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            if let text = step.text { Text(text).font(.callout) }
+            if let error = step.error { Text(error).dulcetForeground(.dangerIconOnWindow) }
+            ForEach(step.fields) { field in
+                VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+                    input(field)
+                    if let help = field.help { Text(help).font(.caption).lineLimit(2).dulcetForeground(.secondaryTextOnWindow) }
+                    if let error = field.error { Text(error).font(.callout).dulcetForeground(.dangerIconOnWindow) }
+                }
+                .prefersDefaultFocus(first == field.id, in: scope)
+            }
+            Button(DulcetStrings.streamingContinue, action: send)
+                .buttonStyle(DulcetTVActionButtonStyle())
+                .disabled(!complete)
+                .prefersDefaultFocus(first == nil, in: scope)
+            if services.isSending { ProgressView() }
+        }
+        .disabled(services.isSending)
+        .focusScope(scope)
+    }
+
+    @ViewBuilder private func input(_ field: Field) -> some View {
+        let label = field.label ?? field.id
+        let text = Binding(get: { value(field) ?? "" }, set: { typed[field.id] = $0 })
+        switch field.kind {
+        case .note:
+            Text(label).font(.callout)
+        case .switch:
+            Toggle(label, isOn: Binding(get: { text.wrappedValue == "true" }, set: { text.wrappedValue = String($0) }))
+        case .choice:
+            DulcetTVFormSection(title: label) {
+                ForEach(field.options, id: \.self) { option in
+                    Button { text.wrappedValue = option.value } label: {
+                        DulcetTVFormRowLabel(title: option.title, trailing: option.value == text.wrappedValue ? .checkmark : .none)
+                    }
+                }
+            }
+        case .secret, .text:
+            Text(label).font(.subheadline)
+            if field.kind == .secret {
+                SecureField(String(), text: text).font(.callout).dulcetTVFieldPlate().accessibilityLabel(label)
+            } else {
+                DulcetTVTextField(label: label, text: text).autocorrectionDisabled().textInputAutocapitalization(.never)
+            }
+        }
     }
 }
 

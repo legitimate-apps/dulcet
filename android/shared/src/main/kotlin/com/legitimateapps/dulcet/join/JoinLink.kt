@@ -25,7 +25,9 @@ sealed interface JoinLink {
     }
 
     /** The square on a television: Streaming services of the server with this instance, if it is the one that is open here. Null when it names none. */
-    data class Services(val server: String?) : JoinLink
+    data class Services(val server: String?, val person: String? = null, val personName: String? = null) : JoinLink {
+        override fun toString() = "Services(REDACTED)"
+    }
 
     companion object {
         private const val WEB = "https://getdulcet.com/join"
@@ -40,9 +42,19 @@ sealed interface JoinLink {
                 before == WEB || apps.any { before == it + "join" } -> NewDevice(if (after.isEmpty()) null else "$WEB/#$after")
                 apps.any { before == it + "server" } && after.startsWith("u=") -> decoded(after.drop(2))?.let(::address)?.let(::Server)
                 before == WEB_SERVICES || apps.any { before == it + "services" } ->
-                    Services(after.takeIf { it.startsWith("s=") }?.drop(2)?.takeIf { it.isNotEmpty() && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "-_." } })
+                    services(after)
                 else -> null
             }
+        }
+
+        private fun services(fragment: String): Services? {
+            val parts = fragment.split('&')
+            val server = parts.first().takeIf { it.startsWith("s=") }?.drop(2)
+                ?.takeIf { it.isNotEmpty() && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "-_." } }
+            if (server == null || parts.size == 1) return Services(server)
+            if (parts.size > 3 || !parts[1].startsWith("person=") || parts.size == 3 && !parts[2].startsWith("personName=")) return null
+            val person = decoded(parts[1].substringAfter('='))?.takeIf { it.isNotEmpty() } ?: return null
+            return Services(server, person, parts.getOrNull(2)?.let { decoded(it.substringAfter('=')) })
         }
 
         private fun decoded(text: String): String? = try {

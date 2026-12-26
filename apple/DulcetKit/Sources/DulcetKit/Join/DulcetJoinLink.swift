@@ -14,7 +14,7 @@ enum DulcetJoinLink: Equatable, Sendable {
     case server(String)
     /// `dulcet://services/#s=…`, the square on a television: Streaming Services of the server with this instance, if it is the one that is
     /// open here. Nil when it names none.
-    case services(String?)
+    case services(String?, person: String? = nil, personName: String? = nil)
 
     init?(url: URL) {
         guard url.absoluteString.utf8.count <= 600, let link = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -27,8 +27,19 @@ enum DulcetJoinLink: Equatable, Sendable {
             guard rest.hasPrefix("u="), let address = rest.dropFirst(2).removingPercentEncoding.flatMap(Self.address) else { return nil }
             self = .server(address)
         case ("services", ""), ("services", "/"), ("/services", _), ("/services/", _):
-            let instance = rest.hasPrefix("s=") ? rest.dropFirst(2) : ""
-            self = .services(!instance.isEmpty && instance.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) } ? String(instance) : nil)
+            let parts = rest.split(separator: "&", omittingEmptySubsequences: false)
+            let instance = parts[0].dropFirst(2)
+            guard parts[0].hasPrefix("s="), !instance.isEmpty,
+                  instance.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }) else {
+                self = .services(nil)
+                return
+            }
+            if parts.count == 1 { self = .services(String(instance)); return }
+            guard parts.count <= 3, parts[1].hasPrefix("person="),
+                  let person = parts[1].dropFirst("person=".count).removingPercentEncoding, !person.isEmpty,
+                  parts.count == 2 || parts[2].hasPrefix("personName=") else { return nil }
+            let name = parts.count == 3 ? parts[2].dropFirst("personName=".count).removingPercentEncoding : nil
+            self = .services(String(instance), person: person, personName: name)
         default: return nil
         }
     }
