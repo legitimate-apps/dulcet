@@ -644,8 +644,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
         fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
         await fixture.waitFor { reply != nil }
+        let handOvers = fixture.engine.handOvers.count
         fixture.controller.send(.next)
         let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [true])
         XCTAssertTrue(lookup.cancelled)
         try XCTUnwrap(reply)(hidden)
         await Task.yield()
