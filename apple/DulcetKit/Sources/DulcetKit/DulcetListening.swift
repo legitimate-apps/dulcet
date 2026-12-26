@@ -40,6 +40,23 @@ struct LegacyListenActivity: GroupActivity {
 /// "What are you playing?", from someone who has just come and heard nothing yet.
 struct DulcetListenQuestion: Codable, Sendable {}
 
+/// A large addition can take several messages. Only a complete revision reaches the player.
+private struct ListenPart: Codable, Sendable {
+    let batch: UUID
+    let index: Int
+    let count: Int
+    let bytes: Data
+
+    static func split(_ state: DulcetListenState) -> [Self] {
+        guard let data = try? JSONEncoder().encode(state) else { return [] }
+        let size = 96_000, batch = UUID()
+        return stride(from: 0, to: data.count, by: size).map { offset in
+            Self(batch: batch, index: offset / size, count: (data.count + size - 1) / size,
+                 bytes: data.subdata(in: offset..<min(data.count, offset + size)))
+        }
+    }
+}
+
 /// Listening to the same queue at the same moment with people in a Messages conversation or a call.
 @MainActor @Observable public final class DulcetListening {
     @ObservationIgnored var onParticipation: ((_ together: Bool, _ keepsQueue: Bool) -> Void)?
@@ -183,7 +200,14 @@ struct DulcetListenQuestion: Codable, Sendable {}
             }.store(in: &watches)
         tasks = [
             Task { [weak link] in
-                for await (state, _) in messenger.messages(of: DulcetListenState.self) {
+                var pending: [UUID: [Int: Data]] = [:]
+                for await (part, _) in messenger.messages(of: ListenPart.self) {
+                    if pending.count >= 16, pending[part.batch] == nil { pending.removeAll() }
+                    pending[part.batch, default: [:]][part.index] = part.bytes
+                    guard pending[part.batch]?.count == part.count,
+                          let pieces = pending.removeValue(forKey: part.batch) else { continue }
+                    let data = (0..<part.count).reduce(into: Data()) { $0.append(pieces[$1] ?? Data()) }
+                    guard let state = try? JSONDecoder().decode(DulcetListenState.self, from: data) else { continue }
                     if link?.queue.state.turn == 0 { Self.log.notice("the others' queue arrived") }
                     link?.receive(state)
                 }
@@ -227,14 +251,17 @@ struct DulcetListenQuestion: Codable, Sendable {}
         guard let messenger else { return }
         // A value; GroupActivities before Xcode 27 doesn't say that it may be handed on.
         nonisolated(unsafe) let people = people
-        messenger.send(state, to: people) { @Sendable [weak self] error in
-            guard let error else { return }
-            Self.log.notice("send failed: \(String(describing: type(of: error)), privacy: .public)")
-            guard again else { return }
-            Task { @MainActor in
+        Task { [weak self] in
+            do {
+                for part in ListenPart.split(state) {
+                    guard self?.messenger === messenger else { return }
+                    try await messenger.send(part, to: people)
+                }
+            } catch {
+                Self.log.notice("send failed: \(String(describing: type(of: error)), privacy: .public)")
+                guard again else { return }
                 try? await Task.sleep(for: .seconds(1))
-                // Always the newest: the one that failed may be out of date by now.
-                guard let self, self.messenger === messenger, let state = self.link?.queue.state else { return }
+                guard let self, self.messenger === messenger, let state = self.link?.stateForNewcomers else { return }
                 self.send(state, to: people, again: false)
             }
         }
