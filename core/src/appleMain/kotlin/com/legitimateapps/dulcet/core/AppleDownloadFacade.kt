@@ -467,7 +467,7 @@ public class AppleDownloadClient(
         val policy = requireNotNull(engine)
         val row = policy.record(DownloadId(downloadIdentifier))
         row != null && row.identity.serverId == account.providerInstanceId &&
-            row.isTransferring && !policy.isCacheOnly(row.identity)
+            row.isTransferring && (!row.isRefreshing || downloadQuality == DownloadQuality.Original) && !policy.isCacheOnly(row.identity)
     } catch (_: Throwable) { false }
 
     public fun releasePreparedDownload(downloadIdentifier: String) {
@@ -925,7 +925,7 @@ public class AppleDownloadClient(
             prepareScheduled(
                 policy, context,
                 eligibleOnCurrentNetwork = {
-                    if (it.needsRefresh) allowRefresh else !requireMeteredOverride || it.downloadId.value in overrides
+                    if (it.needsRefresh) allowRefresh && downloadQuality == DownloadQuality.Original else !requireMeteredOverride || it.downloadId.value in overrides
                 },
                 prioritize = { prioritizeMeteredOverride && it.downloadId.value in overrides },
             )
@@ -1897,7 +1897,11 @@ public class AppleDownloadClient(
         }
         val sessionId = PlaybackSessionId("download-session:${secureRandomBytes(16).toLowerHex()}")
         val attemptId = AttemptId("download-attempt:${secureRandomBytes(16).toLowerHex()}")
-        val activeQuality = if (row.isRefreshing) DownloadQuality.Original else downloadQuality
+        val activeQuality = downloadQuality
+        if (row.isRefreshing && activeQuality != DownloadQuality.Original) {
+            releasePreparedDownload(row.downloadId.value)
+            return AppleDownloadPreparationOutcomeDto(null, "queued", null, null)
+        }
         val sourceContainer = database?.database?.seenCacheQueries
             ?.selectTrack(account.providerInstanceId, row.identity.rawId)
             ?.executeAsOneOrNull()
@@ -1985,7 +1989,7 @@ public class AppleDownloadClient(
         context: DownloadSchedulingContext,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean = { true },
         prioritize: (DownloadRecord) -> Boolean = { false },
-    ): AppleDownloadPreparationOutcomeDto = when (val scheduled = policy.schedule(context, eligibleOnCurrentNetwork, prioritize)) {
+    ): AppleDownloadPreparationOutcomeDto = when (val scheduled = policy.schedule(context, eligibleOnCurrentNetwork, prioritize, downloadQuality)) {
         is DownloadScheduleResult.Start -> prepare(scheduled, context.wallClockMilliseconds)
         DownloadScheduleResult.NothingQueued -> AppleDownloadPreparationOutcomeDto(
             null,

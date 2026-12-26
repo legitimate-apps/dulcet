@@ -578,6 +578,7 @@ internal class DownloadPolicyEngine(
         context: DownloadSchedulingContext,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean,
         prioritize: (DownloadRecord) -> Boolean,
+        quality: DownloadQuality = DownloadQuality.Original,
     ): DownloadScheduleResult {
         requireReconciled()
         requireMediaBinding(context.serverId)
@@ -605,7 +606,8 @@ internal class DownloadPolicyEngine(
             .thenBy { it.enqueueSequence }).filter { row ->
             val ownership = retentionByIdentity[row.identity]
             (ownership == null || ownership.explicit_download == 1L || ownership.automatic_download == 1L) &&
-                isRetryEligible(row) && (row.state != DownloadState.Stale || sourceContainer(row) != AudioContainer.Other)
+                isRetryEligible(row) && (row.state != DownloadState.Stale ||
+                    (quality == DownloadQuality.Original && sourceContainer(row) != AudioContainer.Other))
         }
         val allowed = candidates.filter { row ->
             (context.allowAutomaticDownloads || isManual(row)) && eligibleOnCurrentNetwork(row)

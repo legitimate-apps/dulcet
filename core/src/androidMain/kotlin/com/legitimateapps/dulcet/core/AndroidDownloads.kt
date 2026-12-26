@@ -691,8 +691,9 @@ public class AndroidDownloadController internal constructor(
             val now = wall()
             val allowAll = allowDownloadsOnCurrentNetwork
             val overrides = meteredDownloadIdentifiersLocked()
+            val quality = downloadQuality
             val waitingOnWiFi = (!allowAll && rows.any(waitingForWiFiPredicateLocked(overrides))) ||
-                (networkMetered && rows.any { it.needsRefresh && !engine.isCacheOnly(it.identity) && !it.isRetryExhausted })
+                (networkMetered && quality == DownloadQuality.Original && rows.any { it.needsRefresh && !engine.isCacheOnly(it.identity) && !it.isRetryExhausted })
             val awayUntil = serverAwayUntil
             fun updateHold(next: SpaceHold?) { if (spaceHold != next) { spaceHold = next; holdChanged = true } }
             if (awayUntil != null && now < awayUntil) {
@@ -706,7 +707,7 @@ public class AndroidDownloadController internal constructor(
                 }
             }
             val eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean = { row ->
-                if (row.needsRefresh) !networkMetered else allowAll || row.downloadId.value in overrides
+                if (row.needsRefresh) quality == DownloadQuality.Original && !networkMetered else allowAll || row.downloadId.value in overrides
             }
             val noSpaceUntil = enospcHoldUntil
             if (noSpaceUntil != null && now < noSpaceUntil && rows.any {
@@ -728,6 +729,7 @@ public class AndroidDownloadController internal constructor(
                     ) else DownloadFreeSpace(Long.MAX_VALUE, Long.MAX_VALUE),
                 ),
                 eligibleOnCurrentNetwork = eligibleOnCurrentNetwork,
+                quality = quality,
                 prioritize = { !allowAll && it.downloadId.value in overrides },
             )
             val available = readAvailableBytes()
@@ -1285,7 +1287,8 @@ public class AndroidDownloadController internal constructor(
         ensureServerNotRejected(authorization)
         if (row.downloadId.value in pausedForWiFi) throw PauseForWiFiException()
         val wireClient = wire ?: throw AndroidDownloadTransferFailure(DomainError.Transport.Cancelled)
-        val activeQuality = if (row.isRefreshing) DownloadQuality.Original else downloadQuality
+        val activeQuality = downloadQuality
+        if (row.isRefreshing && activeQuality != DownloadQuality.Original) throw PauseForWiFiException()
         val sourceContainer = withContext(database) {
             if (closed || !engine.isMediaBindingCurrent()) row.expectedContainer
             else cache().track(row.identity.rawId)?.record?.sourceContainer ?: row.expectedContainer
