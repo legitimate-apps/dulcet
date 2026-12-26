@@ -1202,7 +1202,6 @@ public class AndroidPlaybackController internal constructor(
                             }
                             if (error.isGatewayFailure) {
                                 // Keep the selection. The normal start can use a local copy and owns further retries.
-                                waitingForServer = true
                                 delay(LIBRARY_BUSY_FLOOR)
                                 break
                             }
