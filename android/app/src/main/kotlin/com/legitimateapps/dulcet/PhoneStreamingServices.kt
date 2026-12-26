@@ -223,7 +223,10 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
                 services.answer(step.fields.filter { it.type != "note" }.mapNotNull { field ->
                     value(field)?.let { StreamingAnswer(field.key, if (field.type == "text") it.trim() else if (field.type == "secret") it.trim('\n', '\r') else it, field.type == "switch") }
                 })
-            }, Modifier.testTag("streaming.step.send"), enabled = complete && !sending) { Text(stringResource(R.string.connect)) }
+            }, Modifier.testTag("streaming.step.send"), enabled = complete && !sending) {
+                // One without anything to fill in is a page to read and agree to.
+                Text(stringResource(if (step.fields.all { it.type == "note" }) R.string.streaming_continue else R.string.connect))
+            }
         })
     }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).navigationBarsPadding().imePadding(), contentAlignment = Alignment.Center) {
@@ -302,6 +305,9 @@ private fun StreamingForm(step: StreamingStep, value: (StreamingField) -> String
             }
         }
         step.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        step.text?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+        step.text?.let {
+            if (step.fields.all { field -> field.type == "note" }) Text(it)
+            else Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }

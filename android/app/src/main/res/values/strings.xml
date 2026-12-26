@@ -45,6 +45,7 @@
     <string name="streaming_more">More</string>
     <string name="streaming_untested">Untested</string>
     <string name="streaming_help">Help</string>
+    <string name="streaming_continue">Continue</string>
     <string name="library_view_home">Home</string>
     <string name="library_view_albums">Albums</string>
     <string name="library_view_artists">Artists</string>
