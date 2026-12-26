@@ -222,6 +222,29 @@ internal class PlaybackQueueController(
         }
     }
 
+    /** A player used by an earlier group needs a new stream for the same listen. */
+    fun reopenForSharing(): PlaybackQueueTransition {
+        check(sharing && queues === ownQueues)
+        val session = checkNotNull(playback.currentSession)
+        val attempt = AttemptId(identities.next("attempt"))
+        val position = playback.pendingStart ?: session.currentAttempt.position
+        check(playback.planRefresh(attempt) is PlaybackTransitionResult.Applied)
+        playback.pendingStart = position
+        return PlaybackQueueTransition(
+            snapshot(),
+            PlaybackQueueStartDirective(
+                queueEntryId = session.queueEntryId,
+                playbackSessionId = session.playbackSessionId,
+                attemptId = attempt,
+                itemId = session.itemId,
+                duration = session.currentAttempt.duration,
+                resumePosition = position,
+                shouldAutoPlay = true,
+            ),
+            emptyList(),
+        )
+    }
+
     private fun saveCurrentPosition() {
         playback.currentSession?.let { session ->
             val attempt = session.currentAttempt

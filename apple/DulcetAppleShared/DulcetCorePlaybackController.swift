@@ -2296,10 +2296,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let name = session.flatMap { link.audioName(of: $0.queueEntryId, next: false) }
         let joined = engine.joinGroup(currentName: name, connect)
         applyListeningPreference()
-        if !joined, name != nil, let session {
-            let again = queueClient.jumpTo(queueEntryId: session.queueEntryId, allowUnavailable: permitsRemoteProbe)
-            guard again.errorKind == nil else { return false }
-            if let attempt = again.startDirective?.attemptId { restoredStart = (attempt, session.positionMilliseconds) }
+        if !joined, name != nil {
+            let again = queueClient.reopenForSharing()
+            guard again.errorKind == nil, let directive = again.startDirective else { return false }
+            restoredStart = (directive.attemptId, directive.resumePositionMilliseconds)
             startShared(again, plays: routePlaybackWanted)
         }
         return true

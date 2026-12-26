@@ -3036,7 +3036,8 @@ no audio passes between them.
   it take over. An end reported elsewhere allows two seconds for that handover here. Group status, the reason
   for waiting and Leave are available even with no local player item.
 - **Afterwards.** The inviter keeps playing without a pause when the group ends or they leave. Their queue,
-  edits and position stay saved throughout, including across a relaunch. Only a whole list chosen by someone
+  edits and position stay saved throughout, including across a relaunch. Inviting again reopens the same
+  listen at its saved place if the player needs a new stream. Only a whole list chosen by someone
   else makes them a guest for the rest of the session. Guests use a temporary queue and get their own back
   paused at its saved place on leaving, session end, account switch or relaunch. During restoration the saved
   place stands until a seek succeeds or playback progresses, even across another stop or switch.
