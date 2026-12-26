@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Synchronous cancellation handle for one Apple server-search page. */
 public interface AppleSearchOperation {
@@ -90,9 +91,10 @@ public class AppleSearchClient internal constructor(
 
     public fun startSearch(
         request: AppleSearchPageRequest,
+        authority: AppleServerIdentityAccess,
         completion: (AppleSearchOutcome) -> Unit,
     ): AppleSearchOperation {
-        val operation = AppleSearchOperationImpl(scope, search, request, completion)
+        val operation = AppleSearchOperationImpl(scope, search, request, authority, completion)
         operation.start()
         return operation
     }
@@ -102,21 +104,30 @@ private class AppleSearchOperationImpl(
     private val scope: CoroutineScope,
     private val search: ServerSearch,
     private val request: AppleSearchPageRequest,
+    private val authority: AppleServerIdentityAccess,
     private val completion: (AppleSearchOutcome) -> Unit,
 ) : AppleSearchOperation {
     private var delivered = false
     private val job: Job = scope.launch(start = CoroutineStart.LAZY) {
         val result = try {
             val page = request.toCoreRequest()
-            var answer = search.search(page)
-            var floor = LIBRARY_BUSY_FLOOR
-            while (answer is SearchPageResult.Failed) {
-                val busy = answer.error as? DomainError.Server.Busy ?: break
-                delay((busy.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP))
-                floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
-                answer = search.search(page)
-            }
-            answer
+            var expired: SearchPageResult = SearchPageResult.Failed(DomainError.Transport.Timeout)
+            withTimeoutOrNull(LibrarySearchConfig().serverAnswerDeadlineMillis) {
+                var floor = LIBRARY_BUSY_FLOOR
+                suspend fun ask(): SearchPageResult {
+                    if (!authority.authorized) return SearchPageResult.Failed(DomainError.Transport.Cancelled)
+                    return search.search(page)
+                }
+                var answer = ask()
+                while (answer is SearchPageResult.Failed) {
+                    val busy = answer.error as? DomainError.Server.Busy ?: break
+                    expired = answer
+                    delay((busy.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP))
+                    floor *= 2
+                    answer = ask()
+                }
+                answer
+            } ?: expired
         } catch (_: CancellationException) {
             SearchPageResult.Failed(DomainError.Transport.Cancelled)
         } catch (failure: Throwable) {
@@ -216,6 +227,7 @@ private fun DomainError.appleSearchKind(): String = when (this) {
     is DomainError.Security -> "security"
     is DomainError.Auth -> "authentication"
     is DomainError.Protocol -> "protocol"
+    is DomainError.Server.Busy -> "busy"
     is DomainError.Server -> "server"
     is DomainError.Playback -> "playback"
     is DomainError.Input.InvalidServerUrl -> "input"
