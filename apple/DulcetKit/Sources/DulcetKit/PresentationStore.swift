@@ -1577,14 +1577,16 @@ public final class DulcetPresentationStore {
         source.send(.playTracks(intent))
     }
 
+    var queueGeneration: Int { (source as? any DulcetQueueIdentifying)?.queueGeneration ?? 0 }
+
     func currentQueueCheck() -> @MainActor () -> Bool {
-        let queue = (source as? any DulcetQueueIdentifying)?.queueGeneration
+        let queue = queueGeneration
         let session = librarySession
         let reader = session?.readerGeneration
         return { [weak self, weak session] in
             guard let self, let session else { return false }
             return librarySession === session && session.readerGeneration == reader
-                && (source as? any DulcetQueueIdentifying)?.queueGeneration == queue
+                && queueGeneration == queue
         }
     }
 

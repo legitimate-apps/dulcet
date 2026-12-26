@@ -416,7 +416,8 @@ private struct DulcetQueueHeader: View {
     let model: DulcetUpNextModel
     let autoplay: DulcetAutoplayToggle?
     let onEdit: (DulcetQueueEditIntent) -> Void
-    @State private var confirmingClear = false
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+    @State private var clearing: Int?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -462,13 +463,21 @@ private struct DulcetQueueHeader: View {
     private var headerActions: some View {
         HStack(spacing: DulcetSpacing.md) {
             if !model.upcoming.isEmpty {
-                Button(DulcetQueueStrings.clear) { confirmingClear = true }
+                Button(DulcetQueueStrings.clear) { clearing = store?.queueGeneration ?? 0 }
 #if os(tvOS)
                     .buttonStyle(DulcetTVActionButtonStyle())
 #endif
                     .accessibilityIdentifier("dulcet.upNext.clear")
-                    .confirmationDialog(DulcetQueueStrings.clear, isPresented: $confirmingClear) {
-                        Button(DulcetQueueStrings.clear, role: .destructive) { onEdit(.clearUpcoming) }
+                    .confirmationDialog(DulcetQueueStrings.clear, isPresented: Binding(
+                        get: { clearing != nil }, set: { if !$0 { clearing = nil } }
+                    ), presenting: clearing) { generation in
+                        Button(DulcetQueueStrings.clear, role: .destructive) {
+                            if generation == (store?.queueGeneration ?? 0) { onEdit(.clearUpcoming) }
+                        }
+                    }
+                    .onChange(of: store?.queueGeneration) { clearing = nil }
+                    .onChange(of: store?.playbackChoice) {
+                        if clearing != store?.queueGeneration { clearing = nil }
                     }
 #if os(tvOS)
                     .tint(nil) // The player's white would leave the focused answer without its words.
