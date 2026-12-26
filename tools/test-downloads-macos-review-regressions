@@ -30,7 +30,7 @@ assert "queuePrepareOperation != nil" in controller.split("private var hasPendin
 assert "removeAccountData" in presentation
 
 resume_branch_start = controller.index("if rejectedResumeData {")
-resume_branch_end = controller.index("} else if ", resume_branch_start)
+resume_branch_end = controller.index("\n        }", resume_branch_start)
 resume_branch = controller[resume_branch_start:resume_branch_end]
 assert "rejectResumeData" in resume_branch
 assert "recordFailure" not in resume_branch

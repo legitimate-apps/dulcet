@@ -1007,6 +1007,18 @@ class DownloadPolicyTest {
     }
 
     @Test
+    fun aSongThatMayHaveLostTheServerYieldsWithoutSpendingATry() = withFixture { fixture ->
+        val engine = fixture.engine
+        engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val first = engine.enqueue(request())
+        val next = engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "next", "original")))
+        engine.yieldDownload(first.downloadId, NOW)
+        val start = engine.schedule(scheduleContext(), { true }, { false }, retriesLast = true)
+        assertEquals(next.downloadId, assertIs<DownloadScheduleResult.Start>(start).record.downloadId)
+        assertEquals(0L, engine.record(first.downloadId)?.retryAttempt)
+    }
+
+    @Test
     fun aNewRoundOnlyResetsStoppedSongs() = withFixture { fixture ->
         val engine = fixture.engine
         engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))

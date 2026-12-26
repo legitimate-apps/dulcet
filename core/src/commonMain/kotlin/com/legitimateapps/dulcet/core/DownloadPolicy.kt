@@ -560,6 +560,7 @@ internal class DownloadPolicyEngine(
         context: DownloadSchedulingContext,
         eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean,
         prioritize: (DownloadRecord) -> Boolean,
+        retriesLast: Boolean = false,
         reservation: (DownloadRecord) -> Long = { row ->
             row.exactByteLength ?: row.serverSnapshot.sizeBytes ?: context.unknownLengthReservationBytes
         },
@@ -584,8 +585,8 @@ internal class DownloadPolicyEngine(
                     row.retryNotBeforeWallClock <= context.wallClockMilliseconds)
 
         val candidates = rows.sortedWith(compareBy<DownloadRecord> {
-            if (isManual(it)) 0 else 1
-        }.thenByDescending { retentionByIdentity[it.identity]?.added_rank ?: Long.MIN_VALUE }
+            if (retriesLast) it.retryNotBeforeWallClock else null
+        }.thenBy { if (isManual(it)) 0 else 1 }.thenByDescending { retentionByIdentity[it.identity]?.added_rank ?: Long.MIN_VALUE }
             .thenBy { it.enqueueSequence }).filter { row ->
             val ownership = retentionByIdentity[row.identity]
             (ownership == null || ownership.explicit_download == 1L || ownership.automatic_download == 1L) &&
@@ -1099,6 +1100,14 @@ internal class DownloadPolicyEngine(
         }
         store.markQueued(downloadId)
         return ownedRecord(downloadId)
+    }
+
+    /** The queue owns the wait. The song keeps its place behind untried songs even after relaunch. */
+    internal fun yieldDownload(id: DownloadId, now: Long) {
+        val row = ownedRecord(id) ?: return
+        if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return
+        store.recordRetry(row, row.retryAttempt, now, now)
+        store.markQueued(id)
     }
 
     /** Returns [downloadId] to queued with an optional wait boundary without spending a retry attempt. */

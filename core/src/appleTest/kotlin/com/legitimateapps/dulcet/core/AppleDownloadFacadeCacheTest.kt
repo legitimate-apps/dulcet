@@ -49,8 +49,28 @@ class AppleDownloadFacadeCacheTest {
         client.finishDownload(id, 503, "application/json", -1, 60_000, 4)
         val minimum = client.requestedNotBefore
         client.checkServerNow()
-        assertTrue(minimum > wait)
+        assertTrue(minimum > 0)
         assertEquals(minimum, client.nextDownloadWork())
+    }
+
+    @Test
+    fun repeatedServerErrorsBelongToTheSongWhenAnotherSongArrives() = fixture { client ->
+        assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Wav, 1, 1, 1, true))
+        val id = client.meteredDownloadIdentifiers().single()
+        client.finishDownload(id, 500, "application/json", -1, -1, 2)
+        client.checkServerNow()
+        client.identityValidator = { null }
+        runBlocking { assertNull(client.validateServerIdentity()) }
+        assertEquals(0L, client.retryAttemptCount("broken"))
+        assertTrue(client.enqueueOriginalDownload("good", AudioContainer.Wav, 1, 1, 3, true))
+        val good = client.meteredDownloadIdentifiers().single { it != id }
+        val file = assertNotNull(client.fileTarget(good).temporaryFilePath).toPath()
+        FileSystem.SYSTEM.createDirectories(assertNotNull(file.parent))
+        FileSystem.SYSTEM.write(file) { write(waveAudio()) }
+        assertEquals("downloaded", client.finishDownload(good, 200, "audio/wav", 60, -1, 4).state)
+        client.finishDownload(id, 500, "application/json", -1, -1, 5)
+        assertEquals(1L, client.retryAttemptCount("broken"))
+        assertEquals(0L, client.serverNotBefore)
     }
 
     @Test

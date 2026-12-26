@@ -175,11 +175,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             guard let error = error as? URLError else { return response == nil && error == nil }
             switch error.code {
             case .backgroundSessionRequiresSharedContainer, .backgroundSessionInUseByAnotherProcess,
-                 .backgroundSessionWasDisconnected, .timedOut, .cannotFindHost, .cannotConnectToHost,
+                 .backgroundSessionWasDisconnected, .cannotFindHost, .cannotConnectToHost,
                  .dnsLookupFailed, .notConnectedToInternet, .secureConnectionFailed,
                  .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
                  .serverCertificateNotYetValid, .cannotParseResponse, .badServerResponse, .httpTooManyRedirects:
                 return true
+            case .timedOut:
+                return task.countOfBytesReceived <= 0
             case .networkConnectionLost, .cancelled:
                 return response == nil && task.countOfBytesReceived <= 0
             default: return false
@@ -3355,33 +3357,21 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 publish(.queued, for: itemID)
             }
             return true
-        } else if let resumeData {
-            let outcome = client.recordResumeData(
-                downloadIdentifier: downloadIdentifier,
-                data: resumeData,
-                routeBaseUrl: routeBaseURL,
-                receivedBytes: task.countOfBytesReceived,
-                wallClockMilliseconds: Date().downloadWallClockMilliseconds
-            )
-            publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)
-            if outcome.retryExhausted {
-                notifyDownloadStopped(rawID: rawID)
-                return true
-            }
-            scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
-        } else {
-            let outcome = client.recordFailure(
-                downloadIdentifier: downloadIdentifier,
-                wallClockMilliseconds: Date().downloadWallClockMilliseconds
-            )
-            publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)
-            if outcome.retryExhausted {
-                notifyDownloadStopped(rawID: rawID)
-                return true
-            }
-            scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
         }
-        return false
+        let outcome: AppleDownloadStatusOutcomeDto
+        if let resumeData {
+            outcome = client.recordResumeData(
+                downloadIdentifier: downloadIdentifier, data: resumeData, routeBaseUrl: routeBaseURL,
+                receivedBytes: task.countOfBytesReceived, wallClockMilliseconds: Date().downloadWallClockMilliseconds
+            )
+        } else {
+            outcome = client.recordFailure(downloadIdentifier: downloadIdentifier,
+                wallClockMilliseconds: Date().downloadWallClockMilliseconds)
+        }
+        publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)
+        if outcome.retryExhausted { notifyDownloadStopped(rawID: rawID) }
+        else { scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value) }
+        return true
     }
 
     private var downloadInboxURL: URL {
