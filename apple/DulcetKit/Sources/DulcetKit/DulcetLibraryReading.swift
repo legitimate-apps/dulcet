@@ -361,6 +361,7 @@ public final class DulcetLibrarySession {
 
     private var serverIdentityRejected = false
     public private(set) var reader: (any DulcetLibraryReading)?
+    public internal(set) var waitingForFirstUnlock = false
     /// CarPlay retains even hidden templates. Clear them before the next reader can publish.
     @ObservationIgnored public var onCarAccountChange: (() -> Void)?
     public private(set) var account: DulcetLibraryReaderAccount? {

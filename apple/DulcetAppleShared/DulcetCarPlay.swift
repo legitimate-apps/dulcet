@@ -421,6 +421,18 @@ private extension CPListTemplate {
 private final class DulcetCarPlayPatience {
     private var task: Task<Void, Never>?
 
+    func waitForAccount(_ template: CPListTemplate, store: DulcetPresentationStore) {
+        if store.librarySession?.waitingForFirstUnlock == true {
+            end()
+            template.say("Unlock your iPhone to see your music.")
+        } else if store.snapshot.accountConnection == .connecting {
+            wait(template, online: true)
+        } else {
+            end()
+            template.askToConnect()
+        }
+    }
+
     func wait(_ template: CPListTemplate, online: Bool) {
         guard online else { end(); return template.sections.isEmpty ? template.sayUnreachable() : () }
         guard task == nil else { return }
@@ -524,7 +536,7 @@ private final class DulcetCarPlayRadio: DulcetCarPlayPage {
     private func render(_ store: DulcetPresentationStore) {
         guard let session = store.librarySession, let account = session.account else {
             shown = nil
-            return store.snapshot.accountConnection == .connecting ? patience.wait(template, online: true) : template.askToConnect()
+            return patience.waitForAccount(template, store: store)
         }
         let sections = model.sections, failed = model.hasFailed
         // Stations are made on the server as they play. A list that is open stays through a gap in the connection.
@@ -694,7 +706,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private func render(_ store: DulcetPresentationStore) {
         guard let session = store.librarySession, session.account != nil else {
             shown = nil
-            return store.snapshot.accountConnection == .connecting ? patience.wait(template, online: true) : template.askToConnect()
+            return patience.waitForAccount(template, store: store)
         }
         let own = localItems(session)
         let window = own == nil ? model.window : nil

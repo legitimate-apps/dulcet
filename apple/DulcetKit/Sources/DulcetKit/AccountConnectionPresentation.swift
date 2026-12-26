@@ -966,7 +966,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// happened not to pass it along — the persistent mini-player and the macOS Playback menu
     /// both read it from every snapshot, whatever the destination.
     private var latestPlaybackPresentation: DulcetPlaybackPresentation = .unavailable
-    private var awaitingProtectedDataRestore = false
+    private var awaitingProtectedDataRestore = false {
+        didSet { librarySession?.waitingForFirstUnlock = awaitingProtectedDataRestore }
+    }
     public var onProtectedDataAvailable: (@MainActor () -> Void)?
     #if os(iOS)
     nonisolated(unsafe) private var protectedDataObservers: [any NSObjectProtocol] = []
