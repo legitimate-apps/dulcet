@@ -40,8 +40,9 @@ internal abstract class ReaderHandle(
 ) : LibraryWindowHandle {
     protected val cache: BoundSeenCache get() = reader.cache
     private var sequence = 0
-    protected var closed = false
-        private set
+    private var retired = false
+    private var covered = false
+    protected val closed: Boolean get() = retired || covered
     private val jobs = mutableListOf<Job>()
 
     /**
@@ -130,7 +131,7 @@ internal abstract class ReaderHandle(
 
     /** Revalidates under this window's lock; the reader's reconnect and epoch refresh call this. */
     suspend fun revalidate(cause: RevalidateCause) {
-        guarded { lock.withLock { revalidateAutomatically(cause) } }
+        whileVisible { lock.withLock { if (!closed) revalidateAutomatically(cause) } }
     }
 
     /** Even a forced reread after a write is automatic. Only refresh() goes straight through. */
@@ -209,7 +210,7 @@ internal abstract class ReaderHandle(
     internal val retry = reader.ReadRetry(query.serverList)
 
     /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
-    suspend fun readFailedAgain() = guarded {
+    suspend fun readFailedAgain() = whileVisible {
         lock.withLock {
             if (!closed && (reader.foreground || forCar) && retry.takeDue() && retryFloorMillis != null) {
                 readsFailedAgain = true
@@ -348,6 +349,17 @@ internal abstract class ReaderHandle(
         }
     }
 
+    // Covering a page can cancel its part of a reconnect without cancelling the other pages.
+    private suspend fun whileVisible(block: suspend () -> Unit) {
+        if (closed) return
+        if (!forCar) return guarded(block)
+        coroutineScope {
+            val job = launch { guarded(block) }
+            jobs += job
+            job.invokeOnCompletion { jobs -= job }
+        }
+    }
+
     /** Converts anything a live operation throws into a publication that says the screen failed. */
     private suspend fun guarded(block: suspend () -> Unit) {
         try {
@@ -404,11 +416,22 @@ internal abstract class ReaderHandle(
         if (reader.online) launchRead { performRevalidate(RevalidateCause.Refresh) } else readOwed = true
     }
 
+    override fun setCovered(value: Boolean) {
+        reader.checkConfined()
+        if (!forCar || retired || covered == value) return
+        covered = value
+        if (covered) leaveScreen() else reader.show(this)
+    }
+
     override fun close() {
         reader.checkConfined()
-        if (closed) return
-        closed = true
-        jobs.toList().forEach { it.cancel() }
+        if (retired) return
+        retired = true
+        if (!covered) leaveScreen()
+    }
+
+    private fun leaveScreen() {
+        endReads()
         reader.lookAhead.windowClosed(this)
         reader.wholeAlbums.pageClosed(this)
         reader.closed(this)

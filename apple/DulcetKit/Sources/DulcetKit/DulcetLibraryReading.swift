@@ -21,10 +21,12 @@ public protocol DulcetLibraryWindowSubscribing: AnyObject {
     func jumpToPositions(first: Int, last: Int)
     /// Indexes into the latest publication this subscription delivered.
     func setViewport(first: Int, last: Int)
+    func setCovered(_ covered: Bool)
     func close()
 }
 
 public extension DulcetLibraryWindowSubscribing {
+    func setCovered(_ covered: Bool) {}
     func jumpToLetter(_ letter: String) {}
     func jumpToPositions(first: Int, last: Int) {}
 }
@@ -1783,6 +1785,7 @@ public struct DulcetListAnchorRequest: Sendable, Equatable {
 public final class DulcetLibraryWindowModel {
     public let query: DulcetLibraryQuery
     public let forCar: Bool
+    @ObservationIgnored private var coveredInCar = false
     public private(set) var window: DulcetLibraryWindow?
     /// Set by each publication that asks the list to move: to a letter, or to hold its place when
     /// rows arrive above what is on screen (§16.12's rebase).
@@ -1829,6 +1832,10 @@ public final class DulcetLibraryWindowModel {
         startWhereLeft(in: session)
 #endif
         subscribe()
+        if coveredInCar {
+            coveredInCar = false
+            subscription?.setCovered(false)
+        }
         showPlayed(session.playedAlbums)
     }
 
@@ -1863,6 +1870,13 @@ public final class DulcetLibraryWindowModel {
         showsLeftContent = true
     }
 #endif
+
+    public func coverInCar() {
+        guard forCar else { return }
+        coveredInCar = true
+        session?.unregister(self)
+        subscription?.setCovered(true)
+    }
 
     /// Closes the subscription and keeps the last publication.
     public func close() {
@@ -1953,7 +1967,7 @@ public final class DulcetLibraryWindowModel {
         // A list left at a letter is still stored from there on. A page opened again starts at the top,
         // which is being read; until then it is loading, not a list that begins at P.
         if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
-        if window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
+        if !coveredInCar, window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
             session?.noteWindowTransportFailure(self)
         } else if window.freshness.isRefusedSignIn {
             if self.window?.freshness.isRefusedSignIn != true { session?.onSignInRefused?() }
