@@ -314,9 +314,12 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
             item.isPlaying = index == 0
             item.playingIndicatorLocation = .trailing
             item.handler = { [weak self] _, completion in
-                if index > 0 { self?.actions.store?.editQueue(.jump(entry.id)) }
-                self?.showNowPlaying()
                 completion()
+                guard let self, let store = self.actions.store else { return }
+                let refused = store.snapshot.refusedQueueEdits
+                if index > 0 { store.editQueue(.jump(entry.id)) }
+                // A song that isn't here and can't be reached leaves the queue as it was.
+                if store.snapshot.refusedQueueEdits == refused { self.showNowPlaying() } else { self.tell(store.refusedEditWords) }
             }
             return item
         })])
@@ -831,7 +834,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                 .map { CPListSection(items: $0.value.map(\.1), header: $0.key, sectionIndexTitle: $0.key) }
         } else { sections.append(CPListSection(items: rows)) }
         if page.more {
-            sections.append(CPListSection(items: [owner.action("More…", symbol: "chevron.down") { [weak self] in await self?.turnPage(from: page) }]))
+            sections.append(CPListSection(items: [owner.action("More…", symbol: "chevron.down") { [weak self] in try await self?.turnPage(from: page) }]))
         }
         template.updateSections(sections)
         loadPictures()
@@ -872,7 +875,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         return []
     }
 
-    private func turnPage(from page: Shown) async {
+    private func turnPage(from page: Shown) async throws {
         guard page == shown, let items = latest?.items else { return }
         let next = page.first + page.items.count
         wantedFirst = next
@@ -880,7 +883,9 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         model.loadMore()
         // The row keeps its spinner while the page is read; a server that does not answer ends it.
         for _ in 0 ..< 200 where wantedFirst == next && !closed { try? await Task.sleep(for: .milliseconds(50)) }
+        guard wantedFirst == next, !closed else { return }
         wantedFirst = nil
+        throw DulcetSystemActions.Failure.unavailable
     }
 
     // MARK: Letters
