@@ -3028,7 +3028,8 @@ no audio passes between them.
   entries by queue entry ID. A message without it removes nothing, even when a jump, move or insertion
   pushes songs out of the window.
 - **Choices.** Next and Previous follow the shared order. After three seconds or on the first song, Previous
-  restarts the song for everyone, also from the lock screen. Concurrent skips leave a turn once. Every player follows
+  restarts the song for everyone, also from the lock screen. An unseekable stream starts a fresh turn
+  of that song. Concurrent skips leave a turn once. Every player follows
   the winning entry even on a tied turn. A pending move replays just the lifted entries before their destination.
   Shuffle and drags across the window boundary send the new order in the same turn. Everyone prepares
   the new successor without restarting the current song.

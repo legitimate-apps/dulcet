@@ -1190,6 +1190,7 @@ internal class PlaybackQueueController(
         return when {
             attempt.seekability == PlaybackSeekability.Seekable &&
                 (position > 3_000.milliseconds || !hasPrevious) -> PlaybackPreviousAction.Seek
+            sharing && position > 3_000.milliseconds -> PlaybackPreviousAction.Replay
             hasPrevious -> PlaybackPreviousAction.Move
             else -> PlaybackPreviousAction.Replay
         }

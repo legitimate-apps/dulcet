@@ -63,6 +63,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     var nextEntryID: String? { get }
     var hasPrevious: Bool { get }
     func step(forward: Bool, plays: Bool)
+    func replay(plays: Bool)
     func pickedQueue()
     func pickedEntry()
     func queueChanged(removing ids: [String])
@@ -218,10 +219,14 @@ public enum DulcetListenWait: Equatable, Sendable {
     var hasPrevious: Bool { previous != nil }
 
     func step(forward: Bool, plays: Bool) {
-        // An unseekable first song replays in a fresh turn.
-        let replay = waiting == nil ? queue.state.entries.first { $0.id == queue.state.current } : nil
-        guard active, let entry = forward ? queue.state.upcoming.first : (previous ?? replay) else { return }
+        if !forward, previous == nil { return replay(plays: plays) }
+        guard active, let entry = forward ? queue.state.upcoming.first : previous else { return }
         advance(to: entry, plays: waiting == nil ? plays : queue.state.playing, ended: false)
+    }
+
+    func replay(plays: Bool) {
+        guard active, waiting == nil, let current = queue.state.entries.first(where: { $0.id == queue.state.current }) else { return }
+        advance(to: current, plays: plays, ended: false)
     }
 
     private func advance(to entry: DulcetListenEntry, plays: Bool, ended: Bool) {

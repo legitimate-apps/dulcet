@@ -1920,7 +1920,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             case let action where action == "move" || action == "replay":
                 pendingSeek = nil
                 if let listenLink {
-                    listenLink.step(forward: false, plays: skipKeepsPlaying)
+                    if action == "replay" { listenLink.replay(plays: skipKeepsPlaying) }
+                    else { listenLink.step(forward: false, plays: skipKeepsPlaying) }
                 } else if action == "move" {
                     startOrStop(queueClient.previousForSession(playbackSessionId: sessionID,
                         shouldAutoPlay: skipKeepsPlaying), asksServer: true)
