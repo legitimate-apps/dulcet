@@ -795,7 +795,7 @@ public class PlaybackWireClient private constructor(
     // for unidentified servers and those already serving originals without a hint.
     private fun asksForOriginal(): Boolean {
         val type = KnownServers.shared.type(account.normalizedBaseUrl, account.username)
-        return !type.isNullOrBlank() && type != "navidrome" && type !in DULCET_SERVER_TYPES
+        return !type.isNullOrBlank() && type !in DULCET_SERVER_TYPES
     }
 
     private fun resolveLegacy(request: PlaybackResolveRequest): RemotePlaybackWirePlan {
