@@ -498,6 +498,21 @@ class CatalogBrowseLetterJumpTest {
         assertEquals(listOf("s-1"), pubs.ids())
     }
 
+    @Test
+    fun albumsOverBudgetAreOnlyReadForTheOpenPage() = readerTest(
+        SeenCacheCeilings.DEFAULT.copy(albums = 10),
+    ) { env ->
+        val reader = env.reader(noLookAhead.copy(keepsWholeAlbumList = true))
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(WholeAlbumList.QUERY, pubs)
+        advanceUntilIdle()
+        handle.setViewport(0, 5)
+        advanceUntilIdle()
+        assertEquals(1, env.server.count("getAlbumList2"))
+        assertTrue(pubs.ids().isNotEmpty())
+    }
+
     /** Albums looked at, then a jump far down, then no server: the list still begins with its first album. */
     @Test
     fun albumsBeginAtTheTopWithoutTheServerAfterAJump() = readerTest { env ->

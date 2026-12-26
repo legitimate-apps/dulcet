@@ -548,6 +548,7 @@ internal class BoundSeenCache internal constructor(
     val discardedPendingChanges: Long = 0,
     private val rowCounts: () -> CacheRowCounts,
 ) {
+    fun fitsAlbumCopy(total: Int): Boolean = total > 0 && total <= ceilings.albums && ceilings.lists > 1
     var openLists: () -> Set<String> = { emptySet() }
     private val queries get() = database.seenCacheQueries
     internal val depthQueries get() = database.libraryDepthQueries
