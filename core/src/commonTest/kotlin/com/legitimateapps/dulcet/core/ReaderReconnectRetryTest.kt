@@ -151,6 +151,35 @@ class ReaderReconnectRetryTest {
         reader.setForeground(false)
     }
 
+    @Test
+    fun anOpenSearchResumesOnceAfterItsBusyWaitInTheBackground() = sessionTest { env ->
+        val session = env.session(config = LibraryReaderConfig(monotonic = testScheduler.timeSource))
+        val reader = session.reader
+        reader.connect()
+        reader.setForeground(true)
+        val seen = Recorder<LibrarySearchPublication>(env.server)
+        env.server.failWithError["search3"] = DomainError.Server.Busy(10.seconds)
+        session.openSearch(LibrarySearchConfig(debounceMillis = 0), listener = seen).updateQuery("Album 002")
+        runCurrent()
+        assertIs<SearchScope.DeviceServerFailed>(seen.last.scope)
+        reader.setForeground(false)
+        advanceTimeBy(5_000)
+        reader.setForeground(true)
+        advanceTimeBy(5_000)
+        assertEquals(1, env.server.count("search3"))
+        runCurrent()
+        assertEquals(2, env.server.count("search3"))
+        reader.setForeground(false)
+        env.server.failWithError.clear()
+        advanceTimeBy(10_001)
+        assertEquals(2, env.server.count("search3"))
+        reader.setForeground(true)
+        runCurrent()
+        assertEquals(3, env.server.count("search3"))
+        assertEquals(SearchScope.ServerAndDevice, seen.last.scope)
+        reader.setForeground(false)
+    }
+
     // ---- A transient failure is retried, in the foreground only ----------------------------------------
 
     /**

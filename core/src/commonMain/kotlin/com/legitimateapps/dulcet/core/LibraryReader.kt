@@ -1146,7 +1146,8 @@ internal class LibraryReader(
      */
     fun setForeground(foreground: Boolean) {
         checkConfined()
-        if (foreground && !this.foreground) ConnectionNetworkEvents.recheckRequested()
+        val returning = foreground && !this.foreground
+        if (returning) ConnectionNetworkEvents.recheckRequested()
         this.foreground = foreground
         periodicEpoch?.cancel()
         periodicEpoch = null
@@ -1188,6 +1189,7 @@ internal class LibraryReader(
             if (asksAtOnce) suspectServerUnreachable()
         } else {
             scheduleFailedReads()
+            if (returning && online) retryFailedSearches?.invoke()
         }
         if (requestsOut > 0) watchSilence()
         watchScan()
@@ -1410,6 +1412,7 @@ internal class LibraryReader(
     }
 
     internal var localCollectionsChanged: (() -> Unit)? = null
+    internal var retryFailedSearches: (() -> Unit)? = null
     internal var localPlayabilityChanged: (() -> Unit)? = null
 
     /** The server answered after [serverUnreachable], while the reader stayed online: no reconnect follows. */

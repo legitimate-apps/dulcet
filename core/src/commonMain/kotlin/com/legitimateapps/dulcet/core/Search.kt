@@ -639,13 +639,21 @@ internal class LibrarySearchSession(
         }
     }
 
+    internal fun retryOnForeground() {
+        if (closed || serverJob?.isActive == true || searchedLibrary != null || !authorized()) return
+        val error = (scope as? SearchScope.DeviceServerFailed)?.error
+        if (error?.automaticRetryFloorMillis() != null || (scope is SearchScope.DeviceOffline && serverUnreachable)) {
+            reReadQuietly(foregroundRetry = true)
+        }
+    }
+
     private fun serverAnswerIsCurrent(): Boolean {
         val readAt = serverReadAt ?: return false
         val epoch = reader.sessionEpoch?.key ?: return false
         return serverReadEpoch == epoch && cache.now() - readAt < reader.config.revalidateWithinMillis
     }
 
-    private fun reReadQuietly() {
+    private fun reReadQuietly(foregroundRetry: Boolean = false) {
         val trimmed = text.trim()
         if (!asksServer(trimmed)) {
             if (scope != SearchScope.DeviceWhileServerPending) query(text)
@@ -655,7 +663,7 @@ internal class LibrarySearchSession(
         cancelServerRead()
         serverJob = reader.scope.launch {
             if (scope == SearchScope.DeviceWhileServerPending) startDeadline(submitted)
-            readPage(trimmed, submitted) { outcome ->
+            readPage(trimmed, submitted, foregroundRetry) { outcome ->
                 adopt(outcome, local.search(trimmed).items) { device, server -> keepPositions(device, server) }
             }
         }
@@ -747,10 +755,15 @@ internal class LibrarySearchSession(
     }
 
     /** A child of the same debounced job. Publish the normal page before waiting for this optional read. */
-    private suspend fun readPage(query: String, submitted: Long, accept: (ServerOutcome) -> Unit) = coroutineScope {
+    private suspend fun readPage(
+        query: String,
+        submitted: Long,
+        foregroundRetry: Boolean = false,
+        accept: (ServerOutcome) -> Unit,
+    ) = coroutineScope {
         // A new keystroke replaces the query, but the server still asked us to wait.
         val previous = (scope as? SearchScope.DeviceServerFailed)?.error
-        val retry = previous is DomainError.Server.Busy || previous?.isGatewayFailure == true
+        val retry = foregroundRetry || previous is DomainError.Server.Busy || previous?.isGatewayFailure == true
         busyUntil?.let { delay(-it.elapsedNow()) }
         if (!authorized() || (retry && !reader.foreground)) return@coroutineScope
         val lyrics = if (config.searchLyrics && query.splitToSequence(' ', '\t', '\n', '\r')
@@ -766,9 +779,9 @@ internal class LibrarySearchSession(
             val wait = ((error as? DomainError.Server.Busy)?.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
             if (error is DomainError.Server.Busy) busyUntil = reader.config.monotonic.markNow() + wait
             publish()
-            if (!reader.foreground || !authorized()) return@coroutineScope
+            if (!reader.foreground || !authorized()) throw CancellationException()
             delay(wait)
-            if (closed || submitted != generation || !reader.foreground || !authorized()) return@coroutineScope
+            if (closed || submitted != generation || !reader.foreground || !authorized()) throw CancellationException()
             floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
             outcome = readServer(query, retry = true)
         }
