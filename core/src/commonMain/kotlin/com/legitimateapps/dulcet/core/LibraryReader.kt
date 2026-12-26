@@ -1422,20 +1422,17 @@ internal class LibraryReader(
     internal var serverAnswersAgain: (() -> Unit)? = null
     internal var tracksMarkedGone: ((Set<String>) -> Unit)? = null
 
+    internal var downloadRevision = 0L
+        private set
+
     /** Recomputes local download playability without reading the server. */
-    fun downloadsChanged() {
+    fun downloadsChanged(rawIds: Set<String>? = null) {
         checkConfined()
+        downloadRevision += 1
         downloads.readingOnce {
-            visibleHandles().forEach { it.showDownloads() }
+            if (rawIds == null) visibleHandles().forEach { it.showDownloads() } else republishPendingChanges(rawIds)
             localCollectionsChanged?.invoke()
-        }
-        // Offline searches re-run entirely on the device. When the server is unreachable while
-        // still on a network path, republish open searches locally without triggering a new server
-        // read.
-        if (!online) {
-            revalidateSurfaces()
-        } else if (serverUnreachable) {
-            localPlayabilityChanged?.invoke()
+            if (online) localPlayabilityChanged?.invoke() else revalidateSurfaces()
         }
     }
 
