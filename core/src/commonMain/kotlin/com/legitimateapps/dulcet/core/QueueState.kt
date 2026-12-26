@@ -101,18 +101,36 @@ internal data class QueueStation(
     }
 }
 
+internal data class QueueOrder(val serverId: ServerId, val entries: List<QueueEntry>) {
+    val positions = entries.withIndex().associate { it.value.queueEntryId to it.index }
+
+    init {
+        require(positions.size == entries.size)
+        require(entries.all { it.providerItemId.providerInstanceId == serverId.value })
+    }
+}
+
 internal data class QueueState(
-    val serverId: ServerId,
-    val entries: List<QueueEntry>,
+    val order: QueueOrder,
     val currentIndex: Int?,
     val repeatMode: QueueRepeatMode,
     val shuffleState: QueueShuffleState,
     val station: QueueStation? = null,
 ) {
+    constructor(
+        serverId: ServerId,
+        entries: List<QueueEntry>,
+        currentIndex: Int?,
+        repeatMode: QueueRepeatMode,
+        shuffleState: QueueShuffleState,
+        station: QueueStation? = null,
+    ) : this(QueueOrder(serverId, entries), currentIndex, repeatMode, shuffleState, station)
+
+    val serverId get() = order.serverId
+    val entries get() = order.entries
+
     init {
         require(currentIndex == null || currentIndex in entries.indices)
-        require(entries.map(QueueEntry::queueEntryId).distinct().size == entries.size)
-        require(entries.all { it.providerItemId.providerInstanceId == serverId.value })
     }
 
     internal companion object {
@@ -188,9 +206,11 @@ internal class PersistentQueueStore(
     fun loadActive(): QueueState? {
         val writes = QueueTableWrites.current()
         activeRead?.takeIf { it.writes == writes }?.let { return it.state }
-        val state = activeServerId()?.let(::load)
-        activeRead = ActiveRead(writes, state)
-        return state
+        return database.transactionWithResult {
+            val state = activeServerId()?.let(::load)
+            afterCommit { activeRead = ActiveRead(writes, state) }
+            state
+        }
     }
 
     private inline fun <T> write(block: () -> T): T = try {
@@ -483,14 +503,25 @@ internal class PersistentQueueStore(
     }
 
     fun setCurrentIndex(serverId: ServerId, currentIndex: Int?): QueueState {
-        val updated = load(serverId).copy(currentIndex = currentIndex)
-        write {
-            database.transaction {
-                database.queueQueries.insertQueueStateIfMissing(serverId.value)
-                updateState(updated)
+        val writes = QueueTableWrites.current()
+        val cached = activeRead?.takeIf { it.writes == writes && it.state?.serverId == serverId }?.state
+        var committed = false
+        val updated = write {
+            database.transactionWithResult {
+                val current = cached?.takeIf { QueueTableWrites.current() == writes }
+                val state = (current ?: load(serverId)).copy(currentIndex = currentIndex)
+                if (current == null) database.queueQueries.insertQueueStateIfMissing(serverId.value)
+                check(database.queueQueries.updateQueuePosition(currentIndex?.toLong(), serverId.value).value == 1L)
+                afterCommit { committed = true }
+                state
             }
         }
-        return load(serverId)
+        // Only our driver's commit and write's own count may have intervened. A nested
+        // transaction still awaiting its outer commit must not publish its selection.
+        if (cached != null && committed && QueueTableWrites.current() == writes + 2) {
+            activeRead = ActiveRead(writes + 2, updated)
+        }
+        return updated
     }
 
     fun setRepeatMode(serverId: ServerId, repeatMode: QueueRepeatMode): QueueState {

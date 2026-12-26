@@ -54,6 +54,9 @@ UPDATE queue_state
 SET current_position = ?, repeat_mode = ?, shuffle_enabled = ?
 WHERE server_id = ?;
 
+updateQueuePosition:
+UPDATE queue_state SET current_position = ? WHERE server_id = ?;
+
 selectQueueState:
 SELECT current_position, repeat_mode, shuffle_enabled,
   station_source, station_id, station_title, station_session, station_next_offset
