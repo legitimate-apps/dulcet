@@ -1273,6 +1273,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
               (credentialStore as? any DulcetProviderInstanceCredentialStoring)?.providerInstanceID == account.providerInstanceID,
               let saved = try? credentialStore.load() else { return }
         cancelReconnectRetry()
+        // It takes the place of a form that was begun. Beside one, it would be saved as the sign-in of the account typed there.
+        if let account = accountBehindForm { savedReconnectEnabled = account.reconnects }
+        accountBehindForm = nil
+        addingServer = false
+        switchingToServerID = nil
         submit(saved, inPlace: true, automatic: false)
     }
 
@@ -1679,8 +1684,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     /// The active account is saved (connected, offline or refused), and not mid-way to another server.
     private var hasRemovableAccount: Bool {
-        guard !addingServer,
-              switchingToServerID == nil || switchingToServerID == providerInstanceID else { return false }
+        guard formIsOpenAccounts else { return false }
         if case .connected = currentSnapshot.accountConnection { return true }
         return savedServerName != nil
     }
@@ -2039,25 +2043,23 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 return identityPolicy.samePrincipal(old.serverURL, old.username, saved.serverURL, saved.username)
             }
         }
-        // Exact saved-credential proof may establish a server-confirmed canonical alias.
+        // Exact saved-credential proof may establish a server-confirmed canonical alias, of the account it was saved for.
         let aliasProof = proof.map {
-            $0.request.username == request.username && $0.request.password == request.password &&
+            (targetID == nil || targetID == $0.providerInstanceID) && $0.request.username == request.username && $0.request.password == request.password &&
             identityPolicy.samePrincipal($0.request.serverURL, saved.username, saved.serverURL, saved.username)
         } ?? false
         if targetID == nil, !addingServer, aliasProof { targetID = originalID }
         if targetID == nil, !addingServer { targetID = originalID }
         let record = targetID.flatMap { id in multi.map { savedRecord(id, in: $0) } }
         if case .unreadable = record {
-            publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
-                DulcetAccountErrorContext(kind: .credentialPersistenceFailed, serverName: account.serverName))), form: request)
+            failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .credentialPersistenceFailed, serverName: account.serverName)))
             return
         }
         let old = record?.request ?? (targetID == originalID ? originalRequest : nil)
         let oldIdentity: String
         if let targetID {
             guard let persisted = readServerIdentity(targetID) else {
-                publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
-                    DulcetAccountErrorContext(kind: .localPersistenceFailed, serverName: account.serverName))), form: request)
+                failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .localPersistenceFailed, serverName: account.serverName)))
                 return
             }
             oldIdentity = persisted.isEmpty ? ((try? multi?.serverIdentity(providerInstanceID: targetID)) ?? "") : persisted
@@ -2144,8 +2146,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     return
                 }
                 self.endDroppedKeys()
-                self.publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
-                    DulcetAccountErrorContext(kind: error is DulcetCredentialStoreError ? .credentialPersistenceFailed : failureKind, serverName: account.serverName))), form: request)
+                failed(DulcetAccountErrorPresenter.presentation(for:
+                    .init(kind: error is DulcetCredentialStoreError ? .credentialPersistenceFailed : failureKind, serverName: account.serverName)))
             }
         }
         if destructive, let retiringID {
@@ -2154,8 +2156,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             else if let downloadController { count = downloadController.downloadCountToRemove }
             else { count = 0 }
             guard let count else {
-                publishInPlace(status: .failed(DulcetAccountErrorPresenter.presentation(for:
-                    DulcetAccountErrorContext(kind: .localPersistenceFailed, serverName: account.serverName))), form: request)
+                failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .localPersistenceFailed, serverName: account.serverName)))
                 return
             }
             func presentReplacementQuestion(_ pendingChanges: Int64?) {
