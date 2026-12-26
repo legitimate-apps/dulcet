@@ -89,7 +89,22 @@ class PlaybackBindingContinuityTest {
                 }
                 assertEquals("album-song-1", playback.state.value.queue.single().track.rawId)
                 assertSame(surface, owner.sessions.single().player)
+                settle("the session takes over the opening notification") { owner.isPlaybackOngoing }
                 assertEquals(first.id, notifications.activeNotifications.single().id)
+                playback.pause()
+                shadowOf(Looper.getMainLooper()).idle()
+                val waiting = binding.prepare(id, "Another") { awaitCancellation() }
+                owner.onStartCommand(assertNotNull(generateSequence { shadowOf(app).nextStartedService }
+                    .firstOrNull { it.action == request.action }), 0, 2)
+                shadowOf(Looper.getMainLooper()).idle()
+                val pause = notifications.activeNotifications.single().notification.actions.single().actionIntent
+                pause.send()
+                owner.onStartCommand(assertNotNull(shadowOf(app).nextStartedService), 0, 3)
+                shadowOf(Looper.getMainLooper()).idle()
+                owner.triggerNotificationUpdate()
+                assertTrue(waiting.isCancelled)
+                assertFalse(playback.state.value.playWhenReady)
+                assertTrue(notifications.activeNotifications.isEmpty())
             } finally {
                 server.releaseSongs()
                 service.destroy()
