@@ -189,7 +189,7 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
                 entries.removeAll { automatic.contains($0.id) }
             }
             // Concurrent additions and songs absent from this library keep their slots.
-            let byID = Dictionary(uniqueKeysWithValues: upcoming.map { ($0.id, $0) })
+            let byID = Dictionary(upcoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var order = ids.compactMap { byID[$0] }.makeIterator()
             let known = Set(ids)
             original = enabled ? (original ?? entries.map(\.id)) : nil
@@ -222,7 +222,6 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
     private func position(after id: String?) -> Int? {
         id.flatMap { id in entries.firstIndex { $0.id == id } }.map { $0 + 1 }
     }
-
 }
 
 /// One device's copy of the shared queue. Hands back what to send; never sends by itself.

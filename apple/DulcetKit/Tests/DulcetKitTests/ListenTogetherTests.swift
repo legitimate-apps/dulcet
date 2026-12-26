@@ -95,8 +95,8 @@ import Testing
 
     @MainActor @Test func editsAndJumpsUseOneTemporaryOrderAndLeaveTheInvitersQueueIntact() throws {
         let rows = (0..<300).map { DulcetListenRows.Row(id: String($0), track: track(String($0))) }
-        let one = Player(rows: .init(rows: rows, current: "0", session: "1", plays: true))
-        let two = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let one = Player(rows: .init(rows: rows, current: "0", plays: true))
+        let two = Player(rows: .init(rows: [], current: nil, plays: false))
         let host = DulcetListenLink(me: Self.a, player: one, token: "t", providerInstanceID: "p") { _ in [] }
         let guest = DulcetListenLink(me: Self.b, player: two, token: "t", providerInstanceID: "p") { _ in [] }
         _ = host.begin(hosts: true) { _ in }
@@ -160,18 +160,20 @@ import Testing
 
     /// Needs two devices to be seen, and a listener's own queue would be gone.
     @MainActor @Test func whoeverJoinsDuringASongTheyDoNotHaveGetsTheirOwnQueueSetAside() async throws {
-        let player = Player(rows: DulcetListenRows(rows: [.init(id: "own", track: track("Mine"))], current: "own", session: "1", plays: true))
+        let player = Player(rows: DulcetListenRows(rows: [.init(id: "own", track: track("Mine"))], current: "own", plays: true))
         let here = track("Second")
         let link = DulcetListenLink(me: Self.b, player: player, token: "other", providerInstanceID: "p") { entry in
             entry.title == "Second" ? [here] : []
         }
+        link.onSend = { _ in Issue.record("Shared the private queue") }
         _ = link.begin(hosts: false) { _ in }
+        #expect(link.needsQueue)
         var others = DulcetListenQueue(me: Self.a)
         let first = song("First"), second = song("Second"), third = song("Third")
         let state1 = others.perform(.replace([first, second, third], current: first.id))
         link.receive(try #require(state1))
         for _ in 0..<4_000 where link.missing?.hasNext != true { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(link.missing == .init(title: "First", hasNext: true))
+        #expect(!link.needsQueue && link.missing == .init(title: "First", hasNext: true))
         #expect(player.starts == 0 && player.own?.current == "own")
         let state2 = others.perform(.go(leaving: others.state.turn, to: second.id, playing: true, ended: true))
         link.receive(try #require(state2))
@@ -185,23 +187,11 @@ import Testing
         #expect(player.starts == 1)
     }
 
-    @MainActor @Test func aGuestKeepsAskingWithoutOfferingTheirQueue() {
-        let player = Player(rows: .init(rows: [.init(id: "own", track: track("Mine"))], current: "own", session: "1", plays: true))
-        let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
-        link.onSend = { _ in Issue.record("Shared the private queue") }
-        _ = link.begin(hosts: false) { _ in }
-        var questions = 0
-        for _ in 0..<20 { _ = link.askIfNeeded { questions += 1 } }
-        link.receive(started([song("Together")], [Self.b])[0].state)
-        _ = link.askIfNeeded { questions += 1 }
-        #expect(questions == 20 && !link.needsQueue)
-    }
-
     @MainActor @Test func aLinkCannotFollowAChangedAccountEvenOnTheSameServer() {
-        let player = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let player = Player(rows: .init(rows: [], current: nil, plays: false))
         let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
         player.listenAccount = UUID()
-        player.listenRows = .init(rows: [.init(id: "other", track: track("Private"))], current: "other", session: "2", plays: false)
+        player.listenRows = .init(rows: [.init(id: "other", track: track("Private"))], current: "other", plays: false)
         link.startWithOwnQueue()
         link.receive(started([song("Together")], [Self.b])[0].state)
         #expect(link.queue.state.turn == 0 && !link.needsQueue)
@@ -210,7 +200,7 @@ import Testing
 
     @MainActor @Test(arguments: [false, true]) func theInviterKeepsPlayingUnlessSomeoneReplacedTheList(replaced: Bool) {
         let rows = ["A", "B"].map { DulcetListenRows.Row(id: $0, track: track($0)) }
-        let player = Player(rows: .init(rows: rows, current: "A", session: "1", plays: true))
+        let player = Player(rows: .init(rows: rows, current: "A", plays: true))
         let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
         _ = link.begin(hosts: true) { _ in }
         var other = DulcetListenQueue(me: Self.b)
@@ -227,13 +217,12 @@ import Testing
 
     @MainActor @Test func competingJumpsPlayTheWinningEntryEvenOnTheSameTurn() {
         let rows = ["A", "B", "C"].map { DulcetListenRows.Row(id: $0, track: track($0)) }
-        let player = Player(rows: .init(rows: rows, current: "A", session: "1", plays: true))
+        let player = Player(rows: .init(rows: rows, current: "A", plays: true))
         let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
         link.startWithOwnQueue()
         var other = DulcetListenQueue(me: Self.b)
         _ = other.receive(link.queue.state)
         player.listenRows?.current = "B"
-        player.listenRows?.session = "2"
         link.pickedEntry()
         #expect(link.queue.state.current == "B")
         link.receive(other.perform(.go(leaving: 1, to: "C", playing: true, ended: false))!)
@@ -242,17 +231,17 @@ import Testing
 
     @MainActor @Test func aGuestStationContinuesFromItsLatestPageWhenTheGuestLeaves() {
         let rows = [DulcetListenRows.Row(id: "a", track: track("A"))]
-        let player = Player(rows: .init(rows: rows, current: "a", session: "1", plays: true))
+        let player = Player(rows: .init(rows: rows, current: "a", plays: true))
         let host = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
         _ = host.begin(hosts: true) { _ in }
-        let other = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let other = Player(rows: .init(rows: [], current: nil, plays: false))
         let guest = DulcetListenLink(me: Self.b, player: other, token: "t", providerInstanceID: "p") { _ in [] }
         _ = guest.begin(hosts: false) { _ in }
         guest.receive(host.queue.state)
         func station(_ offset: Int) -> DulcetStationQueue {
             .init(source: "genre", id: "jazz", title: "Jazz", session: "order", nextOffset: offset)
         }
-        other.listenRows = .init(rows: [.init(id: "b", track: track("B"))], current: "b", session: "2", plays: true, station: station(1))
+        other.listenRows = .init(rows: [.init(id: "b", track: track("B"))], current: "b", plays: true, station: station(1))
         guest.pickedQueue()
         host.receive(guest.queue.state)
         #expect(!host.supplies && guest.supplies)
@@ -266,11 +255,11 @@ import Testing
     }
 
     @MainActor @Test func aCompletedListArrivesStoppedEvenIfThePlayerStillWantsSound() {
-        let player = Player(rows: .init(rows: [.init(id: "a", track: track("A"))], current: "a", session: "1", plays: true))
+        let player = Player(rows: .init(rows: [.init(id: "a", track: track("A"))], current: "a", plays: true))
         let host = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
         host.startWithOwnQueue()
         #expect(host.songEnded(at: 200))
-        let late = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let late = Player(rows: .init(rows: [], current: nil, plays: false))
         let guest = DulcetListenLink(me: Self.b, player: late, token: "t", providerInstanceID: "p") { _ in [] }
         guest.receive(host.stateForNewcomers)
         #expect(late.listenRows?.current == "a" && late.listenRows?.plays == false && late.starts == 0)
@@ -278,7 +267,7 @@ import Testing
 
     @MainActor @Test func aShortOrBrokenCopyDoesNotEndTheGroupsSong() {
         let rows = ["A", "B"].map { DulcetListenRows.Row(id: $0, track: track($0)) }
-        let player = Player(rows: .init(rows: rows, current: "A", session: "1", plays: true))
+        let player = Player(rows: .init(rows: rows, current: "A", plays: true))
         let link = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
         link.startWithOwnQueue()
         link.onSend = { _ in Issue.record("Skipped for everyone") }
@@ -297,7 +286,7 @@ import Testing
     }
 
     @MainActor @Test func bothSkipButtonsCountTheMissingSong() async throws {
-        let player = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let player = Player(rows: .init(rows: [], current: nil, plays: false))
         let link = DulcetListenLink(me: Self.b, player: player, token: "t", providerInstanceID: "p") { _ in [] }
         let songs = [DulcetListenEntry(id: "a", track("A"), serverToken: "t"), song("B"),
                      DulcetListenEntry(id: "c", track("C"), serverToken: "t")]
@@ -334,7 +323,7 @@ import Testing
             if start { starts += 1 }
             let id = rows[index].id
             if own?.rows.contains(where: { $0.id == id }) == true { own?.current = id }
-            listenRows = .init(rows: rows, current: id, session: String(starts), plays: plays, shuffled: original != nil, station: station)
+            listenRows = .init(rows: rows, current: id, plays: plays, shuffled: original != nil, station: station)
         }
         func listenStepOut() { listenRows?.plays = false }
         func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool {

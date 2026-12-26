@@ -33,7 +33,7 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     /// An engine that can't take a prepared song over on request always says no.
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
     func holdsWholePreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
-    @discardableResult func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool
+    func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void)
     func leaveGroup()
 }
 
@@ -47,7 +47,7 @@ extension DulcetCorePlaybackEngine {
     var loadedUntil: TimeInterval { 0 }
     func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func holdsWholePreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
-    @discardableResult func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool { true }
+    func joinGroup(currentName: String?, _ connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) {}
     func leaveGroup() {}
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {}
@@ -2286,7 +2286,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return DulcetListenRows(
             rows: queue.entries.map { .init(id: $0.id.rawValue, track: $0.track, autoplay: $0.isAutoplay) },
             current: queue.currentEntryIndex.map { queue.entries[$0].id.rawValue },
-            session: snapshot.currentSession?.playbackSessionId,
             plays: listenWaitsForPlay || routePlaybackWanted, shuffled: snapshot.shuffleEnabled,
             station: snapshot.station.map {
                 DulcetStationQueue(source: $0.source, id: $0.id, title: $0.title, session: $0.session, nextOffset: Int($0.nextOffset))

@@ -14,18 +14,15 @@ public struct DulcetListenRows: Equatable, Sendable {
     }
     public var rows: [Row]
     public var current: String?
-    /// Changes with every start of a song, also when the same one starts again.
-    public var session: String?
     public var plays: Bool
     public var shuffled = false
     public var station: DulcetStationQueue?
 
-    public init(rows: [Row], current: String?, session: String?, plays: Bool, shuffled: Bool = false, station: DulcetStationQueue? = nil) {
+    public init(rows: [Row], current: String?, plays: Bool, shuffled: Bool = false, station: DulcetStationQueue? = nil) {
         self.station = station
         self.shuffled = shuffled
         self.rows = rows
         self.current = current
-        self.session = session
         self.plays = plays
     }
 }
@@ -154,12 +151,6 @@ public enum DulcetListenWait: Equatable, Sendable {
     // MARK: From here to the others
 
     var needsQueue: Bool { active && queue.state.turn == 0 }
-
-    func askIfNeeded(_ ask: () -> Void) -> Bool {
-        guard needsQueue else { return false }
-        ask()
-        return true
-    }
 
     func startWithOwnQueue() {
         guard active else { return }
