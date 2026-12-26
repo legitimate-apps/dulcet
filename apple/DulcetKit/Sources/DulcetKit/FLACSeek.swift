@@ -229,7 +229,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     /// song's turn comes in the middle of one.
     private static let secondsAhead = 30, mostAhead = 5 * 1024 * 1024
     /// Nine of ten lossless songs are smaller.
-    private static let mostWhole = 48 * 1024 * 1024
+    static let mostWhole = 48 * 1024 * 1024
 
     init(_ source: any DulcetPlaybackResourceLoading,
          scheduleRefill: @escaping @Sendable (@escaping MetadataRefill) -> Void = { $0() }) {
