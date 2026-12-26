@@ -13,24 +13,38 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.legitimateapps.dulcet.core.AndroidRadioSection
 import com.legitimateapps.dulcet.core.AndroidRadioStation
+import com.legitimateapps.dulcet.library.StreamingServicesSession
+import com.legitimateapps.dulcet.shared.R
+import kotlin.math.PI
+import kotlin.math.roundToInt
 
 /** How a Radio station looks (spec §29.4), on the phone and on the TV. */
 public object StationLook {
@@ -61,6 +75,32 @@ public object StationLook {
             (hash % 360u).toInt() / 360f
         }
     }
+}
+
+/** Not a server's station: Discovery's place on the page while there is none. */
+public const val DISCOVERY_PLACE = "place:discovery"
+
+/** [sections] with Discovery's place, where a streaming service could be connected or its first songs are still looked for. */
+@Composable
+public fun withDiscovery(sections: List<AndroidRadioSection>, services: StreamingServicesSession.State): List<AndroidRadioSection> {
+    val title = stringResource(R.string.radio_discovery)
+    val yours = stringResource(R.string.radio_made_for_you)
+    if (sections.isEmpty() || services.available.isEmpty() || services.connections.isNotEmpty() && !services.arriving ||
+        sections.any { section -> section.stations.any { it.kind == "discovery" } }) return sections
+    val place = AndroidRadioStation(id = DISCOVERY_PLACE, title = title, kind = "discovery", source = "")
+    val first = sections.first()
+    if (first.id != "yours") return listOf(AndroidRadioSection("yours", yours, listOf(place))) + sections
+    return listOf(AndroidRadioSection(first.id, first.title, first.stations.take(1) + place + first.stations.drop(1))) + sections.drop(1)
+}
+
+public fun Modifier.discoveryOutline(outline: Color, shape: CornerBasedShape, diameter: Dp, gap: Dp): Modifier = drawBehind {
+    val dot = diameter.toPx()
+    val corner = shape.topStart.toPx(size, this) - dot / 2
+    // So that the last dot is as far from the first as from the one before it.
+    val around = 4 * (size.width - dot - 2 * corner) + 2 * PI.toFloat() * corner
+    val spacing = around / (around / gap.toPx()).roundToInt() - .01f
+    drawRoundRect(outline, Offset(dot / 2, dot / 2), Size(size.width - dot, size.height - dot), CornerRadius(corner, corner),
+        Stroke(dot, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(.01f, spacing))))
 }
 
 /** [style] for a station's [name] over its color: on two lines at most, as large as its longest word allows in [width] pixels. */

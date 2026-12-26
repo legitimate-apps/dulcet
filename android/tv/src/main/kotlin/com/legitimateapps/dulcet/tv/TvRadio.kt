@@ -26,6 +26,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -39,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Icon
@@ -46,7 +51,11 @@ import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.StandardCardContainer
 import androidx.tv.material3.Text
+import com.legitimateapps.dulcet.ui.DISCOVERY_PLACE
+import com.legitimateapps.dulcet.ui.discoveryOutline
+import com.legitimateapps.dulcet.ui.withDiscovery
 import com.legitimateapps.dulcet.ui.rememberRailState
+import com.legitimateapps.dulcet.core.StreamingFind
 import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
@@ -99,9 +108,25 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
     val connection by session.connection.collectAsState()
     val offline = connection is LibraryConnectionState.Offline || (connection as? LibraryConnectionState.Failed)?.readerOffline == true
     val online = connection.isReading
-    LaunchedEffect(radio, online) { radio.refresh(online) }
+    val services = session.streamingServices
+    val streaming by services.state.collectAsState()
+    // Now Playing has its own session. A service may have been connected there while Radio was away.
+    LifecycleStartEffect(radio, online) {
+        radio.refresh(online)
+        if (online) services.refresh()
+        onStopOrDispose {}
+    }
+    var connecting by remember(services) { mutableStateOf(false) }
+    if (connecting) {
+        var songs by remember { mutableStateOf<List<StreamingFind>>(emptyList()) }
+        LaunchedEffect(services) { songs = services.finds("discovery")?.song.orEmpty() }
+        TvConnectService(account, services, songs) { connecting = false }
+    }
 
     fun actions(station: AndroidRadioStation): TvStationActions {
+        if (station.id == DISCOVERY_PLACE) return TvStationActions(null, streaming.connections.isNotEmpty()) {
+            if (services.state.value.connections.isEmpty()) connecting = true
+        }
         val playing = playbackState.playWhenReady.takeIf { playbackState.hasSession && playbackState.station?.key == station.key }
         return TvStationActions(playing, starting == station.key) {
             if (playing != null && playback != null) { if (playing) playback.pause() else playback.play() }
@@ -110,7 +135,7 @@ internal fun TvRadio(account: SearchAccount, session: LibrarySession, playbackSt
     }
 
     TvLibraryPageFrame(session, account) {
-        val sections = page.sections
+        val sections = page.sections?.let { withDiscovery(it, streaming) }
         val tile = tvShelfTile(session, account, readFailed = false)
         LazyColumn(Modifier.fillMaxSize().testTag("radio.surface"), contentPadding = tvPagePadding()) {
             item("title") {
@@ -157,7 +182,8 @@ private fun TvStationShelf(account: SearchAccount, section: AndroidRadioSection,
         Text(section.title, style = MaterialTheme.typography.headlineSmall)
         LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), state = rememberRailState(section.stations.firstOrNull()?.id), horizontalArrangement = Arrangement.spacedBy(TV_SHELF_GAP),
             contentPadding = PaddingValues(start = TV_PAGE_GUTTER, top = TvSpacing.l, end = TV_PAGE_GUTTER, bottom = TvSpacing.l)) {
-            itemsIndexed(section.stations, key = { _, station -> station.id }) { index, station ->
+            // Keep the remote on Discovery when its first songs replace the dotted place.
+            itemsIndexed(section.stations, key = { _, station -> if (station.id == DISCOVERY_PLACE) "discovery" else station.id }) { index, station ->
                 TvStationTile(account, station, actions(station), tile, "radio.${section.id}.$index", entry = first && index == 0)
             }
         }
@@ -172,7 +198,7 @@ private fun Modifier.stationWords(station: AndroidRadioStation, actions: TvStati
         null -> null
     }
     return semantics {
-        contentDescription = station.queueTitle
+        if (station.id != DISCOVERY_PLACE) contentDescription = station.queueTitle
         state?.let { stateDescription = it }
     }
 }
@@ -182,14 +208,16 @@ private fun Modifier.stationWords(station: AndroidRadioStation, actions: TvStati
 private fun TvStationTile(account: SearchAccount, station: AndroidRadioStation, actions: TvStationActions, width: Int, tag: String, entry: Boolean) {
     val photo = rememberArtwork(account, station.artworkKey.takeIf { station.kind == "artist" }, STATION_PHOTO_PIXELS)
     val shape = RoundedCornerShape(TV_CARD_RADIUS)
+    val press by rememberUpdatedState(actions.press)
     StandardCardContainer(
         modifier = Modifier.width(width.dp),
         imageCard = { interaction ->
-            Card(onClick = actions.press, interactionSource = interaction,
+            Card(onClick = { press() }, interactionSource = interaction,
                 modifier = Modifier.fillMaxWidth().aspectRatio(1f).tvFocus(tag, entry = entry).stationWords(station, actions),
                 shape = CardDefaults.shape(shape), scale = CardDefaults.scale(focusedScale = TV_CARD_FOCUS_SCALE), border = tvCardBorder(shape),
                 colors = CardDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Box(Modifier.fillMaxSize().background(StationLook.brush(station))) {
+                if (station.id == DISCOVERY_PLACE) TvDiscoveryPlace(station, actions.starting, shape)
+                else Box(Modifier.fillMaxSize().background(StationLook.brush(station))) {
                     if (photo != null) {
                         Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         Box(Modifier.fillMaxSize().background(StationLook.photoShade))
@@ -210,6 +238,23 @@ private fun TvStationTile(account: SearchAccount, station: AndroidRadioStation, 
                 style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
     )
+}
+
+@Composable
+private fun TvDiscoveryPlace(station: AndroidRadioStation, waiting: Boolean, shape: RoundedCornerShape) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().background(colors.surface).padding(TvSpacing.xs)
+        .discoveryOutline(colors.primary, shape, TV_DISCOVERY_DOT, TvSpacing.s).padding(TvSpacing.m)) {
+        Box(Modifier.weight(1f).align(Alignment.End)) {
+            if (waiting) TvConnectProgress()
+            else Icon(StationLook.glyph(station.kind), null, tint = colors.primary)
+        }
+        BoxWithConstraints {
+            Text(station.title, color = colors.onSurface, style = stationNameStyle(station.title, MaterialTheme.typography.headlineSmall, constraints.maxWidth))
+        }
+        if (!waiting) Text(stringResource(SharedR.string.streaming_hint_connect), style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 @Composable

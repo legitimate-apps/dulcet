@@ -149,6 +149,9 @@ internal val TV_CONTROL_ICON = 20.dp
 /** The request of a streaming service's song in the player: as high as the controls beside it, and wider than they are. */
 internal val TV_REQUEST_WIDTH = 60.dp
 
+/** Diameter of the dots around Discovery before a service is connected. */
+internal val TV_DISCOVERY_DOT = 2.dp
+
 /** The circle on a station's tile that says it plays, is paused or starts. */
 internal val TV_STATION_BADGE = 32.dp
 
