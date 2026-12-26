@@ -151,13 +151,14 @@ internal fun TvQueuePanel(
                         runCatching { firstRow.requestFocus() }
                     }
                 }
+                val jump = { playback.jumpTo(entry.queueEntryId) }
                 TvTrackRow(
                     title = entry.track.title.ifBlank { loading },
                     supporting = tvTrackSupportingLine(entry.track.artist, entry.track.durationMilliseconds),
-                    onClick = { playback.jumpTo(entry.queueEntryId) },
+                    onClick = jump,
                     onLongClick = { editing = entry.queueEntryId },
                     leading = { TvArtwork(account, entry.track.artworkKey, QUEUE_ROW_ARTWORK_DP, ArtworkEntity.Song) },
-                    modifier = Modifier.fillMaxWidth().testTag("tv.player.upnext.$index")
+                    modifier = Modifier.fillMaxWidth().tvPlay(jump).testTag("tv.player.upnext.$index")
                         .let { if (index == 0) it.focusRequester(firstRow) else it },
                 )
             }
@@ -207,12 +208,13 @@ internal fun TvQueuePreview(
             )
             val loading = stringResource(R.string.tv_player_loading)
             shown.forEachIndexed { index, entry ->
+                val jump = { playback.jumpTo(entry.queueEntryId) }
                 TvTrackRow(
                     title = entry.track.title.ifBlank { loading },
                     supporting = tvTrackSupportingLine(entry.track.artist, entry.track.durationMilliseconds),
-                    onClick = { playback.jumpTo(entry.queueEntryId) },
+                    onClick = jump,
                     onLongClick = openQueue,
-                    modifier = Modifier.fillMaxWidth().height(row).testTag("tv.player.upnext.preview.$index"),
+                    modifier = Modifier.fillMaxWidth().height(row).tvPlay(jump).testTag("tv.player.upnext.preview.$index"),
                     leading = { TvArtwork(account, entry.track.artworkKey, QUEUE_ROW_ARTWORK_DP, ArtworkEntity.Song) },
                 )
             }

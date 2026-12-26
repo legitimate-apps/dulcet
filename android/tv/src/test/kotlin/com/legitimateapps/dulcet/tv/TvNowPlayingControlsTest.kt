@@ -53,6 +53,17 @@ class TvNowPlayingControlsTest {
     private val resources = RuntimeEnvironment.getApplication().resources
     private val actions = Recording()
 
+    @Test fun theFirstPressOnlyWakesThePlayer() {
+        compose.setContent { MaterialTheme { TvNowPlayingScreen(null, playing(), actions) } }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(12_100)
+        key("tv.player.calm", Key.DirectionCenter)
+        assertTrue(focused("tv.player.playpause"))
+        assertTrue(actions.calls.isEmpty())
+        key("tv.player.playpause", Key.DirectionCenter)
+        assertEquals(listOf("toggle"), actions.calls)
+    }
+
     @Test fun shuffleAndRepeatAreReachedFromPlayAndSayTheirState() {
         var state by mutableStateOf(playing())
         compose.setContent { MaterialTheme(colorScheme = darkColorScheme()) { TvNowPlayingScreen(null, state, actions) } }
