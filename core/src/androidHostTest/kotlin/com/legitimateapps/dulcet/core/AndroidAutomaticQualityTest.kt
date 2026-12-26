@@ -537,8 +537,8 @@ class AndroidAutomaticQualityTest {
 
     /**
      * Point 7: a refused selectQueue tap (e.g. details fail to load) while the playing song's
-     * transfer is held for lighterAhead must unhold the original and keep currentRead intact
-     * so the playing song does not hang when its buffer ends.
+     * transfer is held for lighterAhead leaves both as they are, and the song goes on past what it had,
+     * whichever of the two brings the rest.
      */
     @Test fun aRefusedChoiceWhileTheOriginalIsHeldLeavesThePlayingSongGoing() {
         val durationSec = 180
