@@ -1,5 +1,8 @@
 package com.legitimateapps.dulcet.server.scan
 
+import com.legitimateapps.dulcet.server.UNKNOWN_ALBUM
+import com.legitimateapps.dulcet.server.UNKNOWN_ARTIST
+import com.legitimateapps.dulcet.server.VARIOUS_ARTISTS
 import com.legitimateapps.dulcet.server.api.markLibraryChanged
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.media.artworkFileIdentity
@@ -42,6 +45,8 @@ class Scanner(
     private val deviceOf: (Path) -> Any? = { MissingSongs.deviceOf(it) },
 ) {
     init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v2(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("DROP TABLE IF EXISTS track_file_identity_v1"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)"); execute("CREATE TABLE IF NOT EXISTS track_vanished_v1(id TEXT PRIMARY KEY,path TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,album_id TEXT NOT NULL,mbz_album_id TEXT,track_no INTEGER,disc_no INTEGER,duration REAL NOT NULL,created INTEGER NOT NULL,gone INTEGER NOT NULL)")
+        execute("CREATE INDEX IF NOT EXISTS track_folder_album ON track(folder_id,parent_dir,album)")
+        execute("CREATE TABLE IF NOT EXISTS track_album_credit(track_id TEXT PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,inherited INTEGER NOT NULL)")
         // Only the stamp that predates the new cache names can vouch for an old conversion.
         if ("legacy_cache" !in query("PRAGMA table_info(track_file_identity_v2)") { it.string("name") })
             execute("ALTER TABLE track_file_identity_v2 ADD COLUMN legacy_cache INTEGER NOT NULL DEFAULT 1")
@@ -174,6 +179,7 @@ class Scanner(
         val present = HashMap<String, FileEntry>()
         var unchanged = 0
         var waiting = 0
+        var creditsDeferred = false
         val identities = HashMap<String, String>()
         val withoutChangeTime = HashSet<String>()
         fun identity(relative: String): String = identities.getOrPut(relative) {
@@ -365,12 +371,14 @@ class Scanner(
             return ScanResult(0, 0, 0, unchanged, failed, "No usable music files found; catalog retained")
         }
         if (!partial && !fresh) progress.set(present.size)
+        val legacyCredits = if (fresh) emptyList() else albumCredits(probed)
         fun writePart(probed: List<TrackInfo>, removed: List<String>, last: Boolean) = rehearsed(
             probed.size + removed.size, probed.takeIf { fresh && mixes == null },
             validate = {
                 if (probed.any { !stillThere(it.path) } || removed.isNotEmpty() && !missing.areGone(removed)) throw LibraryChanged(limit)
             },
         ) {
+            batch("INSERT OR IGNORE INTO track_album_credit SELECT id,? FROM track WHERE id=?", legacyCredits)
             val now = clock()
             val finishing = last && !partial
             val fingerprints = if (probed.size == allFingerprints.size) allFingerprints else probed.associate { it.path to allFingerprints.getValue(it.path) }
@@ -510,6 +518,7 @@ class Scanner(
                 track.profile?.let { execute("INSERT INTO track_profile VALUES(?,?)", id, it) }
                 execute("INSERT INTO track_identity VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET track_id = excluded.track_id, fingerprint = excluded.fingerprint", track.path, id, fingerprint)
             }
+            inferCompilations(relationships)
             val availabilityChanged = ((existingIds - claimed.keys) + (claimed.keys - existingIds)).toList()
             rememberVanished((gone + overwritten).filter { it.id !in claimed && it.id !in replacements.settled }, replacements.settled, availabilityChanged, now)
             // A full retag keeps the album identity. Many-to-one changes merge onto a
@@ -650,7 +659,7 @@ class Scanner(
             }
             if (finishing) finishScan()
             else execute("INSERT INTO meta(key,value) VALUES(?,'going on') ON CONFLICT(key) DO NOTHING", if (importing) FIRST_IMPORT else PARTIAL_SCAN)
-            execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",GROUPS,scanId)
+            if (!creditsDeferred) execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", GROUPS, scanId)
             execute("INSERT INTO meta(key,value) VALUES('discover_scan_stamp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",scanId)
             execute("INSERT INTO meta(key, value) VALUES('last_scan', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", Instant.ofEpochMilli(now).toString())
             if (finishing) mixes?.attach(this, now)
@@ -994,7 +1003,7 @@ class Scanner(
             }.toSet()
         }
         retire("album") { id ->
-            query("SELECT * FROM track WHERE album_id=?", id) { it.albumKey() }.toSet()
+            query("SELECT t.*,c.inherited FROM track t LEFT JOIN track_album_credit c ON c.track_id=t.id WHERE t.album_id=?", id) { it.albumKey() }.toSet()
         }
     }
 
@@ -1021,7 +1030,9 @@ class Scanner(
     }
 
     private fun Db.Row.albumKey(): String = stringOrNull("mbz_album_id")?.takeIf(String::isNotEmpty)?.let { TrackInfo.releaseAlbumId(it) }
-        ?: TrackInfo.namedAlbumId(credits(true), string("album"))
+        ?: if (bool("compilation") && bool("inherited") || string("album") == UNKNOWN_ALBUM && string("album_artist") == UNKNOWN_ARTIST)
+            TrackInfo.folderAlbumId(string("parent_dir"), string("album"))
+        else TrackInfo.namedAlbumId(credits(true), string("album"))
 
     /** Reuse the catalog's own credits, including the spelling on each song before the old fold.
      * Give the largest part of a divided artist the public id. Whole groups that join another
@@ -1051,8 +1062,9 @@ class Scanner(
                 execute("UPDATE track SET $column=? WHERE id=?", id, member.track)
             }
         }
-        val albums = query("""SELECT * FROM track WHERE album_id IN (SELECT album_id FROM track WHERE COALESCE(mbz_album_id,'')=''
-            AND (mbz_artist_id IS NOT NULL OR mbz_album_artist_id IS NOT NULL OR length(CAST(album_artist AS BLOB))<>length(album_artist)))""") {
+        val albums = query("""SELECT t.*,c.inherited FROM track t LEFT JOIN track_album_credit c ON c.track_id=t.id WHERE album_id IN (SELECT album_id FROM track WHERE COALESCE(mbz_album_id,'')=''
+            AND (mbz_artist_id IS NOT NULL OR mbz_album_artist_id IS NOT NULL OR length(CAST(album_artist AS BLOB))<>length(album_artist)
+                OR (album=? AND album_artist=?)))""", UNKNOWN_ALBUM, UNKNOWN_ARTIST) {
             Triple(it.string("id"), it.string("album_id"), it.albumKey())
         }
         // Most albums just acquire a more precise key. Leave their songs and revisions alone.
@@ -1070,6 +1082,70 @@ class Scanner(
             }
         }
     }
+
+    // Older rows do not say whether the performer was copied into the album credit.
+    // Only ambiguous folders need a tag read, outside the write and without fingerprinting.
+    private fun Scan.albumCredits(probed: List<TrackInfo>): List<List<Any>> {
+        val titles = probed.filter { it.inheritsArtist && it.album != UNKNOWN_ALBUM }.mapTo(HashSet()) { it.parentDir to it.album }
+        val unknown = db.read {
+            if (regroupOld && groupsOutdated()) query("""SELECT parent_dir,album FROM track WHERE album_artist=artist AND artist<>? AND compilation=0
+                AND album<>? AND mbz_album_id IS NULL AND mbz_album_artist_id IS NULL
+                GROUP BY parent_dir,album HAVING COUNT(DISTINCT artist)>1""", UNKNOWN_ARTIST, UNKNOWN_ALBUM) {
+                titles.add(it.string("parent_dir") to it.string("album"))
+            }
+            titles.flatMap { (dir, title) ->
+                query("""SELECT t.id,t.path FROM track t LEFT JOIN track_album_credit c ON c.track_id=t.id
+                    WHERE t.folder_id=1 AND t.parent_dir=? AND t.album=? AND c.track_id IS NULL AND t.artist=t.album_artist AND t.artist<>?
+                    AND t.compilation=0 AND t.mbz_album_id IS NULL AND t.mbz_album_artist_id IS NULL""", dir, title, UNKNOWN_ARTIST) {
+                    it.string("id") to it.string("path")
+                }
+            }
+        }
+        val read = probed.mapTo(HashSet()) { it.path }
+        return unknown.mapNotNull { (id, path) ->
+            if (path in read) return@mapNotNull null
+            val file = if (path in present) com.legitimateapps.dulcet.server.musicFile(root, root.resolve(path)) else null
+            val tags = file?.let { runCatching { probe.probe(it) }.getOrNull() }
+            if (tags == null) {
+                creditsDeferred = true
+                null
+            } else listOf(TrackInfo.inheritsArtist(tags), id)
+        }
+    }
+
+    private fun Db.Session.inferCompilations(relationships: Relationships) {
+        val various by lazy { groupId("artist", TrackInfo.artistId(VARIOUS_ARTISTS)) }
+        // Conflicting numbers on the same disc undo the inference, even when they
+        // arrive in a later part. A missing number says nothing either way.
+        val changes = query("""WITH mixes AS (
+                SELECT parent_dir,album FROM track_album_credit c JOIN track t ON t.id=c.track_id
+                WHERE c.inherited=1 GROUP BY parent_dir,album
+                HAVING COUNT(DISTINCT artist_id)>1 AND COUNT(track_no)=COUNT(DISTINCT COALESCE(disc_no,1)||'/'||track_no)
+            )
+            SELECT t.* FROM track_album_credit c JOIN track t ON t.id=c.track_id
+            LEFT JOIN mixes m ON t.parent_dir=m.parent_dir AND t.album=m.album
+            WHERE c.inherited=1 AND t.compilation<>(m.album IS NOT NULL)""") {
+            val mix = !it.bool("compilation")
+            val name = if (mix) VARIOUS_ARTISTS else it.string("artist")
+            val key = if (mix) TrackInfo.folderAlbumId(it.string("parent_dir"), it.string("album"))
+                else TrackInfo.namedAlbumId(it.credits(false), it.string("album"))
+            val search = fold(listOf(it.string("title"), it.string("album"), it.string("artist"), name).joinToString(" "))
+            AlbumChange(it.string("id"), key, name, it.string("artist_id"), mix, search)
+        }
+        for ((track, key, name, artist, mix, search) in changes) {
+            val next = string("SELECT id FROM api_group_identity WHERE type='album' AND key=?", key) ?: "new:$key"
+            val credit = if (mix) various else artist
+            relationships.song(track)
+            relationships.album(next)
+            relationships.artist(credit)
+            execute("UPDATE track SET album_id=?,album_artist=?,album_artist_id=?,compilation=?,search=? WHERE id=?", next, name, credit, mix, search, track)
+            execute("DELETE FROM track_artist WHERE track_id=? AND role='albumartist'", track)
+            if (mix) execute("INSERT INTO track_artist VALUES(?,'albumartist',?,?,0)", track, credit, name)
+            else execute("INSERT INTO track_artist SELECT track_id,'albumartist',artist_id,name,position FROM track_artist WHERE track_id=? AND role='artist'", track)
+        }
+    }
+
+    private data class AlbumChange(val track: String, val key: String, val name: String, val artist: String, val mix: Boolean, val search: String)
 
     private fun Db.Session.groupId(type: String, key: String): String {
         val known = string("SELECT id FROM api_group_identity WHERE type=? AND key=?",type,key)
@@ -1137,6 +1213,8 @@ class Scanner(
             t.comment, t.bpm, t.rgTrackGain, t.rgTrackPeak, t.rgAlbumGain, t.rgAlbumPeak, created, updated, t.searchText(), t.mbzReleaseGroupId,
             t.mbzArtistIds, t.mbzAlbumArtistIds,
         )
+        if (t.mbzAlbumId == null && !t.compilation && t.album != UNKNOWN_ALBUM && t.albumArtistDisplay == t.artistDisplay && t.artistDisplay != UNKNOWN_ARTIST)
+            execute("INSERT INTO track_album_credit VALUES(?,?)", id, t.inheritsArtist)
         t.artists.forEachIndexed { index, credit -> execute("INSERT OR IGNORE INTO track_artist VALUES (?,?,?,?,?)", id, "artist", credit.id, credit.name, index) }
         t.albumArtists.forEachIndexed { index, credit -> execute("INSERT OR IGNORE INTO track_artist VALUES (?,?,?,?,?)", id, "albumartist", credit.id, credit.name, index) }
         t.composers.forEachIndexed { index, credit -> execute("INSERT OR IGNORE INTO track_artist VALUES (?,?,?,?,?)", id, "composer", credit.id, credit.name, index) }

@@ -288,6 +288,56 @@ class ScannerTest {
         }
     }
 
+    @Test fun aCompilationKeepsTheOldFavouriteAndNeverTakesAnotherFoldersSongs() {
+        fun performer(folder: String, n: Int, track: Int) =
+            put("$folder/$n.flac", 0.2 + n * 0.1, mapOf("album" to "Greatest Hits", "artist" to "Act $n", "track" to "$track"))
+        performer("First", 1, 1)
+        performer("First", 2, 1)
+        ctx.scanner.scan()
+        val albums = ctx.db.read { query("SELECT id FROM api_album_issued ORDER BY ordinal") { it.string("id") } }
+        assertEquals(2, albums.size, "two track ones contradict a compilation")
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO annotation VALUES (?,'album',?,123,4,7,456)", user.id, albums.last())
+            // An earlier scan stored the two performers as album artists and no tag provenance.
+            execute("DELETE FROM track_album_credit")
+            execute("DELETE FROM meta WHERE key='credit_groups_v2'")
+            execute("UPDATE track SET track_no=2 WHERE path='First/2.flac'")
+        }
+        assertEquals(2, ctx.scanner.scan(false)!!.unchanged)
+        performer("Second", 1, 1)
+        performer("Second", 2, 2)
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(2L, long("SELECT COUNT(*) FROM album WHERE compilation=1 AND song_count=2 AND album_artist=?", VARIOUS_ARTISTS))
+            assertEquals(2L, long("SELECT COUNT(DISTINCT album_id) FROM track"))
+            assertEquals(1L, long("SELECT COUNT(DISTINCT album_id) FROM track WHERE parent_dir='First'"))
+            assertEquals(albums.first(), string("SELECT album_id FROM track WHERE parent_dir='First'"))
+            assertEquals(albums.first(), string("SELECT item_id FROM annotation WHERE starred=123 AND play_count=7"))
+            assertEquals("merged", string("SELECT reason FROM api_identity WHERE id=?", albums.last()))
+        }
+    }
+
+    @Test fun aLaterPartCanCompleteOrContradictACompilation() {
+        for (n in 1..4) put("Mix/$n.flac", 0.2, mapOf("album" to "Mix", "artist" to "Act $n", "track" to ((n - 1) % 3 + 1).toString()))
+        val counts = mutableListOf<Long>()
+        com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe),
+            firstPart = 1, afterCatalogCommit = {
+                counts.add(ctx.db.read { long("SELECT COUNT(*) FROM track WHERE compilation=1") })
+            }).scan()
+        assertEquals(listOf(0L, 3L, 0L), counts)
+        assertEquals(4L, ctx.db.read { long("SELECT COUNT(*) FROM album") })
+    }
+
+    @Test fun untaggedRecordingsBelongToTheirOwnFolders() {
+        for (path in listOf("First/1.flac", "First/2.flac", "Second/1.flac")) put(path, 0.2, emptyMap())
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(listOf(1, 2), query("SELECT song_count FROM album WHERE name=? ORDER BY song_count", UNKNOWN_ALBUM) { it.int("song_count") })
+            assertEquals(1L, long("SELECT COUNT(DISTINCT album_id) FROM track WHERE parent_dir='First'"))
+        }
+    }
+
     @Test fun aLaterAlbumCanUseTheFormerArtistAndTitle() {
         credit("First", "Original")
         val ids = ctx.db.read { string("SELECT artist_id FROM track") to string("SELECT album_id FROM track") }

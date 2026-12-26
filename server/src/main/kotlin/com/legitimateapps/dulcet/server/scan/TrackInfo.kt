@@ -57,6 +57,7 @@ data class TrackInfo(
     val rgAlbumPeak: Double?,
     val profile: String? = null,
     val mbzReleaseGroupId: String? = null,
+    val inheritsArtist: Boolean = false,
 ) {
     val artistDisplay: String get() = artists.joinToString(DISPLAY_JOIN) { it.name }
     val albumArtistDisplay: String get() = albumArtists.joinToString(DISPLAY_JOIN) { it.name }
@@ -105,6 +106,10 @@ data class TrackInfo(
         const val FIRST_OUT = "CASE WHEN t.year<CAST(substr(t.release_date,1,4) AS INTEGER) THEN CAST(t.year AS TEXT) ELSE COALESCE(t.release_date,CAST(t.year AS TEXT)) END"
         fun releaseAlbumId(release: String): String = Ids.of("album", "mbz", release)
 
+        internal fun folderAlbumId(folder: String, title: String) = Ids.of("album", "folder", folder, title)
+
+        internal fun inheritsArtist(tags: ProbedTags) = tags.tag("albumartists", "albumartist", "musicbrainzalbumartistid") == null
+
         fun namedAlbumId(artists: List<Credit>, title: String): String =
             if (artists.any { it.id.startsWith("mbz:") }) Ids.of("album", "credits", artists.joinToString(";") { it.id }, fold(title))
             else Ids.of("album", artists.joinToString(";") { artistName(it.name) }, fold(title))
@@ -123,7 +128,8 @@ data class TrackInfo(
             val albumIds = mbids(tags.tag("musicbrainzalbumartistid"))
             val artists = credits(artistNames, ids, null, albumArtistNames, albumIds, null)
             val albumArtists = credits(albumArtistNames, albumIds, null, artistNames, ids, null)
-            val albumId = mbzAlbumId?.let(::releaseAlbumId) ?: namedAlbumId(albumArtists, albumName)
+            val albumId = mbzAlbumId?.let(::releaseAlbumId) ?: if (albumName == UNKNOWN_ALBUM && albumArtistNames == listOf(UNKNOWN_ARTIST))
+                folderAlbumId(parentDir, albumName) else namedAlbumId(albumArtists, albumName)
             // An empty date is written as "0001-01-01"; the next tag may know better.
             val date = listOf("date", "originaldate", "year", "tyer", "tdrc").firstNotNullOfOrNull { key -> tags.tag(key)?.takeIf { yearOf(it) != null } }
             val rg = { key: String -> tags.tag(key)?.replace(Regex("(?i)\\s*db$"), "")?.trim()?.toDoubleOrNull() }
@@ -155,6 +161,7 @@ data class TrackInfo(
                 suffix = suffix,
                 contentType = contentTypeFor(suffix),
                 compilation = compilation,
+                inheritsArtist = !compilation && mbzAlbumId == null && inheritsArtist(tags),
                 mbzTrackId = tags.tag("musicbrainzreleasetrackid"),
                 mbzRecordingId = tags.tag("musicbrainztrackid", "musicbrainzrecordingid"),
                 mbzAlbumId = mbzAlbumId,

@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet.server.scan
 
+import com.legitimateapps.dulcet.server.UNKNOWN_ALBUM
+import com.legitimateapps.dulcet.server.VARIOUS_ARTISTS
 import com.legitimateapps.dulcet.server.db.Db
 import org.slf4j.LoggerFactory
 
@@ -24,7 +26,7 @@ internal class Rehearsal<T> private constructor(val result: T, private val steps
     companion object {
         /** What the copy holds of each table; a null value stands in for a column that is large and not looked at. */
         private val TABLES = listOf(
-            "track", "track_artist", "track_genre", "track_identity", "track_vanished_v1", "track_profile",
+            "track", "track_artist", "track_genre", "track_identity", "track_vanished_v1", "track_profile", "track_album_credit",
             "album", "album_artist", "artist", "api_album_issued", "api_group_identity", "atmos_file", "atmos_copy", "meta",
         )
         private val NOT_COPIED = setOf("embedded_lyrics", "loudness_blocks")
@@ -42,11 +44,22 @@ internal class Rehearsal<T> private constructor(val result: T, private val steps
             })
             execute("""INSERT INTO api_group_identity SELECT g.* FROM wanted w CROSS JOIN $live.api_group_identity g
                 WHERE g.type=w.type AND g.key=w.key""")
+            val inherited = tracks.filter { it.inheritsArtist && it.album != UNKNOWN_ALBUM }
+            if (inherited.isNotEmpty()) {
+                // An earlier part may have shown the first song under its performer.
+                execute("CREATE TEMP TABLE titles(folder TEXT,title TEXT,PRIMARY KEY(folder,title))")
+                batch("INSERT OR IGNORE INTO titles VALUES(?,?)", inherited.map { listOf(it.parentDir, it.album) })
+                execute("""INSERT OR IGNORE INTO api_group_identity SELECT * FROM $live.api_group_identity WHERE type='album' AND id IN (
+                    SELECT t.album_id FROM titles f CROSS JOIN $live.track t JOIN $live.track_album_credit c ON t.id=c.track_id
+                    WHERE t.folder_id=1 AND t.parent_dir=f.folder AND t.album=f.title AND c.inherited=1)""")
+                execute("INSERT OR IGNORE INTO api_group_identity SELECT * FROM $live.api_group_identity WHERE type='artist' AND key=?",
+                    TrackInfo.artistId(VARIOUS_ARTISTS))
+            }
             val albums = "SELECT id FROM api_group_identity WHERE type='album'"
             val songs = " WHERE track_id IN (SELECT id FROM main.track)"
             val album = " WHERE id IN ($albums)"
             return mapOf(
-                "track" to " WHERE album_id IN ($albums)", "track_artist" to songs, "track_genre" to songs,
+                "track" to " WHERE album_id IN ($albums)", "track_artist" to songs, "track_genre" to songs, "track_album_credit" to songs,
                 "album" to album, "album_artist" to " WHERE album_id IN ($albums)", "api_album_issued" to album,
                 "artist" to " WHERE id IN (SELECT id FROM api_group_identity WHERE type='artist' UNION SELECT artist_id FROM main.track_artist)",
                 "meta" to "",
