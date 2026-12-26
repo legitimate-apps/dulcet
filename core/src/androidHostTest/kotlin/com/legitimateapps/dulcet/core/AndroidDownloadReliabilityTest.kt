@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -145,6 +146,48 @@ class AndroidDownloadReliabilityTest {
     @Test fun downloadNowKeepsTheWifiPrefixAndAutomaticRetention() = resumeAutomaticDownload(makeExplicit = false)
 
     @Test fun makingAnAutomaticDownloadExplicitKeepsItsWifiPrefixOnMobileData() = resumeAutomaticDownload(makeExplicit = true)
+
+    @Test fun aSongNobodyAskedForStandsBackForThePlayingOneAndGoesOnFromItsBytes() = runBlocking<Unit> {
+        val player = Any()
+        // Longer than one read, so there is something left to go on with.
+        val audio = WAV_AUDIO + ByteArray(400_000) { (it % 253).toByte() }
+        val halfWay = CountDownLatch(1)
+        WireServer { request ->
+            if (request.headers["range"] != null) {
+                val from = request.headers.getValue("range").removePrefix("bytes=").removeSuffix("-").toInt()
+                WireReply(206, audio.copyOfRange(from, audio.size),
+                    headers = mapOf("Content-Range" to "bytes $from-${audio.size - 1}/${audio.size}"))
+            } else WireReply(200, audio, pauseAfter = STOP_AT, pause = {
+                AndroidSongLine.set(player, true); halfWay.await(20, TimeUnit.SECONDS)
+            })
+        }.use { server ->
+            try {
+                val tasks = RecordingTasks()
+                val controller = controller(server, tasks)
+                val item = AndroidDownloadItem("by-itself", AudioContainer.Wav, 1_000)
+                controller.download(listOf(item))
+                val store = openStore()
+                try {
+                    store.database.offlineLibraryQueries.upsertRetention(
+                        SERVER_ID, item.rawId, DownloadIdentity.ORIGINAL_PROFILE, 0, 1, 0, NOW)
+                } finally { store.close() }
+                val id = tasks.started.single().first
+                val first = async(Dispatchers.IO) { controller.runTask(id) }
+                withTimeout(20_000) { AndroidSongLine.isNeeded.first { it } }
+                halfWay.countDown()
+                assertEquals(AndroidDownloadRunOutcome.PausedForWiFi, withTimeout(20_000) { first.await() })
+                assertTrue(File(controller.temporaryPathForTest(id)).length() >= STOP_AT)
+                controller.scheduleNext()
+                assertEquals(1, tasks.started.size)
+
+                AndroidSongLine.set(player, false)
+                withTimeout(20_000) { while (tasks.started.size < 2) delay(10) }
+                assertEquals(AndroidDownloadRunOutcome.Downloaded, controller.runTask(id))
+                assertNotNull(server.requests.last().headers["range"])
+                assertContentEquals(audio, File(assertNotNull(controller.localPlan(item.rawId)).absolutePath).readBytes())
+            } finally { halfWay.countDown(); AndroidSongLine.set(player, false) }
+        }
+    }
 
     private fun resumeAutomaticDownload(makeExplicit: Boolean) = runBlocking<Unit> {
         WireServer { request ->

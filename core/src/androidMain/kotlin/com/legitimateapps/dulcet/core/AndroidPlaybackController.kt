@@ -3237,8 +3237,23 @@ public class AndroidPlaybackController internal constructor(
             preloadTriedBoundary = null
             preloadAttempt?.let(::discardPreload)
         }
+        AndroidSongLine.set(this, songNeedsLine())
         settlePreload()
         answerAutoplay()
+    }
+
+    /** The song opens, has run dry or has little sound in hand; then the line is its own until it has plenty. */
+    private fun songNeedsLine(): Boolean {
+        if (closed || !wantsPlay || failure != null || needsReconnect || !ownsActiveQueue()) return false
+        val session = queue.snapshot().currentSession ?: return false
+        val plan = activePlan ?: return true
+        if (plan is AndroidLocalPlaybackPlan || plan.androidAttemptId?.let { prefetchResources[it]?.isComplete } == true) return false
+        val real = exo.asRealExoPlayer() ?: return false
+        if (real.duration != C.TIME_UNSET && real.duration > 0 && real.bufferedPosition >= real.duration - 500L) return false
+        if (progressedAttempt != session.currentAttempt.attemptId || real.playbackState != Player.STATE_READY) return true
+        val headroom = (real.bufferedPosition - real.currentPosition).coerceAtLeast(0L)
+        if (!real.isLoading && headroom >= PRELOAD_IDLE_HEADROOM_MS) return false
+        return headroom < if (AndroidSongLine.isNeededBy(this)) SONG_LINE_FREE_HEADROOM_MS else PRELOAD_MIN_HEADROOM_MS
     }
 
     private fun notePreloadFailure(plan: RemotePlaybackWirePlan, error: DomainError) =
@@ -3544,6 +3559,7 @@ public class AndroidPlaybackController internal constructor(
         command(PlaybackCommand.Release(id()))
         closed = true
         instances -= this
+        AndroidSongLine.set(this, false)
         localPlans?.setProtectedRawIds(emptySet())
         // The notice names a track of this account's queue, which goes with the controller: a
         // surface still holding this state must not show it for whatever comes next.
@@ -3633,6 +3649,7 @@ private const val SESSION_ARTWORK_PIXELS = 512
 private const val METADATA_FILL_LIMIT = 25
 private const val PRELOAD_MIN_HEADROOM_MS = 15_000L
 private const val PRELOAD_IDLE_HEADROOM_MS = 2_000L
+private const val SONG_LINE_FREE_HEADROOM_MS = 30_000L
 private const val PRELOAD_LATE_WINDOW_MS = 20_000L
 private const val PRELOAD_RECONSIDER_REMAINING_MS = 18_000L
 private const val ROUTE_RECOVERY_RESTART_LIMIT = 5

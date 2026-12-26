@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -16,6 +17,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -334,6 +336,7 @@ public class AndroidDownloadController internal constructor(
         // its reconciliation fails quietly and it runs and schedules nothing.
         runBlocking(database) { if (engine.isMediaBindingCurrent()) cache() }
         instances += this
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { AndroidSongLine.isNeeded.drop(1).collect { needed -> if (!needed) scheduleNext() } }
         mediaBinding.purgedDownloadIds.forEach { tasks.cancel(it.value) }
         scope.launch {
             var missingOnReconcile = emptySet<String>()
@@ -698,7 +701,16 @@ public class AndroidDownloadController internal constructor(
                     else -> null
                 }
             }
-            val eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean = { row -> allowAll || row.downloadId.value in overrides }
+            val comesByItself = if (AndroidSongLine.isNeeded.value) comesByItselfLocked() else { _ -> false }
+            val eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean = { row ->
+                (allowAll || row.downloadId.value in overrides) && !comesByItself(row)
+            }
+            // When the song has enough it asks again; the late wake is for a process that ended meanwhile.
+            val waiting = rows.filter { allowAll && !engine.isCacheOnly(it.identity) && eligibleForSchedule(it, now) }
+            if (waiting.isNotEmpty() && waiting.all(comesByItself)) {
+                updateHold(null)
+                return@whileBound Schedule.Wake(now + SONG_LINE_WAKE_MS, allowMetered = allowMobileData, wakeUnmetered = false)
+            }
             val noSpaceUntil = enospcHoldUntil
             if (noSpaceUntil != null && now < noSpaceUntil && rows.any {
                     !engine.isCacheOnly(it.identity) && eligibleForSchedule(it, now) && eligibleOnCurrentNetwork(it)
@@ -765,6 +777,23 @@ public class AndroidDownloadController internal constructor(
             }
             null -> if (holdChanged || evictedCacheRawIds.isNotEmpty()) publish()
         }
+    }
+
+    /** Songs nobody asked for: neither by themselves, nor with their playlist, nor with Download Now. */
+    private fun comesByItselfLocked(): (DownloadRecord) -> Boolean {
+        val overrides = meteredDownloadIdentifiersLocked()
+        val asked = offline.playlistDownloadIntents(account.providerInstanceId)
+            .filterValues { it }.keys.flatMapTo(mutableSetOf()) { offline.knownPlaylistTrackIds(account.providerInstanceId, it) }
+        return { row ->
+            row.downloadId.value !in overrides && row.identity.rawId !in asked &&
+                engine.retention(row.identity)?.let { it.explicit_download == 0L } == true
+        }
+    }
+
+    /** A song on its way that nobody asked for lets the playing one go first; its bytes stay for later. */
+    private suspend fun letSongGoFirst(row: DownloadRecord) {
+        if (!AndroidSongLine.isNeeded.value || withContext(database) { !comesByItselfLocked()(row) }) return
+        withTimeoutOrNull(SONG_LINE_PATIENCE_MS) { AndroidSongLine.isNeeded.first { !it } } ?: throw PauseForSongException()
     }
 
     private fun eligibleForSchedule(row: DownloadRecord, now: Long): Boolean =
@@ -900,6 +929,7 @@ public class AndroidDownloadController internal constructor(
         activeTransfers[downloadId] = active
         val outcome = try {
             if (!allowDownloadsOnCurrentNetwork && !active.allowMetered) throw PauseForWiFiException()
+            letSongGoFirst(row)
             val transferred = withContext(transferJob) {
                 transfer(row, temporary, authorization, active)
             }
@@ -937,7 +967,7 @@ public class AndroidDownloadController internal constructor(
             } else if (closed) {
                 // A response/read fence can observe close before the transfer's next explicit check.
                 throw CancellationException("download controller closed")
-            } else if (failure is PauseForWiFiException || pausedForWiFi.remove(downloadId)) {
+            } else if (failure is PauseForSongException || failure is PauseForWiFiException || pausedForWiFi.remove(downloadId)) {
                 pauseForWiFi(id)
             } else if (failure.isNoSpaceError()) {
                 withContext(database + NonCancellable) {
@@ -1388,6 +1418,7 @@ public class AndroidDownloadController internal constructor(
                             ensureServerNotRejected(authorization)
                             if (closed) throw CancellationException("download controller closed")
                             if (row.downloadId.value in pausedForWiFi) throw PauseForWiFiException()
+                            letSongGoFirst(row)
                             response.authorizeRead()
                             val count = response.input.read(buffer)
                             response.authorizeRead()
@@ -1792,6 +1823,9 @@ public class AndroidDownloadController internal constructor(
         /** Free space left to the device for songs that load by themselves (spec §14.6). */
         const val AUTOMATIC_FREE_FLOOR_BYTES = 2L * 1024 * 1024 * 1024
         const val SPACE_RECHECK_INTERVAL_MS = 60_000L
+        /** A song that opens quickly doesn't cost a download its connection. */
+        const val SONG_LINE_PATIENCE_MS = 2_000L
+        const val SONG_LINE_WAKE_MS = 15L * 60_000L
         /** The size the offline policy pins for a downloaded song (spec §28, revision 104). */
         const val PINNED_COVER_PIXELS = 256
         const val COVER_WAIT_MILLISECONDS = 30_000L
@@ -1835,6 +1869,9 @@ private fun decodeRangeResume(data: ByteArray): Long? = data.decodeToString()
 private const val RANGE_RESUME_PREFIX = "android-range:1:"
 
 private class PauseForWiFiException : IOException("paused for unmetered network")
+
+/** Not an [IOException]: the route is fine. */
+private class PauseForSongException : Exception("paused for the playing song")
 
 private fun Throwable.isNoSpaceError(): Boolean = generateSequence(this) { it.cause }.any {
     (it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC) ||
