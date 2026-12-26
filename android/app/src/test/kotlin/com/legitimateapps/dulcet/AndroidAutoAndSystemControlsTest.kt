@@ -65,6 +65,7 @@ class AndroidAutoAndSystemControlsTest {
     ): Pair<PlaybackService, MediaBrowser> {
         AndroidAccountCredentialStore(context).save("Car", server.url, "SECRET_USER", "SECRET_PW", true)
         val service = Robolectric.buildService(PlaybackService::class.java).create().also { serviceController = it }.get()
+        service.ensurePlayback()
         val builder = MediaBrowser.Builder(context, service.sessions.single().token)
         listener?.let(builder::setListener)
         val future = builder.buildAsync()

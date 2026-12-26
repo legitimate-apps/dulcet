@@ -72,6 +72,9 @@ class PlaybackBindingContinuityTest {
                 screen.pause().stop()
                 // Robolectric records the start intent but leaves delivery to the test.
                 val owner = service.create().get()
+                assertNull(owner.playback)
+                owner.onBind(android.content.Intent(PlaybackService.LOCAL_BIND))
+                assertTrue(notifications.activeNotifications.single().notification.extras.containsKey(Notification.EXTRA_MEDIA_SESSION))
                 owner.onStartCommand(request, 0, 1)
                 val first = notifications.activeNotifications.single()
                 assertEquals("Opening", first.notification.extras.getCharSequence(Notification.EXTRA_TITLE))
@@ -138,7 +141,7 @@ class PlaybackBindingContinuityTest {
         SwitchableAccountStore.current = account
         val service = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val player = assertNotNull(service.get().playback)
+            val player = assertNotNull(service.get().ensurePlayback())
             val app = RuntimeEnvironment.getApplication()
             assertNull(player.state.value.error)
             shadowOf(service.get()).setThrowInStartForeground(SecurityException())
