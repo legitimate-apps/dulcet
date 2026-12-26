@@ -1317,11 +1317,11 @@ internal fun JsonObject.creditsArtist(artistId: String): Boolean {
     return primary == artistId || artistId in ids || (primary == null && ids.isEmpty())
 }
 
-internal fun parseReaderTopSongs(body: String, artistId: String): List<CacheTrackRecord> {
+internal fun parseReaderTopSongs(body: String, artistId: String?): List<CacheTrackRecord> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val top = payload["topSongs"] as? JsonObject ?: malformed()
     return top.arrayOrEmpty("song").mapNotNull {
-        (it as? JsonObject ?: malformed()).takeIf { song -> song.creditsArtist(artistId) }?.readerTrack(null)
+        (it as? JsonObject ?: malformed()).takeIf { song -> artistId == null || song.creditsArtist(artistId) }?.readerTrack(null)
     }
 }
 

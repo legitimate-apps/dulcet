@@ -224,7 +224,7 @@ internal class RadioSource(
         val byId = 1 in optional("getOpenSubsonicExtensions")?.let { parseOpenSubsonicExtensionVersions(it, TOP_SONGS_BY_ID) }.orEmpty()
         val key = if (byId) "id" to artistId else name?.let { "artist" to it }
         val top = key?.let { optional("getTopSongs", mapOf(it, "count" to "50")) }
-            ?.let { songObjects(it, "topSongs") }.orEmpty().filter { it.creditsArtist(artistId) }.tracks()
+            ?.let { songObjects(it, "topSongs") }.orEmpty().filter { byId || it.creditsArtist(artistId) }.tracks()
         val own = top.ifEmpty { albumSongs(artist) }.longOnes().distinctBy { it.id }
         val similar = optional("getSimilarSongs2", mapOf("id" to artistId, "count" to "${count * RANDOM_FACTOR}"))
             ?.let { songObjects(it, "similarSongs2") }.orEmpty().tracks()

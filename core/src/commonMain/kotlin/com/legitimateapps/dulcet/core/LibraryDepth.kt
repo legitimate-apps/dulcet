@@ -273,7 +273,7 @@ internal class LibraryDepthWindow(
                 }
                 val parameters = mapOf(artist, "count" to "20")
                 val sent = reader.send("getTopSongs", parameters).requireOk("getTopSongs", parameters)
-                val tracks = parseReaderTopSongs(sent.response.body, current.rawId)
+                val tracks = parseReaderTopSongs(sent.response.body, if (byId) null else current.rawId)
                 cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), reader.sessionEpoch?.key), CacheEntitySource.ListPage, CacheEntities(tracks = tracks))
                 serverTopSongs = tracks.map { it.rawId }.takeIf { it.isNotEmpty() }
                 readAt = cache.now()
