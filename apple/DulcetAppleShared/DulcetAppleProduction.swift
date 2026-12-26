@@ -837,7 +837,7 @@ final class DulcetCoreServerSearch: DulcetServerSearching {
             trackCount: Int32(request.trackCount),
             trackOffset: Int32(request.trackOffset)
         )
-        let operation = client.startSearch(request: coreRequest) { outcome in
+        let operation = client.startSearch(request: coreRequest, authority: authority) { outcome in
             guard authority.authorized else { completion(.cancelled); return }
             if let page = outcome.page {
                 completion(.loaded(DulcetSearchPage(

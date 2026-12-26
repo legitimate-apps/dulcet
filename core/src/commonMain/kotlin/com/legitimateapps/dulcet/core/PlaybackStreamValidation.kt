@@ -140,11 +140,8 @@ internal object PlaybackStreamValidator {
                 message = "",
                 requestUrl = response.redactedUrl,
             )
-            val decisionError = if (response.statusCode == TOO_MANY_REQUESTS) {
-                DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
-            } else {
-                presentationError
-            }
+            val decisionError = readBusyStatus(response.statusCode, response.headers.retryAfter, envelopeCode = envelope.code)
+                ?: presentationError
             return PlaybackStreamValidationResult.Failure(
                 error = decisionError,
                 presentationError = presentationError,
@@ -229,14 +226,14 @@ internal object PlaybackStreamValidator {
     private fun statusError(response: AuthenticatedEndpointResponse): DomainError? = when (
         response.statusCode
     ) {
-        TOO_MANY_REQUESTS -> DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
+        429, 503 -> readBusyStatus(response.statusCode, response.headers.retryAfter)
+            ?: DomainError.Server.HttpStatus(response.statusCode)
         401 -> DomainError.Auth.InvalidCredentials
         403 -> DomainError.Auth.Forbidden
         else -> response.statusCode.takeIf { it.isGatewayStatus }?.let { DomainError.Server.HttpStatus(it) }
     }
 
     private const val PARTIAL_CONTENT = 206
-    private const val TOO_MANY_REQUESTS = 429
 }
 
 /**

@@ -770,6 +770,7 @@ public enum DulcetSearchFailureKind: String, Sendable, Hashable {
     case security
     case authentication
     case `protocol`
+    case busy
     case server
     case input
     case capability

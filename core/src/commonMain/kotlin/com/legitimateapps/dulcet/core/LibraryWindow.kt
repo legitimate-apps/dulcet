@@ -192,11 +192,12 @@ internal abstract class ReaderHandle(
 
     /** During [readFailedAgain] the screen goes on saying what failed until there is an answer, so its line doesn't come and go. */
     private var readsFailedAgain = false
+    internal val retry = reader.ReadRetry()
 
     /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
     suspend fun readFailedAgain() = guarded {
         lock.withLock {
-            if (!closed && retryFloorMillis != null) {
+            if (!closed && (reader.foreground || forCar) && retry.takeDue() && retryFloorMillis != null) {
                 readsFailedAgain = true
                 try {
                     if (internalFailure && retryFirstListRead) {
@@ -307,7 +308,7 @@ internal abstract class ReaderHandle(
             )
         }
         emit(publication)
-        if (inFlight == 0 && !revalidationPending) retryFloorMillis?.let(reader::readFailedForNow)
+        if (inFlight == 0 && !revalidationPending) retry.update(retryFloorMillis, failure ?: owedFailure())
     }
 
     /**
@@ -1125,6 +1126,15 @@ internal class ListWindow(
             needsMoreForSongs(epoch)
     }
 
+    private suspend fun listEpoch(): CatalogEpoch? = when (val reading = reader.ensureEpochReporting()) {
+        is ReaderConnectionOutcome.Read -> reading.epoch
+        is ReaderConnectionOutcome.Failed -> {
+            if (reader.online) failure = reading.error else readOwed = true
+            null
+        }
+        ReaderConnectionOutcome.InternalFailure -> error("Epoch read failed")
+    }
+
     override suspend fun performRevalidate(requested: RevalidateCause) {
         if (closed || !reader.online) return
         val cause = takeOwed(requested)
@@ -1156,12 +1166,7 @@ internal class ListWindow(
             inFlight -= 1
         }
         live {
-            val epoch = reader.ensureEpoch()
-            if (epoch == null) {
-                // Not read because the reader went offline meanwhile: owed, not failed.
-                if (reader.online) failure = DomainError.Transport.Unreachable else readOwed = true
-                return@live
-            }
+            val epoch = listEpoch() ?: return@live
             if (!spec.paged) {
                 readWhole(epoch)
                 return@live
@@ -1613,7 +1618,7 @@ internal class ListWindow(
             }
             PageMode.Replace -> return ExtendResult.NotNeeded
         }
-        val epoch = reader.ensureEpoch() ?: run {
+        val epoch = listEpoch() ?: run {
             if (!reader.online) owedExtends += mode
             return ExtendResult.NotMade
         }
@@ -1768,7 +1773,7 @@ internal class ListWindow(
             // The read this one waited for may have brought the rows.
             if (isLoaded(start)) return@launchRead
             live {
-                val epoch = reader.ensureEpoch() ?: return@live
+                val epoch = listEpoch() ?: return@live
                 moveWindow(start..end, epoch)
             }
             emitSnapshot()
@@ -1836,10 +1841,7 @@ internal class ListWindow(
         if (closed || !reader.online || !spec.paged) return
         val sizeParameter = spec.sizeParameter ?: return
         live {
-            val epoch = reader.ensureEpoch() ?: run {
-                if (!reader.online) readOwed = true
-                return@live
-            }
+            val epoch = listEpoch() ?: return@live
             val placement = resolveServerPlacement(epoch, sizeParameter, mode) ?: return@live
             val targetRank = catalogTargetRank(target, placement)
             val jumpToStart = (placement == CatalogLetterPlacement.NonLettersFirst && targetRank == 0) ||

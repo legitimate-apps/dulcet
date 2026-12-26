@@ -125,7 +125,7 @@ public class ServerSearch private constructor(
         val transport = transportFactory(request)
         return try {
             val response = transport.request(request.parameters())
-            busyStatus(response.statusCode, response.retryAfter)?.let { throw SearchRequestFailure(it) }
+            readBusyStatus(response.statusCode, response.retryAfter, response.body)?.let { throw SearchRequestFailure(it) }
             val envelope = parseSearchEnvelope(response.body)
                 ?: throw SearchRequestFailure(statusWithoutEnvelope(response.statusCode, response.retryAfter))
             if (envelope.status != "ok") {
@@ -400,6 +400,7 @@ internal class LibrarySearchSession(
     private var serverJob: Job? = null
     private var issuedOnPath: Long? = null
     private var busyUntil: ComparableTimeMark? = null
+    private val authorized = reader.captureRequestAuthorization()
 
     /** Says `deviceServerFailed(timeout)` if [serverJob]'s answer is not in by the deadline. */
     private var deadlineJob: Job? = null
@@ -748,11 +749,14 @@ internal class LibrarySearchSession(
     /** A child of the same debounced job. Publish the normal page before waiting for this optional read. */
     private suspend fun readPage(query: String, submitted: Long, accept: (ServerOutcome) -> Unit) = coroutineScope {
         // A new keystroke replaces the query, but the server still asked us to wait.
+        val previous = (scope as? SearchScope.DeviceServerFailed)?.error
+        val retry = previous is DomainError.Server.Busy || previous?.isGatewayFailure == true
         busyUntil?.let { delay(-it.elapsedNow()) }
+        if (!authorized() || (retry && !reader.foreground)) return@coroutineScope
         val lyrics = if (config.searchLyrics && query.splitToSequence(' ', '\t', '\n', '\r')
                 .filter { word -> word.any(Char::isLetterOrDigit) }.take(3).count() == 3
         ) async { readLyrics(query) } else null
-        var outcome = readServer(query)
+        var outcome = readServer(query, retry)
         var floor = LIBRARY_BUSY_FLOOR
         while (submitted == generation && !closed) {
             val error = (outcome as? ServerOutcome.Failed)?.error ?: break
@@ -762,9 +766,11 @@ internal class LibrarySearchSession(
             val wait = ((error as? DomainError.Server.Busy)?.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
             if (error is DomainError.Server.Busy) busyUntil = reader.config.monotonic.markNow() + wait
             publish()
+            if (!reader.foreground || !authorized()) return@coroutineScope
             delay(wait)
+            if (closed || submitted != generation || !reader.foreground || !authorized()) return@coroutineScope
             floor = (floor * 2).coerceAtMost(LIBRARY_BUSY_CAP)
-            outcome = readServer(query)
+            outcome = readServer(query, retry = true)
         }
         if (submitted != generation || closed) return@coroutineScope
         deadlineJob?.cancel()
@@ -808,7 +814,7 @@ internal class LibrarySearchSession(
         }
     }
 
-    private suspend fun readServer(query: String): ServerOutcome {
+    private suspend fun readServer(query: String, retry: Boolean): ServerOutcome {
         val epochKey = reader.sessionEpoch?.key
         return try {
             val size = config.serverPageSize.toString()
@@ -821,7 +827,11 @@ internal class LibrarySearchSession(
                 "songCount" to size, "songOffset" to "0",
             )
             val sent = reader.send(
-                "search3", parameters, issued = { issuedOnPath = reader.networkPathRevision },
+                "search3", parameters, issued = {
+                    // A slot may have opened after the account or the foreground changed.
+                    if (!authorized() || closed || (retry && !reader.foreground)) throw CancellationException()
+                    issuedOnPath = reader.networkPathRevision
+                },
             ).requireOk("search3", parameters)
             val parsed = parseReaderSearch3(sent.response.body)
             val entities = parsed.copy(tracks = parsed.tracks.map(::completeSearchTrack))

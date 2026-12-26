@@ -188,6 +188,37 @@ class ArtworkFetchTest {
     }
 
     @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun persistentBusyCoversBackOffUntilAnAnswerAndThenStartOver() = runTest {
+        val queue = ArtworkQueue(testScheduler.timeSource)
+        val sent = mutableListOf<Long>()
+        repeat(2) {
+            queue.load {
+                sent += testScheduler.currentTime
+                if (sent.size == 8 || sent.size == 10) ArtworkFetchResult.Unavailable
+                else ArtworkFetchResult.Failed(DomainError.Server.Busy(null))
+            }
+        }
+        assertEquals(listOf(0L, 2L, 6L, 14L, 30L, 62L, 122L, 182L, 182L, 184L), sent.map { it / 1_000 })
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun theLastCoverLeavingRetiresItsAccountsHold() = runTest {
+        val cover = request("cover", ArtworkSizeBucket.Px96)
+        val busy = CompletableDeferred<Unit>()
+        val fetcher = ArtworkFetcher(ArtworkEndpointTransport {
+            val status = if (busy.complete(Unit)) 429 else 404
+            ArtworkEndpointResponse(status, byteArrayOf(), REDACTED_URL, retryAfter = "90")
+        })
+        val first = async { fetcher.fetchWhenReady(cover) }
+        busy.await()
+        first.cancelAndJoin()
+        assertEquals(ArtworkFetchResult.Unavailable, fetcher.fetchWhenReady(cover))
+        assertEquals(0L, testScheduler.currentTime)
+    }
+
+    @Test
     fun cancellationStopsTheArtworkRequest() = runTest {
         val entered = CompletableDeferred<Unit>()
         var cancelled = false
