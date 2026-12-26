@@ -651,6 +651,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         anchor = nil
         wantedFirst = nil
         answeredLetter = 0
+        letter = nil
         tracks = [:]
         pictures = []
         covers.cancel()
@@ -691,8 +692,13 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         } onChange: { [weak self] in
             self?.observe()
         }
-        if let session, session.account != nil { if local == nil { model.open(in: session) } }
-        else { store.prepareForExternalPlayback() }
+        guard let session, session.account != nil else { return store.prepareForExternalPlayback() }
+        guard local == nil else { return }
+        model.open(in: session)
+        if let letter {
+            self.letter = nil
+            model.jumpToLetter(letter)
+        }
     }
 
     private func localItems(_ session: DulcetLibrarySession) -> [DulcetReaderItem]? {
@@ -898,16 +904,16 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let letters = all.enumerated().filter { $0.offset % step == 0 || $0.offset == all.count - 1 }.map(\.element)
         let template = CPListTemplate(title: "Go to a Letter", sections: [CPListSection(items: letters.map { letter in
             let item = CPListItem(text: letter, detailText: nil)
-            item.handler = { [weak self, weak owner] _, completion in
+            item.handler = { [weak self, weak owner, weak model] _, completion in
                 completion()
-                guard let self else { return }
+                guard let self, !self.closed, self.model === model else { return }
                 if let items {
                     // Names that start with a number or a sign can stand before A as well as after Z.
                     let index = items.firstIndex { letter == "#" ? Self.letter(of: $0.displayTitle) == "#" : Self.isLetter(Self.letter(of: $0.displayTitle), from: letter) }
                     self.wantedFirst = index ?? items.indices.last
                     self.observe()
                 }
-                else { self.model.jumpToLetter(letter) }
+                else { self.letter = letter }
                 owner?.controller?.popTemplate(animated: true) { _, _ in }
             }
             return item
