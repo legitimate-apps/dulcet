@@ -55,10 +55,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
@@ -382,6 +385,13 @@ internal fun TvNowPlayingScreen(
     if (!state.hasSession) {
         TvPlayerEmpty(account != null, emptyFocus, saved, needsReconnect = state.needsReconnect)
         return
+    }
+    val view = LocalView.current
+    val playing = state.playWhenReady && state.error == null && !state.needsReconnect
+    val watching = playing && !queueOpen && LocalWindowInfo.current.isWindowFocused
+    if (watching) DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
     }
     if (card != null) BackHandler(onBack = card.close)
     Surface(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
