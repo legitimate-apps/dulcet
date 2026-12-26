@@ -758,7 +758,7 @@ private struct DulcetPlaylistPageContent: View {
                     DulcetQueueAddition(tracks: [$0], sourceKind: playlistSourceKind(window),
                                         sourceID: playlistSourceID(window), sourceDisplayName: window.header?.displayTitle ?? "")
                 },
-                isPlayingOne: isPlayingOne(index, of: window)
+                isPlayingOne: { isPlayingOne(index, of: window) }
             ) { track in
                 let picked = window.items.playableStarting(at: index)
                 store.playReaderTracks(
