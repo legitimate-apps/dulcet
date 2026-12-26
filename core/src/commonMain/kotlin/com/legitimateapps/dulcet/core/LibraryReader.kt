@@ -32,6 +32,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -220,10 +221,10 @@ internal class LibraryReader(
     private var downloadCheck: Job? = null
     private var lastDownloadCheck: ComparableTimeMark? = null
 
-    private fun refreshDownloadAccess(reconnecting: Boolean) {
+    private fun refreshDownloadAccess() {
         val username = downloadUsername ?: return
-        if (!reconnecting && (lastDownloadCheck?.elapsedNow() ?: Duration.INFINITE) < 1.minutes) return
-        downloadCheck?.cancel()
+        if (downloadCheck?.isActive == true || (lastDownloadCheck?.elapsedNow() ?: Duration.INFINITE) < 1.hours) return
+        lastDownloadCheck = config.monotonic.markNow()
         downloadCheck = scope.launch {
             val allowed = try {
                 val response = send("getUser", mapOf("username" to username)).response
@@ -238,7 +239,6 @@ internal class LibraryReader(
             }
             currentCoroutineContext().ensureActive()
             if (!online || identityIsRejected) return@launch
-            lastDownloadCheck = config.monotonic.markNow()
             canDownload = allowed ?: return@launch
             downloadAccess.remember(canDownload)
             downloadAccessChanged?.invoke(canDownload)
@@ -745,6 +745,7 @@ internal class LibraryReader(
     }
 
     private suspend fun connectEpoch(): ReaderConnectionOutcome = readEpochReporting().also { reading ->
+        if (reading is ReaderConnectionOutcome.Read) refreshDownloadAccess()
         if (reading is ReaderConnectionOutcome.Failed && sessionEpoch == null) afterFailedRead(reading.error)
     }
 
@@ -950,7 +951,7 @@ internal class LibraryReader(
                         // until the sequence has run every step.
                         revalidated.forEach(ReaderHandle::prepareForReconnect)
                     }
-                    refreshDownloadAccess(reconnecting = true)
+                    refreshDownloadAccess()
                     if (onlyCar) localCollectionsChanged?.invoke()
                     if (!onlyCar || revalidated.isNotEmpty()) listenNow.invalidate()
                     // The server is there from this reading on. Whoever only needs to know that —
@@ -1239,7 +1240,7 @@ internal class LibraryReader(
         } else {
             scheduleFailedReads()
             if (returning && online) {
-                refreshDownloadAccess(reconnecting = false)
+                refreshDownloadAccess()
                 retryFailedSearches?.invoke()
             }
         }
