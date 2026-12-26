@@ -56,6 +56,21 @@ class ServiceSongsTest {
         assertEquals(listOf("first", "next"), assistant.plays.map { it.substringAfterLast('/') })
     }
 
+    @Test fun `a seek shares the fetch and the last reader releases both fetch and player`() = station {
+        val id = song("long")
+        assistant.longSong = true
+        ctx.db.write { execute("UPDATE service_song SET size=33554432 WHERE id=?", id) }
+        suspend fun range(start: Int) = client.get("/rest/stream?u=listener&p=password&v=1.16.1&c=test&id=$id") {
+            header("Range", "bytes=$start-${start + 15}")
+        }.bodyAsText()
+        assertEquals("x".repeat(16), range(0))
+        ctx.serviceSongs.expire(System.nanoTime() + 60_000_000_000L)
+        assertEquals("x".repeat(16), range(32768))
+        assertEquals(1, assistant.reads)
+        ctx.serviceSongs.expire(System.nanoTime() + 80_000_000_000L)
+        withTimeout(5_000) { while (!assistant.disconnected || assistant.clears.isEmpty()) delay(10) }
+    }
+
     @Test fun `a busy connection makes room without disturbing another on the same service`() = station {
         val first = song("first")
         val other = song("other", "tidal-b")

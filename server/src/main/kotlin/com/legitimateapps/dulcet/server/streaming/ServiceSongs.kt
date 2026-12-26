@@ -86,15 +86,21 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** A song in use, from the moment somebody asks for it. */
     private class Playing(val song: ServiceSong, val player: Players.Player) {
         lateinit var open: Deferred<OpenSong>
-        private val asked = System.nanoTime()
+        private var readers = 0
+        private var left = System.nanoTime()
+        @Synchronized fun enter() { readers++ }
+        @Synchronized fun leave() { if (--readers == 0) left = System.nanoTime() }
+        @Synchronized fun idle(now: Long) = if (readers == 0) now - left else -1L
         private var sound: OpenSong? = null
         private var stopped = false
         val broken @Synchronized get() = stopped || open.isCancelled || sound?.failed == true
-        val used @Synchronized get() = sound?.used ?: asked
         @Synchronized fun plays(it: OpenSong) = sound === it
         @Synchronized fun opened(it: OpenSong): OpenSong { sound = it; if (stopped) it.close(); return it }
         /** Ends the sound, at once also while it is still being opened. */
         @Synchronized fun stop() { stopped = true; open.cancel(); sound?.close() }
+    }
+    private class Reader(val playing: Playing, val sound: OpenSong) : AutoCloseable {
+        override fun close() = playing.leave()
     }
     private val playing = LinkedHashMap<String, Playing>()
     private val opening = Mutex()
@@ -169,10 +175,14 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         }
         if (settings != null) scope.launch {
             while (isActive) {
-                delay(15_000)
-                runCatching { opening.withLock { playing.values.filter { System.nanoTime() - it.used > IDLE_NANOS }.forEach { close(it) } } }
+                delay(5_000)
+                expire()
             }
         }
+    }
+
+    internal suspend fun expire(now: Long = System.nanoTime()) = opening.withLock {
+        playing.values.filter { it.idle(now) >= IDLE_NANOS }.forEach(::close)
     }
 
     // ---- the table -----------------------------------------------------------------------------
@@ -352,7 +362,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     // ---- sound ---------------------------------------------------------------------------------
 
     /** The song, opened by the first who asks; whoever asks while it opens waits for the same one. */
-    private suspend fun open(song: ServiceSong, ahead: Boolean = false): OpenSong? {
+    private suspend fun open(song: ServiceSong, ahead: Boolean): Reader? {
         if (ahead && song.service in WAIT_FOR_PLAY) return null
         val it = opening.withLock {
             // A song keeps its id when a new connection takes the old one's place.
@@ -369,21 +379,21 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
                 if (ahead && free.size < SPARE) return null
                 val player = free.firstOrNull() ?: run {
                     // One whose song is still opening is never taken: that song's address could arrive for the next.
-                    val longest = playing.values.filter { it.open.isCompleted }.minByOrNull { it.used }
-                    if (longest == null || System.nanoTime() - longest.used < BUSY_NANOS) throw TranscodeBusyException()
+                    val now = System.nanoTime()
+                    val longest = playing.values.filter { it.open.isCompleted }.maxByOrNull { it.idle(now) }
+                    if (longest == null || longest.idle(now) < BUSY_NANOS) throw TranscodeBusyException()
                     playing.remove(longest.song.id)
                     longest.stop()
                     longest.player
                 }
                 Playing(song, player).also { new -> new.open = scope.async { new.opened(start(players, player, song)) } }
-            }).also { playing[song.id] = it }
+            }).also { playing[song.id] = it; it.enter() }
         }
-        return try { it.open.await() } catch (error: CancellationException) {
-            // Whoever waited is still there: the song was let go under them.
-            if (currentCoroutineContext().isActive) throw TranscodeBusyException()
-            throw error
-        } catch (error: Exception) {
+        return try { Reader(it, it.open.await()) } catch (error: Throwable) {
+            it.leave()
+            if (error is CancellationException && !currentCoroutineContext().isActive) throw error
             opening.withLock { if (playing[song.id] === it) close(it) }
+            if (error is CancellationException) throw TranscodeBusyException()
             throw error
         }
     }
@@ -410,7 +420,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         if (coming.isEmpty() || quiet(userId)) return
         scope.launch {
             val songs = byId(userId, coming)
-            for (next in coming) try { songs[next]?.let { open(it, ahead = true) } } catch (error: CancellationException) { throw error } catch (error: Exception) {
+            for (next in coming) try { songs[next]?.let { open(it, ahead = true)?.close() } } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 log.info("a song could not be opened ahead: {}", reason(error))
                 break
             }
@@ -499,7 +509,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val trouble = SubsonicError(0, "Playback failed")
         if (error is MusicAssistantFailure && error.status == 409) {
             if (crowded.put(user, id) == id) { crowded.remove(user, id); return trouble }
-            opening.withLock { playing.values.filter { it.song.userId == user && it.song.instance == song.instance && it.song.id != id }.forEach(::close) }
+            opening.withLock { playing.values.filter { it.song.userId == user && it.song.instance == song.instance && it.song.id != id && it.idle(System.nanoTime()) >= 0 }.forEach(::close) }
             return TranscodeBusyException()
         }
         if (error is OtherAccount) return SubsonicError(0, "Check your ${ServiceKind.name(song.service)} connection before playing this song.", "service-account")
@@ -516,14 +526,19 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     suspend fun serve(call: Call, id: String, prefetch: Boolean) {
         val user = call.user.id
         val song = find(user, id) ?: throw SubsonicError.notFound("Song")
-        suspend fun begin(retry: Boolean): OpenSong = try { open(song, prefetch) ?: throw SubsonicError(0, "Wait for playback") } catch (error: Exception) {
+        suspend fun begin(retry: Boolean): Reader = try { open(song, prefetch) ?: throw SubsonicError(0, "Wait for playback") } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (prefetch) throw SubsonicError(0, "Wait for playback")
             if (!retry || !temporary(error)) throw failed(song, error)
             delay(500)
             begin(false)
         }
-        val open = begin(true)
+        begin(true).use { send(call, song, it.sound, prefetch) }
+    }
+
+    private suspend fun send(call: Call, song: ServiceSong, open: OpenSong, prefetch: Boolean) {
+        val user = song.userId
+        val id = song.id
         if (!prefetch) ahead(user, id)
         val range = call.ktor.request.headers[HttpHeaders.Range]?.let { parseRange(it, open.size) }
         val headers = call.ktor.response.headers
@@ -652,8 +667,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         /** How many songs of a station's order are stored; one that plays longer than a day is ordered anew after a restart. */
         private const val ORDER = 400
         private const val MAX_BYTES = 200_000_000L
-        /** A song nobody reads any more is gone after this long; a paused one is fetched again from where it stopped. */
-        private const val IDLE_NANOS = 600_000_000_000L
+        // Both apps retry up to a minute apart, with 15 s to connect. After a longer pause or outage
+        // the same id and saved length let a new player serve the next range at the old position.
+        private const val IDLE_NANOS = 75_000_000_000L
         // An extra stream can interrupt playback on TIDAL and Spotify or count as a listen on Deezer and Qobuz.
         private val WAIT_FOR_PLAY = setOf("tidal", "spotify", "deezer", "qobuz")
         private const val AHEAD = 2

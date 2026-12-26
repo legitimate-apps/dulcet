@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -55,8 +56,6 @@ internal class OpenSong(
     private val wake = Channel<Unit>(Channel.CONFLATED)
     /** Changes whenever there is something new to read. */
     private val news = MutableStateFlow(0)
-    @Volatile var used = System.nanoTime()
-        private set
 
     private val job = scope.launch(Dispatchers.IO) {
         var broken: URI? = null
@@ -95,9 +94,9 @@ internal class OpenSong(
 
     /** Reads on from [start] until the song ends, a whole block follows or the request is moved. Whether anything came. */
     private suspend fun fetch(uri: URI, start: Long, mine: Int): Boolean {
-        val response = http.send(
+        val response = http.sendAsync(
             HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(20)).header("Range", "bytes=$start-").build(), HttpResponse.BodyHandlers.ofInputStream(),
-        )
+        ).await()
         response.body().use { input ->
             if (response.statusCode() != 206) {
                 prove()
@@ -139,7 +138,6 @@ internal class OpenSong(
 
     /** Up to [most] bytes from [offset], waiting for the first of them. */
     suspend fun read(offset: Long, most: Int): ByteArray {
-        used = System.nanoTime()
         // Players look for a tag at the end of a file. There is none, and looking must not move the song.
         if (offset >= size - TAG) return ByteArray(minOf(most.toLong(), size - offset).toInt())
         val block = (offset / BLOCK).toInt()
@@ -166,7 +164,6 @@ internal class OpenSong(
                 }
                 if (part == null) withTimeoutOrNull(1_000) { news.first { it != seen } }
             }
-            used = System.nanoTime()
             part
         } ?: run {
             // Whoever asks next gets a new request, not the one that hangs.

@@ -13,6 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /** Answers the commands that lead up to a song and hands its address straight to the player. */
 internal class FakeMusicAssistant : AutoCloseable {
+    private val threads = java.util.concurrent.Executors.newCachedThreadPool()
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val url = "http://127.0.0.1:${server.address.port}"
     val settings = MusicAssistantSettings(url, null, "admin", setOf("listener"))
@@ -20,21 +21,32 @@ internal class FakeMusicAssistant : AutoCloseable {
         """{"instance_id":"$it","domain":"tidal","type":"music","enabled":true,"status":"loaded","access":{"owner":"member"}}"""
     }
     private lateinit var players: Players
-    private val playing = mutableMapOf<String, String>()
+    private val playing = java.util.concurrent.ConcurrentHashMap<String, String>()
     val reloads = CopyOnWriteArrayList<String>()
     val clears = CopyOnWriteArrayList<String>()
     val plays = CopyOnWriteArrayList<String>()
     @Volatile var owner = "member"
     @Volatile var provider: (String) -> String = { it }
     @Volatile var reads = 0
+    @Volatile var longSong = false
+    @Volatile var disconnected = false
     @Volatile var status: (String) -> Int = { 200 }
 
     init {
+        server.executor = threads
         server.createContext("/info") { it.answer("""{"server_id":"test"}""") }
         server.createContext("/api") { command(it) }
         server.createContext("/song") {
             reads++
             val end = if (it.requestHeaders.getFirst("Range") == "bytes=0-1") 1 else 255
+            if (longSong && end != 1) {
+                it.sendResponseHeaders(206, 0)
+                val part = "x".repeat(16384).toByteArray()
+                try {
+                    it.responseBody.use { out -> repeat(2048) { out.write(part); out.flush(); Thread.sleep(5) } }
+                } catch (_: java.io.IOException) { disconnected = true }
+                return@createContext
+            }
             it.responseHeaders.add("Content-Range", "bytes 0-$end/256")
             it.answer("x".repeat(end + 1), 206)
         }
@@ -84,5 +96,5 @@ internal class FakeMusicAssistant : AutoCloseable {
         responseBody.use { it.write(bytes) }
     }
 
-    override fun close() = server.stop(0)
+    override fun close() { server.stop(0); threads.shutdownNow() }
 }
