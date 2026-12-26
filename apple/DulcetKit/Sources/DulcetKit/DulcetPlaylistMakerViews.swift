@@ -417,6 +417,13 @@ struct DulcetPlaylistRequestSheet: View {
                 .contentTransition(.numericText())
                 .animation(.default, value: recipe.considered)
                 .accessibilityIdentifier("dulcet.playlist.request.progress")
+            if store.connectionTrouble == nil, let problem = maker.problem(of: recipe) {
+                Text(problem)
+                    .font(.callout)
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("dulcet.playlist.request.failed")
+            }
             Button(DulcetStrings.playlistCancel) { maker.cancel(recipe) }
                 .disabled(maker.sending.contains(recipe.id))
                 .accessibilityIdentifier("dulcet.playlist.request.cancel")
@@ -429,7 +436,10 @@ struct DulcetPlaylistRequestSheet: View {
     private func make() { maker.make(recipe, asked: asked) }
 
     private var progress: String {
-        guard recipe.state == .working else { return DulcetStrings.playlistWaiting }
+        if let trouble = store.connectionTrouble { return trouble }
+        guard recipe.state == .working else {
+            return maker.absentMaker(of: recipe).map(DulcetStrings.playlistMakerAway) ?? DulcetStrings.playlistWaiting
+        }
         return recipe.considered == 0 ? DulcetStrings.playlistThinking : DulcetStrings.playlistConsidered(recipe.considered)
     }
 
