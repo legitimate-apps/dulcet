@@ -423,10 +423,23 @@ internal class SystemMediaLibrary(
         LibraryResult.ofItemList(if (page >= 0 && pageSize > 0) all.drop(page * pageSize).take(pageSize) else all, params)
     }
 
+    // The selection starts playback itself. Its companion Play must never target the
+    // previous queue, even if the selection failed before the controller sent Play.
+    private var selecting: MediaSession.ControllerInfo? = null
+
+    fun selectingMusic(): Boolean = selecting != null && session?.controllerForCurrentRequest == selecting
+
+    override fun onPlayerInteractionFinished(
+        session: MediaSession, controllerInfo: MediaSession.ControllerInfo, playerCommands: Player.Commands,
+    ) {
+        if (selecting == controllerInfo) selecting = null
+    }
+
     override fun onSetMediaItems(
         session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
         startIndex: Int, startPositionMs: Long,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        selecting = controller
         // Media3 queues this controller's Pause behind the returned future. The choice
         // owns the lookup and starts playback itself, independently of that command queue.
         scope.launch {

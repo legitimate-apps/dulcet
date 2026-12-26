@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaBrowser
 import androidx.media3.session.MediaLibraryService
@@ -83,7 +84,7 @@ class AndroidAutoAndSystemControlsTest {
         val player = assertNotNull(service.playback)
         val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
         await("open contact") { warm.isDone }
-        client.setMediaItem(androidx.media3.common.MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
+        client.setMediaItem(MediaItem.Builder().setMediaId(SystemMediaLibrary.SHUFFLE_SERVER).build())
         client.prepare()
         client.play()
         await("song lookup") { server.songRequested }
@@ -95,6 +96,26 @@ class AndroidAutoAndSystemControlsTest {
         await("car pause before the server answers", timeoutMs = 2_000) { !PlaybackService.opening(player.providerInstanceId) }
         assertFalse(player.state.value.playWhenReady)
         assertEquals(1, player.state.value.droppedAdditions?.trackCount)
+    }
+
+    @Test fun playSentWithARejectedCarChoiceDoesNotResumeThePausedSong() {
+        val (service, client) = startCar()
+        val player = assertNotNull(service.playback)
+        val warm = client.getChildren(SystemMediaLibrary.RECENT, 0, 1, null)
+        await("open contact") { warm.isDone }
+        player.playQueue(listOf(AndroidTrack(player.providerInstanceId, "good-2", "Good")), 0, AndroidQueueSource.Library, "Songs")
+        await("previous song") { player.state.value.playWhenReady && player.sessionPlayer.playWhenReady }
+        player.pause()
+        val before = AndroidPlaybackController.playbackChoice
+        client.setMediaItem(MediaItem.Builder().setMediaId("unknown").build())
+        client.prepare()
+        client.play()
+        await("rejected selection") { AndroidPlaybackController.playbackChoice != before }
+        assertFalse(player.state.value.playWhenReady)
+        assertFalse(player.sessionPlayer.playWhenReady)
+        client.play()
+        await("separate play") { player.sessionPlayer.playWhenReady }
+        assertEquals("good-2", player.state.value.queue.first().track.rawId)
     }
 
     @Test fun silentServerStillReturnsAnErrorToTheCar() {

@@ -288,7 +288,10 @@ class PlaybackService : MediaLibraryService() {
             controller.playbackStartFailed()
         }
         lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
-        val surface = SessionSurfacePlayer(applicationContext, controller, ::openConnectionForSystemPlay).also { surfacePlayer = it }
+        val surface = SessionSurfacePlayer(applicationContext, controller) {
+            if (libraryCallback?.selectingMusic() == true) false
+            else { openConnectionForSystemPlay(); true }
+        }.also { surfacePlayer = it }
         widgetMetadataListener = object : Player.Listener {
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 val bytes = mediaMetadata.artworkData
@@ -533,6 +536,15 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void?> {
+        // Android 12 and 12L can defer Play until this foreground check returns,
+        // outside the controller interaction. Post the update but decline that extra Play.
+        val update = updateNotification(session, startInForegroundRequired)
+        return if (android.os.Build.VERSION.SDK_INT in 31..32 && libraryCallback?.selectingMusic() == true)
+            Futures.immediateCancelledFuture() else update
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun updateNotification(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void?> {
         if (session !== this.session || notice === Removed) return Futures.immediateFuture(null)
         val opening = notice as? Opening ?: return super.onUpdateNotificationAsync(session, startInForegroundRequired)
         if (opening.handover == null || !startInForegroundRequired || playback?.state?.value?.playWhenReady != true)
