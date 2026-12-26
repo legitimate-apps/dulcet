@@ -25,7 +25,7 @@ public suspend fun releasePlaybackForSignOut(context: Context): Boolean {
     PlaybackService.releaseBindings.incrementAndGet()
     return try {
         if (!bindAndRelease(context)) return false
-        com.legitimateapps.dulcet.core.AndroidPlaybackStorage.drain()
+        if (!com.legitimateapps.dulcet.core.AndroidPlaybackStorage.drain()) return false
         PlaybackWidgetState.drain()
         true
     } finally {

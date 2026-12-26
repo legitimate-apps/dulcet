@@ -1,6 +1,8 @@
 package com.legitimateapps.dulcet.core
 
 import android.content.Context
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -54,11 +56,41 @@ public class AndroidPlaybackStorage private constructor(
     public companion object {
         public val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
         private val writes = CoroutineScope(SupervisorJob() + dispatcher)
-        internal fun submit(write: () -> Unit) { writes.launch { write() } }
-        public suspend fun drain() = withContext(dispatcher) { Unit }
+        // Keep the failed transaction at the head. Later edits depend on exactly those rows.
+        private val pending = ArrayDeque<() -> Unit>()
+        private var retry: Job? = null
+
+        internal fun submit(write: () -> Unit) {
+            writes.launch {
+                pending.addLast(write)
+                if (pending.size == 1) flush()
+            }
+        }
+
+        private fun flush(): Boolean {
+            while (pending.isNotEmpty()) {
+                try {
+                    pending.first().invoke()
+                } catch (_: Exception) {
+                    if (retry == null) retry = writes.launch {
+                        delay(5_000)
+                        retry = null
+                        flush()
+                    }
+                    return false
+                }
+                pending.removeFirst()
+            }
+            retry?.cancel()
+            retry = null
+            return true
+        }
+
+        public suspend fun drain(): Boolean = withContext(dispatcher) { flush() }
 
         /** Called on [dispatcher]. Activation waits until the service validates the saved record again. */
         public fun read(context: Context, account: PlaybackEndpointAccount): AndroidPlaybackStorage {
+            check(flush())
             context.getSharedPreferences("listening-session", Context.MODE_PRIVATE).all
             context.getSharedPreferences(SoundCheck.PREFERENCES_NAME, Context.MODE_PRIVATE).all
             val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()

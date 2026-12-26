@@ -33,6 +33,21 @@ class AndroidPlaybackControllerTest {
     @Before fun dispatcher() { Dispatchers.setMain(UnconfinedTestDispatcher(mainScheduler)) }
     @After fun resetDispatcher() { Dispatchers.resetMain() }
 
+    @Test fun aFailedWriteHoldsLaterEditsUntilTheWholeChangeCanBeSaved() = kotlinx.coroutines.runBlocking {
+        val saved = mutableListOf<Int>()
+        var full = true
+        AndroidPlaybackStorage.submit {
+            check(!full)
+            saved += 1
+        }
+        AndroidPlaybackStorage.submit { saved += 2 }
+        assertFalse(AndroidPlaybackStorage.drain())
+        assertTrue(saved.isEmpty())
+        full = false
+        assertTrue(AndroidPlaybackStorage.drain())
+        assertEquals(listOf(1, 2), saved)
+    }
+
     @Test fun aPlayChosenDuringIdentityValidationResumesOnlyWhenTheSameServerIsVerified() {
         for (verified in listOf(true, false)) {
             val release = kotlinx.coroutines.CompletableDeferred<Unit>()
