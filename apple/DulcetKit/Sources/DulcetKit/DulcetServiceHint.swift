@@ -158,9 +158,9 @@ import SwiftUI
 
 /// `dulcet://services/#s=…`, the square on a television: it opens Streaming Services on a phone that is signed in to the same server.
 /// Newer servers also identify the person. Only the id decides, since two people can have the same name.
-enum DulcetServicesLink {
+public enum DulcetServicesLink {
     /// The development app on the phone has a scheme of its own, and a television has none to go by.
-    private static let scheme = Bundle.main.bundleIdentifier?.contains(".dev") == true ? "dulcet-dev" : "dulcet"
+    public static let scheme = Bundle.main.bundleIdentifier?.contains(".dev") == true ? "dulcet-dev" : "dulcet"
 
     @MainActor static func text(for store: DulcetPresentationStore) -> String {
         let page = scheme + "://services/"

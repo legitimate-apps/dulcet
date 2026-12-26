@@ -42,6 +42,7 @@ private struct TVServices: View {
                     if let line = DulcetStrings.serviceNames(services.available, most: 3, kinds: services.kinds) {
                         Text(line).font(.headline).dulcetForeground(.secondaryTextOnWindow)
                     }
+                    cancelButton
                 }
                 .task {
                     while !Task.isCancelled {
@@ -84,6 +85,8 @@ private struct TVServices: View {
         let repair = services.connections.first { $0.isOwn && !$0.isWorking }
         let first = repair?.service ?? services.offered.first ?? services.offeredBelow.first
         return columns {
+            DulcetServiceHintCovers(songs: Array(covers.prefix(3)), size: 160, overlap: 44)
+            Text(DulcetStrings.serviceHintStations).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Button(DulcetStrings.streamingUsePhone) { last = .phone; phone = true }
                 .buttonStyle(DulcetTVActionButtonStyle())
                 .focused($focused, equals: .phone)
@@ -164,14 +167,23 @@ private struct TVServices: View {
 
     @ViewBuilder private func setup(_ service: String) -> some View {
         let step = services.step
-        if let step, step.kind == .open, let url = step.shortURL, !url.absoluteString.isEmpty {
+        let cookies = step?.fields.contains { $0.cookie != nil } == true
+        if let step, let url = step.shortURL, !url.absoluteString.isEmpty {
             let title = (step.personName ?? services.personName).map { DulcetStrings.streamingFor(services.name(of: service), $0) }
-            square(url.absoluteString, label: DulcetStrings.streamingScan, title: title, code: step.code) { heading(service) }
-        } else if step?.kind == .open || step?.isSignIn == true {
+            square(url.absoluteString, label: DulcetStrings.streamingScan, title: title, code: step.code) {
+                if step.kind == .form && !cookies {
+                    form(step)
+                } else {
+                    heading(service)
+                    if let text = step.text { Text(text).font(.callout) }
+                    cancelButton
+                }
+            }
+        } else if step?.kind == .open || cookies {
             // A camera can't return the cookies of a sign-in page to the television.
             ProgressView().task { phone = true; services.cancel() }
         } else if let step, step.kind == .form {
-            TVServiceForm(services: services, step: step, name: services.name(of: service)).id(step.fields)
+            form(step)
         } else {
             VStack(spacing: DulcetSpacing.lg) {
                 heading(service)
@@ -182,11 +194,13 @@ private struct TVServices: View {
         }
     }
 
+    private func form(_ step: DulcetStreamingStep) -> some View {
+        TVServiceForm(services: services, step: step, name: services.name(of: step.service)).id(step.fields)
+    }
+
     private func columns(@ViewBuilder left: () -> some View, @ViewBuilder right: () -> some View) -> some View {
         HStack(spacing: DulcetSpacing.xxl) {
             VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
-                DulcetServiceHintCovers(songs: Array(covers.prefix(3)), size: 160, overlap: 44)
-                Text(DulcetStrings.serviceHintStations).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 left()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,10 +211,7 @@ private struct TVServices: View {
 
     private func square(_ link: String, label: String, title: String? = nil, code: String? = nil,
                         @ViewBuilder left: () -> some View) -> some View {
-        columns {
-            left()
-            cancelButton
-        } right: {
+        columns(left: left) {
             VStack(spacing: DulcetSpacing.sm) {
                 if let title { Text(title).font(.headline) }
                 ViewThatFits(in: .vertical) {

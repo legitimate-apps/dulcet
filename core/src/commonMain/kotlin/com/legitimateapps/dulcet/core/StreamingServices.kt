@@ -139,7 +139,8 @@ internal class StreamingServicesSource(private val send: suspend (endpoint: Stri
     suspend fun order(ids: List<String>): StreamingServicesPage = page("orderDulcetStreaming", ids.map { "id" to it })
     suspend fun disconnect(id: String): StreamingServicesPage = page("disconnectDulcetStreaming", listOf("id" to id))
     suspend fun finds(station: String): StreamingFinds = read(StreamingFinds.serializer(), "getDulcetStreamingFinds", "dulcetStreamingFinds", listOf("station" to station))
-    suspend fun connect(service: String): StreamingStep = step("connectDulcetStreaming", listOf("service" to service))
+    suspend fun connect(service: String, app: String = "dulcet"): StreamingStep =
+        step("connectDulcetStreaming", listOf("service" to service, "app" to app))
     suspend fun step(id: String): StreamingStep = step("getDulcetStreamingStep", listOf("id" to id))
     suspend fun answer(id: String, answers: List<StreamingAnswer>): StreamingStep = step(
         "answerDulcetStreamingStep",
@@ -220,7 +221,7 @@ internal class StreamingServicesReader(private val reader: LibraryReader) {
     suspend fun order(ids: List<String>) = source.order(ids)
     suspend fun disconnect(id: String) = source.disconnect(id)
     suspend fun finds(station: String) = source.finds(station)
-    suspend fun connect(service: String) = source.connect(service)
+    suspend fun connect(service: String, app: String) = source.connect(service, app)
     suspend fun step(id: String) = source.step(id)
     suspend fun answer(id: String, answers: List<StreamingAnswer>) = source.answer(id, answers)
     suspend fun cancel(id: String) = source.cancel(id)

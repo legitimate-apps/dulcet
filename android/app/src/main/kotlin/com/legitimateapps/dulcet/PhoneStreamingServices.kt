@@ -92,6 +92,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     var leaving by remember { mutableStateOf<StreamingConnection?>(null) }
     fun name(service: String) = state.kinds[service]?.name ?: streamingServiceName(service)
     var query by remember(services) { mutableStateOf("") }
+    val app = if (LocalContext.current.packageName.endsWith(".dev")) "dulcet-dev" else "dulcet"
     val scroll = rememberScrollState()
     val step = state.step
     if (step != null) {
@@ -128,7 +129,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
             }
             connections.forEachIndexed { index, connection ->
                 ConnectedService(connection, name(connection.service), { ServiceIcon(connection.service, state.kinds[connection.service], account) }, busy = state.connecting != null, connecting = state.connecting == connection.service,
-                    connect = { services.connect(connection.service) },
+                    connect = { services.connect(connection.service, app) },
                     moveUp = if (text.isEmpty() && index > 0) { { services.move(index, index - 1) } } else null,
                     moveDown = if (text.isEmpty() && index < connections.lastIndex) { { services.move(index, index + 1) } } else null,
                     disconnect = if (connection.own) { { leaving = connection } } else null)
@@ -139,7 +140,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
                 SettingRow(title = name(service),
                     supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\u00A0· "),
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
-                    trailing = { ConnectButton(service, name(service), stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
+                    trailing = { ConnectButton(service, name(service), stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service, app) } })
             }
             offers.forEach { offer(it) }
             if (more.isNotEmpty()) {

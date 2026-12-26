@@ -72,11 +72,9 @@ internal fun TvServiceTitle(account: SearchAccount, service: String, kind: Strea
 }
 
 @Composable
-private fun ServiceColumns(account: SearchAccount, songs: List<StreamingFind>, left: @Composable () -> Unit, right: @Composable () -> Unit) {
+private fun ServiceColumns(left: @Composable () -> Unit, right: @Composable () -> Unit) {
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(TvSpacing.xxl), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).tvInkColumn(), verticalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
-            TvServiceCovers(account, songs, TV_SERVICES_COVER)
-            Text(stringResource(R.string.tv_streaming_stations), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             left()
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { right() }
@@ -94,7 +92,9 @@ internal fun TvServiceChoices(account: SearchAccount, state: StreamingServicesSe
     val target = last?.takeIf { it.isEmpty() || it in actions } ?: actions.firstOrNull()
     val focus = remember(target) { FocusRequester() }
     FocusWhenWindowFocused(focus)
-    ServiceColumns(account, songs, left = {
+    ServiceColumns(left = {
+        TvServiceCovers(account, songs, TV_SERVICES_COVER)
+        Text(stringResource(R.string.tv_streaming_stations), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         OutlinedButton(onPhone, if (target.isNullOrEmpty()) Modifier.focusRequester(focus) else Modifier) {
             Text(stringResource(R.string.tv_services_phone))
         }
@@ -144,12 +144,9 @@ internal fun TvServiceCancel(cancel: () -> Unit) {
 }
 
 @Composable
-internal fun TvServiceSquare(account: SearchAccount, songs: List<StreamingFind>, link: String?, title: String?,
-                            code: String? = null, phone: Boolean = false, cancel: () -> Unit, left: @Composable () -> Unit) {
-    ServiceColumns(account, songs, left = {
-        left()
-        TvServiceCancel(cancel)
-    }) {
+internal fun TvServiceSquare(link: String?, title: String?,
+                            code: String? = null, phone: Boolean = false, left: @Composable () -> Unit) {
+    ServiceColumns(left) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
             if (title != null) Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
@@ -171,7 +168,7 @@ internal fun TvServiceForm(services: StreamingServicesSession, step: StreamingSt
     // Settings hardly anybody needs stay as they are; the phone's page has them.
     val fields = step.fields.filterNot { it.advanced && !it.required && it.error == null }
     val first = fields.firstOrNull { it.type != "note" }
-    val focus = remember { FocusRequester() }
+    val focus = remember(step.fields) { FocusRequester() }
     FocusWhenWindowFocused(focus)
     Column(Modifier.widthIn(max = TV_JOIN_TEXT).fillMaxWidth().verticalScroll(rememberScrollState()).padding(TvSpacing.l),
         verticalArrangement = Arrangement.spacedBy(TvSpacing.l)) {

@@ -13,7 +13,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -161,7 +160,9 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
     var last by remember(services) { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
     val step = state.step
+    val app = stringResource(R.string.phone_link_scheme)
     val address = step?.shortUrl
+    val cookies = step?.fields?.any { it.cookie != null } == true
     val service = state.connecting
     val problem = state.problem
     val retry = last?.takeIf { it.isNotEmpty() }
@@ -190,11 +191,12 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
                                 while (true) { services.refreshed(); delay(4_000) }
                             }
                         }
-                        val link = server?.let { servicesLink(stringResource(R.string.phone_link_scheme), it, state.person, state.personName) }
-                        TvServiceSquare(account, songs, link, title = null, phone = true, cancel = back) {
-                            serviceNames(state.available, 3)?.let {
+                        val link = server?.let { servicesLink(app, it, state.person, state.personName) }
+                        TvServiceSquare(link, title = null, phone = true) {
+                            serviceNames(state.available, 3, account.providerInstanceId)?.let {
                                 Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            TvServiceCancel(back)
                         }
                     }
                     problem != null && retry != null -> {
@@ -206,7 +208,7 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
                                 StreamingProblem.Unreachable -> stringResource(SharedR.string.library_server_unreachable)
                                 is StreamingProblem.Refused -> problem.reason ?: stringResource(R.string.tv_services_failed)
                             }, style = MaterialTheme.typography.bodyLarge)
-                            OutlinedButton({ services.connect(retry) }, Modifier.focusRequester(focus)) {
+                            OutlinedButton({ services.connect(retry, app) }, Modifier.focusRequester(focus)) {
                                 Text(stringResource(SharedR.string.devices_try_again))
                             }
                         }
@@ -215,21 +217,29 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
                         LaunchedEffect(services) { services.opened() }
                         TvServiceChoices(account, state, songs, scroll, last, onPhone = { last = ""; phone = true }) {
                             last = it
-                            services.connect(it)
+                            services.connect(it, app)
                         }
                     }
-                    step?.type == "open" && !address.isNullOrBlank() -> {
+                    step != null && !address.isNullOrBlank() -> {
                         val kind = state.kinds[service]
                         val title = (step.personName ?: state.personName)?.let {
                             stringResource(R.string.tv_services_for, kind?.name ?: streamingServiceName(service), it)
                         }
-                        TvServiceSquare(account, songs, address, title, step.code, cancel = back) { TvServiceTitle(account, service, kind) }
+                        TvServiceSquare(address, title, step.code) {
+                            if (step.type == "form" && !cookies) {
+                                TvServiceForm(services, step, state.sending, kind?.name ?: streamingServiceName(service))
+                            } else {
+                                TvServiceTitle(account, service, kind)
+                                step.text?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                                TvServiceCancel(back)
+                            }
+                        }
                     }
                     // Only the phone app can return the cookies of a sign-in page.
-                    step?.type == "open" || (step?.type == "form" && step.url != null && step.fields.any { it.cookie != null }) -> {
+                    step?.type == "open" || cookies -> {
                         LaunchedEffect(step) { phone = true; services.cancel() }
                     }
-                    step?.type == "form" -> key(step.fields) { TvServiceForm(services, step, state.sending, state.kinds[service]?.name ?: streamingServiceName(service)) }
+                    step?.type == "form" -> TvServiceForm(services, step, state.sending, state.kinds[service]?.name ?: streamingServiceName(service))
                     else -> Column(Modifier.widthIn(max = TV_JOIN_TEXT), verticalArrangement = Arrangement.spacedBy(TvSpacing.l)) {
                         TvServiceTitle(account, service, state.kinds[service])
                         (step?.progress ?: step?.text ?: step?.title)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }

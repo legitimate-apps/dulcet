@@ -130,10 +130,10 @@ public class StreamingServicesSession internal constructor(
         if (it.page == null) mutableState.value = mutableState.value.copy(problem = StreamingProblem.Unreachable) else take(it.page)
     }
 
-    public fun connect(service: String) {
+    public fun connect(service: String, app: String = "dulcet") {
         if (mutableState.value.connecting != null) return
         mutableState.value = mutableState.value.copy(connecting = service, problem = null)
-        run(starting = true) { services.connect(service, it) }
+        run(starting = true) { services.connect(service, app, it) }
     }
 
     public fun answer(answers: List<StreamingAnswer>) {

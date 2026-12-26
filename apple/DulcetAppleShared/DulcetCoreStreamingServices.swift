@@ -15,7 +15,7 @@ extension DulcetCoreLibraryReader: DulcetStreamingConnecting {
         await withCheckedContinuation { continuation in
             let done: (AppleStreamingStepOutcome) -> Void = { continuation.resume(returning: $0.step.flatMap(DulcetStreamingStep.init(core:))) }
             switch call {
-            case let .connect(service): _ = streaming.connect(service: service, completion: done)
+            case let .connect(service): _ = streaming.connect(service: service, app: DulcetServicesLink.scheme, completion: done)
             case let .read(id): _ = streaming.step(id: id, completion: done)
             case let .answer(id, answers): _ = streaming.answer(id: id, answers: answers.map { StreamingAnswer(key: $0.key, value: $0.value, isSwitch: $0.isSwitch) }, completion: done)
             case let .cancel(id): _ = streaming.cancel(id: id, completion: done)
