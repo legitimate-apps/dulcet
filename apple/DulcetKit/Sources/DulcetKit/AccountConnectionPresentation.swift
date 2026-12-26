@@ -1526,8 +1526,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         activeOperation = nil
         operation?.cancel()
         reconnectWillRepeat = false
+        var form = currentSnapshot.accountForm
+        if switchingToServerID != nil, switchingToServerID != providerInstanceID {
+            switchingToServerID = nil
+            let saved = savedForForm
+            passwordFrom = saved == nil ? nil : providerInstanceID
+            form = saved ?? providerInstanceID.flatMap(readSavedPrincipal).map(Self.requestWithoutPassword) ?? .empty
+            if saved == nil { savedReconnectEnabled = false }
+        }
         // A key that came for this try and isn't saved ends with it; the field is left for a password.
-        let form = currentSnapshot.accountForm
         let isSaved = !form.holdsDeviceKey || savedKeys()?.contains { $0.password == form.password } ?? true
         publishSavedAccountOrIdle(form: isSaved ? form
             : .init(serverURL: form.serverURL, username: form.username, password: "", allowLocalHTTP: form.allowLocalHTTP))
@@ -1825,8 +1832,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// Leaves the saved account's own form for a new one beside it.
     private func leaveSavedAccountForm() {
         pendingHTTP = nil
-        passwordFrom = nil
         cancelActiveSubmission()
+        passwordFrom = nil
         // This form is a new draft beside the saved account. Its first keystroke must not
         // resume or publish that account's saved/reconnect state and move focus to Reconnect.
         savedReconnectEnabled = false
