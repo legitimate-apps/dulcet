@@ -1248,7 +1248,9 @@ internal class PlaybackQueueController(
 
     fun recordPlaybackEvent(event: PlaybackEngineEvent, awaitingRouteRecovery: Boolean = false): PlaybackQueueTransition {
         val wasCurrentAttempt = playback.currentSession?.currentAttempt?.attemptId == event.attemptId
-        if (event is PlaybackEngineEvent.AdvancedToPreloaded) rememberOwnEntry()
+        if (event is PlaybackEngineEvent.AdvancedToPreloaded ||
+            (wasCurrentAttempt && event is PlaybackEngineEvent.EngineTornDown)
+        ) rememberOwnEntry()
         val reduction = playback.recordPlaybackEvent(event)
         val accepted = reduction.disposition == PlaybackEventDisposition.AcceptedCurrentAttempt
         if (wasCurrentAttempt && accepted && event is PlaybackEngineEvent.EngineTornDown) {
