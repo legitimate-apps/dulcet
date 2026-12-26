@@ -2870,7 +2870,8 @@ public class AndroidPlaybackController internal constructor(
                     if (closed || preloadAttempt != directive.attemptId) return@launch
                     if (!validLocal) { discardPreload(directive.attemptId); return@launch }
                 }
-                if (plan is RemotePlaybackWirePlan && realExo != null && boundaries?.prepareSource == null) {
+                // Service audio stays in Media3's bounded playback buffer. Only library songs get the file-backed pump.
+                if (plan is RemotePlaybackWirePlan && metadata[plan.itemId]?.service == null && realExo != null && boundaries?.prepareSource == null) {
                     val freeSpace = withContext(Dispatchers.IO) { prefetchDir.mkdirs(); prefetchDir.usableSpace }
                     if (closed || preloadAttempt != directive.attemptId) return@launch
                     if (freeSpace < AndroidDownloadController.DISK_FREE_FLOOR_BYTES) { discardPreload(directive.attemptId); return@launch }
