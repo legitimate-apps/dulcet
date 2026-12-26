@@ -561,7 +561,9 @@ class PlaybackService : MediaLibraryService() {
             if (intent.action == START_SELECTION && requested == generation) requested = null
             this.startId = startId
             if (intent.action == PAUSE_SELECTION) {
-                if (generation == opening?.generation) playback?.pause() ?: start?.job?.cancel()
+                if (generation == promoted && generation == AndroidPlaybackController.playbackChoice && notice !== Removed) {
+                    playback?.pause() ?: start?.job?.cancel()
+                }
                 if (start == null && opening == null && playback?.state?.value?.playWhenReady != true) stopSelfResult(startId)
             } else if (start != null) {
                 if (generation == start.generation && !start.controller.isCompleted) deliver(start)
