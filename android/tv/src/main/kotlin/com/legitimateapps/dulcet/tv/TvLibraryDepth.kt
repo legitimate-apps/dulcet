@@ -182,7 +182,9 @@ internal fun TvLibraryPins(account: SearchAccount, session: LibrarySession, play
     val plays = rememberPlaybackBinding(playback)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(SharedR.string.library_pinned), style = MaterialTheme.typography.headlineSmall)
-        LazyRow(Modifier.tvBleed(24.dp, 56.dp), contentPadding = PaddingValues(start = 24.dp, end = 56.dp, top = 20.dp, bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        LazyRow(Modifier.tvBleed(24.dp, 56.dp),
+            state = rememberTvShelf("library.pinned.item.", items.first().rawId, items.size),
+            contentPadding = PaddingValues(start = 24.dp, end = 56.dp, top = 20.dp, bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             itemsIndexed(items, key = { _, item -> item.pinKind() + item.rawId }) { index, item ->
                 TvContextCard(account, session, playback, item, "library.pinned.item.$index", caption = tvPinnedCaption(item)) {
                     when (item) {

@@ -12,7 +12,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.playback.*
@@ -50,7 +49,11 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
         session, account,
         failedRead = firstFailure?.let { shelf -> "listenNow.${shelf.wireName}" to checkNotNull(publications[shelf]) },
     ) {
-        LazyColumn(Modifier.fillMaxSize().testTag("listenNow.surface"), contentPadding = tvPagePadding()) {
+        val list = rememberLazyListState()
+        val pending = LocalTvRouteFocus.current?.pending
+        val shelfIndex = ListenNowShelf.home.indexOfFirst { pending?.startsWith("listenNow.${it.wireName}.") == true }
+        list.restoreItem(shelfIndex.takeIf { it >= 0 && !nothingToShow }?.plus(if (resumable) 2 else 1))
+        LazyColumn(Modifier.fillMaxSize().testTag("listenNow.surface"), state = list, contentPadding = tvPagePadding()) {
             item {
                 Row(Modifier.fillMaxWidth().padding(bottom = TvSpacing.l).testTag("listenNow.titleRow"), verticalAlignment = Alignment.CenterVertically) {
                     Text("Home", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
@@ -101,7 +104,7 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
                             if (current.freshness == AndroidLibraryFreshness.Loading) {
                                 TvListStatus(current, "listenNow.${shelf.wireName}", session::retry)
                             }
-                            LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), state = rememberRailState(current.items.firstOrNull()?.rawId), horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            LazyRow(Modifier.tvBleed(TV_PAGE_GUTTER, TV_PAGE_GUTTER), state = rememberTvShelf("listenNow.${shelf.wireName}.item.", current.items.firstOrNull()?.rawId, current.items.size), horizontalArrangement = Arrangement.spacedBy(20.dp),
                                 contentPadding = PaddingValues(start = TV_PAGE_GUTTER, top = 20.dp, end = TV_PAGE_GUTTER, bottom = 20.dp)) {
                                 itemsIndexed(current.items, key = { _, item -> item::class.simpleName + item.rawId }) { position, item ->
                                     // Keep the remote on Home's tab until the person moves down. Several

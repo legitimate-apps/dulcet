@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.AndroidAccountCredentialStore
@@ -200,13 +201,10 @@ internal fun TvSearchScreen(
     onActivate: (SearchResultItem) -> Unit,
 ) {
     val state by presenter.state.collectAsStateWithLifecycle()
-    val resultsList = rememberLazyListState()
-    // A new query starts at its first group. Keeping the old scroll anchor could leave that
-    // group's focus requester uncomposed when the remote moves DOWN from the query field.
-    LaunchedEffect(state.query) { resultsList.scrollToItem(0) }
+    val resultsList = key(state.query) { rememberLazyListState() }
     val recents by presenter.recents.collectAsStateWithLifecycle()
     val recentError by presenter.recentSearchError.collectAsStateWithLifecycle()
-    var expanded by remember(state.query) { mutableStateOf(setOf<SearchResultType>()) }
+    var expanded by rememberSaveable(state.query) { mutableStateOf(listOf<SearchResultType>()) }
     val resources = libraryResources()
     val queryFocus = remember { FocusRequester() }
     // The two libraries, between the field and the results where the server keeps one for each person.

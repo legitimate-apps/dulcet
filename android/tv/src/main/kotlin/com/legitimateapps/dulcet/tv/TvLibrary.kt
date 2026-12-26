@@ -909,6 +909,8 @@ internal class TvFocusMemory {
  * focused on it. A screen's [claimDefault] element takes focus only when nothing is pending.
  */
 internal class TvRouteFocus {
+    // A lazy column drops the saved state of offscreen rows when the whole page leaves.
+    val shelves = mutableMapOf<String, Pair<Int, Int>>()
     var last: String? = null
         private set
     var pending: String? = null
@@ -966,7 +968,7 @@ internal fun Modifier.tvFocus(tag: String, default: Boolean = false, withRoute: 
         // root included.
         val claim = remember(tag, default) { default && route.claimDefault() && (withRoute || bar?.allowsDefault() != false) }
         if (restore || claim) LaunchedEffect(tag) {
-            if (runCatching { requester.requestFocus() }.isSuccess) route.restored()
+            if (runCatching { requester.requestFocus() }.getOrDefault(false)) route.restored()
         }
     }
     if (route != null) DisposableEffect(route, entry) {
@@ -1002,6 +1004,41 @@ internal fun Modifier.tvFocus(tag: String, default: Boolean = false, withRoute: 
 private fun pendingPosition(prefix: String): Int? =
     LocalTvRouteFocus.current?.pending?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.toIntOrNull()
 
+@Composable
+internal fun rememberTvShelf(prefix: String, first: String?, count: Int): LazyListState {
+    val route = LocalTvRouteFocus.current
+    val saved = route?.shelves?.get(prefix)
+    val state = rememberRailState(first, rememberLazyListState(saved?.first ?: 0, saved?.second ?: 0))
+    DisposableEffect(route, prefix, state) {
+        onDispose {
+            if (state.layoutInfo.totalItemsCount > 0) {
+                route?.shelves?.set(prefix, state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset)
+            }
+        }
+    }
+    state.restoreItem(pendingPosition(prefix)?.takeIf { it < count })
+    return state
+}
+
+@Composable
+internal fun LazyListState.restoreItem(index: Int?) {
+    if (index != null) LaunchedEffect(this, index) {
+        androidx.compose.runtime.withFrameNanos { }
+        if (layoutInfo.visibleItemsInfo.none { it.index == index }) scrollToItem(index)
+    }
+}
+
+@Composable
+internal fun rememberTvGrid(prefix: String, size: Int, header: Int = 1): LazyGridState {
+    val grid = rememberLazyGridState()
+    val returning = pendingPosition(prefix)?.takeIf { it < size }?.plus(header)
+    if (returning != null) LaunchedEffect(returning) {
+        androidx.compose.runtime.withFrameNanos { }
+        if (grid.layoutInfo.visibleItemsInfo.none { it.index == returning }) grid.scrollToItem(returning)
+    }
+    return grid
+}
+
 // ---- Home -----------------------------------------------------------------------------------------------
 
 @Composable
@@ -1025,10 +1062,9 @@ internal fun TvLibraryHome(account: SearchAccount, session: LibrarySession, play
     val pinned = !browse && (depth?.pinCount ?: 0) > 0
     val firstShelf = shelves.indexOfFirst { it?.items?.isNotEmpty() == true }
     val shelfFocus = remember { FocusRequester() }
-    val returning = LocalTvRouteFocus.current?.pending?.let { HOME_ROW.find(it) }?.groupValues?.get(1)?.toIntOrNull()
-    LaunchedEffect(returning, pinned) {
-        if (returning != null) list.scrollToItem(returning + if (pinned) 1 else 0)
-    }
+    val pending = LocalTvRouteFocus.current?.pending
+    val returning = rows.indices.firstOrNull { pending?.startsWith("library.home.$it.") == true }
+    list.restoreItem(if (pinned && pending?.startsWith("library.pinned.item.") == true) 0 else returning?.plus(if (pinned) 1 else 0))
     TvLibraryPageFrame(
         session, account, accountNotices = true,
         failedRead = if (failed >= 0) "library.home.$failed" to checkNotNull(shelves[failed]) else null,
@@ -1096,8 +1132,6 @@ internal fun TvHomeEntry(label: String, tag: String, icon: androidx.compose.ui.g
     )
 }
 
-private val HOME_ROW = Regex("library\\.home\\.(\\d+)\\.item\\.\\d+")
-
 @Composable
 private fun TvHomeRow(account: SearchAccount, index: Int, row: LibraryHomeRowSurface, session: LibrarySession,
                       playback: AndroidPlaybackController?, navigator: TvNavigator, tile: Int, entryFocus: FocusRequester?) {
@@ -1128,11 +1162,7 @@ private fun TvHomeRow(account: SearchAccount, index: Int, row: LibraryHomeRowSur
         }
         if (!current.tvReadFailed()) TvListStatus(current, "library.home.$index", session::retry)
         run {
-                val state = rememberRailState(current.items.firstOrNull()?.rawId)
-                val returning = pendingPosition("library.home.$index.item.")
-                LaunchedEffect(returning, current.items.size) {
-                    if (returning != null && returning < current.items.size) state.scrollToItem(returning)
-                }
+                val state = rememberTvShelf("library.home.$index.item.", current.items.firstOrNull()?.rawId, current.items.size)
                 LazyRow(
                     Modifier.tvBleed(TV_PANE_GAP, TV_PAGE_GUTTER).testTag("library.home.$index.items")
                         .then(if (entryFocus == null) Modifier else Modifier.focusRequester(entryFocus)),
@@ -1475,7 +1505,8 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
     // A page of playlists lists what is in one folder.
     val current = if (rows == null) publication else publication?.copy(items = rows.playlists)
     val folders = rows?.folders.orEmpty()
-    val grid = rememberLazyGridState()
+    val grid = rememberTvGrid("$tag.item.", current?.items?.size ?: 0,
+        header = 1 + folders.size + if (leadingCard == null) 0 else 1)
     // A different window (another order) is a different list: it starts at its top. The grid itself
     // stays, so the control that chose it keeps the remote.
     var opened by remember { mutableStateOf(surface) }
@@ -1487,12 +1518,6 @@ private fun TvBrowseGrid(account: SearchAccount, session: LibrarySession, surfac
     }
     var focusedCard by remember { mutableIntStateOf(-1) }
     ReportViewport(surface, grid, current) { focusedCard }
-    val returning = pendingPosition("$tag.item.")
-    LaunchedEffect(returning, current?.items?.size) {
-        val size = current?.items?.size ?: return@LaunchedEffect
-        // Grid index 0 is the header; items start at 1.
-        if (returning != null && returning < size) grid.scrollToItem(returning + folders.size + 1)
-    }
     val settledEmpty = current != null && current.items.isEmpty() && folders.isEmpty() &&
         current.itemsState == AndroidLibraryItemsState.Present &&
         current.freshness !is AndroidLibraryFreshness.Unavailable && current.freshness != AndroidLibraryFreshness.Loading
@@ -2029,8 +2054,15 @@ private fun TvFavouritesScreen(
     val title = resources.getString(R.string.tv_favorites)
     val empty = current != null && current.items.isEmpty() && current.itemsState == AndroidLibraryItemsState.Present &&
         current.freshness !is AndroidLibraryFreshness.Unavailable && current.freshness != AndroidLibraryFreshness.Loading
+    val list = rememberLazyListState()
+    list.restoreItem(when {
+        albums.isNotEmpty() && pendingPosition("library.favourites.album.") != null -> 2
+        artists.isNotEmpty() && pendingPosition("library.favourites.artist.") != null -> if (albums.isEmpty()) 2 else 4
+        else -> null
+    })
     LazyColumn(
         Modifier.fillMaxSize().testTag("library.favourites").semantics { this[LibraryObservation] = observation },
+        state = list,
         contentPadding = tvPagePadding(),
         verticalArrangement = Arrangement.spacedBy(TvSpacing.s),
     ) {
@@ -2058,7 +2090,9 @@ private fun TvFavouritesScreen(
         if (albums.isNotEmpty()) {
             item { TvFavouritesSectionHeading(stringResource(SharedR.string.library_favourites_albums), false) }
             item {
-                LazyRow(Modifier.tvBleed(56.dp, 56.dp), contentPadding = PaddingValues(horizontal = 56.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                LazyRow(Modifier.tvBleed(56.dp, 56.dp),
+                    state = rememberTvShelf("library.favourites.album.", albums.first().rawId, albums.size),
+                    contentPadding = PaddingValues(horizontal = 56.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     itemsIndexed(albums, key = { _, album -> album.rawId }) { position, album ->
                         TvContextCard(account, session, playback, album, "library.favourites.album.$position", default = position == 0) {
                             navigator.openAlbum(album.rawId)
@@ -2070,7 +2104,9 @@ private fun TvFavouritesScreen(
         if (artists.isNotEmpty()) {
             item { TvFavouritesSectionHeading(stringResource(SharedR.string.library_favourites_artists), albums.isNotEmpty()) }
             item {
-                LazyRow(Modifier.tvBleed(56.dp, 56.dp), contentPadding = PaddingValues(horizontal = 56.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                LazyRow(Modifier.tvBleed(56.dp, 56.dp),
+                    state = rememberTvShelf("library.favourites.artist.", artists.first().rawId, artists.size),
+                    contentPadding = PaddingValues(horizontal = 56.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     itemsIndexed(artists, key = { _, artist -> artist.rawId }) { position, artist ->
                         TvContextCard(account, session, playback, artist, "library.favourites.artist.$position",
                             default = albums.isEmpty() && position == 0) { navigator.openArtist(artist.rawId) }
@@ -2795,7 +2831,10 @@ private fun TvArtistScreen(
                 if (entries.isNotEmpty()) {
                     position += 1
                     val inside = entries.indexOfFirst { it.index == returning }
-                    if (inside >= 0) { grid.scrollToItem(position + inside); break }
+                    if (inside >= 0) {
+                        if (grid.layoutInfo.visibleItemsInfo.none { it.index == position + inside }) grid.scrollToItem(position + inside)
+                        break
+                    }
                     position += entries.size
                 }
             }
