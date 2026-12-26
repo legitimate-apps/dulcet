@@ -107,7 +107,8 @@ private final class PieceServer: @unchecked Sendable {
             case .saysClose: reply = piece(first, extra: "Connection: close\r\n")
             case .strayBytes: reply += piece(0)
             case .otherPiece: if !isFirst { reply = piece(0) }
-            case .refusal: if !isFirst { reply = Data("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n".utf8) }
+            // Not 429: a busy server's word counts on any connection.
+            case .refusal: if !isFirst { reply = Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".utf8) }
             case .wholeFile: if !isFirst { reply = Data("HTTP/1.1 200 OK\r\nContent-Length: 3000\r\n\r\n".utf8) + Self.song }
             case .silence: if !isFirst { return }
             }
