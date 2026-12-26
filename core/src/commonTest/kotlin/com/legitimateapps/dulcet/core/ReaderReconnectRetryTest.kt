@@ -131,6 +131,25 @@ class ReaderReconnectRetryTest {
     }
 
     @Test
+    fun refreshingOnePlaylistViewEndsTheOtherViewsWait() = sessionTest { env ->
+        val reader = env.session(config = LibraryReaderConfig(monotonic = testScheduler.timeSource)).reader
+        reader.connect()
+        reader.setForeground(true)
+        env.server.failWithError["getPlaylists"] = DomainError.Server.Busy(90.seconds)
+        val seen = Recorder<LibraryPublication>(env.server)
+        reader.open(LibraryQuery.Playlists, seen)
+        runCurrent()
+        val other = reader.open(LibraryQuery.PlaylistsPage) {}
+        env.server.failWithError.clear()
+        other.refresh()
+        runCurrent()
+        assertEquals(LibraryFreshness.Live, seen.last.freshness)
+        advanceTimeBy(90_001)
+        assertEquals(2, env.server.count("getPlaylists"))
+        reader.setForeground(false)
+    }
+
+    @Test
     fun aChangedEpochWaitsForTheBusyListAndReadsItOnce() = sessionTest { env ->
         val reader = env.session(config = LibraryReaderConfig(monotonic = testScheduler.timeSource)).reader
         reader.connect()

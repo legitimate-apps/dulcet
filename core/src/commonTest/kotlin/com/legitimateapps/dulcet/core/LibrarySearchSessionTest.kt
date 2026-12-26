@@ -648,7 +648,7 @@ class LibrarySearchSessionTest {
             cache = env.cache(),
             transport = env.server,
             scope = env.scope,
-            config = LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+            config = LibraryReaderConfig(lookAheadMaxPerViewport = 0, monotonic = testScheduler.timeSource),
             downloads = downloads,
             formPost = false,
             foreground = false,
@@ -753,6 +753,38 @@ class LibrarySearchSessionTest {
         val row = pubs.last.rows.firstOrNull { it.item.id.rawId == "deleted-1" }
         assertTrue(row != null, "a device-only song the server did not return stays: $tracks")
         assertEquals(SearchResultSource.Device, row.source, "and it is marked as from this device")
+    }
+
+    @Test
+    fun anOnlineSearchFollowsDownloadsBeforeAndAfterTheServerAnswers() = sessionTest { env ->
+        var downloads = setOf("old")
+        var reads = 0
+        val session = primedWithDownloads(env, DownloadedTrackSource { reads++; downloads })
+        env.seed(song("old", "Call Me", "Artist", "Record", 192))
+        env.server.answerInstead = {
+            if (it == "search3") search3Body(serverSong("new", "Call Me", "Artist", "Record", 192)) else null
+        }
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(listener = pubs)
+        fun oldCopy() = pubs.last.rows.single { it.item.id.rawId == "old" }.playability
+        reads = 0
+        search.updateQuery("Call")
+        search.updateQuery("Call Me")
+        assertEquals(1, reads)
+        assertEquals(LibraryPlayability.Downloaded, oldCopy())
+        downloads = emptySet()
+        session.reader.downloadsChanged()
+        assertEquals(LibraryPlayability.Streamable, oldCopy())
+        advanceUntilIdle()
+        assertEquals(listOf("new"), pubs.last.trackIds())
+        downloads = setOf("old")
+        session.reader.downloadsChanged()
+        assertEquals(LibraryPlayability.Downloaded, oldCopy())
+        downloads = emptySet()
+        session.reader.downloadsChanged()
+        advanceUntilIdle()
+        assertEquals(listOf("new"), pubs.last.trackIds())
+        assertEquals(1, env.server.count("search3"))
     }
 
     @Test

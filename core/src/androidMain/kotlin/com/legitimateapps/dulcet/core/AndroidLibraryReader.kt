@@ -660,8 +660,7 @@ public class AndroidLibraryReader internal constructor(
     public fun downloadsChanged(rawIds: Set<String>) {
         if (rawIds.isEmpty()) return
         onReader {
-            composition?.session?.reader?.republishPendingChanges(rawIds)
-            myLibraries.toList().forEach { it.republishAll() }
+            composition?.session?.reader?.downloadsChanged(rawIds)
         }
     }
 
