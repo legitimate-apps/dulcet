@@ -89,8 +89,9 @@ struct Status { var state = "downloading" }
         if let resumeData { resumptions.append(resumeData) }
         return Outcome(state: "queued")
     }
-    func recordResumeData(downloadIdentifier: String, data: Data, routeBaseUrl: String?,
+    func recordResumeData(downloadIdentifier: String, data: Data?, routeBaseUrl: String?,
                           receivedBytes: Int64, wallClockMilliseconds: Int64) -> Outcome {
+        guard let data else { return recordFailure(downloadIdentifier: downloadIdentifier, wallClockMilliseconds: wallClockMilliseconds) }
         precondition(downloadIdentifier == "song" && receivedBytes == 42 && routeBaseUrl == "https://home.example.test/music")
         resumptions.append(data)
         return Outcome(state: "interrupted")
@@ -339,7 +340,9 @@ struct Failure: Error, CustomStringConvertible { let description: String }
                     let stamp = DownloadTaskStamp(downloadIdentifier: "song", credentialGeneration: 3,
                         serverIdentity: "server", routeBaseURL: "https://home.example.test/music", providerInstanceID: "account")
                     for code in [-995, -996, -997, NSURLErrorTimedOut] {
-                        let end = Controller.TransferEnd(task: SessionTask(1, stamp.encoded),
+                        let task = SessionTask(1, stamp.encoded)
+                        task.countOfBytesReceived = 0
+                        let end = Controller.TransferEnd(task: task,
                             error: NSError(domain: NSURLErrorDomain, code: code),
                             allowsResume: nil, base: nil, generation: nil, attempt: nil)
                         try require(end.serverUnavailable, "the service failed, not the song")

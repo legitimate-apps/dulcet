@@ -27,6 +27,13 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalForeignApi::class)
 class AppleDownloadFacadeCacheTest {
     @Test
+    fun aLocalNameNeedsNoResolutionToLeaveAWake() {
+        fixtureWithName("http://music.local") { client, _ ->
+            assertEquals("https://wake.invalid/", client.serverCheckAddress)
+        }
+    }
+
+    @Test
     fun aServerOutageHoldsEvenTheNextSongWithoutUsingAnyTries() = fixture { client ->
         assertTrue(client.enqueueOriginalDownload("first", AudioContainer.Mp3, 1000, 1, 1, downloadNow = true))
         val id = client.meteredDownloadIdentifiers().single()
@@ -37,6 +44,7 @@ class AppleDownloadFacadeCacheTest {
         assertEquals(client.serverNotBefore, client.nextDownloadWork())
         client.checkServerNow()
         assertEquals(0L, client.nextDownloadWork())
+        assertTrue(client.canCheckOnCellular(allowAll = false))
         for (status in listOf(500, 502, 503, 504, 429)) {
             client.checkServerNow()
             assertEquals("queued", client.finishDownload(id, status, "application/json", -1, -1, 2).state)
@@ -46,6 +54,58 @@ class AppleDownloadFacadeCacheTest {
         assertEquals(wait, client.recordServerAway(id, null, null, 0, 3).retryNotBeforeWallClock)
         assertEquals(0L, client.retryAttemptCount("first"))
         assertEquals(0L, client.retryAttemptCount("second"))
+        client.finishDownload(id, 503, "application/json", -1, 60_000, 4)
+        val minimum = client.requestedNotBefore
+        client.checkServerNow()
+        assertTrue(minimum > 0)
+        assertEquals(minimum, client.nextDownloadWork())
+    }
+
+    @Test
+    fun theOnlySongLeftIsAskedForLessAndLessAndStopsInTheEnd() = fixture { client ->
+        var now = 1_000L
+        client.clock = { now }
+        client.identityValidator = { null }
+        assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Wav, 1, 1, 1, true))
+        val id = client.meteredDownloadIdentifiers().single()
+        val waits = mutableListOf<Long>()
+        while (!client.status("broken").retryExhausted && waits.size < 100) {
+            now = maxOf(now, client.serverNotBefore)
+            runBlocking { assertNull(client.validateServerIdentity()) }
+            client.finishDownload(id, 500, "application/json", -1, -1, now)
+            waits += (client.serverNotBefore - now).coerceAtLeast(0)
+        }
+        assertEquals(listOf(5L, 10, 20, 40, 80, 160, 320, 640, 900, 0).map { it * 1000 }, waits.take(10))
+        assertEquals(50, waits.size)
+    }
+
+    @Test
+    fun repeatedServerErrorsBelongToTheSongWhenAnotherSongArrives() = fixture { client ->
+        var now = 1_000L
+        client.clock = { now }
+        assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Wav, 1, 1, 1, true))
+        val id = client.meteredDownloadIdentifiers().single()
+        client.finishDownload(id, 500, "application/json", -1, -1, 2)
+        assertTrue(client.enqueueOriginalDownload("partial", AudioContainer.Wav, 1, 1, 2, true))
+        val partial = client.meteredDownloadIdentifiers().single { it != id }
+        val data = byteArrayOf(1).toData()
+        client.recordServerAway(partial, data, null, 10, 2)
+        assertEquals(0L, client.retryAttemptCount("partial"))
+        now = client.serverNotBefore
+        client.identityValidator = { null }
+        runBlocking { assertNull(client.validateServerIdentity()) }
+        assertEquals(0L, client.retryAttemptCount("broken"))
+        assertTrue(client.enqueueOriginalDownload("good", AudioContainer.Wav, 1, 1, 3, true))
+        val good = client.meteredDownloadIdentifiers().single { it != id && it != partial }
+        val file = assertNotNull(client.fileTarget(good).temporaryFilePath).toPath()
+        FileSystem.SYSTEM.createDirectories(assertNotNull(file.parent))
+        FileSystem.SYSTEM.write(file) { write(waveAudio()) }
+        assertEquals("downloaded", client.finishDownload(good, 200, "audio/wav", 60, -1, 4).state)
+        client.finishDownload(id, 500, "application/json", -1, -1, 5)
+        assertEquals(1L, client.retryAttemptCount("broken"))
+        client.recordServerAway(partial, data, null, 10, 5)
+        assertEquals(1L, client.retryAttemptCount("partial"))
+        assertTrue(client.serverNotBefore <= now)
     }
 
     @Test
@@ -57,6 +117,7 @@ class AppleDownloadFacadeCacheTest {
             assertTrue(client.status("broken").retryExhausted)
         }
         exhaust()
+        assertFalse(client.canCheckOnCellular(allowAll = false))
         client.identityValidator = { DomainError.Transport.Timeout }
         runBlocking { assertEquals(DomainError.Transport.Timeout, client.validateServerIdentity()) }
         client.checkServerNow()
@@ -273,7 +334,7 @@ class AppleDownloadFacadeCacheTest {
 
     private fun fixture(block: (AppleDownloadClient) -> Unit) = fixtureWithName { client, _ -> block(client) }
 
-    private fun fixtureWithName(block: (AppleDownloadClient, String) -> Unit) {
+    private fun fixtureWithName(base: String = "https://music.invalid", block: (AppleDownloadClient, String) -> Unit) {
         val name = "dulcet-apple-cache-bridge-${NSUUID().UUIDString}.db"
         val root = FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "dulcet-apple-cache-bridge-${NSUUID().UUIDString}"
         val locator = DulcetDriverFactory(name).openDulcetDatabase()
@@ -283,7 +344,7 @@ class AppleDownloadFacadeCacheTest {
         }, 0).value
         locator.close()
         val client = AppleDownloadClient(
-            PlaybackEndpointAccount("provider:cache-bridge", "https://music.invalid", "fixture", "fixture", false),
+            PlaybackEndpointAccount("provider:cache-bridge", base, "fixture", "fixture", base.startsWith("http://")),
             name, root.toString(),
         )
         try {
