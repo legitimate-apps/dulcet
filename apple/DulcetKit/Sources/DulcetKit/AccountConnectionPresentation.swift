@@ -2550,16 +2550,21 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// automatic retry would otherwise connect with the old values and replace the edit with
     /// them. The account status stops promising a connection that will no longer be made, and
     /// the edit is kept.
-    private func accountFormEdited(_ form: DulcetAccountConnectRequest) {
+    private func accountFormEdited(_ edit: DulcetAccountConnectRequest) {
         if pendingConnection != nil { return }
+        let previous = currentSnapshot.accountForm
+        let clearPassword = passwordFrom != nil && edit.username != previous.username && edit.password == previous.password
+        let form = clearPassword
+            ? DulcetAccountConnectRequest(serverURL: edit.serverURL, username: edit.username, password: "", allowLocalHTTP: edit.allowLocalHTTP)
+            : edit
         // Navigation and unrelated source updates publish this snapshot again. Keep the
         // draft there even when an ordinary keystroke needs no publication of its own.
         defer { currentSnapshot.accountForm = form }
-        if form.password != currentSnapshot.accountForm.password { passwordFrom = nil }
-        let dismissOffer = pendingHTTP != nil && form != currentSnapshot.accountForm
+        if clearPassword || form.password != previous.password { passwordFrom = nil }
+        let dismissOffer = pendingHTTP != nil && form != previous
         if dismissOffer { pendingHTTP = nil }
         if savedReconnectEnabled || currentSnapshot.accountConnection == .connecting,
-           !currentSnapshot.accountConnection.isConnected, form != currentSnapshot.accountForm {
+           !currentSnapshot.accountConnection.isConnected, form != previous {
             // Editing a saved account starts a draft. No automatic completion may overwrite it.
             savedReconnectEnabled = false
             cancelReconnectRetry()
@@ -2572,7 +2577,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             publishInPlace(status: formIsRefused || savedAddressHasAnotherServer ? currentSnapshot.accountConnection : savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)
             return
         }
-        if dismissOffer { publishInPlace(status: currentSnapshot.accountConnection, form: form) }
+        if dismissOffer || clearPassword { publishInPlace(status: currentSnapshot.accountConnection, form: form) }
         guard let refused = localNetworkRefusedRequest, form != refused else { return }
         cancelLocalNetworkWatch()
         publishInPlace(status: savedServerName.map { .saved(serverName: $0) } ?? .idle, form: form)

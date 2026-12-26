@@ -88,6 +88,19 @@ struct RemovedDeviceTests {
         #expect(connector.requests.last == saved && connector.savedIdentities == ["home", "home", "home", "home", ""])
     }
 
+    @Test func changingTheNameClearsOnlyTheSavedPassword() throws {
+        let request = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: saved.username, password: "one", allowLocalHTTP: false)
+        let (store, _) = try launched(request)
+        fail(.transportUnreachable)
+        store.accountServerURL = "https://other.example.invalid"
+        #expect(store.accountPassword == request.password)
+        store.accountUsername = "other"
+        #expect(store.accountPassword.isEmpty)
+        store.accountPassword = "typed"
+        store.accountUsername = "corrected"
+        #expect(store.accountPassword == "typed")
+    }
+
     /// Whoever read a key on an open network could remove the others with it. Signing out gives up what is kept here, as always.
     @Test func aRemovedDeviceSaysSoAndKeepsItsMusicUntilItSignsOut() async throws {
         let (store, credentials) = try launched(saved)
