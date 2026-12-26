@@ -32,7 +32,8 @@ internal class KnownServers(private val now: () -> Moment = { currentMoment() })
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
-    private val ids = AtomicReference<Map<Pair<String, String>, String>>(emptyMap())
+    private data class Server(val lineage: String?, val type: String?)
+    private val servers = AtomicReference<Map<Pair<String, String>, Server>>(emptyMap())
     private val seen = mutableMapOf<Pair<String, String>, Moment>()
     private val open = mutableMapOf<Pair<String, String>, Question>()
 
@@ -41,15 +42,17 @@ internal class KnownServers(private val now: () -> Moment = { currentMoment() })
 
     /** The saved [identity] of [username] at [address]: what a password can't say, and a device's own key can. */
     fun know(address: String, username: String, identity: String) {
-        if (!isPlain(address)) return
         val account = key(address) to username
-        val id = ConnectionEnrollmentStore.lineage(identity)
+        val lineage = ConnectionEnrollmentStore.lineage(identity).takeIf { isPlain(address) && it.isNotBlank() }
+        val server = Server(lineage, ServerIdentityPolicy.type(identity))
         while (true) {
-            val before = ids.load()
-            val after = if (id.isBlank()) before - account else before + (account to id)
-            if (after == before || ids.compareAndSet(before, after)) return
+            val before = servers.load()
+            val after = if (identity.isBlank()) before - account else before + (account to server)
+            if (after == before || servers.compareAndSet(before, after)) return
         }
     }
+
+    fun type(address: String, username: String): String? = servers.load()[key(address) to username]?.type
 
     /** [address] has just answered as [instanceId], asked at [at]. */
     suspend fun saw(address: String, instanceId: String, at: Moment) {
@@ -59,7 +62,7 @@ internal class KnownServers(private val now: () -> Moment = { currentMoment() })
     /** Whether the sign-in of [username] may go to [address]. [instanceId] is the server a device's own key names. */
     suspend fun check(address: String, username: String, instanceId: String?, whoAnswers: suspend () -> ServerAnswer): Word {
         if (!isPlain(address)) return Word(null, null)
-        val server = key(address) to (instanceId ?: ids.load()[key(address) to username] ?: return Word(null, null))
+        val server = key(address) to (instanceId ?: servers.load()[key(address) to username]?.lineage ?: return Word(null, null))
         while (true) {
             val question = lock.withLock {
                 val at = now()
