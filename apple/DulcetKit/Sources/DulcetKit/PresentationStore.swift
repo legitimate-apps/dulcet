@@ -1092,10 +1092,10 @@ public final class DulcetPresentationStore {
     }
 
     /// Leaves the demo. A guest is asked nothing: what they changed there goes with the demo.
-    func leaveDemo() {
+    func leaveDemo(opening form: DulcetAccountConnectRequest? = nil) {
         guard isDemoGuest else { return }
         dismissSignOutOffer()
-        (source as? any DulcetSavedServerManaging)?.leaveDemo()
+        (source as? any DulcetSavedServerManaging)?.leaveDemo(opening: form)
     }
 
     /// Sends the unsent changes, then signs out once none are left. If the server cannot be

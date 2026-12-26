@@ -727,7 +727,7 @@ public protocol DulcetSavedServerManaging: AnyObject {
     func pendingAccountChangeCount() -> Int64?
     var signOutAccountID: String? { get }
     func signOut(discarding count: Int64?, askAgain: @escaping @MainActor (Int64?) -> Void)
-    func leaveDemo()
+    func leaveDemo(opening form: DulcetAccountConnectRequest?)
     func retryFailedReplacement() -> Bool
     /// How many downloads of the account in use would leave with it, as far as it can be read.
     var downloadsOfAccount: Int { get }
@@ -1843,11 +1843,15 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     public var signOutAccountID: String? { providerInstanceID }
 
-    public func leaveDemo() {
+    private var formAfterDemo: DulcetAccountConnectRequest?
+
+    public func leaveDemo(opening form: DulcetAccountConnectRequest?) {
         guard accountRemovalStatus == .idle, pendingConnection == nil else { return }
         if let id = providerInstanceID, let store = credentialStore as? any DulcetSavedServerCredentialStoring,
            let saved = savedRecord(id, in: store).request,
            DulcetDemoMusic.isGuest(serverURL: saved.serverURL, username: saved.username) {
+            guard hasRemovableAccount else { return }
+            formAfterDemo = form
             signOut(discarding: nil) { _ in }
         } else if currentSnapshot.accountConnection == .connecting,
                   DulcetDemoMusic.isGuest(serverURL: currentSnapshot.accountForm.serverURL, username: currentSnapshot.accountForm.username),
@@ -3769,10 +3773,12 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         searchHasMoreKinds = []
         searchLoadingMoreKind = nil
         searchFailure = nil
+        let form = formAfterDemo ?? .empty
+        formAfterDemo = nil
         publish(
             state: .accountConnectIdle,
             destination: .settings,
-            form: .empty,
+            form: form,
             status: .idle
         )
     }
@@ -3923,6 +3929,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     private func dismissAccountRemovalFailure() {
         guard accountRemovalStatus == .failed, hasRemovableAccount || pendingConnection != nil else { return }
+        formAfterDemo = nil
         if let questionedServerID {
             libraryQuestionAnswered(questionedServerID)
             clearReplacementQuestion()
