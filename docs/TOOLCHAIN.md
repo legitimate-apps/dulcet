@@ -13,7 +13,7 @@ CI checks the Apple values duplicated in Xcode's native project format.
 | Xcode | 26.4.1 | Kotlin 2.4.x compatibility line is Xcode 26.4; hosted image path is selected explicitly |
 | XcodeGen | 2.46.0 | generates the checked-in Xcode project from `apple/project.yml` |
 | JDK | 21 | Gradle and Kotlin build runtime; JVM and Android bytecode target 17 |
-| Ktor | 3.5.2 | resolved from Maven Central |
+| Ktor | 3.5.2; the server 3.5.4 | resolved from Maven Central |
 | SQLDelight | 2.3.2 | resolved from Maven Central |
 | kotlinx-coroutines | 1.11.0 | resolved from Maven Central |
 | kotlinx-serialization | 1.11.0 | resolved from Maven Central |
