@@ -867,7 +867,14 @@ extension DulcetPresentationStore {
         readTop(of: model.query, shown: window, count: 500) { [weak self] top in
             guard stillWanted() else { return }
             let tracks = top.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
-            guard let first = tracks.first else { return }
+            guard let first = tracks.first else {
+                // Without the server, what is here may stand anywhere in the list.
+                self?.librarySession?.resolveTracks(of: .downloaded) { [weak self] tracks, _ in
+                    guard stillWanted() else { return }
+                    self?.playReaderTracks(tracks, sourceKind: .library, sourceID: nil, sourceName: DulcetStrings.libraryDownloaded)
+                }
+                return
+            }
             self?.playSong(first, inSongs: tracks, from: .songs(model.query), sourceName: sourceName) { _ in (top.passed, top.nextOffset) }
         }
     }
