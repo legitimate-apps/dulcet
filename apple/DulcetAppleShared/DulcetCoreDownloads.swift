@@ -553,10 +553,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     var downloadCountToRemove: Int? { account.flatMap { downloadCount(providerInstanceID: $0.providerInstanceID) } }
 
-    func removeSavedAccountData(providerInstanceID: String) async -> Bool {
-        if account?.providerInstanceID == providerInstanceID { return await removeAccountData() }
+    func removeSavedAccountData(providerInstanceID: String, beginDeletion: @MainActor () -> Int64) async -> Bool {
+        if account?.providerInstanceID == providerInstanceID, client != nil {
+            return await removeAccountData(beginDeletion: beginDeletion)
+        }
+        guard !Task.isCancelled else { return false }
         return AppleMediaBindingClient.shared.removeAccountData(databaseName: databaseName,
-            downloadRootPath: downloadRootURL.path, providerInstanceId: providerInstanceID)
+            downloadRootPath: downloadRootURL.path, providerInstanceId: providerInstanceID, timeoutMillis: beginDeletion())
     }
 
     func setStatusHandler(
@@ -1924,6 +1927,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     func removeAccountData() async -> Bool {
+        await removeAccountData { 30_000 }
+    }
+
+    private func removeAccountData(beginDeletion: @MainActor () -> Int64) async -> Bool {
         guard !Task.isCancelled else { return false }
         pendingAutomaticDownloadsEnabled = nil
         cancelFramingVerifications()
@@ -1960,7 +1967,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             removeSecuredDownloadInbox()
             return true
         }
-        let outcome = client.removeAccountData()
+        let outcome = client.removeAccountDataWithin(timeoutMillis: beginDeletion())
         guard outcome.errorKind == nil else { return false }
         removeSecuredDownloadInbox()
         client.close()

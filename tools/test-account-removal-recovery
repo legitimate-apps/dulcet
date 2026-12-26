@@ -32,11 +32,15 @@ def method(text, name):
 
 download_source = source('apple/DulcetAppleShared/DulcetCoreDownloads.swift')
 download = method(download_source, 'removeAccountData')
+if '    private func removeAccountData(beginDeletion:' in download_source:
+    download = method(download_source.replace('    private func removeAccountData(', '    func removeAccountData('),
+                      'removeAccountData') + '\n' + download
 framing = (method(download_source, 'cancelFramingVerifications')
            if '    private func cancelFramingVerifications(' in download_source else '')
 presentation = source('apple/DulcetKit/Sources/DulcetKit/AccountConnectionPresentation.swift')
+extra = ['watchRemovalStep', 'logRemovalFailure'] if 'func watchRemovalStep(' in presentation else []
 methods = '\n'.join(method(presentation, name) for name in
-                    ['removeAccount', 'failAccountRemoval', 'cancelAccountRemoval', 'dismissAccountRemovalFailure'])
+                    ['removeAccount', 'failAccountRemoval', 'cancelAccountRemoval', 'dismissAccountRemovalFailure'] + extra)
 
 harness = r'''
 import Foundation
@@ -58,6 +62,7 @@ struct Outcome { var errorKind: String? = nil }
     var abortedWrites: [String] = []
     func abortStreamingCache(writeId: String) { abortedWrites.append(writeId) }
     func removeAccountData() -> Outcome { removals += 1; return Outcome() }
+    func removeAccountDataWithin(timeoutMillis: Int64) -> Outcome { removeAccountData() }
     func close() { closes += 1 }
 }
 @MainActor protocol DulcetDownloadControlling {
@@ -193,6 +198,8 @@ struct Snapshot {
     var artworkFetcher: AnyObject?
     var downloadController: (any DulcetDownloadControlling)?
     var credentialStore: Credentials? = Credentials()
+    var removalStep = ""
+    var removalStepStarted = ContinuousClock.now
     var accountRemovalID: UUID?
     var accountRemovalTask: Task<Void, Never>?
     var accountRemovalWatchdog: Task<Void, Never>?
@@ -222,7 +229,7 @@ struct Snapshot {
     final class Playback { func disconnect() {} }
     var playbackController: Playback? = Playback()
     func configurePlayback(account: String, request: String) { configureDownloads(account: account, request: request) }
-    var removeSavedAccountData: (@MainActor (String) async -> Bool)?
+    var removeSavedAccountData: (@MainActor (String, @MainActor () -> Int64) async -> Bool)?
     func configureDownloads(account: String, request: String) {
         downloadController?.configure(account: account)
     }
@@ -402,6 +409,11 @@ struct Failure: Error, CustomStringConvertible { var description: String }
 }
 '''.replace('__DOWNLOAD__', download).replace('__FRAMING__', framing).replace(
     '__HAS_FRAMING__', 'true' if framing else 'false').replace('__PRESENTATION__', methods)
+if extra:
+    harness = harness.replace('presentation.downloadController = downloads', '''presentation.downloadController = downloads
+                presentation.removeSavedAccountData = { _, begin in await downloads.removeAccountData(beginDeletion: begin) }''')
+else:
+    harness = harness.replace('(String, @MainActor () -> Int64) async', '(String) async')
 with tempfile.TemporaryDirectory(prefix='dulcet-removal-control-') as directory:
     root = Path(directory)
     fixture = root / 'control.swift'

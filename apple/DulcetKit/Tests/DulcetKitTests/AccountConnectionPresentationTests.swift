@@ -5120,7 +5120,7 @@ func serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged(identities: (S
     var removed: [String] = []
     let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials,
         playbackController: playback, downloadController: downloads, providerInstanceIDFactory: { "replacement-id" },
-        countAccountDownloads: { _ in 7 }, removeSavedAccountData: { id in
+        countAccountDownloads: { _ in 7 }, removeSavedAccountData: { id, _ in
             #expect(playback.disconnectCount > 0, "The player must retire before deletion starts")
             removed.append(id)
             return true
@@ -5192,7 +5192,7 @@ func savedServerSwitcherKeepsEachAccountNamespaceAndNeverDeletesOnSwitch() throw
     var deletions = 0
     let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector,
         credentialStore: credentials, playbackController: playback, downloadController: downloads,
-        providerInstanceIDFactory: { "server-b" }, removeSavedAccountData: { _ in deletions += 1; return true }))
+        providerInstanceIDFactory: { "server-b" }, removeSavedAccountData: { _, _ in deletions += 1; return true }))
     connector.complete(.connected(.init(serverName: "Navidrome", normalizedServerURL: first.serverURL, canonicalUsername: first.username, serverIdentity: "navidrome")))
     store.selectDestination(.settings)
     store.addServer()
@@ -5694,7 +5694,7 @@ func destructiveSignInAndReplacementOfferPendingChangesAndCheckDatabaseWithoutRe
         librarySession: session,
         readServerIdentity: { _ in "server-1" },
         countAccountDownloads: { _ in 0 },
-        removeSavedAccountData: { _ in true }
+        removeSavedAccountData: { _, _ in true }
     )
     let store = DulcetPresentationStore(source: source)
     connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: alice.serverURL,
@@ -5727,7 +5727,7 @@ func destructiveSignInAndReplacementOfferPendingChangesAndCheckDatabaseWithoutRe
         readServerIdentity: { _ in "server-old" },
         countAccountDownloads: { _ in 1 },
         countAccountPendingChanges: { $0 == "old-id" ? 3 : 0 },
-        removeSavedAccountData: { _ in true }
+        removeSavedAccountData: { _, _ in true }
     )
     let offlineStore = DulcetPresentationStore(source: offlineSource)
     offlineStore.removeAccount()
@@ -5756,7 +5756,7 @@ func confirmingReplacementReasksWhenPendingChangesGrowWhilePromptIsOpen() async 
         readServerIdentity: { _ in "server-old" },
         countAccountDownloads: { _ in 2 },
         countAccountPendingChanges: { $0 == "old-id" ? pendingCount : 0 },
-        removeSavedAccountData: { id in removedIDs.append(id); return true }
+        removeSavedAccountData: { id, _ in removedIDs.append(id); return true }
     )
     let store = DulcetPresentationStore(source: source)
     connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: alice.serverURL,

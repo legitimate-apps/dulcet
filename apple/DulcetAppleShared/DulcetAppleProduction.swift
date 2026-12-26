@@ -370,16 +370,16 @@ enum DulcetAppleProduction {
                 let count = AppleMediaBindingClient.shared.pendingChangeCount(databaseName: databaseName, providerInstanceId: id)
                 return count >= 0 ? count : nil
             },
-            removeSavedAccountData: { id in
+            removeSavedAccountData: { id, beginDeletion in
                 #if os(macOS) || os(iOS)
                 if let downloads = downloads as? DulcetCoreDownloadController {
-                    return await downloads.removeSavedAccountData(providerInstanceID: id)
+                    return await downloads.removeSavedAccountData(providerInstanceID: id, beginDeletion: beginDeletion)
                 }
                 #endif
                 let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("Dulcet/Downloads", isDirectory: true)
                 return AppleMediaBindingClient.shared.removeAccountData(databaseName: databaseName,
-                    downloadRootPath: root.path, providerInstanceId: id)
+                    downloadRootPath: root.path, providerInstanceId: id, timeoutMillis: beginDeletion())
             },
             prepareSavedServerRoutes: { id in
                 connections.restoreSavedServerIfNeeded(id)

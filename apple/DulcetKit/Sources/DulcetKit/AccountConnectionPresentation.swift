@@ -797,7 +797,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private let identityPolicy: DulcetAccountIdentityPolicy
     private let countAccountDownloads: (@MainActor (String) -> Int?)?
     private let countAccountPendingChanges: (@MainActor (String) -> Int64?)?
-    private let removeSavedAccountData: (@MainActor (String) async -> Bool)?
+    private let removeSavedAccountData: (@MainActor (String, @MainActor () -> Int64) async -> Bool)?
     private let prepareSavedServerRoutes: (@MainActor (String) -> Void)?
     private var addingServer = false
     private var switchingToServerID: String?
@@ -827,6 +827,8 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var accountRemovalTask: Task<Void, Never>?
     private var accountRemovalWatchdog: Task<Void, Never>?
     private var accountRemovalID: UUID?
+    private var removalStep = ""
+    private var removalStepStarted = ContinuousClock.now
     /// When this device's own key was last asked about after something was refused.
     private var keyChecked: ContinuousClock.Instant?
     private var libraryRefreshOperation: (any DulcetLibraryRefreshOperation)?
@@ -969,7 +971,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         identityPolicy: DulcetAccountIdentityPolicy = .exact,
         countAccountDownloads: (@MainActor (String) -> Int?)? = nil,
         countAccountPendingChanges: (@MainActor (String) -> Int64?)? = nil,
-        removeSavedAccountData: (@MainActor (String) async -> Bool)? = nil,
+        removeSavedAccountData: (@MainActor (String, @MainActor () -> Int64) async -> Bool)? = nil,
         prepareSavedServerRoutes: (@MainActor (String) -> Void)? = nil
     ) {
         self.acceptServerIdentity = acceptServerIdentity
@@ -1994,7 +1996,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     await withCheckedContinuation { done in librarySession.close { done.resume() } }
                 }
                 let removed: Bool
-                if let remove = self.removeSavedAccountData { removed = await remove(retiringID) }
+                if let remove = self.removeSavedAccountData { removed = await remove(retiringID) { 30_000 } }
                 else { removed = await self.downloadController?.removeAccountData() ?? true }
                 self.accountRemovalStatus = .idle
                 guard removed else {
@@ -3418,6 +3420,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let session = librarySession
         // Independent tasks are intentional: a task group would wait forever for a
         // cleanup adapter that ignores cancellation, even after its timeout won.
+        watchRemovalStep("reader", id: removalID)
         accountRemovalTask = Task { [weak self] in
             await withTaskCancellationHandler {
                 // Close the reader before deleting anything of the account's, so nothing it is
@@ -3430,44 +3433,51 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                         self?.failAccountRemoval(removalID)
                         return
                     }
-                    guard self?.accountRemovalID == removalID else { return }
                 }
+                guard let self, self.accountRemovalID == removalID, !Task.isCancelled else { return }
                 let downloadsRemoved: Bool
-                if let downloadController {
+                if let removedServerID, let removeSaved {
+                    self.watchRemovalStep("transfers", id: removalID)
+                    downloadsRemoved = await removeSaved(removedServerID) {
+                        self.watchRemovalStep("files_and_rows", id: removalID)
+                        let duration = self.accountRemovalTimeout.components
+                        return duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000
+                    }
+                } else if let downloadController {
+                    self.watchRemovalStep("files_and_rows", id: removalID)
                     downloadsRemoved = await downloadController.removeAccountData()
-                } else if let removedServerID, let removeSaved {
-                    downloadsRemoved = await removeSaved(removedServerID)
                 } else {
                     downloadsRemoved = true
                 }
                 // On download timeout, retain artwork with the still-saved account.
                 guard !Task.isCancelled else {
-                    self?.failAccountRemoval(removalID)
+                    self.failAccountRemoval(removalID)
                     return
                 }
-                guard self?.accountRemovalID == removalID else { return }
+                guard self.accountRemovalID == removalID else { return }
                 guard downloadsRemoved else {
-                    self?.failAccountRemoval(removalID)
+                    self.failAccountRemoval(removalID)
                     return
                 }
+                self.watchRemovalStep("artwork", id: removalID)
                 if let removedServerID {
-                    self?.artworkMemoryCache.remove(serverID: removedServerID)
+                    self.artworkMemoryCache.remove(serverID: removedServerID)
 #if !os(tvOS)
                     DulcetCollage.shown.remove(serverID: removedServerID)
 #endif
                     if let cacheRemover { await cacheRemover.removeCachedArtwork(serverID: removedServerID) }
                 }
                 guard !Task.isCancelled else {
-                    self?.failAccountRemoval(removalID)
+                    self.failAccountRemoval(removalID)
                     return
                 }
-                guard self?.accountRemovalID == removalID else { return }
-                guard let self else { return }
+                guard self.accountRemovalID == removalID else { return }
                 // Delete the credential only after downloads report success and the artwork
                 // adapter returns. Artwork deletion is best effort: its Void adapter swallows
                 // filesystem errors, so return does not verify that cached files were erased.
                 // Before this point, failure/cancellation retains the saved credential; artwork
                 // may already be gone if failure occurs after its cleanup attempt.
+                self.watchRemovalStep("credential", id: removalID)
                 self.onAccountEnding?()
                 do {
                     try self.credentialStore?.delete()
@@ -3482,14 +3492,29 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 }
             }
         }
-        accountRemovalWatchdog = Task { [weak self, accountRemovalTimeout] in
-            do {
-                try await Task.sleep(for: accountRemovalTimeout)
-            } catch {
-                return
-            }
-            self?.failAccountRemoval(removalID)
+    }
+
+    private func watchRemovalStep(_ step: String, id: UUID) {
+        guard accountRemovalID == id else { return }
+        accountRemovalWatchdog?.cancel()
+        removalStep = step
+        removalStepStarted = .now
+        let deadline = removalStepStarted + accountRemovalTimeout
+        accountRemovalWatchdog = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.failAccountRemoval(id)
         }
+    }
+
+    private func logRemovalFailure() {
+        let elapsed = removalStepStarted.duration(to: .now)
+        let deleted = switch removalStep {
+        case "credential", "artwork": "yes"
+        case "files_and_rows": "possible"
+        default: "no"
+        }
+        NSLog("account_removal_failed step=\(removalStep) elapsed=\(elapsed) deleted=\(deleted)")
     }
 
     /// Cancels presentation-owned cleanup without waiting for adapter cooperation.
@@ -3500,6 +3525,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 
     private func failAccountRemoval(_ removalID: UUID) {
         guard accountRemovalID == removalID else { return }
+        logRemovalFailure()
         accountRemovalID = nil
         accountRemovalWatchdog?.cancel()
         accountRemovalWatchdog = nil

@@ -8,6 +8,8 @@ import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
 import kotlin.math.max
+import kotlin.time.Duration
+import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -1220,15 +1222,20 @@ internal class DownloadPolicyEngine(
      * the two phases, the rows retain enough identity to retry the idempotent removal on relaunch;
      * deleting the rows first would orphan private media with no durable owner.
      */
-    fun removeAccountData(serverId: String) {
+    fun removeAccountData(serverId: String, timeout: Duration = Duration.INFINITE) {
+        // Never abandon a writer to race a reopened account. Stop between files or roll back
+        // the transaction; once it commits there is no timeout left to report.
+        val started = TimeSource.Monotonic.markNow()
         OwnershipBindingProbe.record("removeAccountData")
         require(serverId.isNotBlank())
         requireMediaBinding(serverId)
         val rows = store.forServer(serverId)
         rows.forEach { row ->
+            check(started.elapsedNow() < timeout)
             files.deleteTemporary(row)
             files.deleteDestination(row)
         }
+        check(started.elapsedNow() < timeout)
         val queries = database.serverDataQueries
         database.transaction {
             database.connectionsQueries.deleteRoutes(serverId)
@@ -1258,9 +1265,10 @@ internal class DownloadPolicyEngine(
             queries.deleteDeletionReconciliationsForServer(serverId)
             queries.deleteSyncGenerationsForServer(serverId)
             queries.deleteSeenCacheForServer(serverId)
+            check(queries.countRowsForServer(serverId).executeAsOne().sum == 0L)
+            check(started.elapsedNow() < timeout)
         }
         ConnectionRouteRegistry.forget(serverId)
-        check(queries.countRowsForServer(serverId).executeAsOne().sum == 0L)
     }
 
     /**
