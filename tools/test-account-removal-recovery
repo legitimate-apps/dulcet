@@ -190,6 +190,7 @@ struct Snapshot {
     var currentSnapshot = Snapshot()
     var accountRemovalStatus: Removal = .idle
     var pendingConnection: (() -> Void)?
+    var plainHTTPOffer: String?
     var questionedServerID: String?
     var replacementAllowsSending = false
     func libraryQuestionAnswered(_ id: String) {}
