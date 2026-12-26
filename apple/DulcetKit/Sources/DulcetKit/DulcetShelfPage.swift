@@ -341,6 +341,8 @@ final class DulcetShelfPageModel {
             default: false
             }
         }
+        // After the reconnection, whose own quiet look at the charts would call this one off.
+        if discover?.isOpen == true { session.discover?.refreshHome() }
         beginVisit()
     }
 
