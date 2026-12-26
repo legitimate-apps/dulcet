@@ -1891,7 +1891,6 @@ struct DulcetAlbumDetailView: View {
     var onPlay: () -> Void = {}
     var onShuffle: () -> Void = {}
     var onActivateTrack: (DulcetTrack) -> Void = { _ in }
-    var onDownloadTrack: ((DulcetTrack) -> Void)?
     var onRetryTracks: () -> Void = {}
 
     @State private var titleAboveViewport = false
@@ -2025,6 +2024,7 @@ struct DulcetAlbumDetailView: View {
             }
             let tracks = album.tracks.filter { ($0.discNumber ?? 1) == disc }
             ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                let track = track.replacingDownloadState(store.downloadState(for: track))
                 DulcetTrackRow(
                     track: track,
                     showAlbum: false,
@@ -2034,9 +2034,7 @@ struct DulcetAlbumDetailView: View {
                     showsArtwork: false,
                     albumArtists: album.albumArtists,
                     onActivate: { onActivateTrack(track) },
-                    onDownload: onDownloadTrack.map { handler in
-                        { handler(track) }
-                    }
+                    onDownload: store.downloadAction(for: track)
                 )
                 .showingDuration(false)
                 .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: false)
@@ -2059,6 +2057,7 @@ struct DulcetAlbumDetailView: View {
                 VStack(spacing: 0) {
                     let tracks = album.tracks.filter { ($0.discNumber ?? 1) == disc }
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                        let track = track.replacingDownloadState(store.downloadState(for: track))
                         DulcetTrackRow(
                             track: track,
                             showAlbum: false,
@@ -2068,17 +2067,13 @@ struct DulcetAlbumDetailView: View {
                             showsArtwork: false,
                             albumArtists: album.albumArtists,
                             onActivate: { onActivateTrack(track) },
-                            onDownload: onDownloadTrack.map { handler in
-                                { handler(track) }
-                            }
+                            onDownload: store.downloadAction(for: track)
                         )
                         .dulcetTrackContextMenu(
                             track: track,
                             onPlay: { onActivateTrack(track) },
                             offersAlbum: false,
-                            onDownload: onDownloadTrack.map { handler in
-                                { handler(track) }
-                            }
+                            onDownload: store.downloadAction(for: track)
                         )
                         if track.id != tracks.last?.id {
                             DulcetTrackListSeparator(songRowShowingIndex: true, artwork: false)

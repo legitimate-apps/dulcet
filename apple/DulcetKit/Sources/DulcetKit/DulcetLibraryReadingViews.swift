@@ -884,6 +884,7 @@ extension DulcetPresentationStore {
         case .queued, .downloading:
             return nil
         case .notDownloaded, .cached, .waitingForWiFi, .waitingForSpace, .interrupted, .failed, .missingFile:
+            guard canDownload else { return nil }
             return { self.requestDownload(track, downloadNow: state == .waitingForWiFi) }
         }
     }
@@ -894,7 +895,7 @@ extension DulcetPresentationStore {
     /// request a track row's Download makes, once per track, so the controller's own rules
     /// (connection, storage, duplicates) still decide.
     func resolveAndDownload(_ item: DulcetReaderItem, knownTracks: [DulcetTrack]? = nil, downloadNow: Bool = false) {
-        guard downloadsEnabled else { return }
+        guard canDownload else { return }
         let enqueue: @MainActor ([DulcetTrack]) -> Void = { [weak self] tracks in
             guard let self else { return }
             let playable = tracks.filter { $0.availability == .playable }
@@ -2050,7 +2051,7 @@ struct DulcetReaderItemMenuItems: View {
     var songs: DulcetLibraryQuery? = nil
 
     private var albumHasWaitingForWiFi: Bool {
-        guard item.kind == .album, store.downloadsEnabled else { return false }
+        guard item.kind == .album, store.canDownload else { return false }
         guard let albumTracks, !albumTracks.isEmpty else {
             return store.albumHasDownloadsWaitingForWiFi(item.id)
         }
@@ -2058,7 +2059,7 @@ struct DulcetReaderItemMenuItems: View {
     }
 
     private var albumOffersDownload: Bool {
-        guard item.kind == .album, store.downloadsEnabled else { return false }
+        guard item.kind == .album, store.canDownload else { return false }
         guard let albumTracks, !albumTracks.isEmpty else { return true }
         return !DulcetPresentationStore.tracksToDownload(albumTracks, state: { store.downloadState(for: $0) }).isEmpty
     }
@@ -3663,7 +3664,8 @@ struct DulcetReaderTrackListPage: View {
         let tracks = window.items.compactMap(\.downloadableTrack)
         let isAdded = item.favouriteTarget.map { store.librarySession?.myLibraryMembership($0) == .added } ?? false
         let comesByItself = isAdded && store.downloadsLibraryAdditions
-        if let state = DulcetCollectionDownloadState(albumTracks: tracks, comesByItself: comesByItself, state: { store.downloadState(for: $0) }) {
+        if let state = DulcetCollectionDownloadState(albumTracks: tracks, comesByItself: comesByItself, state: { store.downloadState(for: $0) }),
+           store.canDownload || state == .here {
             DulcetCollectionDownloadAction(state: state, identifier: "dulcet.album.downloadAction") { now in
                 store.resolveAndDownload(item, knownTracks: tracks, downloadNow: now)
             } remove: {

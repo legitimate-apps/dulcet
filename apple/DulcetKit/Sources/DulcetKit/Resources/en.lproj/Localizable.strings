@@ -676,6 +676,7 @@
 
 // Offline library storage and retention
 "offline.music" = "Offline Music";
+"offline.downloadsOff" = "Downloads are turned off for your account.";
 "offline.automaticDownloads" = "Automatic Downloads";
 "offline.automaticOff.title" = "Turn Off Automatic Downloads?";
 "offline.automaticOff.action" = "Turn Off";

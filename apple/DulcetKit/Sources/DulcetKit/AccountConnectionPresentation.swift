@@ -1431,17 +1431,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         case let .downloadTrack(id):
             guard providerInstanceID != nil,
                   let track = libraryAlbums.lazy.flatMap(\.tracks).first(where: { $0.id == id }),
-                  downloadController?.downloadsEnabled == true else { return }
+                  canDownload else { return }
             downloadController?.requestDownload(track)
         case let .downloadNow(track):
             guard providerInstanceID != nil,
                   track.availability == .playable,
-                  downloadController?.downloadsEnabled == true else { return }
+                  canDownload else { return }
             downloadController?.downloadNow(track)
         case let .requestDownload(track):
             guard providerInstanceID != nil,
                   track.availability == .playable,
-                  downloadController?.downloadsEnabled == true else { return }
+                  canDownload else { return }
             downloadController?.requestDownload(track)
         case let .removeDownloads(ids):
             guard downloadController?.downloadsEnabled == true,

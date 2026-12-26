@@ -107,6 +107,7 @@ enum DulcetStrings {
     static let browseServerArtists = text("myLibrary.browseServerArtists", "Browse Server Artists")
     static let myLibrarySongs = text("myLibrary.songs", "Songs")
     static let offlineMusic = text("offline.music", "Offline Music")
+    static let downloadsOff = text("offline.downloadsOff", "Downloads are turned off for your account.")
     static let offlineAutomaticDownloads = text("offline.automaticDownloads", "Automatic Downloads")
     #if os(macOS)
     static let downloadAtmos = text("offline.downloadAtmos.mac", "Download Dolby Atmos")

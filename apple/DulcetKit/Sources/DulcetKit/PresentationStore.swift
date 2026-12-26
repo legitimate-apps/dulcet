@@ -693,19 +693,16 @@ public final class DulcetPresentationStore {
     }
     var offersOfflineStorage: Bool { downloadsEnabled && source is any DulcetOfflineLibraryControlling }
     var hasStoppedDownloads: Bool {
-        _ = downloadStateRevision
-        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.hasStoppedDownloads == true
+        canDownload && (source as? any DulcetOfflineLibraryControlling)?.hasStoppedDownloads == true
     }
     func retryStoppedDownloads() {
         (source as? any DulcetOfflineLibraryControlling)?.retryStoppedDownloads()
     }
     var downloadsLackSpace: Bool {
-        _ = downloadStateRevision
-        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true
+        canDownload && (source as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true
     }
     var downloadsLibraryAdditions: Bool {
-        _ = downloadStateRevision
-        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.downloadsLibraryAdditions == true
+        canDownload && (source as? any DulcetOfflineLibraryControlling)?.downloadsLibraryAdditions == true
     }
     public var offlineLibraryStorage: DulcetOfflineLibraryStorage? {
         let revision = downloadStateRevision
@@ -851,8 +848,9 @@ public final class DulcetPresentationStore {
     /// Where this track's download stands now: the source's answer where it keeps downloads,
     /// otherwise what the track itself carries.
     public func downloadState(for track: DulcetTrack) -> DulcetDownloadState {
-        guard let reading = source as? any DulcetDownloadStateReading else { return track.downloadState }
-        return reading.downloadState(for: track.id)
+        let state = (source as? any DulcetDownloadStateReading)?.downloadState(for: track.id) ?? track.downloadState
+        if state == .notDownloaded || state.isLocallyPlayable || state == .missingFile || canDownload { return state }
+        return .notDownloaded
     }
 
     func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool {

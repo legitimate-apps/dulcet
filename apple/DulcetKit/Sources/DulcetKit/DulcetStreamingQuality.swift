@@ -95,7 +95,7 @@ struct DulcetStreamingQualitySection: View {
 #if os(tvOS)
         nil
 #else
-        store.downloadQuality
+        store.canDownload ? store.downloadQuality : nil
 #endif
     }
 
