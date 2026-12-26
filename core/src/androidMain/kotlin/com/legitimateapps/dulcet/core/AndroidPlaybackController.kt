@@ -1172,7 +1172,7 @@ public class AndroidPlaybackController internal constructor(
                     return@launch
                 }
                 val song = if (downloaded || knownOffline) null else {
-                    val began = SystemClock.elapsedRealtime()
+                    var waited = 0.milliseconds
                     var resolved: Song? = null
                     while (resolved == null && !lineLost) {
                         if (superseded()) return@launch
@@ -1188,10 +1188,12 @@ public class AndroidPlaybackController internal constructor(
                             }
                             if (error is DomainError.Server.Busy) {
                                 if (superseded()) return@launch
-                                val elapsed = (SystemClock.elapsedRealtime() - began).milliseconds
-                                val retry = PlaybackRetryPolicy.decide(error, 5.seconds, 0.milliseconds, elapsed)
+                                val retry = PlaybackRetryPolicy.decide(error, 5.seconds, 0.milliseconds, waited)
                                     as? PlaybackRetryDecision.RetryAfter ?: throw AndroidPlaybackIOException(error)
-                                delay(retry.delay.inWholeMilliseconds.coerceAtLeast(1_000L))
+                                val wait = retry.delay.coerceAtLeast(1.seconds)
+                                if (waited + wait > PlaybackRetryPolicy.maximumTotalWait) throw AndroidPlaybackIOException(error)
+                                delay(wait.inWholeMilliseconds)
+                                waited += wait
                                 if (superseded()) return@launch
                                 if (!authorizesRemoteReply(authorization) && !awaitRawContact()) break
                                 continue
