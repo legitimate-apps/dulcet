@@ -1285,6 +1285,14 @@ public final class DulcetPresentationStore {
         nowPlayingTrackID == track.id
     }
 
+    /// Which of a song's places in the music the queue came from is playing, counted from its first. Nil where
+    /// the queue came from elsewhere, or has an order of its own.
+    func playingOccurrence(of track: DulcetTrack, in target: DulcetPlayTarget) -> Int? {
+        guard let player = snapshot.nowPlaying, player.sourceCollection == target, !player.shuffleEnabled,
+              let index = player.currentEntryIndex, player.queueEntries.indices.contains(index) else { return nil }
+        return player.queueEntries[..<index].filter { $0.track.id == track.id }.count
+    }
+
     /// Puts the failed track's bar away. Nothing plays until the person starts something.
     public func dismissPlaybackFailure() {
         guard snapshot.playbackFailed else { return }

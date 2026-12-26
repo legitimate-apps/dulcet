@@ -92,6 +92,8 @@ final class DulcetQueueFeeder {
         var order: [String] = []
         var orderFile: UUID?
         var partialOrder = false
+        /// What follows comes in any order, as the songs before it did.
+        var shuffled = false
         /// The list has nothing more.
         var ended = false
         var restored = false
@@ -115,12 +117,12 @@ final class DulcetQueueFeeder {
 
     /// Called after the queue was handed `tracks`, which end at `place` in their list.
     func begin(_ source: Source, named name: String, queued tracks: [DulcetTrack], endingAt place: Place = Place(),
-               inOrder order: [String] = [], in session: DulcetLibrarySession) {
+               inOrder order: [String] = [], shuffled: Bool = false, in session: DulcetLibrarySession) {
         stop()
         guard !tracks.isEmpty, let account = session.account else { return }
         let ids = tracks.map(\.id.rawID)
         var feed = Feed(source: source, name: name, provider: account.providerInstanceID, username: account.username,
-                        place: place, lastBatch: Set(ids), drawn: source.remembersDraws ? ids : [], order: order)
+                        place: place, lastBatch: Set(ids), drawn: source.remembersDraws ? ids : [], order: order, shuffled: shuffled)
         if source == .myLibrary {
             feed.place.remember("myLibrary.songs", in: session)
             if defaults != nil, order.count > Self.storedDraws {
@@ -171,7 +173,7 @@ final class DulcetQueueFeeder {
             readOn(query, count: Self.songBatch, in: session, turn: mine) { [weak self] run in
                 var drawn = Set(feed.drawn)
                 let songs = run.items.compactMap(\.playableTrack).filter { !feed.source.remembersDraws || drawn.insert($0.id.rawID).inserted }
-                self?.take(songs, of: run, in: session, turn: mine, goOn: goOn)
+                self?.take(feed.shuffled ? songs.shuffled() : songs, of: run, in: session, turn: mine, goOn: goOn)
             }
         case let .albums(query):
             readOn(query, count: Self.albumBatch, in: session, turn: mine) { [weak self] run in
@@ -339,6 +341,7 @@ extension DulcetQueueFeeder {
         var order: [String]?
         var orderFile: UUID?
         var partialOrder: Bool?
+        var shuffled: Bool?
         var ended: Bool
     }
 
@@ -370,7 +373,7 @@ extension DulcetQueueFeeder {
               let source = Self.source(stored) else { return }
         var restored = Feed(source: source, name: stored.name, provider: stored.provider, username: stored.username, place: stored.place,
                             lastBatch: Set(stored.lastBatch), drawn: stored.drawn, order: stored.order ?? [],
-                            partialOrder: stored.partialOrder ?? false, ended: stored.ended, restored: true)
+                            partialOrder: stored.partialOrder ?? false, shuffled: stored.shuffled ?? false, ended: stored.ended, restored: true)
         if let id = stored.orderFile, let file = Self.orderFile(id), let data = try? Data(contentsOf: file),
            let order = try? JSONDecoder().decode([String].self, from: data) {
             restored.order = order
@@ -384,7 +387,7 @@ extension DulcetQueueFeeder {
         guard let defaults else { return }
         guard let feed else { return Self.clear(defaults) }
         var stored = Stored(kind: "shuffle", name: feed.name, provider: feed.provider, username: feed.username, place: feed.place,
-                            lastBatch: feed.lastBatch.sorted(), drawn: feed.drawn.suffix(Self.storedDraws), ended: feed.ended)
+                            lastBatch: feed.lastBatch.sorted(), drawn: feed.drawn.suffix(Self.storedDraws), shuffled: feed.shuffled, ended: feed.ended)
         switch feed.source {
         case .shuffle: break
         case .myLibrary:

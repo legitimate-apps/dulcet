@@ -758,7 +758,8 @@ private struct DulcetPlaylistPageContent: View {
                 queueAddition: item.playableTrack.map {
                     DulcetQueueAddition(tracks: [$0], sourceKind: playlistSourceKind(window),
                                         sourceID: playlistSourceID(window), sourceDisplayName: window.header?.displayTitle ?? "")
-                }
+                },
+                isPlayingOne: isPlayingOne(index, of: window)
             ) { track in
                 let picked = window.items.playableStarting(at: index)
                 store.playReaderTracks(
@@ -773,6 +774,16 @@ private struct DulcetPlaylistPageContent: View {
             .dulcetReaderRow(index, in: model)
             .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
         }
+    }
+
+    /// Whether this row of a song that is in the playlist more than once is the one that plays. Nil for any other song.
+    private func isPlayingOne(_ index: Int, of window: DulcetLibraryWindow) -> Bool? {
+        guard let track = window.items[index].playableTrack, store.isNowPlaying(track), window.leadingOffset == 0 else { return nil }
+        let places = window.items.indices.filter { window.items[$0].id == window.items[index].id }
+        guard places.count > 1, let id = playlistSourceID(window),
+              let playing = store.playingOccurrence(of: track, in: .collection(playlistSourceKind(window), id)),
+              places.indices.contains(playing) else { return nil }
+        return places[playing] == index
     }
 
     // MARK: Editing
