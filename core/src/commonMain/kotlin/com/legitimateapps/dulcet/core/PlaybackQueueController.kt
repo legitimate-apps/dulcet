@@ -1509,7 +1509,7 @@ internal class PlaybackQueueController(
             stopPoint = null
             return finished.copy(snapshot = snapshot(), stopPointReached = true)
         }
-        finishedAwaitingAutoplayKey = queues.loadActive()?.autoplayKey()
+        finishedAwaitingAutoplayKey = queues.loadActive()?.outstandingAutoplayKey()
         return finished.copy(snapshot = snapshot())
     }
 
@@ -1635,16 +1635,13 @@ internal class PlaybackQueueController(
         state.awaitedIndex(QueueTravel.Forward)?.let { nextIndex ->
             return startAt(state, nextIndex, terminalEffects, allowUnavailableCurrent = true)
         }
-        // AutoPlay was asked for more and has not answered yet: its first entry starts on arrival.
-        val outstanding = takenAutoplayKey?.takeIf { it != answeredAutoplayKey }
-        finishedAwaitingAutoplayKey = if (state.station != null) {
-            // A station never means to end: offline, its request may not have gone out yet, and
-            // its page starts playing whenever it arrives. Clear, replace or a new start cancel that.
-            state.autoplayKey()?.takeIf { it != answeredAutoplayKey }
-        } else {
-            outstanding?.takeIf { state.autoplayKey() == it }
-        }
+        finishedAwaitingAutoplayKey = state.outstandingAutoplayKey()
         return finishQueue(terminalEffects)
+    }
+
+    private fun QueueState.outstandingAutoplayKey(): String? {
+        // A station may still be offline when it reaches the end of a page.
+        return autoplayKey()?.takeIf { it != answeredAutoplayKey && (station != null || it == takenAutoplayKey) }
     }
 
     /** Whether [point] stops playback at the end of the current entry. */
