@@ -1071,6 +1071,9 @@ public final class DulcetPresentationStore {
         removeAccountNow(discarding: offer.pendingCount)
     }
 
+    /// Counts the demos begun here. The account page, which a sign-in opens on the iPhone, closes with it.
+    var demosBegun = 0
+
     /// Leaves the demo. A guest is asked nothing: what they changed there goes with the demo.
     func leaveDemo() {
         guard isDemoGuest else { return }

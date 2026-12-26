@@ -249,7 +249,7 @@ struct DulcetReaderRetryButton: View {
     var body: some View {
         let isRefused = store.offersSignOutWhileRefused
         Button(
-            isRefused ? DulcetStrings.signInAgain : DulcetStrings.readerTryAgain,
+            !isRefused ? DulcetStrings.readerTryAgain : store.isDemoGuest ? DulcetStrings.demoEnd : DulcetStrings.signInAgain,
             systemImage: isRefused ? "person.crop.circle" : "arrow.clockwise"
         ) {
             if isRefused { openAccount(store) } else { dulcetReaderRetry(store) }
@@ -297,7 +297,7 @@ struct DulcetReaderUnavailableView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .dulcetForeground(.primaryTextOnWindow)
             if let connection {
-                if connection.offersRetry { DulcetReaderRetryButton() }
+                if connection.offersRetry, connection.cause != .demoEnded { DulcetReaderRetryButton() }
                 if store.isDemoGuest { DulcetDemoEndButton(store: store) }
             } else if offersRetry {
                 DulcetReaderRetryButton()
@@ -328,7 +328,7 @@ struct DulcetReaderUnavailableView: View {
 extension DulcetPresentationStore {
     func readerConnectionIndicator(serverReadFailed: Bool = false) -> DulcetConnectionIndicator? {
         // The snapshot is read only while the account has failed: read always, a change of songs would draw every page again.
-        if accountFailed, offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
+        if accountFailed, offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: isDemoGuest ? .demoEnded : failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
         return librarySession?.connectionIndicator(connecting: accountIsConnecting,
             serverReadFailed: serverReadFailed)
     }
