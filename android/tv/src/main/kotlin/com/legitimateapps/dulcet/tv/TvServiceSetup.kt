@@ -3,7 +3,6 @@ package com.legitimateapps.dulcet.tv
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -110,12 +109,20 @@ internal fun TvServiceChoices(account: SearchAccount, state: StreamingServicesSe
 }
 
 @Composable
-internal fun TvServiceSquare(account: SearchAccount, songs: List<StreamingFind>, link: String?, title: String?,
-                            code: String? = null, phone: Boolean = false, left: @Composable () -> Unit) {
+internal fun TvServiceCancel(cancel: () -> Unit) {
     val focus = remember { FocusRequester() }
     FocusWhenWindowFocused(focus)
-    ServiceColumns(account, songs, left) {
-        Column(Modifier.fillMaxWidth().focusRequester(focus).focusable(), horizontalAlignment = Alignment.CenterHorizontally,
+    OutlinedButton(cancel, Modifier.focusRequester(focus)) { Text(stringResource(R.string.tv_cancel)) }
+}
+
+@Composable
+internal fun TvServiceSquare(account: SearchAccount, songs: List<StreamingFind>, link: String?, title: String?,
+                            code: String? = null, phone: Boolean = false, cancel: () -> Unit, left: @Composable () -> Unit) {
+    ServiceColumns(account, songs, left = {
+        left()
+        TvServiceCancel(cancel)
+    }) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(TvSpacing.m)) {
             if (title != null) Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
             val scan = stringResource(R.string.tv_services_scan)

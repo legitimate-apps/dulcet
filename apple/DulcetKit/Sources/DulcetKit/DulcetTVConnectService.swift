@@ -23,8 +23,15 @@ private struct TVServices: View {
     @State private var last: Row?
     @State private var phone = false
     @State private var covers: [DulcetStationFinds.Song] = []
-    private let phoneTitle = "Use Dulcet on your phone"
-    private let scan = "Scan with your phone's camera"
+    private func cancel() {
+        phone = false
+        services.problem = nil
+        services.cancel()
+    }
+
+    private var cancelButton: some View {
+        Button(DulcetStrings.cancel, action: cancel).buttonStyle(DulcetTVActionButtonStyle())
+    }
 
     var body: some View {
         ZStack {
@@ -56,9 +63,7 @@ private struct TVServices: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onExitCommand {
             if phone || services.connecting != nil || services.problem != nil {
-                phone = false
-                services.problem = nil
-                services.cancel()
+                cancel()
             } else {
                 store.serviceHint.isConnecting = false
             }
@@ -75,7 +80,7 @@ private struct TVServices: View {
     private var choices: some View {
         let first = services.offered.first ?? services.offeredBelow.first
         return columns {
-            Button(phoneTitle) { last = .phone; phone = true }
+            Button(DulcetStrings.streamingUsePhone) { last = .phone; phone = true }
                 .buttonStyle(DulcetTVActionButtonStyle())
                 .focused($focused, equals: .phone)
         } right: {
@@ -141,8 +146,8 @@ private struct TVServices: View {
     @ViewBuilder private func setup(_ service: String) -> some View {
         let step = services.step
         if let step, step.kind == .open, let url = step.shortURL, !url.absoluteString.isEmpty {
-            let title = (step.personName ?? services.personName).map { "Connecting \(name(service)) for \($0)" }
-            square(url.absoluteString, label: scan, title: title, code: step.code) { heading(service) }
+            let title = (step.personName ?? services.personName).map { DulcetStrings.streamingFor(name(service), $0) }
+            square(url.absoluteString, label: DulcetStrings.streamingScan, title: title, code: step.code) { heading(service) }
         } else if step?.kind == .open || step?.isSignIn == true {
             // A camera can't return the cookies of a sign-in page to the television.
             ProgressView().task { phone = true; services.cancel() }
@@ -153,8 +158,8 @@ private struct TVServices: View {
                 heading(service)
                 ProgressView()
                 if let words = step?.progress ?? step?.text ?? step?.title { Text(words).font(.body) }
+                cancelButton
             }
-            .focusable().focusEffectDisabled()
         }
     }
 
@@ -173,20 +178,22 @@ private struct TVServices: View {
 
     private func square(_ link: String, label: String, title: String? = nil, code: String? = nil,
                         @ViewBuilder left: () -> some View) -> some View {
-        columns(left: left) {
+        columns {
+            left()
+            cancelButton
+        } right: {
             VStack(spacing: DulcetSpacing.sm) {
                 if let title { Text(title).font(.headline) }
                 ViewThatFits(in: .vertical) {
                     DulcetJoinQR(text: link, side: DulcetMetrics.servicesSquareSize, label: label)
                     DulcetJoinQR(text: link, side: DulcetMetrics.joinSquareSize, label: label)
                 }
-                Text(phone ? phoneTitle : scan).font(.headline)
+                Text(phone ? DulcetStrings.streamingUsePhone : DulcetStrings.streamingScan).font(.headline)
                 if let code { Text(code).font(.largeTitle.monospaced().bold()) }
                 if phone { Text(DulcetStrings.streamingOnPhone).font(.callout).dulcetForeground(.secondaryTextOnWindow) }
             }
             .multilineTextAlignment(.center)
         }
-        .focusable().focusEffectDisabled()
     }
 }
 

@@ -190,7 +190,7 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
                             }
                         }
                         val link = server?.let { servicesLink(stringResource(R.string.phone_link_scheme), it, state.person, state.personName) }
-                        TvServiceSquare(account, songs, link, title = null, phone = true) {
+                        TvServiceSquare(account, songs, link, title = null, phone = true, cancel = back) {
                             serviceNames(state.available, 3)?.let {
                                 Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -222,7 +222,7 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
                         val title = (step.personName ?: state.personName)?.let {
                             stringResource(R.string.tv_services_for, kind?.name ?: streamingServiceName(service), it)
                         }
-                        TvServiceSquare(account, songs, address, title, step.code) { TvServiceTitle(account, service, kind) }
+                        TvServiceSquare(account, songs, address, title, step.code, cancel = back) { TvServiceTitle(account, service, kind) }
                     }
                     // Only the phone app can return the cookies of a sign-in page.
                     step?.type == "open" || (step?.type == "form" && step.url != null && step.fields.any { it.cookie != null }) -> {
@@ -233,6 +233,7 @@ internal fun TvConnectService(account: SearchAccount, services: StreamingService
                         TvServiceTitle(account, service, state.kinds[service])
                         (step?.progress ?: step?.text ?: step?.title)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
                         TvLoadingProgress("tv.services.wait")
+                        TvServiceCancel(back)
                     }
                 }
             }
