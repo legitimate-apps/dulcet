@@ -311,7 +311,7 @@ public final class DulcetSystemActions {
         try enqueue(tracks, kind: .artist, name: name, id: id, shuffle: shuffle, after: choice)
     }
 
-    func enqueue(_ tracks: [DulcetTrack], kind: DulcetPlaybackQueueSourceKind, name: String, id: DulcetProviderItemID?, shuffle: Bool = false, startingAt start: Int = 0,
+    func enqueue(_ tracks: [DulcetTrack], kind: DulcetPlaybackQueueSourceKind, name: String, id: DulcetProviderItemID?, shuffle: Bool = false, startingAt start: Int? = nil,
                  after choice: Int? = nil, next: Bool? = nil, into sameQueue: (@MainActor () -> Bool)? = nil) throws {
         // Something else was asked for meanwhile, here or to Siri.
         try Task.checkCancellation()
@@ -324,7 +324,7 @@ public final class DulcetSystemActions {
             let addition = DulcetQueueAddition(tracks: shuffle ? tracks.shuffled() : tracks, sourceKind: kind, sourceID: id, sourceDisplayName: name)
             return store.editQueue(next ? .playNext(addition) : .playLater(addition))
         }
-        store.playTracks(.init(tracks: tracks, sourceKind: kind, sourceID: id, sourceDisplayName: name, startIndex: shuffle ? nil : start, shuffle: shuffle))
+        store.playTracks(.init(tracks: tracks, sourceKind: kind, sourceID: id, sourceDisplayName: name, startIndex: shuffle ? nil : start ?? 0, isSongChosen: start != nil, shuffle: shuffle))
     }
 
     nonisolated static func sameName(_ lhs: String, _ rhs: String) -> Bool {
