@@ -70,8 +70,8 @@ struct DulcetStreamingServicesPage: View {
         } else {
             HStack(spacing: DulcetSpacing.md) {
                 DulcetStreamingServiceIcon(service: service, kind: kind)
-                words
-                Spacer(minLength: DulcetSpacing.sm)
+                // A spacer beside it would take half the room.
+                words.frame(maxWidth: .infinity, alignment: .leading)
                 trailing().fixedSize()
             }
         }
@@ -118,7 +118,7 @@ struct DulcetStreamingServicesPage: View {
     private func needs(_ service: String) -> String? {
         guard let kind = services.kinds[service] else { return nil }
         let words = [kind.needs, kind.isTried ? nil : DulcetStrings.streamingUntested].compactMap { $0 }
-        return words.isEmpty ? nil : words.joined(separator: " · ")
+        return words.isEmpty ? nil : words.joined(separator: "\u{00A0}· ")
     }
 
     private func offered(_ service: String) -> some View {
