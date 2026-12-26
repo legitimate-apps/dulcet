@@ -31,7 +31,7 @@ resume_branch_end = controller.index("} else if ", resume_branch_start)
 resume_branch = controller[resume_branch_start:resume_branch_end]
 assert "rejectResumeData" in resume_branch
 assert "recordFailure" not in resume_branch
-assert "scheduleNextDownload()" in resume_branch
+assert "return true" in resume_branch  # another one can start
 # A cut transfer goes on only with the sign-in and at the address it was prepared for.
 kept = controller.index("let resumeData = canResume")
 assert " current &&" in controller[kept:controller.index("\n", kept)]

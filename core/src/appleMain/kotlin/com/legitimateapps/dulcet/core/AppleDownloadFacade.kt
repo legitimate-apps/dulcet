@@ -431,6 +431,13 @@ public class AppleDownloadClient(
         }
     }
 
+    public fun canStartDownload(downloadIdentifier: String): Boolean = try {
+        val policy = requireNotNull(engine)
+        val row = policy.record(DownloadId(downloadIdentifier))
+        row != null && row.identity.serverId == account.providerInstanceId &&
+            row.state == DownloadState.Downloading && !policy.isCacheOnly(row.identity)
+    } catch (_: Throwable) { false }
+
     public fun ownsDownloadTask(downloadIdentifier: String): Boolean = try {
         database?.database?.downloadsQueries?.selectDownloadById(downloadIdentifier)
             ?.executeAsOneOrNull()?.server_id == account.providerInstanceId
@@ -560,6 +567,12 @@ public class AppleDownloadClient(
     public fun reconcile(
         outstandingTaskIdentifiers: List<String>,
         credentialGeneration: Long,
+    ): AppleDownloadReconciliationOutcomeDto = reconcile(outstandingTaskIdentifiers, credentialGeneration, emptyList())
+
+    public fun reconcile(
+        outstandingTaskIdentifiers: List<String>,
+        credentialGeneration: Long,
+        protectedRawIds: List<String>,
     ): AppleDownloadReconciliationOutcomeDto = try {
         check(!reconciled)
         require(credentialGeneration >= 0)
@@ -572,6 +585,7 @@ public class AppleDownloadClient(
             currentCredentialGenerations = mapOf(
                 account.providerInstanceId to credentialGeneration,
             ),
+            protectedPlayback = mapOf(account.providerInstanceId to protectedRawIds.toSet()),
             wallClockMilliseconds = wallClockNow(),
         )
         reconciled = true
@@ -1102,7 +1116,8 @@ public class AppleDownloadClient(
     public fun status(rawId: String, allowAutomaticDownloads: Boolean): AppleDownloadStatusOutcomeDto = try {
         requireReconciled()
         val policy = requireNotNull(engine)
-        status(policy.recordsForItem(account.providerInstanceId, rawId), allowAutomaticDownloads, policy::isCacheOnly,
+        val rows = policy.recordsForItem(account.providerInstanceId, rawId).filterNot { policy.retention(it.identity)?.isDeferredRemoval == true }
+        status(rows, allowAutomaticDownloads, policy::isCacheOnly,
             { policy.destinationMatchesMetadata(it.downloadId) }, ::hasMeteredOverride)
     } catch (_: Throwable) {
         AppleDownloadStatusOutcomeDto("notDownloaded", "persistence", null)

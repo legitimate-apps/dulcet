@@ -103,6 +103,7 @@ public final class DulcetSystemActions {
     }
 
     public func playRecent(provider: String, rawID: String, name: String) async throws {
+        let choice = store?.notePlaybackChoice()
         let session = try await readySession()
         guard provider == session.account?.providerInstanceID else { throw Failure.changedAccount }
         let generation = session.readerGeneration
@@ -117,7 +118,7 @@ public final class DulcetSystemActions {
                 // Identity replay may use a cached ID even when a one-letter title cannot query the server.
                 if let row = latest.rows.first(where: { $0.id.providerInstanceID == provider && $0.id.rawID == rawID && $0.result.kind == .track }) {
                     guard !row.isUnavailableOffline, let track = row.result.playableTrack else { throw Failure.unavailable }
-                    try enqueue([track], kind: .library, name: name, id: nil)
+                    try enqueue([track], kind: .library, name: name, id: nil, after: choice)
                     return
                 }
                 if latest.scope != .deviceWhileServerPending || !latest.serverPending { throw Failure.unavailable }

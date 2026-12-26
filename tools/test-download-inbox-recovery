@@ -186,6 +186,7 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     func fetchCover(of rawID: String, allowOnCellular: Bool = false) {}
     func notifyDownloadStopped(rawID: String) {}
     func scheduleRetry(at: Int64?) {}
+    func discardWaitingStarts(_ identifiers: Set<String>) {}
     func publish(_ state: DulcetDownloadState, for id: DulcetProviderItemID) {}
     func probe(_ message: @autoclosure () -> String) {}
     func validateRemoteAccess(_ completion: @escaping @MainActor (Bool) -> Void) {

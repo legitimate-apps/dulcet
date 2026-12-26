@@ -201,6 +201,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     nonisolated(unsafe) private var appLifecycleObservers: [any NSObjectProtocol] = []
     #endif
 
+    private var hasPendingBackgroundWork: Bool {
+        !earlyEnds.isEmpty || hasActiveFramingVerifications
+    }
+
     private var hasActiveFramingVerifications: Bool {
         pendingFramingValidations > 0 || !framingVerificationSessions.isEmpty
             || (!pendingFramingDownloads.isEmpty && (validatingRemoteAccess || awaitingInitialMembership || !reconciled))
@@ -845,6 +849,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard outcome.errorKind == nil else { return .init() }
         let cancelled = Set(outcome.taskIdentifiersToCancel)
         if !cancelled.isEmpty {
+            discardWaitingStarts(cancelled)
             cancelFramingVerifications(downloadIdentifiers: cancelled)
             removedTaskIdentifiers.formUnion(knownTasks.compactMap { taskID, task in
                 task.downloadIdentifier.map(cancelled.contains) == true ? taskID : nil
@@ -1569,6 +1574,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard outcome.errorKind == nil else { return }
         let cancelled = Set(outcome.taskIdentifiersToCancel)
         if !cancelled.isEmpty {
+            discardWaitingStarts(cancelled)
             cancelFramingVerifications(downloadIdentifiers: cancelled)
             // Mark known tasks before URLSession's asynchronous enumeration. Completion may
             // already be queued on the main actor when cancellation loses the race.
@@ -1996,7 +2002,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             outstandingTaskIdentifiers: identifiers
                 + ends.compactMap(\.task.downloadIdentifier)
                 + pendingFramingDownloads.compactMap(\.task.downloadIdentifier),
-            credentialGeneration: credentialGeneration
+            credentialGeneration: credentialGeneration,
+            protectedRawIds: Array(Set(protectedPlayback.values))
         )
         guard outcome.errorKind == nil else {
             pendingTracks.forEach { publish(.failed, for: $0.track.id) }
@@ -2012,7 +2019,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         removedTaskIdentifiers.formUnion(removed.map(\.taskIdentifier))
         removed.forEach { $0.cancel() }
-        earlyEnds = []
         reconciled = true
         reconciledWithEnrolledConnections = client.connectionsEnrolled
         excludeDownloadRootFromBackup()
@@ -2031,9 +2037,23 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 publish(.missingFile, for: DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID))
             }
         }
+        func finishEarlyEnds() {
+            // A song that is here, or asked for with another sign-in by now, has no use for what its transfer left.
+            let settled = cancel.union(outcome.recoveredDownloadIdentifiers)
+            var startsNext = false
+            for end in ends where end.task.downloadIdentifier.map(settled.contains) == false {
+                startsNext = finishInterruptedTask(task: end.task, error: end.error) || startsNext
+            }
+            if startsNext { scheduleNextDownload() }
+        }
+        defer {
+            earlyEnds = []
+            finishBackgroundEventsIfReady()
+        }
         // Apply a queued preference before membership can enqueue or schedule automatic work.
         // Core still owns retention; suppress only new enqueueing until the inbox is reconciled.
         guard flushPendingAutomaticDownloadsSetting(allowNewDownloads: false, scheduleDownloads: false) else {
+            finishEarlyEnds()
             pendingTracks.forEach { publish(.failed, for: $0.track.id) }
             pendingTracks = []
             notifyDownloadStateChanged()
@@ -2044,11 +2064,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         refreshArtworkBudget()
         // Remove orphaned secured deliveries before new membership can enqueue work.
         processSecuredDownloads()
-        // A song that is here, or asked for with another sign-in by now, has no use for what its transfer left.
-        let settled = cancel.union(outcome.recoveredDownloadIdentifiers)
-        for end in ends where end.task.downloadIdentifier.map(settled.contains) == false {
-            finishInterruptedTask(task: end.task, error: end.error)
-        }
+        finishEarlyEnds()
         requestMyLibraryReconcile()
         probe("reconciled outstanding=\(identifiers.isEmpty ? "none" : identifiers.joined(separator: ",")) cancelled=\(cancel.count)")
         notifyDownloadStateChanged()
@@ -2130,6 +2146,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                 requeueForNetworkPolicy(task, identifier: identifier)
                             } else if task.state == .suspended {
                                 if allowAutomaticDownloadsOnCurrentNetwork || !wifiOnly || canStageWiFiOnlyTasks {
+                                    guard client?.canStartDownload(downloadIdentifier: identifier) == true else { task.cancel(); continue }
                                     task.resume()
                                 } else {
                                     requeueForNetworkPolicy(task, identifier: identifier)
@@ -2353,6 +2370,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         missingFileRawIDs.remove(itemID.rawID)
         pendingMissingNoticeRawIDs.remove(itemID.rawID)
+        guard client.canStartDownload(downloadIdentifier: prepared.downloadIdentifier) else {
+            scheduleNextDownload()
+            return
+        }
         if knownTasks.values.contains(where: { $0.downloadIdentifier == prepared.downloadIdentifier }) {
             pendingRouteStarts[prepared.downloadIdentifier] = (prepared, itemID, request, reconciliationGeneration)
             return
@@ -2410,7 +2431,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             token: deliveryToken, routeBaseURL: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration)
         publish(status(for: itemID), for: itemID)
         authorizedTaskGenerations[task.taskIdentifier] = reconciliationGeneration
-        guard client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
+        guard client.canStartDownload(downloadIdentifier: prepared.downloadIdentifier),
+              client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration) else {
             task.cancel(); return
         }
         task.resume()
@@ -2501,7 +2523,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func finishBackgroundEventsIfReady() {
-        guard backgroundEventsDidFinish, !hasActiveFramingVerifications else { return }
+        guard backgroundEventsDidFinish, !hasPendingBackgroundWork else { return }
         completeBackgroundEvents()
     }
 
@@ -2568,8 +2590,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func finishBackgroundEventsAfterFramingTimeout() {
-        guard !isAppActive else {
-            backgroundEventsWaitTask = nil
+        guard !isAppActive, reconciled, hasActiveFramingVerifications else {
+            completeBackgroundEvents()
             return
         }
         let sessions = Array(framingVerificationSessions.values)
@@ -2579,7 +2601,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             deferDownloadAfterFramingCutOff(identifier: transfer.downloadIdentifier)
         }
         requeuePendingFramingDownloads()
-        completeBackgroundEvents()
+        if backgroundEventsDidFinish { completeBackgroundEvents() }
         scheduleNextDownload()
     }
 
@@ -2658,6 +2680,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             framingVerificationFailed(task: task, error: URLError(.networkConnectionLost))
             return
         }
+        guard client?.canStartDownload(downloadIdentifier: downloadIdentifier) == true else { return }
         let token = UUID()
         let generation = reconciliationGeneration
         let configuration = URLSessionConfiguration.ephemeral
@@ -2992,6 +3015,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             earlyEnds.append((task, error))
             return
         }
+        // The system may finish delivering events while the route report is still waiting.
+        let startsNext = finishInterruptedTask(task: task, error: error, allowsResume: capturedAllowsResume)
         if let error, Self.isRouteTransportFailure(error), let client,
            let capturedBase, let capturedGeneration, let capturedAttempt, capturedAttempt >= 0 {
             let generation = reconciliationGeneration
@@ -2999,14 +3024,19 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 routeAttemptGeneration: capturedAttempt) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, generation == self.reconciliationGeneration else { return }
-                    self.finishInterruptedTask(task: task, error: error, allowsResume: capturedAllowsResume)
                     self.drainPendingRouteStarts()
+                    if startsNext { self.scheduleNextDownload() }
                 }
             }
         } else {
-            finishInterruptedTask(task: task, error: error, allowsResume: capturedAllowsResume)
             drainPendingRouteStarts()
+            if startsNext { scheduleNextDownload() }
         }
+    }
+
+    private func discardWaitingStarts(_ identifiers: Set<String>) {
+        for identifier in identifiers { pendingRouteStarts[identifier] = nil }
+        deferredPreparations.removeAll { $0.outcome.prepared.map { identifiers.contains($0.downloadIdentifier) } == true }
     }
 
     private func drainPendingRouteStarts() {
@@ -3030,15 +3060,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
-    private func finishInterruptedTask(task: URLSessionTask, error: Error?, allowsResume: Bool? = nil) {
+    /// Saves what a transfer left. True when another one can start: not before a failed address is reported.
+    private func finishInterruptedTask(task: URLSessionTask, error: Error?, allowsResume: Bool? = nil) -> Bool {
         guard let downloadIdentifier = task.downloadIdentifier,
-              let client else { return }
+              let client else { return false }
         let canResume = allowsResume ?? client.allowsResume(downloadIdentifier: downloadIdentifier)
         probe("task-failed download=\(downloadIdentifier) error=\(error.map { "\(($0 as NSError).domain):\(($0 as NSError).code)" } ?? "none")")
         let target = client.fileTarget(downloadIdentifier: downloadIdentifier)
         guard target.errorKind == nil,
               let rawID = target.rawId,
-              let account else { return }
+              let account else { return false }
         let itemID = DulcetProviderItemID(
             providerInstanceID: account.providerInstanceID,
             rawID: rawID
@@ -3062,18 +3093,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             if networkReachable, allowAutomaticDownloadsOnCurrentNetwork {
                 scheduleRetry(at: Date().downloadWallClockMilliseconds + 30_000)
             }
-            return
+            return false
         }
         if rejectedResumeData {
             let outcome = client.rejectResumeData(downloadIdentifier: downloadIdentifier)
             if outcome.retryExhausted {
                 publish(.failed, for: itemID)
                 notifyDownloadStopped(rawID: rawID)
-                scheduleNextDownload()
             } else {
                 publish(.queued, for: itemID)
-                scheduleNextDownload()
             }
+            return true
         } else if let resumeData {
             let outcome = client.recordResumeData(
                 downloadIdentifier: downloadIdentifier,
@@ -3085,10 +3115,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)
             if outcome.retryExhausted {
                 notifyDownloadStopped(rawID: rawID)
-                scheduleNextDownload()
-            } else {
-                scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
+                return true
             }
+            scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
         } else {
             let outcome = client.recordFailure(
                 downloadIdentifier: downloadIdentifier,
@@ -3097,11 +3126,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             publish(outcome.retryExhausted ? .failed : .interrupted, for: itemID)
             if outcome.retryExhausted {
                 notifyDownloadStopped(rawID: rawID)
-                scheduleNextDownload()
-            } else {
-                scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
+                return true
             }
+            scheduleRetry(at: outcome.retryNotBeforeWallClock?.int64Value)
         }
+        return false
     }
 
     private var downloadInboxURL: URL {
@@ -3305,13 +3334,11 @@ extension DulcetCoreDownloadController: URLSessionDownloadDelegate, URLSessionTa
             guard let self else { return }
             probe("finished-events")
             backgroundEventsDidFinish = true
-            guard hasActiveFramingVerifications else {
+            guard hasPendingBackgroundWork else {
                 completeBackgroundEvents()
                 return
             }
-            backgroundEventsWaitTask?.cancel()
-            backgroundEventsWaitTask = nil
-            guard !isAppActive else { return }
+            guard backgroundEventsWaitTask == nil else { return }
             backgroundEventsWaitTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: Self.backgroundFramingWaitLimit)
                 guard !Task.isCancelled, let self else { return }

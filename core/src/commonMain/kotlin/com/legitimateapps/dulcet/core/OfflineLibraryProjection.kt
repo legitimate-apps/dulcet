@@ -292,7 +292,9 @@ internal class OfflineLibraryReconcilePlanner(private val database: DulcetDataba
     /** The rows behind the download states of a server's songs; null when the stored binding is not [mediaBindingEpoch]. */
     fun downloads(serverId: String, mediaBindingEpoch: String?): DownloadsRead? = readBound(serverId, mediaBindingEpoch) {
         DownloadsRead(
-            readDownloadRecords(database, serverId).groupBy { it.identity.rawId },
+            it.deferredRemovals().let { removed ->
+                readDownloadRecords(it, serverId).filterNot { row -> row.identity in removed }.groupBy { row -> row.identity.rawId }
+            },
             database.offlineLibraryQueries.selectServerRetentions(serverId).executeAsList()
                 .filter { it.explicit_download == 0L && it.automatic_download == 0L }
                 .mapTo(mutableSetOf()) { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) },
