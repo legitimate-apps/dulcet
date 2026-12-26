@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -769,6 +770,82 @@ class PlaylistEditingTest {
         session.playlists.flush()
         assertEquals(listOf("song-1", "song-3"), p.entries)
         assertEquals(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries), env.outcomes.last())
+    }
+
+    @Test
+    fun undoAfterALostRemovalKeepsTheRestoredSongAndTheNextAddition() = playlistTest { env ->
+        env.server.identifiesEntries = true
+        val original = listOf("song-1", "song-2")
+        val p = env.server.add("Mix", original)
+        val session = env.session()
+        env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.applyThenLose += "updatePlaylist"
+        session.playlists.remove(p.id, setOf(1), original)
+        advanceUntilIdle()
+        assertEquals(listOf("song-1"), p.entries)
+        session.setOnline(false)
+        session.playlists.restore(p.id, setOf(1), original)
+        session.playlists.append(p.id, listOf("song-3"))
+        env.server.applyThenLose.clear()
+        session.setOnline(true)
+        session.playlists.flush()
+        assertEquals(original + "song-3", p.entries)
+        assertEquals(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries), env.outcomes.last())
+    }
+
+    @Test
+    fun editsSurviveLostRepliesAndReconnects() = playlistTest { env ->
+        env.server.identifiesEntries = true
+        val random = Random(28)
+        val songs = mutableListOf("song-1", "song-1", "song-2")
+        val p = env.server.add("Mix", songs)
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        session.setOnline(false)
+        val editor = session.playlists
+        repeat(300) { step ->
+            val view = songs.toList()
+            val at = if (songs.isEmpty()) 0 else random.nextInt(songs.size)
+            val song = "song-${random.nextInt(1, 8)}"
+            when (if (songs.isEmpty()) 0 else random.nextInt(5)) {
+                0 -> {
+                    editor.append(p.id, listOf(song))
+                    songs += song
+                }
+                1 -> {
+                    editor.insert(p.id, listOf(song), at, view)
+                    songs.add(at, song)
+                }
+                2 -> if (songs.size > 1) {
+                    val to = (at + random.nextInt(1, songs.size)) % songs.size
+                    editor.move(p.id, at, to, view)
+                    songs.add(to, songs.removeAt(at))
+                }
+                else -> {
+                    editor.remove(p.id, setOf(at), view)
+                    songs.removeAt(at)
+                }
+            }
+            assertEquals(songs, detail.last.items.map { it.rawId }, "edit $step")
+            val loss = if (step == 299) 0 else random.nextInt(5)
+            if (loss == 4) return@repeat
+            for (endpoint in listOf("createPlaylist", "updatePlaylist")) {
+                if (loss == 1) env.server.failWithError[endpoint] = DomainError.Transport.Timeout
+                if (loss == 2) env.server.applyThenLose += endpoint
+            }
+            session.setOnline(true)
+            editor.flush()
+            advanceUntilIdle()
+            session.setOnline(false)
+            env.server.failWithError.clear()
+            env.server.applyThenLose.clear()
+            if (loss != 1) assertEquals(songs, p.entries, "send $step")
+            if (loss == 0 || loss == 3) assertEquals(0L, editor.pendingCount(), "reconnect $step")
+        }
+        assertEquals(songs, p.entries)
+        assertTrue(env.outcomes.none { it is PlaylistEditOutcome.ChangedElsewhere || it is PlaylistEditOutcome.Diverged })
     }
 
     @Test

@@ -6738,21 +6738,11 @@ leaves the change pending, and the re-read before the retry shows whether it lan
 `target`; or `sent`; or `sent` less song ids this device added that the server does not know (it drops
 those silently, OBSERVED) — this device's own write, even after a later edit changed `target`. A
 server still holding the list the write was sent onto holds a write that never arrived, and it is sent
-again: that list is also what a write whose every new id was dropped would leave, and sending that
-again is harmless. The songs an append in doubt carried travel with its row through later edits, so
-an edit that still only adds at the end, with those songs still at the head of the songs to add,
-never appends them twice. One that reshapes them — removes or moves one of them — is positional:
-written against the list they were sent onto when the server holds it, and otherwise not written
-and told as changed elsewhere; never appended again. **Except when the append provably never
-arrived** (third review round): a server still holding exactly the list the append was sent onto
-has none of its songs, so there is nothing to double, and an edit that still only adds at the end
-is sent as an append — a delta — however it was reshaped here, never as a whole-list write. A
-whole list would carry the undetectable-overwrite exposure below for no reason, and without
-`formPost` a long playlist's whole list does not fit at all (a reshaped append on a 700-song list
-was refused as `CapabilityUnsupported(PlaylistWholeListWrite)` before this rule). An append whose list ALSO changed elsewhere is
-taken as landed when the server's list ends with the songs it appended (ASSUMED: those are this
-device's own songs). A removal sent in batches records each verified batch as progress, so a later
-batch that fails resumes from the list read back, never reads as changed elsewhere. A delete answered
+again. A send records the positions it used, including local additions, until its answer is settled.
+When it landed, map the current edit onto the entries just read, then choose the write again. An
+append that did not land still goes as an append if only additions remain. An ambiguous retry
+that matches neither list reports a conflict, even if the last songs match. Each batch of additions
+or removals is read back before the next batch. A delete answered
 code 70 is already done.
 
 **A create in doubt is identified without any clock, never deleted by inference, and never sent
