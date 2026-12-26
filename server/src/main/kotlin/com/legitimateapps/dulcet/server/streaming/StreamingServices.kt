@@ -371,7 +371,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             THEN display || ' (' || name || ')' ELSE display END FROM people me WHERE id=?""", userId)
     }
 
-    private class Visit(step: JsonObject, val target: String?, val words: String?, until: Long?) {
+    private class Visit(step: JsonObject, val origin: String, val target: String?, val words: String?, until: Long?) {
         val ticket = secret(24)
         val expires = minOf(until ?: Long.MAX_VALUE, System.currentTimeMillis() + 10 * 60_000L)
         val image = step.text("image").takeIf { step.text("type") == "progress" }
@@ -394,7 +394,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         }
 
         @Synchronized fun address(origin: String, step: JsonObject, target: String?, words: String?, until: Long?): String {
-            val page = visit?.takeIf { it.matches(step) } ?: Visit(step, target, words, until).also { visit = it }
+            val page = visit?.takeIf { it.matches(step) && it.origin == origin && it.target == target } ?: Visit(step, origin, target, words, until).also { visit = it }
             return "$origin$PATH/open/${page.ticket}"
         }
 
@@ -423,7 +423,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     private fun flow(userId: String, id: String) = flows[id]?.takeIf { it.userId == userId }?.also { if (it.expired) stop(it, "timed_out") } ?: throw SubsonicError.notFound("Connection")
 
-    /** Begins to connect [service] and answers with its first step. [origin] is this server as the person's device reaches it. */
+    /** Begins to connect [service] and answers with its first step. [origin] is this server as the browser reaches it. */
     suspend fun connect(userId: String, service: String, origin: String): JsonObject {
         if (service !in OFFERED && service !in further) throw SubsonicError.notFound("Service")
         val (flow, step) = starting.getOrPut(userId) { Mutex() }.withLock {

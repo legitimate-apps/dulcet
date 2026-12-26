@@ -15,6 +15,7 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -30,21 +31,43 @@ class ServiceSongsTest {
         suspend fun errorCode(id: String) = client.rest("stream", "listener", "password", "id" to id)["error"]!!.jsonObject["code"]!!.jsonPrimitive.int
     }
 
-    private fun station(block: suspend Station.() -> Unit) {
+    private fun station(routes: List<ClientRoute> = emptyList(), block: suspend Station.() -> Unit) {
         val root = createTempDirectory("service-songs")
         try {
             FakeMusicAssistant().use { assistant ->
-                val config = Config(root, root, 0, "127.0.0.1", Fixtures.ffmpeg, Fixtures.ffprobe, null, musicAssistant = assistant.settings)
+                val config = Config(root, root, 0, "127.0.0.1", Fixtures.ffmpeg, Fixtures.ffprobe, null, musicAssistant = assistant.settings, routes = routes)
                 Db.temporary().use { db -> ServerContext(config, db).use { ctx ->
                     val user = ctx.users.create("listener", "password", false)
                     testApplication {
-                        application { routing { ctx.restApi().install(this); ctx.serviceSongs.services!!.install(this) } }
+                        application {
+                            if (routes.isEmpty()) routing { ctx.restApi().install(this); ctx.serviceSongs.services!!.install(this) }
+                            else dulcetModule(ctx)
+                        }
                         assistant.connect(ctx)
                         Station(ctx, assistant, client, user.id).block()
                     }
                 } }
             }
         } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun `the phone opens the public route the listener can use and returns there`() = station(listOf(
+        ClientRoute("home", "https://home.test/music"),
+        ClientRoute("admin", "https://admin.test", role = "public", audience = "admin"),
+        ClientRoute("away", "https://away.test/listen", role = "public"),
+    )) {
+        val state = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("https://internal.test/setup_flow/callback/1".toByteArray())
+        val page = j("flow_id" to "one", "type" to "external", "url" to "https://service.test/?state=$state")
+        assistant.setup = { command, _ -> if (command in setOf("config/providers/setup", "config/flows/get")) 200 to page.toString() else null }
+        val reply = client.get("https://home.test/music/rest/connectDulcetStreaming?u=listener&p=password&v=1.16.1&c=test&f=json&service=tidal") { header("Host", "home.test") }
+        val step = Json.parseToJsonElement(reply.bodyAsText()).jsonObject.getValue("subsonic-response").jsonObject.getValue("dulcetStreamingStep").jsonObject
+        val short = step.text("shortUrl")!!
+        assertTrue(short.startsWith("https://away.test/listen/streaming/open/"))
+        val target = step.text("url")!!
+        assertTrue(target in client.get(short) { header("Host", "away.test") }.bodyAsText())
+        val callback = java.util.Base64.getUrlDecoder().decode(target.substringAfter("state=")).decodeToString()
+        assertTrue(callback.startsWith("https://away.test/listen/streaming/callback/"))
+        assertEquals(HttpStatusCode.OK, client.get(callback) { header("Host", "away.test") }.status)
     }
 
     @Test fun `a scanned sign-in belongs to one person and expires when they change steps`() = station {

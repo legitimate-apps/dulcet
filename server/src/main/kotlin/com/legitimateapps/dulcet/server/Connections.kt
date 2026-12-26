@@ -64,6 +64,7 @@ fun parseLegacyAnchors(text: String?): List<String> = text?.let {
     Json.parseToJsonElement(it).jsonArray.map { value -> checkedLegacyAnchor(value.jsonPrimitive.content).toASCIIString() }
 } ?: emptyList()
 
+private val signInPage = Regex("/streaming/(open|sign-in|callback)/[a-zA-Z0-9]+")
 private val legacyDiscovery = AttributeKey<Boolean>("dulcet.legacy-discovery")
 private val receivingPrefix = AttributeKey<String>("dulcet.receiving-prefix")
 private val receivingRoute = AttributeKey<ClientRoute>("dulcet.receiving-route")
@@ -72,6 +73,11 @@ fun ApplicationCall.configuredRoute(): ClientRoute? = attributes.getOrNull(recei
 /** A durable configuration revision. No ownership row or account namespace is changed here. */
 class Connections(private val ctx: ServerContext) {
     val routes = ctx.config.routes
+    private val publicPage = ctx.config.publicUrl?.takeIf { it.startsWith("https://") }?.let { ClientRoute("browser", it) }
+    internal fun publicSignIn(user: User): String? =
+        routes.filter { it.role == "public" && it.visible(user) }.minWithOrNull(compareBy({ it.priority }, { it.id }))?.base
+            ?: publicPage?.base?.takeUnless { base -> routes.any { it.base == base && !it.visible(user) } }
+
     val revision: Long
     init {
         require(routes.size <= 8 && routes.map { it.id }.distinct().size == routes.size && routes.map { it.base }.distinct().size == routes.size) { "At most eight distinct routes are allowed" }
@@ -129,7 +135,8 @@ class Connections(private val ctx: ServerContext) {
                 "Forwarded" -> throw ApiProblem(421, "unrecognized-route")
             }
         }
-        val route = routes.filter { it.uri.host.equals(host.host, true) && effectivePort(it.uri) == effectivePort(host) &&
+        val candidates = if (publicPage != null && signInPage.matches(path)) routes + publicPage else routes
+        val route = candidates.filter { it.uri.host.equals(host.host, true) && effectivePort(it.uri) == effectivePort(host) &&
             (it.prefix.isEmpty() || path == it.prefix || path.startsWith(it.prefix + "/")) }.maxByOrNull { it.prefix.length }
             ?: throw ApiProblem(421, "unrecognized-route")
         call.request.headers["X-Forwarded-Prefix"]?.let { if (it != route.prefix) throw ApiProblem(421, "unrecognized-route") }

@@ -49,8 +49,11 @@ what to do, and are left out where the page or the form does.
 | `failed` | It ended; `error` says why. |
 
 Every `open` step also has `shortUrl` (an absolute URL string, optional on older servers). Use it for the
-television's QR code. It points to `GET /streaming/open/{ticket}` on the requesting device's server address,
-including its route prefix. No sign-in is needed. The page names the service and person, shows any code
+television's QR code. It points to `GET /streaming/open/{ticket}` on the first public HTTPS route visible to this account
+(lowest priority number, then route ID), then the configured HTTPS `public-url`, then the receiving
+address. The ticket, Continue destination and return address use the same base, including its prefix.
+On the last choice `homeOnly: true` beside `shortUrl` tells the television to say “Your phone needs
+to be on the same Wi-Fi.” No sign-in is needed. The page names the service and person, shows any code
 and instructions, and offers Continue to open the sign-in address. The original `url` still works directly.
 A picture to scan comes as `open` with the same page in `url` and `shortUrl`. It displays the PNG, JPEG, WebP
 or SVG data image (up to 512 KiB encoded) and needs no button when there is no further address.
