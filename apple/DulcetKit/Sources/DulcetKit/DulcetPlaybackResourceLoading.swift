@@ -2743,8 +2743,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private var listening = DulcetPlaybackListening()
     /// A piece of ``readOn(whole:)`` is on its way.
     private var readsOn = false, readingOn: Task<Void, Never>?
-    /// There is nothing more to do for it.
-    private var hasBeginning = false, hasWhole = false
+    private var readAhead: PaddedFLAC.ReadAhead?
+    private var hasWhole = false
     /// How long the song is, while it is to begin in one lot (``DulcetPlaybackLot``).
     private var lotOf: TimeInterval?
     private var stepsAside = false
@@ -2931,22 +2931,25 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     func readOn(whole wanted: Bool) {
         guard latestContentInformation != nil, let song = resource as? PaddedFLAC,
               let whole = lock.withLock({ () -> Bool? in
-                  guard !readsOn, !hasBeginning || wanted && readsNetwork && !hasWhole else { return nil }
+                  guard !readsOn, !hasWhole else { return nil }
+                  if let readAhead {
+                      guard case .beginning = readAhead, wanted, readsNetwork else { return nil }
+                  }
                   readsOn = true
-                  return hasBeginning
+                  return readAhead != nil
               }) else { return }
         let reading = Task { [weak self] in
             let ended = await song.readOn(whole: whole)
             guard let self else { return }
             lock.withLock {
                 (readsOn, readingOn) = (false, nil)
-                guard ended != nil, !Task.isCancelled else { return }
-                if whole { hasWhole = true } else { hasBeginning = true }
+                guard let ended, !Task.isCancelled else { return }
+                readAhead = ended
+                if case .whole = ended { hasWhole = true }
             }
-            if whole, ended != nil { Self.log.notice("next song read ahead, memory=\(Self.megabytes, privacy: .public) MB") }
-            // A refusal ends the resource, so it is reported like one the player ran into. With its beginning here the
-            // song can start: whether the rest was refused for good, its own read finds out.
-            if !whole, case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
+            guard !Task.isCancelled else { return }
+            if case .whole = ended { Self.log.notice("next song read ahead, memory=\(Self.megabytes, privacy: .public) MB") }
+            if case let .failed(error, reason) = ended { failureHandler(attemptID, error, reason) }
         }
         lock.withLock { if readsOn { readingOn = reading } }
     }
