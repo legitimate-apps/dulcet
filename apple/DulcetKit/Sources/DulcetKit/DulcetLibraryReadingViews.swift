@@ -329,7 +329,8 @@ extension DulcetPresentationStore {
     func readerConnectionIndicator(serverReadFailed: Bool = false) -> DulcetConnectionIndicator? {
         // The snapshot is read only while the account has failed: read always, a change of songs would draw every page again.
         if accountFailed, offersSignOutWhileRefused, case let .failed(failure) = snapshot.accountConnection { return .init(cause: isDemoGuest ? .demoEnded : failure.kind == .deviceRemoved ? .deviceRemoved : .signInRefused) }
-        return librarySession?.connectionIndicator(connecting: accountIsConnecting,
+        // §16.14: a try nobody asked for says nothing new. At a server that never answers it lasts as long as the wait before it.
+        return librarySession?.connectionIndicator(connecting: accountIsConnecting && quietReconnectServerName == nil,
             serverReadFailed: serverReadFailed)
     }
 }

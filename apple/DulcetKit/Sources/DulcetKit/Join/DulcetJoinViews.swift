@@ -262,6 +262,7 @@ struct DulcetJoinPage: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .multilineTextAlignment(.leading)
             .dulcetForeground(.primaryTextOnControl)
             .disabled(card.goneSince != nil)
             .accessibilityIdentifier("dulcet.join.helper")
@@ -378,7 +379,7 @@ struct DulcetAddDevicePage: View {
             .onAppear {
                 helping.tell = { model.notice = $0 }
 #if !os(tvOS)
-                helping.isIn = model.newDevices.letIn
+                helping.isIn = model.newDevices.letIn(as:)
 #endif
                 helping.start()
             }
@@ -466,6 +467,7 @@ struct DulcetAddDevicePage: View {
                         Label(new.device.title, systemImage: new.device.symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .multilineTextAlignment(.leading)
                     .dulcetForeground(.primaryTextOnControl)
                     .accessibilityIdentifier("dulcet.addDevice.found")
                 }

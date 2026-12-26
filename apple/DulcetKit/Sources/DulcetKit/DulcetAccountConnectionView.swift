@@ -156,7 +156,7 @@ struct DulcetAccountConnectionView: View {
     }
 
     private var primaryActionTitle: String {
-        switch store.snapshot.accountConnection {
+        switch shownConnection {
         case .connecting: DulcetStrings.cancel
         case let .failed(failure):
             switch failure.kind {
@@ -1028,6 +1028,42 @@ struct DulcetAccountConnectionView: View {
         return failure.title
     }
 
+#if !os(macOS)
+    private var appSettingsSection: some View {
+        // A Mac reaches these as its Settings window's own panes, never as links here.
+        Section {
+            NavigationLink { DulcetPlaybackSettingsPage(store: store) } label: {
+                Label(DulcetStrings.playbackSettings, systemImage: "play.circle")
+            }.accessibilityIdentifier("dulcet.account.playback")
+            .dulcetAccessibilityNavigationRowInsets()
+            if store.offersOfflineStorage {
+                NavigationLink { DulcetDownloadsStoragePage(store: store) } label: {
+                    Label(DulcetStrings.downloadsStorage, systemImage: "arrow.down.circle")
+                }.accessibilityIdentifier("dulcet.account.downloadsStorage")
+                .dulcetAccessibilityNavigationRowInsets()
+            }
+#if os(iOS)
+            if store.snapshot.accountConnection.isConnected, let services = store.librarySession?.streamingServices {
+                Group {
+                    if services.isOffered {
+                        NavigationLink { DulcetStreamingServicesPage(services: services) } label: {
+                            Label(DulcetStrings.streamingServices, systemImage: "music.note")
+                        }.accessibilityIdentifier("dulcet.account.streaming")
+                        .dulcetAccessibilityNavigationRowInsets()
+                    }
+                }
+            }
+            if store.snapshot.accountConnection.isConnected, let admin = store.serverAdmin, admin.isAvailable {
+                NavigationLink { DulcetServerAdminPage(model: admin) } label: {
+                    Label(DulcetStrings.serverSettings, systemImage: "server.rack")
+                }.accessibilityIdentifier("dulcet.account.server")
+                .dulcetAccessibilityNavigationRowInsets()
+            }
+#endif
+        }
+    }
+#endif
+
     private var nativeAccountFormContent: some View {
         Form {
             if store.snapshot.accountRemoval == .removing {
@@ -1069,40 +1105,6 @@ struct DulcetAccountConnectionView: View {
                     connectionsFormSection
                     DulcetDeviceRows(store: store)
                 }
-#if !os(macOS)
-                // A Mac reaches these as its Settings window's own panes, never as links here.
-                Section {
-                    NavigationLink { DulcetPlaybackSettingsPage(store: store) } label: {
-                        Label(DulcetStrings.playbackSettings, systemImage: "play.circle")
-                    }.accessibilityIdentifier("dulcet.account.playback")
-                    .dulcetAccessibilityNavigationRowInsets()
-                    if store.offersOfflineStorage {
-                        NavigationLink { DulcetDownloadsStoragePage(store: store) } label: {
-                            Label(DulcetStrings.downloadsStorage, systemImage: "arrow.down.circle")
-                        }.accessibilityIdentifier("dulcet.account.downloadsStorage")
-                        .dulcetAccessibilityNavigationRowInsets()
-                    }
-#if os(iOS)
-                    if let services = store.librarySession?.streamingServices {
-                        Group {
-                            if services.isOffered {
-                                NavigationLink { DulcetStreamingServicesPage(services: services) } label: {
-                                    Label(DulcetStrings.streamingServices, systemImage: "music.note")
-                                }.accessibilityIdentifier("dulcet.account.streaming")
-                                .dulcetAccessibilityNavigationRowInsets()
-                            }
-                        }
-                    }
-                    if let admin = store.serverAdmin, admin.isAvailable {
-                        NavigationLink { DulcetServerAdminPage(model: admin) } label: {
-                            Label(DulcetStrings.serverSettings, systemImage: "server.rack")
-                        }.accessibilityIdentifier("dulcet.account.server")
-                        .dulcetAccessibilityNavigationRowInsets()
-                    }
-#endif
-                }
-#endif
-                if !store.isDemoGuest { savedServerSection }
             } else if store.isDemoGuest {
                 Section {
                     Label(DulcetStrings.demoName, systemImage: "music.note").font(.headline).accessibilityIdentifier("dulcet.account-connect.title")
@@ -1150,6 +1152,11 @@ struct DulcetAccountConnectionView: View {
                 if isSignedOut { Section { DulcetDemoButton(store: store, fillsRow: true).dulcetForeground(.accentTextOnWindow) } footer: { Text(DulcetStrings.demoNote) } }
 #endif
             }
+#if !os(macOS)
+            // Outside the branches above, like Support: both work without the server, and going on or offline leaves their pages open.
+            if store.snapshot.accountRemoval == .idle, store.canSignOut, store.snapshot.accountConnection.isConnected || !store.isDemoGuest { appSettingsSection }
+#endif
+            if store.snapshot.accountRemoval == .idle, store.snapshot.accountConnection.isConnected, !store.isDemoGuest { savedServerSection }
 #if os(iOS)
             // Outside the branches above: as one row in both, going on or offline leaves its page open.
             if store.snapshot.accountRemoval == .idle { supportRow }

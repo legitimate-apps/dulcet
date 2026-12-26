@@ -151,7 +151,7 @@ struct DulcetJoinRow: View {
                     model.page = .join
                 } label: {
                     Label(DulcetStrings.joinTitle, systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        .dulcetForeground(.accentTextOnWindow)
+                        .multilineTextAlignment(.leading).dulcetForeground(.accentTextOnWindow)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("dulcet.account.join")
