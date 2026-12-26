@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.playback.playFromApp
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.Image
@@ -112,7 +113,7 @@ internal fun PhoneRadio(account: SearchAccount, session: LibrarySession, playbac
     fun actions(station: AndroidRadioStation): StationActions {
         val playing = playbackState.playWhenReady.takeIf { playbackState.hasSession && playbackState.station?.key == station.key }
         return StationActions(playing, starting == station.key) {
-            if (playing != null && playback != null) { if (playing) playback.pause() else playback.play() }
+            if (playing != null && playback != null) { if (playing) playback.pause() else playback.playFromApp() }
             else startStation(context, radio, station, plays)
         }
     }

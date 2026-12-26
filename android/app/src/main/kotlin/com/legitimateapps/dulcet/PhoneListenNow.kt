@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.playback.playFromApp
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -102,7 +103,7 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
                             playbackState.durationMilliseconds?.takeIf { it > 0 }?.let { duration ->
                                 LinearProgressIndicator(progress = { (playbackState.positionMilliseconds.toFloat() / duration).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().testTag("listenNow.resume.progress"))
                             }
-                            Button(onClick = { playback.play() }, modifier = Modifier.fillMaxWidth().testTag("listenNow.resume")) { Text("Resume") }
+                            Button(onClick = { playback.playFromApp() }, modifier = Modifier.fillMaxWidth().testTag("listenNow.resume")) { Text("Resume") }
                         }
                     }
                 }

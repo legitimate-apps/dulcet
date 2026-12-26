@@ -1023,6 +1023,7 @@ internal fun ArtistScreen(account: SearchAccount, session: LibrarySession, rawId
             finished = true
             collecting = null
             note = when (result) {
+                ArtistPlayResult.Cancelled -> null
                 ArtistPlayResult.Played -> null
                 // Some album holds tracks this device could play once it reconnects.
                 ArtistPlayResult.NeedsConnection -> resources.getString(SharedR.string.library_plays_on_reconnect)

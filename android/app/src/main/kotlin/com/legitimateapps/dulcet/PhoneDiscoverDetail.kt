@@ -143,6 +143,7 @@ internal fun DiscoverTrackRow(
     val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
     var saveError by remember(session, item.id) { mutableStateOf<DiscoverFailure?>(null) }
     val here = item.libraryRefs(wish).firstOrNull()
+    val play = titledLibraryAction(openLibrary, item.title)
     val notHere = stringResource(R.string.discover_not_held)
     Column(Modifier.bleedKeyline().fillMaxWidth()) {
         TrackRowVisual(
@@ -155,7 +156,7 @@ internal fun DiscoverTrackRow(
                 if (here == null && wish?.isWaiting() == true) DiscoverRequest(session, item, index, source, wish, publication?.access) { saveError = it }
                 else DiscoverItemActions(session, item, index, source, wish, publication?.access, openLibrary) { saveError = it }
             },
-            onClick = here?.let { ref -> { openLibrary(ref) } },
+            onClick = here?.let { ref -> { play(ref) } },
             titleMaxLines = if (isLargeText()) 2 else 1,
         )
         (saveError ?: wish?.error)?.let { failure ->

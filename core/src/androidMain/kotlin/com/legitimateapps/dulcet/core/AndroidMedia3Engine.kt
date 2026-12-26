@@ -50,6 +50,7 @@ internal class AndroidMedia3Engine(
         gaplessPreloaded?.attemptId == attemptId && !terminal && !released
     private var fadeStarted = 0L
     private var fadeLength = 0L
+    private var focusGain = 1.0
     private var sleepGain = 1.0
     private var userVolume = 1.0
     // Smooth the overlap independently of the slower core progress/reporting sampler.
@@ -68,15 +69,23 @@ internal class AndroidMedia3Engine(
         }
     }
     internal fun setCrossfade(milliseconds: Long) { overlapMilliseconds = milliseconds.coerceIn(0, 12_000) }
+    internal fun setDucked(ducked: Boolean) { focusGain = if (ducked) 0.2 else 1.0; applyGains() }
     internal fun setSleepGain(gain: Double) { sleepGain = gain.coerceIn(0.0, 1.0); applyGains() }
+    private val volume get() = userVolume * sleepGain * focusGain
     private fun applyGains() {
         val fraction = if (tail == null || fadeLength == 0L) 1.0 else
             ((monotonicMillis() - fadeStarted).toDouble() / fadeLength).coerceIn(0.0, 1.0)
-        player.volume = (userVolume * sleepGain * fraction).toFloat()
-        tail?.volume = (userVolume * sleepGain * (1.0 - fraction)).toFloat()
+        player.volume = (volume * fraction).toFloat()
+        tail?.volume = (volume * (1.0 - fraction)).toFloat()
         if (fraction >= 1.0) releaseTail()
     }
-    private fun releaseTail() { handler.removeCallbacks(fader); tail?.release(); tail = null }
+    private fun releaseTail() {
+        val outgoing = tail ?: return
+        handler.removeCallbacks(fader)
+        outgoing.release()
+        tail = null
+        if (!released) player.volume = volume.toFloat()
+    }
     private fun discardPreload(clearGaplessInPlayer: Boolean = true) {
         preloaded?.second?.let { it.removeListener(preloadCallbacks); it.release() }
         preloaded = null
@@ -107,9 +116,6 @@ internal class AndroidMedia3Engine(
         lastPosition = 0; confirmedPosition = 0; duration = null; startWall = null
         fadeStarted = monotonicMillis()
         fadeLength = overlapMilliseconds
-        // One focus owner: the detached tail ignores focus, the incoming current player owns it.
-        (tail as? androidx.media3.exoplayer.ExoPlayer)?.let { it.setAudioAttributes(it.audioAttributes, false) }
-        (player as? androidx.media3.exoplayer.ExoPlayer)?.let { it.setAudioAttributes(it.audioAttributes, true) }
         onPlayerChanged(player, incoming.first)
         emit(PlaybackEngineEvent.AdvancedToPreloaded(outgoing.attemptId, incoming.first.attemptId))
         isAdvancingOverlap = false
@@ -380,8 +386,9 @@ internal class AndroidMedia3Engine(
                 is PlaybackCommand.Stop -> {
                     current?.takeUnless { terminal }?.let { emit(PlaybackEngineEvent.Skipped(it.attemptId, position, PlaybackSkipReason.User)) }
                     current = null
+                    player.pause()
                     discardPreload(clearGaplessInPlayer = false); releaseTail()
-                    player.pause(); player.stop(); player.clearMediaItems()
+                    player.stop(); player.clearMediaItems()
                     status = PlaybackObservationStatus.Stopped
                     armSampler()
                 }
@@ -392,7 +399,6 @@ internal class AndroidMedia3Engine(
                     val decoderPosition = command.position.inWholeMilliseconds - mediaTimeOffsetMilliseconds
                     if (decoderPosition < 0) return rejected()
                     player.seekTo(decoderPosition)
-                    applyGains()
                 }
                 is PlaybackCommand.SetVolume -> {
                     if (!command.volume.isFinite() || command.volume !in 0.0..1.0) return rejected()

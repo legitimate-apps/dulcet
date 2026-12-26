@@ -267,7 +267,7 @@ internal fun TvDeviceSongs(account: SearchAccount, session: LibrarySession, play
                         Button(
                             onClick = {
                                 if (downloaded || offline) playTracks(plays, account.providerInstanceId, tracks, null, title, true) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
-                                else shuffle.start { playTracks(plays, account.providerInstanceId, it, null, title, true) { context.startActivity(PlaybackIntents.showNowPlaying(context)) } }
+                                else shuffle.start(plays, account.providerInstanceId, title) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
                             },
                             enabled = !shuffle.busy && (!downloaded && !offline || tracks.any { it.canBeQueued() }),
                             modifier = Modifier.height(TV_CONTROL_HEIGHT).tvFocus("library.$key.shuffleAll"),

@@ -2771,6 +2771,7 @@ private fun TvArtistScreen(
             finished = true
             collecting = null
             note = when (result) {
+                ArtistPlayResult.Cancelled -> null
                 ArtistPlayResult.Played -> { showNowPlaying(context); null }
                 // Some album holds tracks this device could play once it reconnects.
                 ArtistPlayResult.NeedsConnection -> resources.getString(SharedR.string.library_plays_on_reconnect)

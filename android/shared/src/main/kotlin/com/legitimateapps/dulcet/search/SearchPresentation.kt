@@ -10,6 +10,7 @@ import com.legitimateapps.dulcet.core.DomainError
 import com.legitimateapps.dulcet.core.SearchResultItem
 import com.legitimateapps.dulcet.core.SearchResultType
 import com.legitimateapps.dulcet.AndroidAccountCredentialStore
+import com.legitimateapps.dulcet.playback.PlaybackBinding
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -239,15 +240,22 @@ public class SearchActivation(
     private val context: Context,
     private val openAlbum: (String) -> Unit,
     private val openArtist: (String) -> Unit,
+    private val playback: PlaybackBinding? = null,
 ) {
     public fun activate(result: SearchResultItem) {
         when (result.type) {
             SearchResultType.Album -> openAlbum(result.id.rawId)
             SearchResultType.Artist -> openArtist(result.id.rawId)
-            SearchResultType.Track -> context.startActivity(
-                PlaybackIntents.playTrack(context, result.id.providerInstanceId, result.id.rawId, result.title)
-                    .apply { if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
-            )
+            SearchResultType.Track -> {
+                val provider = result.id.providerInstanceId
+                val intent = PlaybackIntents.playTrack(context, provider, result.id.rawId, result.title)
+                if (playback != null) {
+                    playback.play(provider, result.title) { it.playSong(provider, result.id.rawId, result.title) }
+                    intent.putExtra(PlaybackIntents.ALREADY_REQUESTED, true)
+                }
+                if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            }
         }
     }
 }

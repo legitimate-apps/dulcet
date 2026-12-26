@@ -8,6 +8,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.library.*
+import com.legitimateapps.dulcet.playback.PlaybackBinding
 import com.legitimateapps.dulcet.search.*
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
 import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
@@ -29,10 +30,8 @@ class PhoneLibraryDepthTest {
     private val account = SearchAccount("depth-account", server.url, "u", "p", true)
     private lateinit var session: LibrarySession
     private var album by mutableStateOf<String?>(null)
-    private val played = mutableListOf<List<String>>()
     private val actions = PhoneActions(openAlbum = { album = it }, openArtist = {}, back = { album = null },
-        playAlbum = { _, _, _ -> }, playArtist = { _, _, _ -> null },
-        playTracksFrom = { tracks, _, _, _ -> played += tracks.map { it.rawId } })
+        playAlbum = { _, _, _ -> }, playArtist = { _, _, _ -> null })
 
     @After fun close() {
         closeLibraryReader()
@@ -40,7 +39,7 @@ class PhoneLibraryDepthTest {
         context.deleteDatabase("dulcet.db")
     }
 
-    private fun host() {
+    private fun host(actions: PhoneActions = this.actions) {
         compose.setContent {
             MaterialTheme {
                 session = remember { LibrarySession(context, account, true) }
@@ -154,15 +153,22 @@ class PhoneLibraryDepthTest {
     }
 
     @Test fun songsShuffleRequestsTheWholeCatalogInsteadOfShufflingTheVisiblePage() {
-        host()
-        compose.onNodeWithTag("library.view.songs").performClick()
-        await("first song row") { exists("library.songs.track.0") }
-        assertTrue(server.requests("search3").any { it["query"] == "" })
-        compose.onNodeWithTag("library.songs.shuffleAll").performClick()
-        await("shuffled songs played") { played.isNotEmpty() }
-        assertEquals((1..8).map { "song-$it" }.toSet(), played.single().toSet())
-        assertTrue(server.requests("getRandomSongs").all { it["size"] == "500" })
-        assertTrue(server.requests("getRandomSongs").isNotEmpty())
+        val provider = account.providerInstanceId
+        server.songsByGenre = mapOf("Jazz" to checkNotNull(server.librarySongs))
+        server.holdStreams = true
+        AndroidPlaybackController(context, PlaybackEndpointAccount(provider, server.url, "u", "p", true)).use { player ->
+            val binding = PlaybackBinding().apply { bind(player) }
+            host(actions.copy(shuffleAll = { shuffle, title -> shuffle.start(binding, provider, title) {} }))
+            compose.onNodeWithTag("library.view.songs").performClick()
+            await("first song row") { exists("library.songs.track.0") }
+            assertTrue(server.requests("search3").any { it["query"] == "" })
+            compose.onNodeWithTag("library.songs.shuffleAll").performClick()
+            await("shuffled songs played") { player.state.value.queue.isNotEmpty() }
+            assertEquals((1..8).map { "song-$it" }.toSet(), player.state.value.queue.map { it.track.rawId }.toSet())
+            assertTrue(player.state.value.shuffle)
+            assertTrue(server.requests("getRandomSongs").all { it["size"] == "500" })
+            assertTrue(server.requests("getRandomSongs").isNotEmpty())
+        }
     }
 
     @Test fun anEmptyFilteredSongsListDoesNotOfferCatalogWideShuffleBesideShowAll() {
