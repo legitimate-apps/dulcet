@@ -46,7 +46,6 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
  */
 internal object ServiceWords {
     const val SPOTIFY_NETWORK = "To pair Spotify, your Spotify app and server must be on the same network."
-    const val TIDAL_CODE = "Enter this code at link.tidal.com. Dulcet continues automatically once you approve."
 
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         service == "qobuz" && step == "user" -> "Sign In to Qobuz"
@@ -73,7 +72,7 @@ internal object ServiceWords {
         step == "soloist_download" || step == "soloist_terms" -> "Leave this off to choose another player."
         step == "soloist_api_key" -> "Choose Generate API Key on Spotify's page and paste the key here."
         step == "soloist_repair" -> "If playback stopped working, pair again with the same Spotify account."
-        service == "tidal" && step == "device_login" -> TIDAL_CODE
+        service == "tidal" && step == "device_login" -> "Enter this code at link.tidal.com. Dulcet continues automatically once you approve."
         step == "device_login" -> "Check that ${ServiceKind.name(service)} shows this code"
         else -> plain(said)
     }
