@@ -34,6 +34,14 @@ struct MacSongTableTests {
         #expect(found("halo day").isEmpty)
     }
 
+    @Test func playFindsTheChosenSongInTheRowsNowShowing() {
+        let a = song("a", "First", nil, nil), b = song("b", "Second", nil, nil)
+        let selected = [a, b][1].id
+        #expect([b, a].row(of: selected, firstRow: 20) == 20)
+        #expect([b].row(of: selected, firstRow: 0) == 0)
+        #expect([a].row(of: selected, firstRow: 0) == nil)
+    }
+
     private func song(_ raw: String, _ title: String, _ artist: String?, _ album: String?) -> DulcetReaderItem {
         DulcetReaderItem(kind: "track", providerInstanceID: "server", rawID: raw, title: title, artistName: artist, artistRawID: nil,
                          albumTitle: album, albumRawID: nil, year: nil, genre: nil,

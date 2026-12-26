@@ -378,7 +378,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     private func row(of song: DulcetProviderItemID) -> Int? {
-        items.firstIndex { $0.id == song }.map { $0 + firstRow }
+        items.row(of: song, firstRow: firstRow)
     }
 
     fileprivate func show(_ window: DulcetLibraryWindow?, items: [DulcetReaderItem], wholeCount: Int?, order: DulcetSongsOrder?, typed: String,
@@ -458,7 +458,15 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
             if item.id == held?.id { heldRow = index + firstRow }
         }
         table.selectRowIndexes(selection, byExtendingSelection: false)
-        if selection.isEmpty { forgetSelection(of: selected) }
+        if selection.isEmpty {
+            forgetSelection(of: selected)
+        } else {
+            // Matching suppresses the delegate. A filter may have left only part of the selection.
+            Task { [weak self] in
+                guard let self, !isCovered, let row = store.songSelection.selected, selected.contains(row.song) else { return }
+                tellSelection()
+            }
+        }
         if let held, let heldRow {
             moveTop(to: table.rect(ofRow: heldRow).minY + held.offset)
         } else if startsOver {
@@ -654,14 +662,18 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     // MARK: Choosing and playing
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard !isMatching, let table else { return }
+        if !isMatching { tellSelection() }
+    }
+
+    private func tellSelection() {
+        guard let table else { return }
         guard let first = table.selectedRowIndexes.first, let song = item(at: first) else {
             store.songSelection.clear()
             return
         }
         store.songSelection.select(.init(song: song.id, index: first), menu: { [weak self] in
             // Read when asked for: a song's row can have changed since the click.
-            AnyView(self?.menu(for: self?.table?.selectedRowIndexes.compactMap { self?.item(at: $0) } ?? [], at: first))
+            AnyView(self?.menu(for: self?.table?.selectedRowIndexes.compactMap { self?.item(at: $0) } ?? []))
         }) { [weak self] in self?.playSelection() }
     }
 
@@ -814,9 +826,12 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: The menu
 
-    @ViewBuilder private func menu(for songs: [DulcetReaderItem], at row: Int) -> some View {
+    @ViewBuilder private func menu(for songs: [DulcetReaderItem]) -> some View {
         if let song = songs.first, songs.count == 1 {
-            DulcetMacSongMenu(song: song, onPlay: { [weak self] in self?.play(row) })
+            DulcetMacSongMenu(song: song) { [weak self] in
+                guard let self, let row = row(of: song.id), table?.selectedRowIndexes.contains(row) == true else { return }
+                play(row)
+            }
         } else {
             DulcetMacSongsMenu(songs: songs, sourceName: sourceName)
         }
@@ -830,7 +845,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         let songs = table.selectedRowIndexes.compactMap(item(at:))
         menuHost.rootView = AnyView(
             Color.clear.contentShape(Rectangle())
-                .contextMenu { menu(for: songs, at: row) }
+                .contextMenu { menu(for: songs) }
                 .dulcetSongShareHost(area: menuHost.convert(table.rect(ofRow: row), from: table))
                 .environment(store)
                 .dynamicTypeSize(dynamicTypeSize)
@@ -875,6 +890,10 @@ struct DulcetMacSongMenu: View {
 }
 
 extension [DulcetReaderItem] {
+    func row(of song: DulcetProviderItemID, firstRow: Int) -> Int? {
+        firstIndex { $0.id == song }.map { $0 + firstRow }
+    }
+
     var playableNow: [DulcetTrack] { filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack) }
 }
 
