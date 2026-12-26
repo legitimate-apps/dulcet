@@ -294,9 +294,9 @@ class PlaybackService : MediaLibraryService() {
             controller.playbackStartFailed()
         }
         lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
-        val surface = SessionSurfacePlayer(applicationContext, controller) {
-            if (libraryCallback?.selectingMusic() != true && pending == null && !controller.state.value.playWhenReady)
-                resumeQueue(controller)
+        val surface = SessionSurfacePlayer(applicationContext, controller) { entry ->
+            if (entry != null || (libraryCallback?.selectingMusic() != true && pending == null && !controller.state.value.playWhenReady))
+                resumeQueue(controller, entry)
         }.also { surfacePlayer = it }
         widgetMetadataListener = object : Player.Listener {
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -585,23 +585,20 @@ class PlaybackService : MediaLibraryService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun resumeQueue(controller: AndroidPlaybackController) {
+    private fun resumeQueue(controller: AndroidPlaybackController, entry: AndroidQueueEntry? = null) {
         serviceScope.launch {
             val start = PlaybackStart(this@PlaybackService, controller.providerInstanceId,
-                controller.state.value.resumeTitle(this@PlaybackService), coroutineContext.job)
+                entry?.track?.title ?: controller.state.value.resumeTitle(this@PlaybackService), coroutineContext.job)
             try {
-                promote(start, start.generation)
+                takeOver(start)
                 if (!start.job.isActive) return@launch
                 controller.openQueue {
                     openConnectionForSystemPlay()
-                    AndroidPlaybackController::play
+                    if (entry == null) AndroidPlaybackController::play else { player -> player.jumpTo(entry.queueEntryId) }
                 }
             } finally {
                 AndroidPlaybackController.finishChoice(start.job)
-                val opening = notice as? Opening
-                if (opening?.generation == start.generation) {
-                    if (controller.state.value.playWhenReady) handOver(opening) else restorePaused()
-                }
+                finish(start)
             }
         }
     }

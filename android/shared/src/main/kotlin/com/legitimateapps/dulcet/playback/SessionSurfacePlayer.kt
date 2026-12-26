@@ -14,7 +14,7 @@ import com.legitimateapps.dulcet.core.*
 internal class SessionSurfacePlayer(
     context: Context,
     private val controller: AndroidPlaybackController,
-    private val onPlayRequested: () -> Unit,
+    private val onPlayRequested: (AndroidQueueEntry?) -> Unit,
 ) : ForwardingSimpleBasePlayer(controller.sessionPlayer) {
     private val appContext = context.applicationContext
     private var lastState = controller.state.value
@@ -132,7 +132,7 @@ internal class SessionSurfacePlayer(
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         if (!playWhenReady) return super.handleSetPlayWhenReady(false)
-        onPlayRequested()
+        onPlayRequested(null)
         return Futures.immediateVoidFuture()
     }
 
@@ -145,7 +145,7 @@ internal class SessionSurfacePlayer(
                 if (lastState.seekable) return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
             else -> when {
                 mediaItemIndex != C.INDEX_UNSET && mediaItemIndex != windowCurrentIndex ->
-                    windowEntries.getOrNull(mediaItemIndex)?.let { controller.jumpTo(it.queueEntryId) }
+                    windowEntries.getOrNull(mediaItemIndex)?.let(onPlayRequested)
                 lastState.seekable -> controller.seek(if (positionMs == C.TIME_UNSET) 0L else positionMs)
             }
         }
