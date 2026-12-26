@@ -1845,6 +1845,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
 
+    private func endPosition(_ context: PlayerItemContext) -> TimeInterval {
+        // An item may run out before its declared duration. The group needs the point reached here.
+        if group != nil { return max(context.lastSampledPosition, finiteSeconds(context.item.currentTime()) ?? 0) }
+        return finiteSeconds(context.item.duration) ?? context.lastSampledPosition
+    }
+
     private func itemEnded(_ context: PlayerItemContext) {
         if current === context, !context.endEmitted {
             Self.log.notice("item ended position=\(context.lastSampledPosition, privacy: .public)")
@@ -1852,10 +1858,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         guard isActive(context), !context.endEmitted else { return }
         context.endEmitted = true
         context.cancelStartupRecovery()
-        // An item may run out before its declared duration. The group needs the point reached here.
-        let reached = max(context.lastSampledPosition, finiteSeconds(context.item.currentTime()) ?? 0)
-        let end = finiteSeconds(context.item.duration) ?? context.lastSampledPosition
-        emit(.endedNaturally(attemptID: context.plan.attemptID, finalPosition: group == nil ? end : reached))
+        emit(.endedNaturally(attemptID: context.plan.attemptID, finalPosition: endPosition(context)))
         updateSystemTransport(for: context, isPlaying: false)
         if current === context, let incoming = preloaded, incoming.loadingMix != nil,
            !incoming.failureEmitted, !incoming.waitingForRefresh {
@@ -2187,8 +2190,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             outgoing.cancelStartupRecovery()
             emit(.endedNaturally(
                 attemptID: outgoing.plan.attemptID,
-                finalPosition: retainingTail ? outgoing.lastSampledPosition :
-                    (finiteSeconds(outgoing.item.duration) ?? outgoing.lastSampledPosition)
+                finalPosition: retainingTail ? outgoing.lastSampledPosition : endPosition(outgoing)
             ))
         }
         crossfadeDuration = 0

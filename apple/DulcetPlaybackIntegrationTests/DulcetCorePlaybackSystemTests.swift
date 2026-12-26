@@ -2777,6 +2777,28 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// A quality change while the engine hands over to the preload must not discard it: the core
     /// holds the natural end for that preload, and discarding it would resume the held end and
     /// prepare the very track the engine is starting.
+    func testAnotherListenersEndLeavesThePreparedSongToTakeOver() async throws {
+        let fixture = try await previousFixture(index: 0)
+        let link = DulcetListenLink(me: UUID(), player: fixture.controller, token: "t", providerInstanceID: provider) { _ in [] }
+        XCTAssertTrue(link.begin(hosts: true) { _ in })
+        defer { link.stop() }
+        let session = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+        let first = DulcetPlaybackAttemptID(session.attemptId)
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        let next = try await fixture.waitForPreload(rawID: "b")
+        await fixture.waitFor { fixture.controller.listenPreparedName != nil }
+        let entry = try XCTUnwrap(link.queue.state.upcoming.first)
+        var other = DulcetListenQueue(me: UUID())
+        _ = other.receive(link.queue.state)
+        link.receive(try XCTUnwrap(other.perform(.go(leaving: 1, to: entry.id, playing: true, ended: true))))
+        XCTAssertEqual(fixture.controller.listenPreparedName, link.queue.state.audioName(entry.id))
+        fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
+        fixture.emit(.advancedToPreloaded(oldAttemptID: first, newAttemptID: next.attempt))
+        await fixture.waitFor { fixture.controller.preloadLog.contains("advanced") }
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.attemptId, next.attempt.rawValue)
+        XCTAssertEqual(link.queue.state.turn, 2)
+    }
+
     func testAQualityChangeDuringTheHandoverKeepsThePreloadTheEngineIsStarting() async throws {
         let fixture = makeFixture(tracks: ["a", "b", "c"], sourceContainer: .flac)
         let suite = "dulcet-quality-held-\(UUID().uuidString)"

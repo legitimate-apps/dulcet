@@ -90,6 +90,8 @@ struct DulcetScrobbleDeliveryReport: Equatable, Sendable {
 /// A gapless preload in flight (spec §12.8): registered in the core, then resolved, then held by
 /// the engine behind the current item until it reports `AdvancedToPreloaded`.
 private struct DulcetPreloadInFlight {
+    let entryID: String
+    let sharedName: String?
     let attemptID: String
     let sessionID: String
     let track: DulcetTrack
@@ -2116,6 +2118,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case let .moveEntries(ids, _): listenLink?.moved(ids.map(\.rawValue))
         default: listenLink?.queueChanged()
         }
+        listenRefreshPreload()
         return true
     }
 
@@ -2257,9 +2260,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let session = snapshot.currentSession, session.playbackSessionId == playbackSessionID {
             return listenLink.audioName(of: session.queueEntryId, next: false)
         }
-        let next = Int(snapshot.currentIndex) + 1
-        guard snapshot.entries.indices.contains(next) else { return nil }
-        return listenLink.audioName(of: snapshot.entries[next].queueEntryId, next: true)
+        return preload?.sessionID == playbackSessionID ? preload?.sharedName : nil
     }
 
     var listenRows: DulcetListenRows? {
@@ -2361,10 +2362,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         startShared(transition, plays: plays && !listenWaitsForPlay)
     }
 
+    var listenPreparedName: String? { preload?.inEngine == true ? preload?.sharedName : nil }
+
+    func listenRefreshPreload() {
+        guard let listenLink else { return }
+        if let preload, listenLink.audioName(of: preload.entryID, next: false) == preload.sharedName { return }
+        if let preload, listenLink.audioName(of: preload.entryID, next: true) != preload.sharedName {
+            discardPreload(preload, reason: "shared-order")
+        }
+        requestPreloadIfNeeded()
+    }
+
     func listenStepOut() {
         resetRouteRecovery()
         retireStart()
-        abandonPreload(reason: "listening-missing")
+        if let preload { discardPreload(preload, reason: "listening-missing") }
         execute(.stop(commandID: commandID("listening-missing")))
     }
 
@@ -2512,7 +2524,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         currentRemoteAttemptID = nil
         // Replacing the engine item also removes its preloaded item. The core discarded its
         // registration when it began this session.
-        abandonPreload(reason: "start")
+        if listenLink != nil { handleDiscardedPreload(preload?.attemptID) }
+        else { abandonPreload(reason: "start") }
         // A replacement retires the engine's artwork. A retry keeps its session (§12.1);
         // let the next attempt fetch artwork for that session again.
         cancelArtwork(sessionID: directive.playbackSessionId)
@@ -3174,7 +3187,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let listenLink, let current = transition.snapshot?.currentSession, current.attemptId == event.attemptID.rawValue {
             if case let .endedNaturally(attempt, position) = event, current.phase == "Stopped" {
                 let seconds = Double(absoluteMediaMilliseconds(position, attemptID: attempt)) / 1_000
-                publish(transition)
+                if !holdingForPreload { publish(transition) }
                 if current.durationMilliseconds > 0, seconds + 1 < Double(current.durationMilliseconds) / 1_000 {
                     listenLink.songFailed()
                 } else {
@@ -3243,6 +3256,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            let currentPreload = preload,
            currentPreload.attemptID == newAttemptID.rawValue {
             adopt(currentPreload)
+            listenLink?.preloadAdvanced()
         }
         if case let .playbackProgressBegan(attemptID, _, mediaPosition) = event,
            let session = transition.snapshot?.currentSession,
@@ -3792,7 +3806,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func requestPreloadIfNeeded() {
-        guard listenLink == nil, preload == nil, account != nil else { return }
+        guard preload == nil, account != nil else { return }
         if let until = preloadSuppressedUntil, routeRecoveryNow() < until { return }
         guard let snapshot = queueClient.snapshot().snapshot,
               let session = snapshot.currentSession,
@@ -3815,6 +3829,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard let directive = transition.preloadDirective else {
             preloadLookupRetry = nil
             preloadRetry = nil
+            return
+        }
+        if let listenLink, listenLink.audioName(of: directive.queueEntryId, next: true) == nil {
+            _ = queueClient.discardPreload(attemptId: directive.attemptId)
             return
         }
         let trackID = DulcetProviderItemID(providerInstanceID: directive.providerInstanceId, rawID: directive.rawId)
@@ -3895,6 +3913,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func prepareSuccessor(_ directive: ApplePlaybackStartDirectiveDto, track: DulcetTrack,
         sourceContainer: AudioContainer, session: String, checkedRate: Bool) {
         var inFlight = DulcetPreloadInFlight(
+            entryID: directive.queueEntryId,
+            sharedName: listenLink?.audioName(of: directive.queueEntryId, next: true),
             attemptID: directive.attemptId,
             sessionID: directive.playbackSessionId,
             track: track,

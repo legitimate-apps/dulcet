@@ -129,6 +129,13 @@ struct SoundCheckEngineTests {
         }
         try await waitUntil("the next song came apart", engine: both[1].engine) { plays(0) && plays(1) && apart() < 0.1 }
 
+        for (who, one) in both.enumerated() {
+            let outgoing = DulcetPlaybackAttemptID("b#2-\(who)")
+            #expect(one.events.snapshot.contains {
+                if case let .endedNaturally(id, reached) = $0 { id == outgoing && reached >= 5 } else { false }
+            })
+        }
+
         // One lets go of its song; the other doesn't notice.
         let pauses = both[0].events.snapshot.count { if case .paused = $0 { true } else { false } }
         _ = await execute(both[1].engine, .stop(commandID: .init("missing")))

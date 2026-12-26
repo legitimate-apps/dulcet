@@ -3027,8 +3027,10 @@ no audio passes between them.
 - **Choices.** Next and Previous follow the shared order. Concurrent skips leave a turn once. Every player follows
   the winning entry even on a tied turn. A pending move replays just the lifted entries before their destination.
 - **Songs.** A session token identifies the same server. Elsewhere match title, artist, album and length. A missing,
-  failed or short copy sits out until a playable song. A finish within a second of the expected end follows the shared successor. Group status,
-  the reason for waiting and Leave are available even with no local player item.
+  failed or short copy sits out until a playable song. Each device prepares the shared successor under the next
+  turn's name and drops it on a jump or change of successor. A finish within a second of the expected end lets
+  it take over. An end reported elsewhere allows two seconds for that handover here. Group status, the reason
+  for waiting and Leave are available even with no local player item.
 - **Afterwards.** Shared playback uses an in-memory queue bound to this account. List feeding, station paging,
   AutoPlay and crossfade rest. Leaving, switching accounts, session end or relaunch returns everyone to their own
   saved queue paused at its place, including shuffle, repeat, manual additions and the station cursor.

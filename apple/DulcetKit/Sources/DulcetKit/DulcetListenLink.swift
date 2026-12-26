@@ -37,6 +37,8 @@ public struct DulcetListenRows: Equatable, Sendable {
     func listenJump(to id: String, plays: Bool)
     /// Falls silent without stopping the others, until the next jump or start.
     func listenStepOut()
+    var listenPreparedName: String? { get }
+    func listenRefreshPreload()
     /// Puts the player under the session's coordinator.
     func listenBegin(_ link: any DulcetListenObserving, hosts: Bool, connect: @escaping @Sendable (AVPlayerPlaybackCoordinator) -> Void) -> Bool
     func listenEnd()
@@ -64,6 +66,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     func queueChanged()
     func moved(_ ids: [String])
     func songFailed()
+    func preloadAdvanced()
     func songEnded(at seconds: Double)
     /// The name of a song's audio on every device; nil for one that is only this device's.
     func audioName(of id: String, next: Bool) -> String?
@@ -73,6 +76,7 @@ public enum DulcetListenWait: Equatable, Sendable {
 @MainActor final class DulcetListenLink: DulcetListenObserving {
     /// Fewer shared songs ahead than this, and the rest of a long queue follows.
     static let refillsBelow = 50
+    static let endGrace = 2.0
 
     private(set) var queue: DulcetListenQueue
     /// The song everyone else hears now and this device doesn't have.
@@ -112,6 +116,7 @@ public enum DulcetListenWait: Equatable, Sendable {
     private var shownList = 0
     private var shownTurn = 0
     private var applying = false
+    private var awaitingName: String?
     private var failed: (id: String, turn: Int)?
 
     init(me: UUID, player: any DulcetListenPlaying, token: String, providerInstanceID: String,
@@ -180,6 +185,13 @@ public enum DulcetListenWait: Equatable, Sendable {
         advance(to: next, plays: true, ended: true)
     }
 
+    func preloadAdvanced() {
+        guard active, let rows = player?.listenRows, rows.current.map(shared) == queue.state.current else { return }
+        last = rows
+        shownTurn = queue.state.turn
+        show()
+    }
+
     var hasNext: Bool { !queue.state.upcoming.isEmpty }
     private var previous: DulcetListenEntry? {
         let state = queue.state
@@ -204,7 +216,10 @@ public enum DulcetListenWait: Equatable, Sendable {
 
     func audioName(of id: String, next: Bool) -> String? {
         let id = shared(id)
-        guard queue.state.entries.contains(where: { $0.id == id }) else { return nil }
+        if next {
+            guard waiting == nil, queue.state.upcoming.first?.id == id,
+                  player?.listenRows?.current.map(shared) == queue.state.current else { return nil }
+        } else if id != queue.state.current { return nil }
         return queue.state.audioName(id, next: next)
     }
 
@@ -309,8 +324,12 @@ public enum DulcetListenWait: Equatable, Sendable {
     private func perform(_ change: DulcetListenChange) {
         guard let state = queue.perform(change) else { return }
         everShared.formUnion(state.entries.map(\.id))
-        shownList = state.list
-        shownTurn = state.turn
+        switch change {
+        case .replace, .go:
+            shownList = state.list
+            shownTurn = state.turn
+        default: break
+        }
     }
 
     // MARK: From the others to here
@@ -326,9 +345,24 @@ public enum DulcetListenWait: Equatable, Sendable {
     }
 
     /// Brings this device's queue to the shared one.
-    private func show() {
+    private func show(afterGrace: Bool = false) {
         let state = queue.state
         guard active, let player, let current = state.current else { return }
+        let name = state.audioName(current)
+        if !afterGrace, state.ended, waiting == nil, shownList == state.list, shownTurn + 1 == state.turn,
+           player.listenPreparedName == name {
+            // The other player's end can arrive before our own handover. Give it time to finish.
+            guard awaitingName != name else { return }
+            awaitingName = name
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.endGrace))
+                guard let self, self.awaitingName == name else { return }
+                self.show(afterGrace: true)
+            }
+            return
+        }
+        awaitingName = nil
+        defer { player.listenRefreshPreload() }
         resolve(state.entries)
         if shownList != state.list { everShared = [] }
         everShared.formUnion(state.entries.map(\.id))

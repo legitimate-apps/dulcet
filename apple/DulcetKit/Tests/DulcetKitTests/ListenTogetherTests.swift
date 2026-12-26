@@ -271,6 +271,8 @@ import Testing
         var listenRows: DulcetListenRows?
         var own: DulcetListenRows?
         var starts = 0
+        var listenPreparedName: String?
+        func listenRefreshPreload() {}
         init(rows: DulcetListenRows) { listenRows = rows }
         func listenStart(_ tracks: [DulcetTrack], at index: Int, plays: Bool, named: ([String]) -> Void) {
             starts += 1
