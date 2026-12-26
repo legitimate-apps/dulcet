@@ -82,7 +82,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         val found = find(id, user) ?: return null
         val source = found.source
         val key = source?.let(::key) ?: return if (found.ofPlaylist) null else Original("placeholder", { null }, { placeholder(null) })
-        return Original(key, { onPictureRead?.invoke(); loadWithSource(source)?.let { it.image to !it.substitute } }, { (source as? Source.Several)?.covers?.firstNotNullOfOrNull { picture(it, null)?.first } ?: placeholder(null) })
+        return Original(key, { onPictureRead?.invoke(); loadWithSource(source)?.let { it.image to !it.substitute } }, { (source as? Source.Several)?.covers?.firstNotNullOfOrNull { picture(it, null) } ?: placeholder(null) })
     }
 
     /** Names the picture as it is now; null when its file is gone. */
@@ -178,15 +178,13 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     /** null means the id names nothing at all (error 70); a known item without art gets a placeholder. */
     fun image(id: String, size: Int?, user: com.legitimateapps.dulcet.server.auth.User? = null): Image? {
         val (source, cacheSeconds) = find(id, user, sized = size != null && bucketSize(size) > 0) ?: return null
-        source?.let { picture(it, size) }?.let { (image, substitute) ->
-            return image.cachedFor(if (substitute) FALLBACK_CACHE_SECONDS else cacheSeconds)
-        }
+        source?.let { picture(it, size, cacheSeconds) }?.let { return it }
         if (source !is Source.Several) return placeholder(size).cachedFor(cacheSeconds)
         // Until all covers of a playlist have been read it shows the first that can be, and clients ask again soon.
-        return (source.covers.firstNotNullOfOrNull { picture(it, size)?.first } ?: placeholder(size)).cachedFor(STAND_IN_CACHE_SECONDS)
+        return (source.covers.firstNotNullOfOrNull { picture(it, size) } ?: placeholder(size)).cachedFor(STAND_IN_CACHE_SECONDS)
     }
 
-    private fun picture(source: Source, size: Int?): Pair<Image, Boolean>? {
+    private fun picture(source: Source, size: Int?, cacheSeconds: Long? = null): Image? {
         val bucket = size?.let(::bucketSize) ?: 0
         val scanned = if (bucket <= 0) null else {
             val files = mutableMapOf<String, Source>()
@@ -194,7 +192,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             scannedKey(source, files)?.takeUnless { files.keys.any { it in checks.changed } }?.also { stamp ->
                 finished(variant(stamp, bucket))?.let { image ->
                     for ((key, file) in files) checks.later(key) { different(file, key) }
-                    return image to false
+                    return image.cachedFor(cacheSeconds?.coerceAtMost(600L) ?: 600L)
                 }
             }
         }
@@ -205,7 +203,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             loaded.substitute -> shrunk(loaded.image, bucket)
             else -> resized(loaded.source, loaded.image, bucket, verified?.takeIf { key(loaded.source) == it })
         }
-        return image to loaded.substitute
+        return image.cachedFor(if (loaded.substitute) FALLBACK_CACHE_SECONDS else cacheSeconds)
     }
 
     private fun scannedKey(source: Source, files: MutableMap<String, Source>): String? {

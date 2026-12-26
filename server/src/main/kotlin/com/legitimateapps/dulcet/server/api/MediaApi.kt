@@ -10,6 +10,7 @@ import com.legitimateapps.dulcet.server.media.Mp3Layout
 import com.legitimateapps.dulcet.server.media.transcodeFile
 import com.legitimateapps.dulcet.server.media.transcodeKey
 import com.legitimateapps.dulcet.server.media.transcodeStamp
+import com.legitimateapps.dulcet.server.v1.hash
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
@@ -176,9 +177,12 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             val image = withContext(Dispatchers.IO) {
                 com.legitimateapps.dulcet.server.streaming.ServiceKind.symbol(id)?.let { com.legitimateapps.dulcet.server.media.Image(it, "image/png") } ?: if (ctx.serviceSongs.isId(id) || ctx.serviceSongs.isShown(call.user.id, id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
             } ?: throw SubsonicError.notFound("Artwork")
-            // An artist's stand-in for a photo the Connections layer may still supply is kept briefly, not for years.
+            val tag = "\"${hash(image.bytes)}\""
+            call.ktor.response.headers.append(HttpHeaders.ETag, tag)
             call.ktor.response.headers.append(HttpHeaders.CacheControl, "private, max-age=${image.cacheSeconds ?: 315360000}")
-            call.ktor.respond(ByteContent(image.bytes, ContentType.parse(image.contentType)))
+            if (call.ktor.request.headers[HttpHeaders.IfNoneMatch]?.split(',')?.map(String::trim)?.any { it == tag || it == "W/$tag" || it == "*" } == true)
+                call.ktor.respond(HttpStatusCode.NotModified)
+            else call.ktor.respond(ByteContent(image.bytes, ContentType.parse(image.contentType)))
             Reply.Handled
         },
         "getTranscodeDecision" to handler@{ call ->
