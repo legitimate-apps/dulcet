@@ -779,6 +779,9 @@ public final class DulcetPresentationStore {
         accountPassword = initialSnapshot.accountForm.password
         accountAllowLocalHTTP = initialSnapshot.accountForm.allowLocalHTTP
 
+        (source as? DulcetAccountDataSource)?.onQueueRemoved = { [weak self] id in
+            if self?.queueFeeder.provider == id { self?.queueFeeder.stop() }
+        }
         source.setSnapshotHandler { [weak self] snapshot in
             self?.receive(snapshot)
         }
@@ -956,6 +959,19 @@ public final class DulcetPresentationStore {
         }
     }
 
+    func fillIn(_ request: DulcetAccountConnectRequest) {
+        accountServerURL = request.serverURL
+        accountUsername = request.username
+        accountPassword = request.password
+        accountAllowLocalHTTP = request.allowLocalHTTP
+        (source as? any DulcetSavedServerManaging)?.resetPasswordEntry()
+    }
+
+    func submitDemo(_ request: DulcetAccountConnectRequest) {
+        // Keep the previous form intact in the submission snapshot in case the guest cancels.
+        source.send(.submitAccountConnection(request))
+    }
+
     public func submitAccountConnection() {
         source.send(.submitAccountConnection(accountFormRequest))
     }
@@ -1016,8 +1032,12 @@ public final class DulcetPresentationStore {
         source.send(.setSleepTimer(choice))
     }
 
+    func retryAccountRemoval() {
+        guard snapshot.accountRemoval == .failed else { return }
+        if (source as? any DulcetSavedServerManaging)?.retryFailedReplacement() != true { removeAccount() }
+    }
+
     public func removeAccount() {
-        if (source as? any DulcetSavedServerManaging)?.retryFailedReplacement() == true { return }
         signOutOffer = nil
         signOutOfferSequence += 1
         let attempt = signOutOfferSequence
@@ -1075,11 +1095,10 @@ public final class DulcetPresentationStore {
     var demosBegun = 0
 
     /// Leaves the demo. A guest is asked nothing: what they changed there goes with the demo.
-    func leaveDemo() {
+    func leaveDemo(opening form: DulcetAccountConnectRequest? = nil) {
         guard isDemoGuest else { return }
         dismissSignOutOffer()
-        signOutOwner = signOutAccountID
-        removeAccountNow(discarding: nil)
+        (source as? any DulcetSavedServerManaging)?.leaveDemo(opening: form)
     }
 
     /// Sends the unsent changes, then signs out once none are left. If the server cannot be
@@ -1716,7 +1735,10 @@ public final class DulcetPresentationStore {
     }
 
     private func receive(_ snapshot: DulcetSnapshot) {
-        if snapshot.accountRemoval == .removing, storedSnapshot.accountRemoval != .removing { queueFeeder.stop() }
+        if snapshot.accountRemoval == .removing, storedSnapshot.accountRemoval != .removing,
+           (source as? DulcetAccountDataSource)?.removingActiveAccount == true {
+            queueFeeder.pause()
+        }
         if signOutOffer != nil, signOutOwner != signOutAccountID { dismissSignOutOffer() }
         if Self.isPlaybackTick(snapshot, after: storedSnapshot) {
             withMutation(keyPath: \.playbackElapsed) { storedSnapshot = snapshot }
@@ -1771,7 +1793,12 @@ public final class DulcetPresentationStore {
     }
 
     private func feedQueue() {
-        guard queueFeeder.isFed, let session = librarySession else { return }
+        guard queueFeeder.isFed, let session = librarySession,
+              (source as? DulcetAccountDataSource)?.removingActiveAccount != true else { return }
+        if session.account?.providerInstanceID != queueFeeder.provider {
+            queueFeeder.pause()
+            return
+        }
         let playing = storedSnapshot.nowPlaying
         let entries = playing?.queueEntries ?? []
         let index = playing?.currentEntryIndex.flatMap { entries.indices.contains($0) ? $0 : nil }

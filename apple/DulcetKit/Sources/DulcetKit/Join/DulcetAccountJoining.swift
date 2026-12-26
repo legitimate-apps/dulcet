@@ -1,15 +1,6 @@
 #if os(macOS) || os(iOS) || os(tvOS)
 import SwiftUI
 
-extension DulcetPresentationStore {
-    func fillIn(_ request: DulcetAccountConnectRequest) {
-        accountServerURL = request.serverURL
-        accountUsername = request.username
-        accountPassword = request.password
-        accountAllowLocalHTTP = request.allowLocalHTTP
-    }
-}
-
 /// What joining needs from the account page: the way on from a device that got in, the questions, and on a Mac its sheets.
 struct DulcetAccountJoining: ViewModifier {
     let store: DulcetPresentationStore
@@ -69,7 +60,16 @@ struct DulcetAccountJoining: ViewModifier {
                 }
             }
             .alert(DulcetStrings.joinYourServer, isPresented: Binding(get: { isHere && model.offered != nil }, set: { if !$0 { model.offered = nil } }), presenting: model.offered) { account in
-                Button(DulcetStrings.joinYourServerYes) { if account.isAnother { store.addServer() }; store.fillIn(account.request); askForRest() }
+                Button(DulcetStrings.joinYourServerYes) {
+                    if store.isDemoGuest {
+                        store.leaveDemo(opening: account.request)
+                        // A guest still connecting may have only cancelled its attempt.
+                        guard store.snapshot.accountRemoval == .idle, !store.isDemoGuest else { return }
+                    }
+                    if account.isAnother { store.addServer() }
+                    store.fillIn(account.request)
+                    askForRest()
+                }
                 Button(DulcetStrings.joinNo, role: .cancel) {}
             } message: { Text($0.request.serverURL) }
             .onChange(of: model.linkedServer, initial: true) { _, address in

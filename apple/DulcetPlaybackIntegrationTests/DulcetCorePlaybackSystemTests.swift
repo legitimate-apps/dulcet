@@ -2817,6 +2817,37 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "preload" }?.container, .mp3)
     }
 
+    func testFirstUnlockRestoresOnlySettingsLeftAloneSinceLaunch() throws {
+        let suite = "dulcet.tests.unlock.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        for changed in [false, true] {
+            defaults.removePersistentDomain(forName: suite)
+            let streaming = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+            let quality = DulcetCoreDownloadQuality(defaults: defaults)
+            let downloads = DulcetCoreDownloadController(databaseName: suite, downloadRootURL: root,
+                                                         sessionConfiguration: .ephemeral, defaults: defaults)
+            if changed {
+                streaming.setPreference(.init(unmetered: .original, metered: .kbps96))
+                quality.setQuality(.kbps256)
+                downloads.setAutomaticDownloadsOnCellular(false)
+            }
+            defaults.set("unmetered=original;metered=128", forKey: DulcetCoreStreamingQuality.defaultsKey)
+            defaults.set("192", forKey: DulcetCoreDownloadQuality.defaultsKey)
+            defaults.set(true, forKey: "dulcet.offline.automaticDownloadsOnCellular")
+            streaming.restorePreference()
+            quality.restoreQuality()
+            downloads.restoreDownloadSettings()
+            XCTAssertEqual(streaming.preference, .init(unmetered: .original, metered: changed ? .kbps96 : .kbps128))
+            XCTAssertEqual(quality.quality, changed ? .kbps256 : .kbps192)
+            XCTAssertEqual(downloads.automaticDownloadsOnCellular, !changed)
+        }
+    }
+
     func testAutomaticIsOnlyTheAppleDefaultForAnUnsavedDevice() throws {
         let suite = "dulcet.tests.quality.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

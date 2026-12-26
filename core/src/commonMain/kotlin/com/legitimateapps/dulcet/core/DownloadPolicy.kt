@@ -403,13 +403,13 @@ internal class DownloadPolicyEngine(
         val rowsById = rows.associateBy(DownloadRecord::downloadId)
         if (keepsResumeDataInFiles) {
             val kept = files.resumeDataIds()
-            val marked = allRows.filter { it.platformResumeData != null }
+            val marked = rows.filter { it.platformResumeData != null }
             // A mark without its file or past its age, or the data itself, which versions before this one kept in the database.
             marked.filter {
                 it.downloadId !in kept || it.receivedBytesKept == null ||
                     (wallClockMilliseconds != null && it.resumeDataIsTooOld(wallClockMilliseconds))
             }.forEach { forgetResumeData(it.downloadId) }
-            (kept - marked.mapTo(mutableSetOf(), DownloadRecord::downloadId)).forEach(files::deleteResumeData)
+            (kept - inactiveIds - marked.mapTo(mutableSetOf(), DownloadRecord::downloadId)).forEach(files::deleteResumeData)
         }
         val activeTaskIds = outstandingTasks.map(OutstandingDownloadTask::downloadId).toSet()
         val cancel = activeTaskIds.filterTo(mutableSetOf()) { it !in rowsById && it !in inactiveIds }
@@ -1220,23 +1220,15 @@ internal class DownloadPolicyEngine(
     /**
      * Deletes every durable artifact owned by one account.
      *
-     * File deletion intentionally precedes the database transaction. If the process stops between
-     * the two phases, the rows retain enough identity to retry the idempotent removal on relaunch;
-     * deleting the rows first would orphan private media with no durable owner.
+     * Commit the rows together before unlinking anything. A rollback leaves every song
+     * playable, and the launch sweep can finish any unlinks interrupted after commit.
      */
     fun removeAccountData(serverId: String, timeout: Duration = Duration.INFINITE) {
-        // Never abandon a writer to race a reopened account. Stop between files or roll back
-        // the transaction; once it commits there is no timeout left to report.
         val started = TimeSource.Monotonic.markNow()
         OwnershipBindingProbe.record("removeAccountData")
         require(serverId.isNotBlank())
         requireMediaBinding(serverId)
         val rows = store.forServer(serverId)
-        rows.forEach { row ->
-            check(started.elapsedNow() < timeout)
-            files.deleteTemporary(row)
-            files.deleteDestination(row)
-        }
         check(started.elapsedNow() < timeout)
         val queries = database.serverDataQueries
         database.transaction {
@@ -1268,15 +1260,23 @@ internal class DownloadPolicyEngine(
             queries.deleteSyncGenerationsForServer(serverId)
             queries.deleteSeenCacheForServer(serverId)
             check(queries.countRowsForServer(serverId).executeAsOne().sum == 0L)
-            check(started.elapsedNow() < timeout)
         }
         ConnectionRouteRegistry.forget(serverId)
+        rows.forEach(files::deleteRetired)
+    }
+
+    fun sweepRetiredFiles() {
+        val listed = files.listFiles().filter { it.name.startsWith("download:") && !it.name.endsWith(".tmp") }
+        if (listed.isEmpty()) return
+        val named = database.downloadsQueries.selectDownloadFileNames().executeAsList()
+            .map { DownloadId(it.download_id) to it.file_relative_path }
+        files.deleteUnnamed(listed, named, bestEffort = true)
     }
 
     /**
      * Removes one download at the person's request (§14.6: a complete explicit download is evicted
-     * only by explicit user action or account removal). Files go first, then the row, for the
-     * reason [removeAccountData] gives: a crash between the two leaves a row that names nothing,
+     * only by explicit user action or account removal). Files go first, then the row:
+     * a crash between the two leaves a row that names nothing,
      * which the next relaunch reconciliation marks interrupted, never a file with no owner. Returns
      * the removed row, or null when there was none. An executor still writing the row's temporary
      * file afterwards writes under a name no row gives, which the launch sweep deletes (§14.5).
@@ -1628,6 +1628,18 @@ internal class DownloadFileStore(
         if (!row.identity.isTranscoded) fileSystem.delete(mixPath(row), mustExist = false)
     }
 
+    private fun tryDelete(path: Path): Boolean = try {
+        fileSystem.delete(path, mustExist = false)
+        true
+    } catch (_: IOException) { false }
+
+    fun deleteRetired(row: DownloadRecord) {
+        tryDelete(temporaryPath(row))
+        tryDelete(resumeDataPath(row.downloadId))
+        if (!row.identity.isTranscoded) tryDelete(mixPath(row))
+        tryDelete(destinationPath(row))
+    }
+
     fun deleteDestination(row: DownloadRecord) {
         deleteMix(row)
         fileSystem.delete(destinationPath(row), mustExist = false)
@@ -1643,11 +1655,12 @@ internal class DownloadFileStore(
      * file, and returns how many it deleted. [listed] must be taken BEFORE [named] is read: a row is
      * written before any of its files, so a file listed first whose row appears meanwhile is named.
      */
-    fun deleteUnnamed(listed: List<Path>, named: List<Pair<DownloadId, String>>): Int {
+    fun deleteUnnamed(listed: List<Path>, named: List<Pair<DownloadId, String>>, bestEffort: Boolean = false): Int {
         val kept = named.flatMapTo(mutableSetOf()) { (id, relativePath) ->
-            listOf(root / relativePath, root / "$relativePath.atmos.m4a", temporaryRoot / "${id.value}.partial")
+            listOf(root / relativePath, root / "$relativePath.atmos.m4a", temporaryRoot / "${id.value}.partial", resumeDataPath(id))
         }
         val unnamed = listed.filter { it !in kept }
+        if (bestEffort) return unnamed.count(::tryDelete)
         unnamed.forEach { fileSystem.delete(it, mustExist = false) }
         return unnamed.size
     }

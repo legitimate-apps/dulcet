@@ -118,6 +118,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private let defaults: UserDefaults
     private static let automaticDownloadsOnCellularKey = "dulcet.offline.automaticDownloadsOnCellular"
     private static let framingCutOffCountsKey = "dulcet.offline.framingCutOffCounts"
+    private var choseCellular = false
     private(set) var automaticDownloadsOnCellular: Bool
     private(set) var networkExpensiveOrConstrained: Bool
     private var account: DulcetPlaybackAccount?
@@ -209,7 +210,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var backgroundEventsWaitTask: Task<Void, Never>?
     private var pendingFramingValidations = 0
     private static let backgroundFramingWaitLimit: Duration = .seconds(25)
-    private var framingCutOffCounts: [String: Int] = [:]
+    private var changedFramingCounts = false
+    private var framingCutOffCounts: [String: Int] = [:] { didSet { changedFramingCounts = true } }
     #if os(iOS)
     nonisolated(unsafe) private var appLifecycleObservers: [any NSObjectProtocol] = []
     #endif
@@ -548,8 +550,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         )
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
+        let databaseName = productionDatabaseName
+        Task.detached(priority: .utility) {
+            AppleMediaBindingClient.shared.sweepRetiredFiles(databaseName: databaseName, downloadRootPath: root.path)
+        }
         return Self(
-            databaseName: productionDatabaseName,
+            databaseName: databaseName,
             downloadRootURL: root,
             sessionConfiguration: configuration
         )
@@ -1330,7 +1336,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
+    func restoreDownloadSettings() {
+        if !choseCellular {
+            automaticDownloadsOnCellular = defaults.bool(forKey: Self.automaticDownloadsOnCellularKey)
+        }
+        if !changedFramingCounts {
+            framingCutOffCounts = defaults.dictionary(forKey: Self.framingCutOffCountsKey) as? [String: Int] ?? [:]
+        }
+    }
+
     func setAutomaticDownloadsOnCellular(_ enabled: Bool) {
+        choseCellular = true
         guard automaticDownloadsOnCellular != enabled else { return }
         let wasAllowed = allowAutomaticDownloadsOnCurrentNetwork
         cancelMixes()

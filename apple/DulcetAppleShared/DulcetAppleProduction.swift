@@ -173,6 +173,11 @@ enum DulcetAppleProduction {
         // One Dolby Atmos setting: Settings writes it, playback decides each song from it (§29.4).
         let dolbyAtmos = DulcetCoreDolbyAtmos()
         playbackController.dolbyAtmos = dolbyAtmos
+        (credentialStore as? DulcetKeychainCredentialStore)?.trackReplacements(mark: { old, id in
+            AppleMediaBindingClient.shared.markReplacement(databaseName: databaseName, providerInstanceId: old, replacement: id)
+        }, read: { old in
+            AppleMediaBindingClient.shared.pendingReplacement(databaseName: databaseName, providerInstanceId: old)
+        })
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
         _ = connections.restore()
         connections.restoreOtherSavedLater()
@@ -399,6 +404,16 @@ enum DulcetAppleProduction {
         store.onPendingPlaybackChoice = { [weak playbackController] in playbackController?.stopWaitingForAutoplay() }
         DulcetSystemActions.shared.store = store
         store.keepQueueGoing(in: .standard)
+        accountSource.onProtectedDataAvailable = { [weak store] in
+            streamingQuality.restorePreference()
+            store?.streamingQualitySetting = streamingQuality
+            #if os(macOS) || os(iOS)
+            downloadQuality.restoreQuality()
+            store?.downloadQualitySetting = downloadQuality
+            (downloads as? DulcetCoreDownloadController)?.restoreDownloadSettings()
+            #endif
+            store?.keepQueueGoing(in: .standard)
+        }
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections

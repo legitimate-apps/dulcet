@@ -424,6 +424,32 @@ class DownloadPolicyTest {
     }
 
     @Test
+    fun failedUnlinkLeavesOnlyThatFileForNextLaunch() {
+        var blocked: Path? = null
+        withFixture(object : ForwardingFileSystem(FileSystem.SYSTEM) {
+            override fun delete(path: Path, mustExist: Boolean) {
+                if (path == blocked) throw okio.IOException("busy")
+                super.delete(path, mustExist)
+            }
+        }) { fixture ->
+            fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+            val row = fixture.engine.enqueue(request())
+            val partial = fixture.files.temporaryPath(row)
+            val destination = fixture.files.destinationPath(row)
+            FileSystem.SYSTEM.write(partial) { write(MP3_BYTES) }
+            FileSystem.SYSTEM.write(destination) { write(MP3_BYTES) }
+            blocked = partial
+            fixture.engine.removeAccountData(SERVER_ID)
+            assertNull(fixture.engine.record(row.downloadId))
+            assertFalse(FileSystem.SYSTEM.exists(destination))
+            assertTrue(FileSystem.SYSTEM.exists(partial))
+            blocked = null
+            fixture.engine.sweepRetiredFiles()
+            assertFalse(FileSystem.SYSTEM.exists(partial))
+        }
+    }
+
+    @Test
     fun accountRemovalDeletesOwnedMediaAndEveryServerScopedDatabaseRow() = withFixture { fixture ->
         fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L, OTHER_SERVER_ID to 1L))
         val completed = fixture.engine.enqueue(request())

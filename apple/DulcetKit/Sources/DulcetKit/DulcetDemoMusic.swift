@@ -58,8 +58,7 @@ extension DulcetPresentationStore {
         let guest = try await DulcetDemoMusic.newGuest()
         // Somebody may have signed in to their own server in the meantime.
         guard !Task.isCancelled, canStartDemo else { return }
-        fillIn(DulcetAccountConnectRequest(serverURL: DulcetDemoMusic.serverURL, username: guest.username, password: guest.password, allowLocalHTTP: false))
-        submitAccountConnection()
+        submitDemo(.init(serverURL: DulcetDemoMusic.serverURL, username: guest.username, password: guest.password, allowLocalHTTP: false))
         while true {
             try? await Task.sleep(for: .milliseconds(100))
             switch snapshot.accountConnection {

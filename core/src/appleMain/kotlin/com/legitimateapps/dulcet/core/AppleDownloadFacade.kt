@@ -243,6 +243,10 @@ public object AppleMediaBindingClient {
         } finally { opened.close() }
     } catch (_: Throwable) { -1L }
 
+    public fun sweepRetiredFiles(databaseName: String, downloadRootPath: String) {
+        withPolicy(databaseName, downloadRootPath) { it.sweepRetiredFiles(); true }
+    }
+
     /** The caller retires playback and every writer before invoking this account-scoped removal. */
     public fun removeAccountData(databaseName: String, downloadRootPath: String, providerInstanceId: String,
         timeoutMillis: Long): Boolean = withPolicy(databaseName, downloadRootPath) { policy ->
@@ -267,6 +271,22 @@ public object AppleMediaBindingClient {
         }
         finally { opened.close() }
     } catch (_: Throwable) { false }
+
+    public fun markReplacement(databaseName: String, providerInstanceId: String, replacement: String): Boolean = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try {
+            opened.database.libraryDepthQueries.putEntry(providerInstanceId, SERVER_IDENTITY_CATEGORY, "replacement", replacement, 0)
+            true
+        } finally { opened.close() }
+    } catch (_: Throwable) { false }
+
+    public fun pendingReplacement(databaseName: String, providerInstanceId: String): String? = try {
+        val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
+        try {
+            opened.database.libraryDepthQueries.selectEntry(providerInstanceId, SERVER_IDENTITY_CATEGORY, "replacement")
+                .executeAsOneOrNull().orEmpty()
+        } finally { opened.close() }
+    } catch (_: Throwable) { null }
 
     public fun acceptedServerIdentity(databaseName: String, providerInstanceId: String): String? = try {
         val opened = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
@@ -336,7 +356,10 @@ public object AppleMediaBindingClient {
         try {
             action(DownloadPolicyEngine(opened.database, DownloadFileStore(downloadRootPath, okio.FileSystem.SYSTEM),
                 keepsResumeDataInFiles = true))
-        } finally { opened.close() }
+        } finally {
+            // A close error cannot undo a committed account removal.
+            runCatching { opened.close() }
+        }
     } catch (_: Throwable) { false }
 }
 

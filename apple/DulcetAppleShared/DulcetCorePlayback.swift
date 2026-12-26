@@ -531,6 +531,7 @@ extension DulcetPlaybackFailure {
 final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     static let defaultsKey = "dulcet.streamingQuality"
 
+    private var chosePreference = false
     private let policy = StreamingQualityPolicy(
         preference: StreamingQualityPreference(unmetered: .automatic, metered: .automatic)
     )
@@ -547,11 +548,16 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     init(defaults: UserDefaults = .standard, monitorsNetwork: Bool = true) {
         self.defaults = defaults
         monitor = monitorsNetwork ? NWPathMonitor() : nil
+        restorePreference()
+        startMonitoring()
+    }
+
+    func restorePreference() {
+        guard !chosePreference else { return }
         // A saved Original is explicit, including when only the other field was changed.
         if let stored = defaults.string(forKey: Self.defaultsKey) {
-            _ = policy.restore(stored: stored)
+            if policy.restore(stored: stored) { onQualityChange?() }
         }
-        startMonitoring()
     }
 
     deinit {
@@ -570,6 +576,7 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     }
 
     func setPreference(_ preference: DulcetStreamingQualityPreference) {
+        chosePreference = true
         let changed = policy.setPreference(preference: StreamingQualityPreference(
             unmetered: Self.core(preference.unmetered),
             metered: Self.core(preference.metered)
@@ -631,19 +638,26 @@ final class DulcetCoreDownloadQuality: DulcetDownloadQualitySetting {
     static let defaultsKey = "dulcet.downloadQuality"
 
     private let defaults: UserDefaults
-    private(set) var quality: DulcetDownloadQuality
+    private var choseQuality = false
+    private(set) var quality: DulcetDownloadQuality = .original
     /// Called when the person changes the download quality.
     var onQualityChange: (@MainActor (DulcetDownloadQuality) -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        restoreQuality()
+    }
+
+    func restoreQuality() {
+        guard !choseQuality else { return }
         let decoded = DownloadQuality.Companion.shared.decode(stored: defaults.string(forKey: Self.defaultsKey))
-        self.quality = Self.presentation(decoded)
+        quality = Self.presentation(decoded)
     }
 
     var coreQuality: DownloadQuality { Self.core(quality) }
 
     func setQuality(_ quality: DulcetDownloadQuality) {
+        choseQuality = true
         let changed = self.quality != quality
         self.quality = quality
         defaults.set(Self.core(quality).wireName, forKey: Self.defaultsKey)
