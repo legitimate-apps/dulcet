@@ -1000,11 +1000,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         case let .preloadNext(commandID, plan):
             preload(plan, commandID: commandID, completion: completion)
         case let .discardPreloaded(commandID, attemptID):
-            guard let preloaded, preloaded.plan.attemptID == attemptID else {
+            if let preloaded, preloaded.plan.attemptID == attemptID {
+                discardPreloadedItem(preloaded)
+            } else if current?.plan.attemptID == attemptID {
+                // The queue discarded this song before it heard of the advance. The outgoing
+                // end already sent will start whatever now follows it, if anything.
+                stop(reason: .user, withdrawsSystemEntry: .afterHandover)
+            } else {
                 completion(.rejected(commandID: commandID, reason: .invalidState))
                 return
             }
-            discardPreloadedItem(preloaded)
             completion(.completed(commandID: commandID, result: .withoutData))
         case let .takeOverPreloaded(commandID, attemptID):
             // The end came first. The command only repeats what has happened.
