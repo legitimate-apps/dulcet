@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -357,8 +358,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val ending = Mutex()
         /** How it ended, `done` or `failed`; kept for whoever asks once more. */
         @Volatile var over: JsonObject? = null
-        fun failed(reason: String?) = j("id" to id, "service" to service, "type" to "failed",
-            "error" to (ServiceWords.error(service, reason) ?: "The sign-in was not finished.")).also { over = it }
+        val expired get() = System.currentTimeMillis() - began >= FLOW_MILLIS
+        @Synchronized fun end(result: JsonObject) = over ?: result.also { over = it }
         /** Since when Music Assistant answers questions about it with nothing but errors, 0 while it knows it. */
         @Volatile var lost = 0L
         /** `failed` once that has gone on too long for a passing error. */
@@ -366,12 +367,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     }
     private val flows = ConcurrentHashMap<String, Flow>()
 
-    private fun flow(userId: String, id: String) = flows[id]?.takeIf { it.userId == userId } ?: throw SubsonicError.notFound("Connection")
+    private fun flow(userId: String, id: String) = flows[id]?.takeIf { it.userId == userId }?.also { if (it.expired) stop(it, "timed_out") } ?: throw SubsonicError.notFound("Connection")
 
     /** Begins to connect [service] and answers with its first step. [origin] is this server as the person's device reaches it. */
     suspend fun connect(userId: String, service: String, origin: String): JsonObject {
         if (service !in OFFERED && service !in further) throw SubsonicError.notFound("Service")
-        flows.values.removeIf { System.currentTimeMillis() - it.began > FLOW_MILLIS }
         for (earlier in flows.values.filter { it.userId == userId }) attempt("an earlier connection was not given up") { cancel(userId, earlier.id) }
         // One whose sign-in stopped working gets a new sign-in and keeps its place; whoever gives up halfway has lost nothing.
         val stale = of(userId).firstOrNull { it.own && it.service == service && !it.working }?.instance
@@ -382,6 +382,11 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         val flow = Flow(step.text("flow_id").orEmpty(), userId, service, owned(userId))
         if (flow.id.isNotEmpty()) {
             flows[flow.id] = flow
+            scope.launch {
+                delay(FLOW_MILLIS)
+                stop(flow, "timed_out")
+                flows.remove(flow.id, flow)
+            }
             var events: WebSocket? = null
             if (step.text("type") !in setOf("finish", "abort")) attempt("a sign-in could not be followed by its events") { events = listen(flow) }
             watch(flow).invokeOnCompletion { events?.abort() }
@@ -409,7 +414,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     if (event?.text("message_id") == "auth") signedIn.complete((event["result"] as? JsonObject)?.text("authenticated") == "true")
                     if (event?.text("event") == "setup_flow_updated" && event.text("object_id") == flow.id) {
                         val step = event["data"] as? JsonObject
-                        if (step?.text("type") == "abort" && flow.over == null) flow.failed(step.text("reason"))
+                        if (step?.text("type") == "abort") stop(flow, step.text("reason"), closed = true)
                     }
                 }
                 socket.request(1)
@@ -436,7 +441,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
     private fun watch(flow: Flow) = scope.launch {
         while (flows[flow.id] === flow && flow.over == null) {
             delay(2_000)
-            if (System.currentTimeMillis() - flow.began > FLOW_MILLIS) { attempt("a connection nobody finished was not given up") { cancel(flow.userId, flow.id) }; return@launch }
+            if (flow.over != null) break
             attempt("a connection being made was not followed") {
                 val step = current(flow)
                 if (step == null) over(flow, flow.end) else if (step.text("type") == "finish") over(flow, "done")
@@ -468,7 +473,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 delay(1_500)
             }
             val type = if (new != null) "done" else end ?: return@run null
-            flow.over ?: if (type == "failed") flow.failed(null) else j("id" to flow.id, "service" to flow.service, "type" to type).also { flow.over = it }
+            if (type == "failed") stop(flow, null) else flow.end(j("id" to flow.id, "service" to flow.service, "type" to type))
         }
     }
 
@@ -509,22 +514,39 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         return SOUNDCLOUD_CLIENT.find(page)?.groupValues?.get(1) ?: throw MusicAssistantFailure(0, "soundcloud.com names no client")
     }
 
-    suspend fun cancel(userId: String, id: String) {
-        val flow = flow(userId, id)
-        flows.remove(id)
-        if (flow.over != null) return
-        try { ask(userId, "config/flows/abort") { put("flow_id", flow.id) } } catch (error: MusicAssistantFailure) {
-            if (error.status != 500) throw error
-            // It had just worked, so it counts.
-            over(flow, "failed")
+    fun cancel(userId: String, id: String) { stop(flow(userId, id), "aborted") }
+
+    private fun stop(flow: Flow, reason: String?, closed: Boolean = false): JsonObject {
+        val failed = j("id" to flow.id, "service" to flow.service, "type" to "failed",
+            "error" to (ServiceWords.error(flow.service, reason) ?: "The sign-in was not finished."))
+        val result = flow.end(failed)
+        if (result === failed && !closed && flow.id.isNotEmpty()) scope.launch {
+            // A missing flow and a server fault both give 500.
+            withTimeoutOrNull(60_000) {
+                var pause = 1_000L
+                while (true) {
+                    try {
+                        ask(flow.userId, "config/flows/abort", Duration.ofSeconds(10)) { put("flow_id", flow.id) }
+                        break
+                    } catch (error: CancellationException) { throw error } catch (_: Exception) {
+                        delay(pause)
+                        pause = (pause * 2).coerceAtMost(10_000L)
+                    }
+                }
+            }
         }
+        return result
     }
 
-    private suspend fun submit(flow: Flow, values: JsonObject) = ask(flow.userId, "config/flows/submit", Duration.ofSeconds(90)) { put("flow_id", flow.id); put("values", values) } as? JsonObject
-        ?: throw MusicAssistantFailure(0, "config/flows/submit: no step")
+    private suspend fun submit(flow: Flow, values: JsonObject): JsonObject {
+        flow.over?.let { return it }
+        return ask(flow.userId, "config/flows/submit", Duration.ofSeconds(90)) { put("flow_id", flow.id); put("values", values) } as? JsonObject
+            ?: throw MusicAssistantFailure(0, "config/flows/submit: no step")
+    }
 
     /** A step as the apps show it: a form to fill in, a page to open, something to wait for, or the end. */
     private suspend fun present(flow: Flow, step: JsonObject, origin: String): JsonObject {
+        flow.over?.let { return it }
         flow.spotifyForm = step.takeIf { flow.service == SPOTIFY && step.text("type") == "form" }
         val spotifyForm = flow.spotifyForm?.text("step_id")
         // Signed in to on the service's own page, whose cookies fill in the form.
@@ -546,9 +568,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                 if (developer && errors.isEmpty()) return present(flow, submit(flow, j("use_developer_key" to false)), origin)
                 // Older apps replace any error above a sign-in page with the same message.
                 if (developer || isSignIn && flow.service == "deezer" && errors.text("base") != null) {
-                    val failed = flow.failed(errors.text("base"))
-                    attempt("a refused sign-in was not closed") { ask(flow.userId, "config/flows/abort") { put("flow_id", flow.id) } }
-                    return failed
+                    return stop(flow, errors.text("base"))
                 }
                 // Nothing to decide on it: Apple Music's first page only leads to the next one. A sign-in that stopped working is
                 // asked for anew, though Music Assistant would do with the old one.
@@ -575,7 +595,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
             }
             "progress" -> answer("wait", "progress" to ServiceWords.progress(step.text("step_id"), step.text("progress_text")), "image" to step.text("image"), "until" to until)
             "finish" -> over(flow, "done")!!
-            else -> flow.failed(step.text("reason"))
+            else -> stop(flow, step.text("reason"), closed = step.text("type") == "abort")
         }
     }
 
@@ -594,6 +614,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     /** Gives Music Assistant what came back from a service's own page. */
     private suspend fun hand(flow: Flow, values: Map<String, String>) {
+        if (flow.over != null || flow.expired) throw SubsonicError.notFound("Connection")
         val body = JsonObject(values.mapValues { JsonPrimitive(it.value) }).toString()
         val request = HttpRequest.newBuilder(URI("${settings.url}/setup_flow/callback/${flow.id}")).timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build()
         val status = try { http.sendAsync(request, HttpResponse.BodyHandlers.discarding()).await().statusCode() } catch (error: java.io.IOException) { throw MusicAssistantFailure(0, "sign-in callback: ${error.javaClass.simpleName}") }
@@ -629,8 +650,8 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     private suspend fun page(call: ApplicationCall, content: suspend (Flow) -> String?) {
         call.response.header("Cache-Control", "no-store"); call.response.header("Referrer-Policy", "no-referrer"); call.response.header("X-Frame-Options", "DENY")
-        val flow = flows.values.firstOrNull { java.security.MessageDigest.isEqual(it.relay.toByteArray(), call.parameters["relay"].orEmpty().toByteArray()) && System.currentTimeMillis() - it.began < FLOW_MILLIS }
-        val text = try { flow?.let { content(it) } } catch (_: MusicAssistantFailure) { null }
+        val flow = flows.values.firstOrNull { java.security.MessageDigest.isEqual(it.relay.toByteArray(), call.parameters["relay"].orEmpty().toByteArray()) && !it.expired && it.over == null }
+        val text = try { flow?.let { content(it) } } catch (_: MusicAssistantFailure) { null } catch (_: SubsonicError) { null }
         if (text == null) call.respondText("", status = HttpStatusCode.NotFound) else call.respondText(text, ContentType.Text.Html)
     }
 
