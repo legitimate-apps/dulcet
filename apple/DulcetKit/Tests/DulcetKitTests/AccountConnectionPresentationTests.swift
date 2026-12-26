@@ -5137,7 +5137,9 @@ func theAccountIsBackOnceItsPageCloses() throws {
     try credentials.save(saved, providerInstanceID: "server-a", serverIdentity: "navidrome")
     let connector = ControlledAccountConnector()
     let covers = ControlledArtworkFetcher()
-    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials, artworkFetcher: covers))
+    let network = ControlledLocalNetworkAccess(), delays = ManualDelays()
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+        artworkFetcher: covers, localNetworkAccess: network, reconnectDelays: delays))
     // Somebody types into the page while the app is still connecting, and closes it.
     store.accountPassword.append("x")
     store.accountPageClosed()
@@ -5160,6 +5162,19 @@ func theAccountIsBackOnceItsPageCloses() throws {
     store.accountPageClosed()
     #expect(store.snapshot.accountConnection.isConnected)
     #expect(store.accountServerURL == saved.serverURL && store.accountPassword == saved.password)
+
+    // A server that can't be reached is asked about the local network first; that brings the page back as well, and isn't tried again.
+    store.selectDestination(.library)
+    store.addServer()
+    store.accountServerURL = "https://three.example.invalid"
+    store.submitAccountConnection()
+    store.selectDestination(.library)
+    store.accountPageClosed()
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "Three"))))
+    network.answer(.notDenied)
+    #expect(store.snapshot.selectedDestination == .settings)
+    #expect(shownFailureKind(store) == .transportUnreachable)
+    #expect(delays.pending == 0)
 }
 
 @Test @MainActor
@@ -5371,8 +5386,11 @@ func savedServerCanSwitchToItsOfflineLibraryWithoutNetworkAndAuthenticationFailu
             #expect(downloads.configuredAccount?.providerInstanceID == "server-b")
             #expect(!downloads.automaticContactPermitted)
             #expect(store.selectedDestination == .listenNow)
-        } else { #expect(credentials.providerInstanceID == "server-a") }
-        #expect(shownFailureKind(store) == failureKind)
+        } else {
+            #expect(credentials.providerInstanceID == "server-a")
+            store.accountPassword = "n"
+        }
+        #expect(shownFailureKind(store) == failureKind, "Typing the new password changes nothing on the page, or the cursor leaves its field")
         #expect(downloads.removeAccountDataCount == 0)
         #expect(credentials.savedProviderInstanceIDs.count == 2)
     }
