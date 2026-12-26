@@ -2926,7 +2926,9 @@ public class AndroidPlaybackController internal constructor(
         }
 
         public fun finishChoice(job: Job) {
-            pendingChoice?.takeIf { it.job === job }?.drop()
+            val choice = pendingChoice?.takeIf { it.job === job } ?: return
+            pendingChoice = null
+            choice.drop()
         }
 
         private val instances = java.util.concurrent.CopyOnWriteArraySet<AndroidPlaybackController>()

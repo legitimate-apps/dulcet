@@ -113,7 +113,7 @@ public class PlaybackBinding(context: Context? = null) {
         accountId: String,
         title: String,
         lookup: suspend () -> ((AndroidPlaybackController) -> Unit)?,
-    ): Job = CoroutineScope(Dispatchers.Main.immediate).launch(start = CoroutineStart.UNDISPATCHED) {
+    ): Job = CoroutineScope(Dispatchers.Main.immediate).launch {
         val start = PlaybackStart(app, accountId, title, coroutineContext.job)
         held = start
         try {

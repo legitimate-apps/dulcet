@@ -134,7 +134,7 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         running = this
         // The start obligation survives cancellation of the tap that requested it.
-        requested?.let { promote(pending, it) }
+        requested?.let { generation -> promote(pending?.takeIf { it.generation == generation }, generation) }
     }
 
     @OptIn(UnstableApi::class)
@@ -425,6 +425,7 @@ class PlaybackService : MediaLibraryService() {
         teardownPlayback(stopController = true)
     }
 
+    private var delivered: PlaybackStart? = null
     private var promoted: Long? = null
     private sealed interface Notice
     private object Media3 : Notice
@@ -468,23 +469,29 @@ class PlaybackService : MediaLibraryService() {
             promoted = generation
             notice = Opening(generation)
         } catch (_: RuntimeException) {
-            if (start != null) {
+            // Only the instance receiving Android's command can finally refuse this start.
+            if (start != null && requested != generation) {
                 failed(start, playback)
                 if (promoted != generation) promote(null, generation)
+                removeStart()
             }
         }
     }
 
     @OptIn(UnstableApi::class)
     private fun deliver(start: PlaybackStart) {
-        if (pending !== start || (notice as? Opening)?.generation != start.generation) return
+        if ((notice as? Opening)?.generation != start.generation) promote(start, start.generation)
+        if (pending !== start || !start.job.isActive || (notice as? Opening)?.generation != start.generation) return
         val player = if (releaseBindings.get() == 0) ensurePlayback() else null
         if (player == null || player.providerInstanceId != start.accountId || pending !== start) {
             start.job.cancel()
             return
         }
         surfacePlayer?.show(start)
-        if (start.job.isActive) start.controller.complete(player)
+        if (start.job.isActive) {
+            delivered = start
+            start.controller.complete(player)
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -592,13 +599,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        delivered?.job?.cancel()
+        delivered = null
         if (running === this) {
-            pending?.job?.cancel()
             if (notice is Opening) removeStart()
             running = null
+            PlaybackWidgetState.markStopped(this)
         }
+        notice = Removed
         serviceScope.cancel()
-        PlaybackWidgetState.markStopped(this)
         if (networkCallbackRegistered) {
             networkCallbackRegistered = false
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
@@ -624,6 +633,11 @@ class PlaybackService : MediaLibraryService() {
             val player = service?.playback ?: bound?.takeUnless { it.isClosed }
             failedAccount = null
             if (player?.state?.value?.playWhenReady == true && player.providerInstanceId == start.accountId) {
+                if (service != null && service.ensurePlayback() !== player) {
+                    start.job.cancel()
+                    return
+                }
+                service?.delivered = start
                 start.controller.complete(player)
                 return
             }
@@ -636,8 +650,11 @@ class PlaybackService : MediaLibraryService() {
             if (!accepted) failed(start, player)
             else {
                 requested = start.generation
+                // The service about to be unbound can still be running. Only the start
+                // command identifies the instance that will outlive the activity.
                 service?.promote(start, start.generation)
-                service?.deliver(start)
+                if (service != null && (service.notice as? Opening)?.generation == start.generation &&
+                    service.playbackAccountId == start.accountId) service.surfacePlayer?.show(start)
             }
         }
 
@@ -665,10 +682,12 @@ class PlaybackService : MediaLibraryService() {
 
         @OptIn(UnstableApi::class)
         internal fun finish(start: PlaybackStart) {
-            if (pending !== start) return
             val service = running
+            if (service != null && service.delivered === start) service.delivered = null
+            if (pending !== start) return
             pending = null
-            val opening = service?.notice as? Opening ?: return
+            if (service == null) return
+            val opening = service.notice as? Opening ?: return
             if (opening.generation != start.generation) return
             val accepted = service.playback?.state?.value?.playWhenReady == true
             if (!accepted) service.removeStart()
