@@ -1152,8 +1152,10 @@ internal class PlaylistEditor(
      */
     private fun cachedEntries(playlistId: String): List<String>? {
         val listKey = playlistDetailListKey(playlistId)
-        cache.listState(listKey) ?: return null
-        return cache.listRows(listKey).map { it.rawId }
+        val state = cache.listState(listKey) ?: return null
+        if (state.coverage != CacheCoverage.Complete) return null
+        val entries = cache.listRows(listKey).map { it.rawId }
+        return entries.takeIf { it.size == state.endLoadedOffset && it.size >= (cache.playlist(playlistId)?.record?.songCount ?: 0) }
     }
 
     private fun viewOf(row: PendingPlaylistRow.Entries?, cachedEntries: List<String>?): List<String>? = when {

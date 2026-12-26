@@ -94,6 +94,21 @@ class PlaylistEditingTest {
     }
 
     @Test
+    fun aShortAnswerCannotReplaceThePlaylistOrItsLastCompleteCopy() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1", "song-2", "song-3"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.detail = { it.substringBeforeLast(",{"id":"song-3"") + "]}" }
+        detail.handle.refresh()
+        advanceUntilIdle()
+        assertEquals(p.entries, detail.last.items.map { it.rawId })
+        session.playlists.move(p.id, 0, 1, detail.last.items.map { it.rawId })
+        advanceUntilIdle()
+        assertTrue(env.server.writes().isEmpty())
+    }
+
+    @Test
     fun aRemovalOnAnUnchangedListSendsTheVerifiedPositionAndIsReadBack() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1", "song-2", "song-3", "song-2"))
         val session = env.session()
