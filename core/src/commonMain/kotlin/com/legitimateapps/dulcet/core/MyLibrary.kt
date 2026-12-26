@@ -851,7 +851,7 @@ internal class MyLibrary(
             lastError = (outcome as? MyLibraryRefreshOutcome.Failed)?.error
             refreshedThisSession = refreshedThisSession || outcome !is MyLibraryRefreshOutcome.Failed
             changedSoon()
-            lastError?.automaticRetryFloorMillis()?.let(reader::readFailedForNow)
+            reader.myLibraryRetry.update(lastError?.automaticRetryFloorMillis(), lastError)
             if (outcome !is MyLibraryRefreshOutcome.Failed) reader.scope.launch { guardedSuspend { readArtistPictures() } }
             outcome
         }

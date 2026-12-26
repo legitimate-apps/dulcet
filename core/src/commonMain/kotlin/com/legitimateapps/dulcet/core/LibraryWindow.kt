@@ -192,11 +192,12 @@ internal abstract class ReaderHandle(
 
     /** During [readFailedAgain] the screen goes on saying what failed until there is an answer, so its line doesn't come and go. */
     private var readsFailedAgain = false
+    internal val retry = reader.ReadRetry()
 
     /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
     suspend fun readFailedAgain() = guarded {
         lock.withLock {
-            if (!closed && retryFloorMillis != null) {
+            if (!closed && (reader.foreground || forCar) && retryFloorMillis != null && retry.takeDue()) {
                 readsFailedAgain = true
                 try {
                     if (internalFailure && retryFirstListRead) {
@@ -307,7 +308,7 @@ internal abstract class ReaderHandle(
             )
         }
         emit(publication)
-        if (inFlight == 0 && !revalidationPending) retryFloorMillis?.let(reader::readFailedForNow)
+        if (inFlight == 0 && !revalidationPending) retry.update(retryFloorMillis, failure ?: owedFailure())
     }
 
     /**
@@ -1125,7 +1126,7 @@ internal class ListWindow(
             needsMoreForSongs(epoch)
     }
 
-    private suspend fun listEpoch(): CatalogEpoch? = when (val reading = reader.ensureEpoch()) {
+    private suspend fun listEpoch(): CatalogEpoch? = when (val reading = reader.ensureEpochReporting()) {
         is ReaderConnectionOutcome.Read -> reading.epoch
         is ReaderConnectionOutcome.Failed -> {
             if (reader.online) failure = reading.error else readOwed = true
@@ -2786,7 +2787,7 @@ internal class CollectionDetailWindow(
             inFlight -= 1
         }
         live {
-            val epoch = (reader.ensureEpoch() as? ReaderConnectionOutcome.Read)?.epoch
+            val epoch = reader.ensureEpoch()
             var seq = 0L
             try {
                 if (query is LibraryQuery.Artist) {

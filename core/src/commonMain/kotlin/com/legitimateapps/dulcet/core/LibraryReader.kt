@@ -33,6 +33,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -294,7 +295,6 @@ internal class LibraryReader(
         val changed = serverUnreachable != value
         serverUnreachable = value
         if (!online) return
-        if (changed && !value) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if (changed && republish) {
             visibleHandles().forEach(ReaderHandle::republish)
             localCollectionsChanged?.invoke()
@@ -305,7 +305,7 @@ internal class LibraryReader(
             serverProbe = null
             if (answered) {
                 serverAnswersAgain?.invoke()
-                if (retryOutboxes) readFailedForNow(0)
+                scheduleFailedReads()
             }
         }
         if (value) keepAsking()
@@ -901,7 +901,7 @@ internal class LibraryReader(
                     phonePagesDeferred = onlyCar
                     if (!online) {
                         changeOnline(true)
-                        if (retryOutboxes) readFailedForNow(0)
+                        scheduleFailedReads()
                         transitioned = true
                         completingReconnect = true
                         // Every screen says at once that it is coming back, rather than "offline"
@@ -1034,41 +1034,72 @@ internal class LibraryReader(
 
     private val carVisible: Boolean get() = handles.any { it.forCar }
 
-    /** The one [readFailedAgain] coming; null when none is. */
-    private var failedReadRetry: Job? = null
-    private var retryOutboxes = false
-    private var failedReadRetryDelayMillis: Long = config.reconnectRetryInitialMillis
+    internal inner class ReadRetry {
+        var due: ComparableTimeMark? = null
+            private set
+        private var base = config.reconnectRetryInitialMillis
+        // Publishing the same failure again must not restart its wait.
+        private var waitingFor: DomainError? = null
 
-    /** Set by [MyLibrary]: reads it again if its last refresh failed in a way that passes. */
-    internal var myLibraryFailedAgain: (suspend () -> Unit)? = null
+        fun update(floorMillis: Long?, error: DomainError? = null) {
+            if (floorMillis == null) {
+                due = null
+                base = config.reconnectRetryInitialMillis
+            } else if (due == null || waitingFor !== error) {
+                val next = config.monotonic.markNow() + maxOf(base, floorMillis).milliseconds
+                due = maxOf(due ?: next, next)
+            }
+            waitingFor = error
+            if (due != null) scheduleFailedReads()
+        }
 
-    /**
-     * Something open says its last read failed in a way that passes ([automaticRetryFloorMillis]) while the reader stays
-     * online: typically a proxy's 502 while the server restarts. No reconnect follows and the epoch may never change, so
-     * it is read again by itself, after the wait a reconnect starts with and then ever longer, until there is an answer.
-     * While [serverUnreachable], the probe's answer republishes every screen, which asks again.
-     */
-    internal fun readFailedForNow(floorMillis: Long) {
-        if (!online || (!foreground && !carVisible) || serverUnreachable || failedReadRetry != null) return
-        val base = failedReadRetryDelayMillis
-        failedReadRetryDelayMillis = minOf(base * 2, config.reconnectRetryMaxMillis)
-        failedReadRetry = scope.launch {
-            delay(maxOf(base, floorMillis))
-            failedReadRetry = null
-            readFailedAgain()
+        fun takeDue(): Boolean {
+            if (due?.hasPassedNow() != true) return false
+            due = null
+            base = minOf(base * 2, config.reconnectRetryMaxMillis)
+            return true
         }
     }
 
-    private suspend fun readFailedAgain() {
+    private var failedReadRetry: Job? = null
+    private var wakeAt: ComparableTimeMark? = null
+    private var retryOutboxes = false
+    private val outboxRetry = ReadRetry()
+    internal val myLibraryRetry = ReadRetry()
+    internal var myLibraryFailedAgain: (suspend () -> Unit)? = null
+
+    private fun scheduleFailedReads() {
         if (!online || serverUnreachable) return
-        if (foreground && retryOutboxes) {
-            retryOutboxes = false
-            if (canSend && busyFor() == null) flushOutboxes()
+        val next = buildList<ComparableTimeMark> {
+            if (foreground) {
+                if (retryOutboxes) outboxRetry.due?.let { add(it) }
+                myLibraryRetry.due?.let { add(it) }
+            }
+            for (handle in handles) {
+                if (foreground || handle.forCar) handle.retry.due?.let { add(it) }
+            }
+        }.minOrNull() ?: return
+        if (failedReadRetry != null && wakeAt == next) return
+        failedReadRetry?.cancel()
+        wakeAt = next
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            delay(-next.elapsedNow())
+            failedReadRetry = null
+            if (!online || serverUnreachable) return@launch
+            if (foreground && retryOutboxes && outboxRetry.takeDue()) {
+                retryOutboxes = false
+                if (canSend && busyFor() == null) flushOutboxes()
+                if (!retryOutboxes) outboxRetry.update(null)
+            }
+            for (handle in visibleHandles()) {
+                if (!online || serverUnreachable) return@launch
+                if ((foreground || handle.forCar) && handle.retry.due?.hasPassedNow() == true) handle.readFailedAgain()
+            }
+            if (foreground && myLibraryRetry.takeDue()) myLibraryFailedAgain?.invoke()
+            scheduleFailedReads()
         }
-        visibleHandles().forEach { if (foreground || it.forCar) it.readFailedAgain() }
-        if (foreground) myLibraryFailedAgain?.invoke()
-        // Whatever failed again has asked for the next one.
-        if (failedReadRetry == null) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
+        failedReadRetry = job
+        job.start()
     }
 
     /**
@@ -1114,7 +1145,6 @@ internal class LibraryReader(
         }
         inBackground = false
         if (online && !networkConstrained) wholeAlbums.goOn()
-        failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         val asksAtOnce = wasUnreachable
         wasUnreachable = false
         val needsPhoneRead = phonePagesDeferred
@@ -1129,11 +1159,8 @@ internal class LibraryReader(
                 startReconnect(onlyCar = false)
             }
             if (asksAtOnce) suspectServerUnreachable()
-        } else if (failedReadRetry == null) {
-            failedReadRetry = scope.launch {
-                failedReadRetry = null
-                readFailedAgain()
-            }
+        } else {
+            scheduleFailedReads()
         }
         if (requestsOut > 0) watchSilence()
         watchScan()
@@ -1692,7 +1719,7 @@ internal class LibraryReader(
         if (response.statusCode.isGatewayStatus && parseLibraryEnvelope(response.body) == null) {
             if (currentCoroutineContext()[OutboxRequestsKey] != null) {
                 retryOutboxes = true
-                readFailedForNow(0)
+                outboxRetry.update(0)
             }
             if (watched && !whileOffline) suspectServerUnreachable()
         } else {
@@ -1833,7 +1860,9 @@ internal class LibraryReader(
      * A page opens many windows at once: they share one reading. It belongs to the reader, so a
      * window closed while it runs does not take it away from the others.
      */
-    internal suspend fun ensureEpoch(): ReaderConnectionOutcome {
+    internal suspend fun ensureEpoch(): CatalogEpoch? = (ensureEpochReporting() as? ReaderConnectionOutcome.Read)?.epoch
+
+    internal suspend fun ensureEpochReporting(): ReaderConnectionOutcome {
         sessionEpoch?.let { return ReaderConnectionOutcome.Read(it) }
         val reading = firstEpoch?.takeIf { it.isActive }
             ?: scope.async { runCatching { connectEpoch() } }.also { firstEpoch = it }
