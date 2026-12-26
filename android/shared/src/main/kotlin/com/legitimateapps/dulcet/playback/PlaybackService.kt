@@ -625,7 +625,14 @@ class PlaybackService : MediaLibraryService() {
         private var requested: Long? = null
         private var pending by mutableStateOf<PlaybackStart?>(null)
         private var failedAccount: String? = null
-        public fun opening(accountId: String): Boolean = pending?.accountId == accountId
+        public fun opening(accountId: String): Boolean = openingTitle(accountId) != null
+
+        public fun openingTitle(accountId: String): String? = pending?.takeIf { it.accountId == accountId }?.title
+
+        public fun pauseOpening(accountId: String) {
+            val start = pending?.takeIf { it.accountId == accountId } ?: return
+            running?.playback?.takeIf { it.providerInstanceId == accountId }?.pause() ?: start.job.cancel()
+        }
 
         internal fun request(start: PlaybackStart, bound: AndroidPlaybackController?) {
             val context = start.context ?: return

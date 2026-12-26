@@ -135,7 +135,9 @@ class TvPlaybackActivity : ComponentActivity() {
                 // Whether anything plays is known once playback answers; until then the page says nothing.
                 var asking by remember(playback) { mutableStateOf(account != null && playback == null) }
                 LaunchedEffect(playback) { delay(PLAYBACK_ANSWER_MILLISECONDS); asking = false }
-                if (asking) Surface(Modifier.fillMaxSize()) {} else TvNowPlaying(account, state, playback)
+                if (asking && account?.let { PlaybackService.opening(it.providerInstanceId) } != true)
+                    Surface(Modifier.fillMaxSize()) {}
+                else TvNowPlaying(account, state, playback)
                 DroppedAdditionsNotice(playback, state.droppedAdditions, state.queueConfirmation)
             }
         }
@@ -168,6 +170,24 @@ class TvPlaybackActivity : ComponentActivity() {
             else -> return super.onKeyDown(keyCode, event)
         }
         return true
+    }
+}
+
+@Composable
+private fun TvOpeningSong(title: String, pause: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    val firstFocus = rememberFirstFocus()
+    LaunchedEffect(Unit) { firstFocus.give(focus) }
+    Surface(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().padding(horizontal = TV_PAGE_GUTTER), contentAlignment = Alignment.Center) {
+            val loading = stringResource(R.string.tv_player_loading)
+            TvEmptyState(title.ifBlank { loading }, if (title.isBlank()) null else loading, "tv.player.opening",
+                icon = TvEmptyIcons.Player, content = {
+                    Button(onClick = pause, modifier = Modifier.focusRequester(focus).testTag("tv.player.playpause")) {
+                        Text(stringResource(R.string.tv_player_pause))
+                    }
+                })
+        }
     }
 }
 
@@ -267,8 +287,13 @@ internal fun TvNowPlaying(account: SearchAccount?, state: AndroidPlaybackState, 
     } else {
         null
     }
-    val opening = playback != null && PlaybackService.opening(playback.providerInstanceId)
-    TvNowPlayingScreen(account, if (opening) state.copy(playWhenReady = true) else state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
+    val provider = playback?.providerInstanceId ?: account?.providerInstanceId
+    val opening = provider?.let { PlaybackService.openingTitle(it) }
+    if (!state.hasSession && provider != null && opening != null) {
+        TvOpeningSong(opening) { PlaybackService.pauseOpening(provider) }
+        return
+    }
+    TvNowPlayingScreen(account, if (opening != null) state.copy(playWhenReady = true) else state, remember(playback, context) { playback?.let { ControllerActions(it, context) } }, favourite, lyrics, saved,
         listening = playback?.let { controller -> { TvListeningSessionButton(state, controller::setAutoplay,
             controller::setSleepTimer, controller::setCrossfade, rating) } },
         request = current?.takeIf { it.service != null }?.let { track -> { TvSongRequest(wishlist, track) } })
