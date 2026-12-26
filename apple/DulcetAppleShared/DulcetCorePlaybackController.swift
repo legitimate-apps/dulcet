@@ -2106,7 +2106,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return enqueue(addition, mode: "playLater")
         case let .goOn(addition, keptHeard):
             // A queue that is gone by now is not started again.
-            guard let account, let queued = queueClient.snapshot().snapshot, !addition.tracks.isEmpty,
+            guard listenLink == nil, let account, let queued = queueClient.snapshot().snapshot, !addition.tracks.isEmpty,
                   queued.entries.first?.providerInstanceId == account.providerInstanceId else { return false }
             catalog.merge(addition.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             return applyEdit(queueClient.goOn(insertion: ApplePlaybackQueueInsertionDto(
@@ -2256,6 +2256,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         ownQueue = nil
         listenWaitsForPlay = false
         listenLink = link
+        cancelAutoplay(clearRetry: true)
         // Prepared under a name of its own, which no other device knows.
         if let preload, !preload.endHeld { discardPreload(preload, reason: "listening") }
         let session = queueClient.snapshot().snapshot?.currentSession
@@ -3343,6 +3344,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// server, never anywhere else. Where the server can't be asked, songs on this device carry on;
     /// with none here, the request waits.
     private func serviceAutoplay() {
+        guard listenLink == nil else { return }
         if answerAutoplayFromDevice() { return }
         guard !autoplayAccessRefused, autoplayToken == nil, routePlaybackWanted,
               networkAvailable, wireClient != nil, let account,
@@ -3422,7 +3424,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func addAutoplayFromDevice(serverDidNotAnswer: Bool) -> Bool {
-        guard hasIdentityAuthority, autoplayToken == nil, let account,
+        guard listenLink == nil, hasIdentityAuthority, autoplayToken == nil, let account,
               let transition = queueClient.answerAutoplayFromDevice(serverDidNotAnswer: serverDidNotAnswer) else { return false }
         nameQueueFromDevice(account)
         return applyEdit(transition)
@@ -3475,7 +3477,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func receiveAutoplay(key: String, token: UUID, _ outcome: AutoplayAnswer) {
-        guard hasIdentityAuthority, autoplayToken == token, autoplayKey == key else { return }
+        guard listenLink == nil, hasIdentityAuthority, autoplayToken == token, autoplayKey == key else { return }
         autoplayToken = nil
         autoplayKey = nil
         autoplayOperation = nil

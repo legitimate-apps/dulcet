@@ -653,7 +653,14 @@ public final class DulcetPresentationStore {
     public private(set) var listening: DulcetListeningPreference?
     #if os(iOS) || os(macOS)
     /// Listening with others (SharePlay), installed by the production composition.
-    @ObservationIgnored public var listenTogether: DulcetListening?
+    @ObservationIgnored public var listenTogether: DulcetListening? {
+        didSet {
+            listenTogether?.onParticipation = { [weak self] together in
+                self?.queueFeeder.suspended = together
+                if !together { self?.feedQueue() }
+            }
+        }
+    }
     #endif
     /// The failure the person dismissed from the now-playing bar. Only that failure stays away:
     /// it is forgotten when playback does anything else -- however that was started, the lock

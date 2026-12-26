@@ -38,7 +38,10 @@ struct DulcetListenQuestion: Codable, Sendable {}
 /// Listening to the same queue at the same moment with people in a Messages conversation or a call.
 @MainActor @Observable public final class DulcetListening {
     /// A session is on. Alone in it until someone accepts.
-    public private(set) var isOn = false
+    @ObservationIgnored var onParticipation: ((Bool) -> Void)?
+    public private(set) var isOn = false {
+        didSet { onParticipation?(isOn) }
+    }
     public private(set) var listeners = 0
     /// The song everyone else hears now and this library doesn't have.
     public private(set) var missingTitle: String?

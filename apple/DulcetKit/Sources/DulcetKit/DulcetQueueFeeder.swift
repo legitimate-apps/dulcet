@@ -101,12 +101,17 @@ final class DulcetQueueFeeder {
     private var landing: String?
     private var defaults: UserDefaults?
 
+    var suspended = false {
+        didSet { if suspended { endRead() } }
+    }
+
     var isFeeding: Bool { feed.map { !$0.ended } ?? false }
     var isFed: Bool { feed != nil }
 
     /// Called after the queue was handed `tracks`, which end at `place` in their list.
     func begin(_ source: Source, named name: String, queued tracks: [DulcetTrack], endingAt place: Place = Place(),
                inOrder order: [String] = [], in session: DulcetLibrarySession) {
+        guard !suspended else { return }
         stop()
         guard !tracks.isEmpty, let account = session.account else { return }
         let ids = tracks.map(\.id.rawID)
@@ -116,6 +121,7 @@ final class DulcetQueueFeeder {
 
     /// Another queue was started, this one was cleared, or its account is being removed.
     func stop() {
+        guard !suspended else { return }
         endRead()
         feed = nil
         queue = Queue(songs: [], playing: 0)
@@ -123,6 +129,7 @@ final class DulcetQueueFeeder {
 
     /// The queue changed; `goOn` adds songs to it, and is not called before this returns.
     func queueChanged(_ queue: Queue, in session: DulcetLibrarySession, goOn: @escaping GoOn) {
+        guard !suspended else { return }
         self.queue = queue
         guard let feed, let account = session.account else { return }
         guard account.providerInstanceID == feed.provider, account.username == feed.username else { return stop() }
@@ -249,13 +256,16 @@ final class DulcetQueueFeeder {
         // The ones before stay, because these are in the queue only once it has taken them.
         feed.lastBatch = feed.lastBatch.intersection(queue.songs.map(\.rawID)).union(tracks.map(\.id.rawID))
         feed.ended = false
-        self.feed = feed
         endRead()
         readingSince = .now
         landing = tracks.last?.id.rawID
         let asked = turn
         // Not in the middle of taking a snapshot: the edit publishes one of its own.
-        Task { @MainActor [weak self] in if self?.turn == asked { goOn(tracks, feed.name) } }
+        Task { @MainActor [weak self] in
+            guard let self, turn == asked else { return }
+            self.feed = feed
+            goOn(tracks, feed.name)
+        }
     }
 
     /// Nothing comes after the queue's last song. Repeat plays the list again from its top, which the
