@@ -45,6 +45,8 @@ class ServiceKind(val id: String, val name: String, val color: String, val needs
  * between them. What isn't named here keeps the service's own words.
  */
 internal object ServiceWords {
+    const val TIDAL_CODE = "Enter this code at link.tidal.com. Dulcet continues automatically once you approve."
+
     fun title(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         step == "soloist_api_key" -> "Your Spotify Key"
         isSignIn || service == "apple_music" && step != "app_token" || step == "device_login" || step == "authenticate" || said == null -> "Sign In to ${ServiceKind.name(service)}"
@@ -55,6 +57,7 @@ internal object ServiceWords {
     fun text(service: String, step: String?, said: String?, isSignIn: Boolean) = when {
         isSignIn || service == "apple_music" && step != "app_token" || step == "authenticate" -> null
         step == "soloist_api_key" -> "Spotify gives everyone with Premium a key of their own. Choose Generate API Key on its page, copy the key and paste it here. By connecting you accept Spotify's terms for it."
+        service == "tidal" && step == "device_login" -> TIDAL_CODE
         step == "device_login" -> "Check that ${ServiceKind.name(service)} shows this code"
         else -> plain(said)
     }

@@ -563,6 +563,9 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
                     // Its page lives at Music Assistant; a device gets one from here, or signs in with the token alone.
                     flow.developerToken = flow.developerToken ?: developerToken(url)
                     answer("open", "url" to "$origin$PATH/sign-in/${flow.relay}", "developerToken" to flow.developerToken, "until" to until)
+                } else if (flow.service == TIDAL && step.text("step_id") == "device_login" && step.text("copy_text") != null) {
+                    // The apps open the browser straight away and show only the code behind it.
+                    answer("open", "url" to "$origin$PATH/sign-in/${flow.relay}", "code" to step.text("copy_text"), "until" to until)
                 } else answer("open", "url" to returning(url, "$origin$PATH/callback/${flow.relay}"), "code" to step.text("copy_text"), "until" to until)
             }
             "progress" -> answer("wait", "progress" to ServiceWords.progress(step.text("step_id"), step.text("progress_text")), "image" to step.text("image"), "until" to until)
@@ -594,7 +597,15 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
 
     /** The pages a browser meets on the way. Their address is known only to who began the connection. */
     internal fun install(route: Route) {
-        route.route("$PATH/sign-in/{relay}") { handle { page(call) { flow -> flow.developerToken?.let { SIGN_IN.replace("%TOKEN%", JsonPrimitive(it).toString()).replace("%CALLBACK%", "../callback/${flow.relay}").replace("%NAME%", name(flow)) } } } }
+        route.route("$PATH/sign-in/{relay}") { handle { page(call) { flow ->
+            if (flow.service == TIDAL) {
+                if (flow.over != null) return@page DONE
+                val step = current(flow) ?: return@page DONE
+                val link = step.text("url")?.takeIf { it.startsWith("https://") } ?: return@page DONE
+                val code = step.text("copy_text") ?: return@page DONE
+                TIDAL_PAGE.replace("%CODE%", Players.escape(code)).replace("%LINK%", Players.escape(link))
+            } else flow.developerToken?.let { SIGN_IN.replace("%TOKEN%", JsonPrimitive(it).toString()).replace("%CALLBACK%", "../callback/${flow.relay}").replace("%NAME%", name(flow)) }
+        } } }
         route.route("$PATH/callback/{relay}") { handle { page(call) { flow ->
             // Whoever signed in may have been sent here by somebody else, so the page says whose Dulcet this is and asks.
             if (call.request.httpMethod != HttpMethod.Post) {
@@ -646,6 +657,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private class Browser(val page: String, val cookies: Map<String, String>)
         private const val SOUNDCLOUD = "soundcloud"
         private const val SPOTIFY = "spotify"
+        private const val TIDAL = "tidal"
         private const val YOUTUBE = "ytmusic"
         /** What a form asks and this server answers. */
         private val OURS = mapOf(SOUNDCLOUD to setOf(CLIENT_ID), YOUTUBE to setOf("username", "po_token_server_url"))
@@ -669,6 +681,7 @@ class StreamingServices internal constructor(private val ctx: ServerContext, pri
         private fun secret(bytes: Int) = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(bytes).also(SecureRandom()::nextBytes)).replace('_', 'a').replace('-', 'b')
 
         private const val STYLE = "<meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta name=color-scheme content='light dark'><style>body{font:17px -apple-system,system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;text-align:center}button{font:inherit;font-weight:600;color:#fff;background:#d6002f;border:0;border-radius:14px;padding:14px 28px}</style>"
+        private const val TIDAL_PAGE = "<!doctype html><title>TIDAL</title>$STYLE<meta http-equiv=refresh content=10><main><h1>%CODE%</h1><p>${ServiceWords.TIDAL_CODE}</p><p><a href=\"%LINK%\">Sign In to TIDAL</a></p></main>"
         private const val SIGN_IN = "<!doctype html><title>Apple Music</title>$STYLE<script src=https://js-cdn.music.apple.com/musickit/v3/musickit.js></script><main><p>%NAME% in Dulcet</p><button id=b>Sign In to Apple Music</button></main><script>b.onclick=async()=>{await MusicKit.configure({developerToken:%TOKEN%,app:{name:'Dulcet',build:'1'}});const t=await MusicKit.getInstance().authorize();if(!t)return;const r=await fetch('%CALLBACK%',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({'music-user-token':t,'music-user-token-timestamp':Math.floor(Date.now()/1000)})});if(r.ok)document.body.textContent='Go back to Dulcet'}</script>"
         private const val DONE = "<!doctype html><title>Dulcet</title>$STYLE<p>Go back to Dulcet"
         private const val CONFIRM = "<!doctype html><title>Dulcet</title>$STYLE<form method=post action='?'><p>Connect %SERVICE% to %NAME% in Dulcet?</p>%FIELDS%<button>Connect</button></form>"
