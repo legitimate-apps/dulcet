@@ -118,6 +118,7 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
 
     private func update(_ id: UUID, from window: DulcetLibraryWindow) {
         guard let index = manifest.lists.firstIndex(where: { $0.id == id }),
+              !window.items.contains(where: { $0.kind == .track && $0.metadataMissing }),
               window.itemsState == .present, window.leadingOffset == 0, window.itemsUnavailable == nil,
               window.coverage != .unverifiedChanging, window.coverage != .unverifiedScanning else { return }
         if window.coverage == .open || (window.total ?? 0) > window.items.count {
@@ -207,22 +208,19 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
         Task {
             try? await Task.sleep(for: .milliseconds(300))
             scheduled = false
-            await prepare()
+            await withBackgroundTime("Watch transfer") { await self.prepare() }
         }
     }
 
     private func prepare() async {
         guard !preparing, installed, let store, let provider = store.librarySession?.account?.providerInstanceID else { return }
         preparing = true
-        let background = UIApplication.shared.beginBackgroundTask(withName: "Watch transfer")
-        defer {
-            preparing = false
-            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
-        }
+        defer { preparing = false }
         let outstanding = Set(session.outstandingFileTransfers.compactMap {
             WatchWire.unpack(WatchFile.self, $0.file.metadata?[WatchWire.file] as? Data)?.id
         })
         for id in manifest.assets where sizes[id] == nil && !sent.contains(id) && !outstanding.contains(id) {
+            guard !Task.isCancelled else { return }
             guard let track = tracks[id], track.id.providerInstanceID == provider else { continue }
             guard let download = downloads.watchDownload(track.id) else {
                 if store.downloadsEnabled, requested.insert(id).inserted {
@@ -238,7 +236,7 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
                 let transfer = try await WatchTransfer.prepare(download, id: id, originals: manifest.originals)
                 var metadata = [WatchWire.file: try WatchWire.pack(transfer.file)]
                 metadata[WatchWire.cover] = await cover(track)
-                guard installed, acknowledged == manifest.revision, tracks[id] != nil, sizes[id] == nil else {
+                guard !Task.isCancelled, installed, acknowledged == manifest.revision, tracks[id] != nil, sizes[id] == nil else {
                     try? FileManager.default.removeItem(at: transfer.url)
                     continue
                 }
@@ -330,28 +328,33 @@ final class DulcetWatchCompanion: NSObject, WCSessionDelegate {
         }
     }
 
+    private func withBackgroundTime(_ name: String, work: @escaping @MainActor () async -> Void) async {
+        let task = Task { await work() }
+        let background = UIApplication.shared.beginBackgroundTask(withName: name) { task.cancel() }
+        await task.value
+        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+    }
+
     private func receiveReports() {
         guard !processing, !inbox.isEmpty, let library = store?.librarySession, let reader = library.reader as? any DulcetWatchReporting,
               let provider = library.account?.providerInstanceID else { return }
         processing = true
         Task {
-            let background = UIApplication.shared.beginBackgroundTask(withName: "Watch history")
-            defer {
-                processing = false
-                if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
-            }
-            for (source, batch) in inbox where batch.first?.account.provider == provider {
-                for report in batch {
-                    guard manifest.accounts.contains(report.account), report.account.provider == provider,
-                          await reader.acceptWatchReport(provider: provider, raw: report.raw, source: report.source.uuidString,
-                              sequence: report.sequence, began: report.began, heard: report.heard, duration: report.duration,
-                              heart: report.heart.map { $0 ? 1 : 0 } ?? -1) else { return }
+            defer { processing = false }
+            await withBackgroundTime("Watch history") { [self] in
+                for (source, batch) in inbox where batch.first?.account.provider == provider {
+                    for report in batch {
+                        guard !Task.isCancelled, manifest.accounts.contains(report.account), report.account.provider == provider,
+                              await reader.acceptWatchReport(provider: provider, raw: report.raw, source: report.source.uuidString,
+                                  sequence: report.sequence, began: report.began, heard: report.heard, duration: report.duration,
+                                  heart: report.heart.map { $0 ? 1 : 0 } ?? -1) else { return }
+                    }
+                    if let last = batch.last, let data = try? WatchWire.pack(last), installed {
+                        session.transferUserInfo([WatchWire.ack: data])
+                    }
+                    if inbox[source] == batch { inbox[source] = nil }
+                    drain()
                 }
-                if let last = batch.last, let data = try? WatchWire.pack(last), installed {
-                    session.transferUserInfo([WatchWire.ack: data])
-                }
-                if inbox[source] == batch { inbox[source] = nil }
-                drain()
             }
         }
     }
