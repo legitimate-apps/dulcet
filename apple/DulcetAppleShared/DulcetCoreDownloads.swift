@@ -3482,9 +3482,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         do {
             for file in try manager.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil) {
                 guard file.pathExtension == "json" || file.pathExtension == "interruption" else { continue }
-                let data: Data
-                do { data = try Data(contentsOf: file) }
-                catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
+                guard let data = try? Data(contentsOf: file) else { continue }
                 if file.pathExtension == "json" {
                     guard let delivery = try? JSONDecoder().decode(DulcetSecuredDownload.self, from: data),
                           let id = delivery.downloadIdentifier, ids.contains(id), UUID(uuidString: delivery.identifier) != nil,
