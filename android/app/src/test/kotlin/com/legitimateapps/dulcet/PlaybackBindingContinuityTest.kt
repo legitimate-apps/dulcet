@@ -154,7 +154,7 @@ class PlaybackBindingContinuityTest {
         val app = RuntimeEnvironment.getApplication()
         val id = "handover"
         LoopbackLibraryServer().use { server ->
-            server.holdSongs = true
+            server.holdStreams = true
             SwitchableAccountStore.current = StoredAccount(id, "Fixture", server.url, "u", "p", true)
             AndroidServerIdentity.accept(app, id, "fixture")
             SavedAccountConnection.connectedOnTheForm(id)
@@ -163,7 +163,7 @@ class PlaybackBindingContinuityTest {
             try {
                 PlaybackBinding(app).play(id, "Opening") {
                     service.removeSession(service.sessions.single())
-                    it.playQueue(listOf(AndroidTrack(id, "song", "Opening")), 0, AndroidQueueSource.Library, "Songs")
+                    it.playSong(id, "jazz-song-1", "Blue Hour")
                 }
                 service.onStartCommand(assertNotNull(shadowOf(app).nextStartedService), 0, 1)
                 val player = assertNotNull(service.playback)
@@ -172,8 +172,8 @@ class PlaybackBindingContinuityTest {
                 assertTrue(player.state.value.playWhenReady)
                 assertEquals(1, service.sessions.size)
             } finally {
-                server.releaseSongs()
                 lifecycle.destroy()
+                runBlocking { AndroidDownloads.releaseForSignOut(app, id) }
                 SwitchableAccountStore.current = null
             }
         }

@@ -154,6 +154,8 @@ class PhoneLibraryDepthTest {
 
     @Test fun songsShuffleRequestsTheWholeCatalogInsteadOfShufflingTheVisiblePage() {
         val provider = account.providerInstanceId
+        server.songsByGenre = mapOf("Jazz" to checkNotNull(server.librarySongs))
+        server.holdStreams = true
         AndroidPlaybackController(context, PlaybackEndpointAccount(provider, server.url, "u", "p", true)).use { player ->
             val binding = PlaybackBinding().apply { bind(player) }
             host(actions.copy(shuffleAll = { shuffle, title -> shuffle.start(binding, provider, title) {} }))
