@@ -8,6 +8,8 @@ import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -445,15 +447,24 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     private fun alreadyRead(stamp: String): Image? =
         readIfPresent(cachedPicture(stamp))?.let { Image(it, sniff(it)) } ?: keptImage("embedded|$stamp")
 
+    private fun sweepDirectory(folder: Path, visit: (Iterable<Path>) -> Unit) {
+        try {
+            Files.newDirectoryStream(folder).use(visit)
+        } catch (error: Exception) {
+            if (error !is IOException && error !is DirectoryIteratorException && error !is SecurityException) throw error
+            log.warn("Skipping artwork cache directory {}", folder, error)
+        }
+    }
+
     private fun sweepVariants() {
         val art = cacheFolder.resolve("art")
         if (!Files.isDirectory(art, LinkOption.NOFOLLOW_LINKS)) return
         val copies = ArrayList<Pair<Path, BasicFileAttributes>>()
-        Files.newDirectoryStream(art).use { buckets ->
+        sweepDirectory(art) { buckets ->
             for (bucket in buckets) {
                 val prefix = bucket.fileName.toString()
                 if (!isHex(prefix, 2) || !Files.isDirectory(bucket, LinkOption.NOFOLLOW_LINKS)) continue
-                Files.newDirectoryStream(bucket).use { entries ->
+                sweepDirectory(bucket) { entries ->
                     for (file in entries) {
                         val name = file.fileName.toString()
                         if (!name.startsWith(prefix) || !VARIANT.matches(name)) continue
@@ -516,11 +527,11 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         if (Files.isDirectory(art, LinkOption.NOFOLLOW_LINKS)) {
             val embedded = art.resolve("embedded")
             if (Files.isDirectory(embedded, LinkOption.NOFOLLOW_LINKS)) {
-                runCatching { Files.newDirectoryStream(embedded) }.getOrNull()?.use { buckets ->
+                sweepDirectory(embedded) { buckets ->
                     for (bucket in buckets) {
                         val prefix = bucket.fileName.toString()
                         if (!isHex(prefix, 2) || !Files.isDirectory(bucket, LinkOption.NOFOLLOW_LINKS)) continue
-                        runCatching { Files.newDirectoryStream(bucket) }.getOrNull()?.use { entries ->
+                        sweepDirectory(bucket) { entries ->
                             for (entry in entries) {
                                 val name = entry.fileName.toString()
                                 if (!isHex(name, 64) || !name.startsWith(prefix)) continue
@@ -536,7 +547,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             }
             val playlists = art.resolve("playlists")
             if (Files.isDirectory(playlists, LinkOption.NOFOLLOW_LINKS)) {
-                runCatching { Files.newDirectoryStream(playlists) }.getOrNull()?.use { entries ->
+                sweepDirectory(playlists) { entries ->
                     for (entry in entries) {
                         val name = entry.fileName.toString()
                         if (name.length != 68 || !name.endsWith(".jpg") || !isHex(name.substring(0, 64), 64)) continue
@@ -548,7 +559,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             }
         }
         sharedPictures?.takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }?.let { root ->
-            runCatching { Files.newDirectoryStream(root) }.getOrNull()?.use { entries ->
+            sweepDirectory(root) { entries ->
                 for (entry in entries) {
                     val name = entry.fileName.toString()
                     val original = sweepOriginals && name.startsWith("img_") && isHex(name.substring(4), 64)
