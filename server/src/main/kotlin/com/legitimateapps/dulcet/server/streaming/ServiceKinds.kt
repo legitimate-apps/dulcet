@@ -91,36 +91,51 @@ internal object ServiceWords {
 
     fun help(said: String?) = plain(said)?.takeUnless { "remote server" in it }
 
-    fun error(service: String, said: String?) = when {
+    class Problem(val reason: String, val message: String)
+
+    val interrupted = Problem("sign-in-interrupted", "Sign-in was interrupted, so start again.")
+    val missing = Problem("connection-missing", "No new connection appeared, so start sign-in again.")
+    val approve = Problem("download-consent-required", "To play Spotify, allow the player download.")
+    fun reconnect(service: String) = Problem("connection-unavailable", "Reconnect ${ServiceKind.name(service)} to restore playback.")
+    val unavailable = Problem("upstream-unavailable", "Music Assistant is unavailable, so try again in a minute.")
+    private val update = Problem("player-update-required", "Ask your server administrator to update the player so Spotify can play.")
+
+    fun failure(error: MusicAssistantFailure) = when {
+        error.status == 401 || error.status == 403 -> Problem("upstream-access-denied", "Ask your server administrator to check access to Music Assistant.")
+        // LoginFailed, AuthenticationRequired, AuthenticationFailed and InvalidToken from the service.
+        error.code in setOf(6, 20, 21, 23) -> Problem("sign-in-refused", "The service refused sign-in, so check your account and try again.")
+        error.status == 429 -> Problem("rate-limited", "The service is busy, so try again in a minute.")
+        error.code == 1 || error.status == 404 -> Problem("connection-unavailable", "The connection is unavailable, so reconnect the service.")
+        error.status == 0 || error.status >= 500 || error.status == 408 -> unavailable
+        else -> Problem("connection-failed", "The service couldn't connect, so start sign-in again.")
+    }
+
+    fun problem(service: String, said: String?): Problem? = when {
         said.isNullOrBlank() -> null
-        said == "connection-missing" -> "No new connection appeared, so start sign-in again."
-        said == "connection-unavailable" -> "${ServiceKind.name(service)} isn't ready to play, so reconnect it."
-        said == "upstream-unavailable" -> "Music Assistant didn't respond, so try again in a minute."
-        said == "replaced" -> REPLACED
-        said == "aborted" -> "The sign-in was cancelled."
-        said == "internal_error" -> "Something went wrong during sign-in. Try again."
-        said == "gw_no_session" || "could not establish a playback session" in said -> "Deezer signed you in but couldn't start playback. Try again."
-        said == "premium_required" || "Premium account is required" in said -> "This ${ServiceKind.name(service)} account needs Premium to play music in Dulcet."
-        said == "no_subscription" || "no subscription" in said -> "This ${ServiceKind.name(service)} account needs a subscription to play music in Dulcet."
-        said == "account_already_configured" || "already set up in" in said || "already used by another" in said -> "This account is already connected."
-        said == "provider_account_changed" || "different account than the one" in said -> "Sign in with the account you connected before."
-        said == "timed_out" || "timed out" in said -> "The sign-in timed out. Try again."
-        said == "soloist_consent_required" || "Soloist can only be used" in said || "soloist binary requires user consent" in said -> "Spotify can't play without that download."
-        said == "librespot_account_refused" || "no longer lets this account play through librespot" in said -> "Spotify no longer lets this account use this player."
-        said == "soloist_api_key_invalid" -> "Copy the entire key from Spotify's page and paste it again."
-        said == "soloist_pairing_failed" -> "Spotify pairing failed. Check that you copied the entire key and try again."
-        said == "soloist_pairing_required" || "Soloist is not paired" in said -> "Sign in to Spotify again to restore pairing."
-        said == "soloist_download_failed" || "Soloist app could not be downloaded" in said -> "Spotify's player didn't download. Check your server's internet connection and try again."
-        said == "soloist_invalid_archive" || "Soloist app downloaded from Spotify" in said -> "The server couldn't use the downloaded player. Try again later."
-        said == "soloist_build_expired" || "Soloist app version has expired" in said -> "Spotify's player has expired. Try again later."
+        said == "replaced" -> Problem(said, REPLACED)
+        said == "aborted" -> Problem("cancelled", "Sign-in was cancelled.")
+        said == "internal_error" -> interrupted
+        said == "gw_no_session" || "could not establish a playback session" in said -> Problem("connection-unavailable", "Deezer couldn't start playback, so reconnect it.")
+        said == "premium_required" || "Premium account is required" in said -> Problem("premium-required", "Sign in with a ${ServiceKind.name(service)} Premium account to play music.")
+        said == "no_subscription" || "no subscription" in said -> Problem("subscription-required", "Sign in with a ${ServiceKind.name(service)} subscription to play music.")
+        said == "account_already_configured" || said == "already_configured" || "already set up in" in said || "already used by another" in said -> Problem("already-connected", "This account is already connected.")
+        said == "timed_out" || "timed out" in said -> Problem("sign-in-expired", "Sign-in timed out, so start again.")
+        said == "soloist_consent_required" || "Soloist can only be used" in said || "soloist binary requires user consent" in said -> approve
+        said == "librespot_account_refused" || "no longer lets this account play through librespot" in said -> Problem("connection-unavailable", "Spotify refused this player, so reconnect Spotify.")
+        said == "soloist_api_key_invalid" || "not look like a complete API key" in said -> Problem("invalid-key", "Copy the entire key from Spotify's page and paste it again.")
+        said == "soloist_pairing_failed" || "Pairing with Spotify didn't work" in said -> Problem("pairing-failed", "Spotify pairing failed, so check the key and try again.")
+        said in setOf("soloist_pairing_required", "playback_auth_required", "refresh_token_invalid") ||
+            "Soloist is not paired" in said || "Spotify session has expired" in said || "approve audio playback again" in said -> reconnect(service)
+        said == "soloist_download_failed" || "Soloist app could not be downloaded" in said -> Problem("download-failed", "The player download failed, so check your server's internet connection.")
         said == "soloist_account_mismatch" || said == "playback_account_mismatch" ||
-            "different Spotify account" in said || "Spotify app signed in to a different account" in said -> "Pair with the same Spotify account you used to sign in."
-        said == "soloist_pairing_not_completed" || said == "pairing_not_completed" || PAIRING in said && "in time" in said -> "Spotify pairing timed out. Choose “$PAIRING” in the Spotify app."
-        TOKEN.containsMatchIn(said) || said in setOf("login_failed", "arl_rejected", "auth_failed") ||
+            "different Spotify account" in said || "Spotify app signed in to a different account" in said -> Problem("account-changed", "Pair with the same Spotify account you used to sign in.")
+        said == "provider_account_changed" || "different account than the one" in said -> Problem("account-changed", "Sign in with the account you connected before.")
+        said == "soloist_pairing_not_completed" || said == "pairing_not_completed" || PAIRING in said && "in time" in said -> Problem("pairing-expired", "Pairing timed out, so choose “$PAIRING” in Spotify again.")
+        TOKEN.containsMatchIn(said) || said in setOf("login_failed", "arl_rejected", "auth_failed", "playback_auth_failed") ||
             said.startsWith("Authorization failed") || said.startsWith("Login failed") || said.startsWith("Could not link") ||
-            said.startsWith("Could not sign in") || "authentication failed" in said -> "${ServiceKind.name(service)} didn't accept the sign-in. Try again."
-        service == "spotify" && ("no Spotify playback support" in said || said.contains("soloist", ignoreCase = true) || said.contains("librespot", ignoreCase = true)) -> "This server can't play Spotify."
-        else -> plain(said)
+            said.startsWith("Could not sign in") || "authentication failed" in said -> Problem("sign-in-refused", "${ServiceKind.name(service)} refused sign-in, so check your account and try again.")
+        service == "spotify" && ("no Spotify playback support" in said || said.contains("soloist", ignoreCase = true) || said.contains("librespot", ignoreCase = true)) -> update
+        else -> plain(said)?.let { Problem("sign-in-failed", it) }
     }
 
     private const val PAIRING = "Music Assistant Pairing"

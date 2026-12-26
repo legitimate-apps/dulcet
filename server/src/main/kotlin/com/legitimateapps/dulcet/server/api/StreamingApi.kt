@@ -6,6 +6,7 @@ import com.legitimateapps.dulcet.server.streaming.AskedSong
 import com.legitimateapps.dulcet.server.streaming.MusicAssistantFailure
 import com.legitimateapps.dulcet.server.streaming.Players
 import com.legitimateapps.dulcet.server.streaming.ServiceKind
+import com.legitimateapps.dulcet.server.streaming.ServiceWords
 import com.legitimateapps.dulcet.server.streaming.StreamingServices
 import com.legitimateapps.dulcet.server.v1.j
 import com.legitimateapps.dulcet.server.v1.origin
@@ -26,7 +27,12 @@ import kotlinx.serialization.json.doubleOrNull
  */
 fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
     val services = ctx.serviceSongs.services ?: return emptyMap()
-    fun handler(block: suspend (Call) -> Reply): Handler = { call -> extensionCall { try { block(call) } catch (_: MusicAssistantFailure) { throw SubsonicError(0, "Music Assistant did not answer", "upstream-unavailable") } } }
+    fun handler(block: suspend (Call) -> Reply): Handler = { call -> extensionCall {
+        try { block(call) } catch (error: MusicAssistantFailure) {
+            val problem = ServiceWords.failure(error)
+            throw SubsonicError(0, problem.message, problem.reason)
+        }
+    } }
     fun answer(call: Call) = extensionReply("dulcetStreaming", j(
         "service" to services.of(call.user.id).map { source -> JsonObject(j("id" to source.instance, "service" to source.service, "account" to source.account, "own" to source.own, "working" to source.working).filterValues { it != JsonNull }) },
         "available" to StreamingServices.OFFERED,
@@ -65,7 +71,10 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
         "connectDulcetStreaming" to handler { c ->
             val service = c.required("service")
             // Said as a step that failed, so the person reads why where they tapped.
-            step(try { services.connect(c.user.id, service, origin(c)) } catch (error: SubsonicError) {
+            step(try { services.connect(c.user.id, service, origin(c)) } catch (error: MusicAssistantFailure) {
+                val problem = ServiceWords.failure(error)
+                j("id" to "", "service" to service, "type" to "failed", "error" to problem.message, "reason" to problem.reason)
+            } catch (error: SubsonicError) {
                 if (error.reason != "https-required") throw error
                 j("id" to "", "service" to service, "type" to "failed", "error" to "Only at home: this server has no https address yet", "reason" to error.reason)
             })

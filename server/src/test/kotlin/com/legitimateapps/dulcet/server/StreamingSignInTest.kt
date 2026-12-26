@@ -144,4 +144,19 @@ class StreamingSignInTest {
         answer(user, "one", j(first to true), "")
         assertEquals(listOf(j(player to "soloist"), j(consent to true)), sent)
     }
+
+    @Test fun `a refused sign-in keeps its reason and closes the form`() = signIn { assistant, user ->
+        val aborted = CompletableDeferred<String>()
+        assistant.setup = { command, args ->
+            when (command) {
+                "config/providers/setup" -> 200 to j("flow_id" to "refused", "type" to "progress").toString()
+                "config/flows/submit" -> 400 to j("error_code" to 6).toString()
+                "config/flows/abort" -> { aborted.complete(args.text("flow_id")!!); 200 to "null" }
+                else -> null
+            }
+        }
+        connect(user, "qobuz", "")
+        assertEquals("sign-in-refused", answer(user, "refused", j(), "").text("reason"))
+        assertEquals("refused", withTimeout(5_000) { aborted.await() })
+    }
 }
