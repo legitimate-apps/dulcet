@@ -10,6 +10,7 @@ import SwiftUI
     /// Streaming Services over the player, with its own way back to it.
     var isConnecting = false
     var otherPerson: String?
+    var confirmAccount: DulcetStreamingServices?
 
     @ObservationIgnored private weak var store: DulcetPresentationStore?
     @ObservationIgnored var notes: UserDefaults = .standard
@@ -217,7 +218,11 @@ struct DulcetServicesLinkOpener: ViewModifier {
                 guard services.isOffered else { break }
                 link = nil
                 closeAccount()
-                store.serviceHint.connect()
+                if person == nil {
+                    store.serviceHint.confirmAccount = services
+                } else {
+                    store.serviceHint.connect()
+                }
                 return
             case .idle, .failed: break
             }
@@ -321,6 +326,14 @@ private struct DulcetServiceHintSheet: ViewModifier {
                     .environment(\.dulcetCloseAccount) { hint.isConnecting = false }
 #endif
             }
+        }
+        .alert(DulcetStrings.streamingConfirmAccount(hint.confirmAccount?.personName ?? store.librarySession?.account?.username ?? ""),
+               isPresented: Binding(get: { isActive && hint.confirmAccount != nil }, set: { if !$0 { hint.confirmAccount = nil } }),
+               presenting: hint.confirmAccount) { services in
+            Button(DulcetStrings.streamingContinue) {
+                if store.librarySession?.streamingServices === services { hint.connect() }
+            }
+            Button(DulcetStrings.cancel, role: .cancel) {}
         }
         .alert(DulcetStrings.streamingOtherPerson(hint.otherPerson), isPresented: Binding(
             get: { isActive && hint.otherPerson != nil }, set: { if !$0 { hint.otherPerson = nil } }
