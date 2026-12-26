@@ -1125,6 +1125,15 @@ internal class ListWindow(
             needsMoreForSongs(epoch)
     }
 
+    private suspend fun listEpoch(): CatalogEpoch? = when (val reading = reader.ensureEpoch()) {
+        is ReaderConnectionOutcome.Read -> reading.epoch
+        is ReaderConnectionOutcome.Failed -> {
+            if (reader.online) failure = reading.error else readOwed = true
+            null
+        }
+        ReaderConnectionOutcome.InternalFailure -> error("Epoch read failed")
+    }
+
     override suspend fun performRevalidate(requested: RevalidateCause) {
         if (closed || !reader.online) return
         val cause = takeOwed(requested)
@@ -1156,12 +1165,7 @@ internal class ListWindow(
             inFlight -= 1
         }
         live {
-            val epoch = reader.ensureEpoch()
-            if (epoch == null) {
-                // Not read because the reader went offline meanwhile: owed, not failed.
-                if (reader.online) failure = DomainError.Transport.Unreachable else readOwed = true
-                return@live
-            }
+            val epoch = listEpoch() ?: return@live
             if (!spec.paged) {
                 readWhole(epoch)
                 return@live
@@ -1613,7 +1617,7 @@ internal class ListWindow(
             }
             PageMode.Replace -> return ExtendResult.NotNeeded
         }
-        val epoch = reader.ensureEpoch() ?: run {
+        val epoch = listEpoch() ?: run {
             if (!reader.online) owedExtends += mode
             return ExtendResult.NotMade
         }
@@ -1768,7 +1772,7 @@ internal class ListWindow(
             // The read this one waited for may have brought the rows.
             if (isLoaded(start)) return@launchRead
             live {
-                val epoch = reader.ensureEpoch() ?: return@live
+                val epoch = listEpoch() ?: return@live
                 moveWindow(start..end, epoch)
             }
             emitSnapshot()
@@ -1836,10 +1840,7 @@ internal class ListWindow(
         if (closed || !reader.online || !spec.paged) return
         val sizeParameter = spec.sizeParameter ?: return
         live {
-            val epoch = reader.ensureEpoch() ?: run {
-                if (!reader.online) readOwed = true
-                return@live
-            }
+            val epoch = listEpoch() ?: return@live
             val placement = resolveServerPlacement(epoch, sizeParameter, mode) ?: return@live
             val targetRank = catalogTargetRank(target, placement)
             val jumpToStart = (placement == CatalogLetterPlacement.NonLettersFirst && targetRank == 0) ||
@@ -2785,7 +2786,7 @@ internal class CollectionDetailWindow(
             inFlight -= 1
         }
         live {
-            val epoch = reader.ensureEpoch()
+            val epoch = (reader.ensureEpoch() as? ReaderConnectionOutcome.Read)?.epoch
             var seq = 0L
             try {
                 if (query is LibraryQuery.Artist) {
