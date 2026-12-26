@@ -29,7 +29,12 @@ internal suspend fun <T> readingSaved(read: () -> T): T = withContext(NonCancell
 /** A key that isn't kept, or no longer: it would stand in the list of devices, and work, with nobody holding it. */
 public fun endKeyLater(context: Context, request: AccountConnectionRequest) {
     val app = context.applicationContext
-    afterwards.launch { endOwnKey(app, StoredAccount("", "", request.serverUrl, request.username, request.password, request.allowLocalHttp)) }
+    afterwards.launch {
+        val held = readingSaved { heldKeys(AndroidAccountCredentialStore(app)) } ?: return@launch
+        if (request.password !in held) {
+            endOwnKey(app, StoredAccount("", "", request.serverUrl, request.username, request.password, request.allowLocalHttp))
+        }
+    }
 }
 
 /** This device signed out: its key ends too, if the server answers soon. Accounts with a password have nothing to end. */

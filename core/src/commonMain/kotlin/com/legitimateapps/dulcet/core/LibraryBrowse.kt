@@ -193,7 +193,7 @@ internal fun bodyBeyondLimit(statusCode: Int, retryAfter: String?): DomainError 
     if (statusCode in 200..299) DomainError.Protocol.TooLarge else statusWithoutEnvelope(statusCode, retryAfter)
 
 /** A 429, named from the status whatever the body: the server asking for quiet (spec §18.6). */
-private fun busyStatus(statusCode: Int, retryAfter: String?): DomainError? =
+internal fun busyStatus(statusCode: Int, retryAfter: String?): DomainError? =
     if (statusCode == 429) DomainError.Server.Busy(parseRetryAfterSeconds(retryAfter)) else null
 
 /**

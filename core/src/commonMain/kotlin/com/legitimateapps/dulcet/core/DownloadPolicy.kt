@@ -451,7 +451,7 @@ internal class DownloadPolicyEngine(
 
     fun enqueue(request: DownloadRequest): DownloadRecord = enqueueRetained(request, explicit = true)
 
-    internal fun enqueueRetained(request: DownloadRequest, explicit: Boolean): DownloadRecord {
+    internal fun enqueueRetained(request: DownloadRequest, explicit: Boolean, preserveResume: Boolean = false): DownloadRecord {
         requireReconciled()
         requireMediaBinding(request.identity.serverId)
         store.byIdentity(request.identity)?.let {
@@ -470,7 +470,7 @@ internal class DownloadPolicyEngine(
                     r.explicit_download == 0L && r.automatic_download == 1L
                 } == true
                 markExplicitRetention(it)
-                if (wasAutomaticOnly) {
+                if (wasAutomaticOnly && !preserveResume) {
                     store.clearResumeData(it.downloadId)
                 }
                 if (isRetryExhausted(it)) {

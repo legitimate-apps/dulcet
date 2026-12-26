@@ -96,6 +96,22 @@ class PlayBeforeBindTest {
         assertTrue(binding.holding)
     }
 
+    @Test fun pauseAndAnotherScreensPlayBothSupersedeAStationWaitingToStart() {
+        val player = controller()
+        val station = PlaybackBinding()
+        val album = PlaybackBinding().apply { bind(player) }
+        var starts = 0
+        station.play { starts++ }
+        player.pause()
+        station.bind(player)
+        assertEquals(0, starts)
+        station.bind(null)
+        station.play { starts++ }
+        album.play { starts++ }
+        station.bind(player)
+        assertEquals(1, starts)
+    }
+
     // ---- The phone -----------------------------------------------------------------------------------
 
     /**

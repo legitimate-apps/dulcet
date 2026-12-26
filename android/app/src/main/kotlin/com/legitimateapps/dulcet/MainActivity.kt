@@ -124,10 +124,14 @@ internal fun AccountConnectScreen(
     val signOut by viewModel.signOut.state.collectAsStateWithLifecycle()
     val adding by viewModel.adding.collectAsStateWithLifecycle()
     val replacement by viewModel.replacement.offer.collectAsStateWithLifecycle()
-    replacement?.let { offer ->
+    replacement?.let showOffer@{ offer ->
+        offer.warning?.let { warning ->
+            SignOutDialogs(warning, viewModel.replacement.callbacks(offer))
+            return@showOffer
+        }
         androidx.compose.material3.AlertDialog(onDismissRequest = { viewModel.replacement.answer(false) },
             modifier = Modifier.testTag("account.replacement"),
-            title = { Text(stringResource(SharedR.string.account_replacement_title)) },
+            title = { Text(stringResource(SharedR.string.account_replacement_title, offer.serverName)) },
             text = { Text(stringResource(SharedR.string.account_replacement_body, offer.downloadCount)) },
             confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.replacement.answer(true) },
                 modifier = Modifier.testTag("account.replacement.confirm")) { Text(stringResource(SharedR.string.account_replacement_confirm)) } },
@@ -164,6 +168,7 @@ internal fun AccountConnectScreen(
                 serverName = runCatching { java.net.URI(storedAccount.normalizedBaseUrl).host }.getOrNull()
                     ?.takeIf { it.isNotBlank() } ?: storedAccount.normalizedBaseUrl,
                 username = storedAccount.username,
+                activeServerId = storedAccount.providerInstanceId,
                 requestSignOut = viewModel.signOut::request,
                 savedServers = viewModel.savedAccounts(), selectServer = viewModel::switchServer,
                 addServer = viewModel::addServer,
@@ -172,7 +177,7 @@ internal fun AccountConnectScreen(
         }
         CompositionLocalProvider(LocalAccountActions provides actions) {
             androidx.compose.runtime.key(storedAccount.providerInstanceId) {
-                PhoneApp(storedAccount, searchDependencies, requests, restoredAccount = true)
+                PhoneApp(storedAccount, searchDependencies, requests, restoredAccount = true, streamingOwner = viewModel.streaming)
             }
         }
         return

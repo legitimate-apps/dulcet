@@ -7,6 +7,7 @@ import com.legitimateapps.dulcet.core.AccountConnectionRequest
 import com.legitimateapps.dulcet.core.AccountConnectionResult
 import com.legitimateapps.dulcet.core.AccountConnector
 import com.legitimateapps.dulcet.core.DomainError
+import com.legitimateapps.dulcet.library.StreamingServicesOwner
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +73,10 @@ internal class AccountConnectViewModel internal constructor(
         credentialStore = AndroidAccountCredentialStore(application),
         defaults = ActiveChannelDefaults,
     )
+
+    val streaming = StreamingServicesOwner()
+
+    override fun onCleared() { streaming.close() }
 
     private val initialServerUrl = defaults.preconfiguredServerUrl.orEmpty()
     private val mutableState = MutableStateFlow(AccountConnectUiState(serverUrl = initialServerUrl))
@@ -255,6 +260,7 @@ internal class AccountConnectViewModel internal constructor(
      * otherwise stay in memory, and a later Connect would send it again.
      */
     private fun clearAfterSignOut() {
+        streaming.close()
         connectionGeneration += 1
         connectionJob?.cancel()
         connectionJob = null

@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import com.legitimateapps.dulcet.core.AndroidDownloadController
 import com.legitimateapps.dulcet.core.AndroidDownloadItem
 import com.legitimateapps.dulcet.core.AndroidDownloadState
@@ -156,9 +157,18 @@ public class AccountDownloadRequests private constructor(private val context: Co
     }
 
     override fun downloadNow(tracks: List<AndroidLibraryItem.Track>) {
-        val items = tracks.mapNotNull { it.downloadItem() }
-        if (items.isEmpty()) return
-        scope.launch { AndroidDownloads.controller(context)?.downloadNow(items) }
+        val ids = tracks.map { it.rawId }
+        if (ids.isEmpty()) return
+        forCurrentAccount { current -> allowDownloadNow(ids, current) }
+    }
+
+    private fun forCurrentAccount(action: suspend AndroidDownloadController.(() -> Boolean) -> Unit) {
+        val store = AndroidAccountCredentialStore(context)
+        val id = store.activeAccountId() ?: return
+        scope.launch {
+            val controller = AndroidDownloads.controller(context) ?: return@launch
+            if (controller.providerInstanceId == id) controller.action { store.activeAccountId() == id }
+        }
     }
 
     override fun remove(rawIds: Collection<String>) {
@@ -184,7 +194,7 @@ public class AccountDownloadRequests private constructor(private val context: Co
 
     override fun downloadPlaylistNow(playlistId: String) {
         if (playlistId.isBlank()) return
-        scope.launch { AndroidDownloads.controller(context)?.downloadPlaylistNow(playlistId) }
+        forCurrentAccount { current -> downloadPlaylistNow(playlistId, current) }
     }
 
     override suspend fun playlistDownloadSummary(playlistId: String): PlaylistDownloadSummary? =

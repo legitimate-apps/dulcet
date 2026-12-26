@@ -28,6 +28,8 @@ import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import com.legitimateapps.dulcet.CoreAccountDataGateway
 import com.legitimateapps.dulcet.ServicePlaybackRelease
 import com.legitimateapps.dulcet.SignOutState
+import com.legitimateapps.dulcet.SignOutCallbacks
+import com.legitimateapps.dulcet.callbacks
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import kotlinx.coroutines.launch
@@ -89,7 +91,7 @@ internal fun TvAccountHost(signOut: AccountSignOut, account: Any?,
     selectServer: (String) -> Unit = {}, addServer: (() -> Unit)? = null,
     content: @Composable () -> Unit) {
     val state by signOut.state.collectAsStateWithLifecycle()
-    TvSignOutDialogs(state, signOut)
+    TvSignOutDialogs(state, signOut.callbacks())
     if (state.hidesAccount) {
         TvSigningOut(state, signOut)
         return
@@ -191,15 +193,16 @@ internal fun TvSignOutAction(modifier: Modifier = Modifier, enabled: Boolean = t
 
 /** One dialog per step of §14.7 that needs an answer; dismissing one means Stay signed in. */
 @Composable
-internal fun TvSignOutDialogs(state: SignOutState, signOut: AccountSignOut) {
+internal fun TvSignOutDialogs(state: SignOutState, signOut: SignOutCallbacks) {
     val stay = stringResource(SharedR.string.account_signout_stay)
+    val replacement = signOut.replacementName?.let { stringResource(SharedR.string.account_replacement_title, it) }
     when (state) {
         SignOutState.Idle, SignOutState.Sending, SignOutState.Removing -> Unit
         SignOutState.Checking -> TvMessageDialog(
             "signout.checking", null, stringResource(SharedR.string.account_signout_checking),
-            signOut::stay, width = TvDialogWidth.List,
+            signOut.stay, width = TvDialogWidth.List,
         ) {
-            TvDialogButton(stay, "signout.stay", signOut::stay, initialFocus = true)
+            TvDialogButton(stay, "signout.stay", signOut.stay, initialFocus = true)
         }
         is SignOutState.Confirm -> TvConfirmDialog(
             tag = "signout.confirm",
@@ -209,8 +212,8 @@ internal fun TvSignOutDialogs(state: SignOutState, signOut: AccountSignOut) {
             safeTag = "signout.stay",
             destructiveLabel = stringResource(SharedR.string.account_signout_action),
             destructiveTag = "signout.signout",
-            onSafe = signOut::stay,
-            onDestructive = signOut::signOut,
+            onSafe = signOut.stay,
+            onDestructive = signOut.signOut,
         )
         is SignOutState.Offer -> {
             val plays = state.pending.plays.size
@@ -219,50 +222,51 @@ internal fun TvSignOutDialogs(state: SignOutState, signOut: AccountSignOut) {
                 pluralStringResource(SharedR.plurals.account_signout_pending_plays, plays, plays).takeIf { plays > 0 },
                 pluralStringResource(SharedR.plurals.account_signout_pending_edits, edits, edits).takeIf { edits > 0 },
                 stringResource(
-                    if (state.afterSend) SharedR.string.account_signout_offer_after_send_body
+                    if (replacement != null) SharedR.string.account_replacement_warning
+                    else if (state.afterSend) SharedR.string.account_signout_offer_after_send_body
                     else SharedR.string.account_signout_offer_body,
                 ),
             ).joinToString("\n")
             TvMessageDialog(
                 "signout.offer",
-                stringResource(
+                replacement ?: stringResource(
                     if (state.afterSend) SharedR.string.account_signout_offer_after_send_title
                     else SharedR.string.account_signout_offer_title,
                 ),
                 body,
-                signOut::stay,
+                signOut.stay,
             ) {
-                if (state.pending.total > 0) TvDialogButton(
+                if (signOut.send != null && state.pending.total > 0) TvDialogButton(
                     stringResource(if (state.afterSend) SharedR.string.account_signout_retry_send else SharedR.string.account_signout_send),
                     "signout.send",
-                    signOut::send,
+                    { signOut.send?.invoke() },
                 )
-                TvDialogButton(stay, "signout.stay", signOut::stay, initialFocus = true)
-                TvDialogButton(stringResource(SharedR.string.account_signout_discard), "signout.discard",
-                    signOut::signOut, destructive = true)
+                TvDialogButton(stay, "signout.stay", signOut.stay, initialFocus = true)
+                TvDialogButton(stringResource(if (replacement != null) SharedR.string.account_replacement_confirm else SharedR.string.account_signout_discard), "signout.discard",
+                    signOut.signOut, destructive = true)
             }
         }
         is SignOutState.Unknown -> TvConfirmDialog(
             tag = "signout.unknown",
-            title = stringResource(SharedR.string.account_signout_unknown_title),
-            body = stringResource(SharedR.string.account_signout_unknown_body),
+            title = replacement ?: stringResource(SharedR.string.account_signout_unknown_title),
+            body = stringResource(if (replacement != null) SharedR.string.account_replacement_warning else SharedR.string.account_signout_unknown_body),
             safeLabel = stay,
             safeTag = "signout.stay",
-            destructiveLabel = stringResource(SharedR.string.account_signout_anyway),
+            destructiveLabel = stringResource(if (replacement != null) SharedR.string.account_replacement_confirm else SharedR.string.account_signout_anyway),
             destructiveTag = "signout.anyway",
-            onSafe = signOut::stay,
-            onDestructive = signOut::signOutAnyway,
+            onSafe = signOut.stay,
+            onDestructive = signOut.signOutAnyway,
         )
         SignOutState.Failed -> TvMessageDialog(
             "signout.failed",
             stringResource(SharedR.string.account_signout_failed_title),
             stringResource(SharedR.string.account_signout_failed_body),
-            signOut::dismissFailure,
+            signOut.dismissFailure,
             width = TvDialogWidth.List,
         ) {
             TvDialogButton(stringResource(SharedR.string.account_signout_try_again), "signout.retry",
-                signOut::request, initialFocus = true)
-            TvDialogButton(stringResource(SharedR.string.account_signout_close), "signout.close", signOut::dismissFailure)
+                signOut.retry, initialFocus = true)
+            TvDialogButton(stringResource(SharedR.string.account_signout_close), "signout.close", signOut.dismissFailure)
         }
     }
 }

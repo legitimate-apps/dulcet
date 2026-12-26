@@ -413,14 +413,14 @@ public class AndroidDownloadController internal constructor(
                 val priorState = engine.record(identity)?.state
                 store.database.transaction {
                     engine.prepareManualRetryIfNeeded(identity, wall())
-                    val enqueued = engine.enqueue(DownloadRequest(
+                    val enqueued = engine.enqueueRetained(DownloadRequest(
                         identity = identity,
                         expectedContainer = item.sourceContainer,
                         declaredContentLength = null,
                         serverSnapshot = DownloadServerSnapshot(item.durationMilliseconds?.takeIf { it >= 0 }, null),
                         credentialGeneration = CREDENTIAL_GENERATION,
                         wallClockMilliseconds = wall(),
-                    ))
+                    ), explicit = true, preserveResume = true)
                     // A pin never points at nothing: an identity-only track row comes with it.
                     cache().pin(CacheItemKind.Track, item.rawId, CachePinReason.Download)
                     if (downloadNow) {
@@ -446,9 +446,10 @@ public class AndroidDownloadController internal constructor(
     public suspend fun downloadNow(items: List<AndroidDownloadItem>) = download(items, downloadNow = true)
 
     /** Permits already-pending downloads for [rawIds] to run on a metered network right away. */
-    public suspend fun allowDownloadNow(rawIds: Collection<String>) {
+    public suspend fun allowDownloadNow(rawIds: Collection<String>, stillCurrent: () -> Boolean = { true }) {
         if (rawIds.isEmpty() || !awaitReconciled()) return
         val pausedIds = whileBound {
+            if (!stillCurrent()) return@whileBound null
             clearUnreachableBackoffLocked()
             enospcHoldUntil = null
             val idSet = rawIds.toSet()
@@ -582,10 +583,10 @@ public class AndroidDownloadController internal constructor(
     }
 
     /** Permits every pending song in [playlistId] to download immediately over a metered network. */
-    public suspend fun downloadPlaylistNow(playlistId: String) {
+    public suspend fun downloadPlaylistNow(playlistId: String, stillCurrent: () -> Boolean = { true }) {
         if (closed || playlistId.isBlank() || !awaitReconciled()) return
         val rawIds = whileBound { offline.knownPlaylistTrackIds(account.providerInstanceId, playlistId) } ?: return
-        allowDownloadNow(rawIds)
+        allowDownloadNow(rawIds, stillCurrent)
     }
 
     /**
@@ -810,7 +811,32 @@ public class AndroidDownloadController internal constructor(
         try {
             // The same DownloadId can be re-delivered by the OS while an older controller is
             // closing. A bounded process-wide stripe keeps one writer across both controllers.
-            return AndroidDownloadWriters.forId(downloadId).withLock { runTaskCounted(downloadId) }
+            return AndroidDownloadWriters.forId(downloadId).withLock {
+                val server = account.providerInstanceId
+                val epoch = AndroidServerIdentity.authorizationEpoch(server)
+                val outcome = try {
+                    if (epoch == null) AndroidDownloadRunOutcome.NotRunnable else runTaskCounted(downloadId)
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (AndroidServerIdentity.authorizationEpoch(server) == epoch) throw cancelled
+                    AndroidDownloadRunOutcome.NotRunnable
+                }
+                // A fresh sign-in can retire the writer during metadata, transfer or promotion.
+                // Release only its unfinished slot. The next worker reloads and validates the account.
+                if (outcome != AndroidDownloadRunOutcome.NotRunnable) return@withLock outcome
+                val id = DownloadId(downloadId)
+                val queued = whileBound {
+                    val current = AndroidServerIdentity.authorizationEpoch(server)
+                    val row = engine.record(id)
+                    if ((epoch != null && current == epoch) || row?.state != DownloadState.Downloading ||
+                        row.identity.serverId != server) false
+                    else engine.pauseForUnmeteredNetwork(id, null, wall())?.state == DownloadState.Queued
+                }
+                if (queued == true) {
+                    publish()
+                    if (AndroidServerIdentity.isRejected(server)) outcome else AndroidDownloadRunOutcome.WillRetry
+                } else outcome
+            }
         } finally {
             runningTasks.update { it - 1 }
         }
@@ -1747,6 +1773,11 @@ public class AndroidDownloadController internal constructor(
             }
             controller.scope.launch { controller.publish() }
             return true
+        }
+        internal fun resumeAfterRejection(serverId: String) {
+            instances.filter { it.providerInstanceId == serverId && !it.closed }.forEach { controller ->
+                controller.scope.launch { controller.scheduleNext() }
+            }
         }
         internal fun notifyMyLibraryChanged(serverId: String) {
             instances.filter { it.providerInstanceId == serverId && !it.closed }.forEach { controller ->

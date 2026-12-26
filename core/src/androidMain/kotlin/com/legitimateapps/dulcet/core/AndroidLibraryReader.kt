@@ -849,6 +849,8 @@ public class AndroidLibraryReader internal constructor(
         account?.providerInstanceId?.let(AndroidDownloadController::notifyMyLibraryChanged)
     }
 
+    private fun removingAccount(): Boolean = account?.providerInstanceId?.let(AndroidAccountData::removalInProgress) == true
+
     /**
      * One call that answers: returns at once, runs [work] on the reader's thread after every call made
      * before it — up to its first suspension before any later call, so an edit is recorded, and in
@@ -868,7 +870,7 @@ public class AndroidLibraryReader internal constructor(
         }
         onReader(onDropped = { finish(failed(AndroidOperationFailure.Closed)) }) {
             val session = try {
-                composed()?.session
+                if (removingAccount()) null else composed()?.session
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
@@ -910,7 +912,7 @@ public class AndroidLibraryReader internal constructor(
 
     /** My Library's add or remove (§29.9), as [change] does a favourite; [AndroidMyLibrary] is the entry point. */
     internal fun changeInLibrary(target: AndroidLibraryEntity, member: Boolean, albumRawId: String? = null): Boolean {
-        if (target.rawId.isBlank() || closed.get()) return false
+        if (target.rawId.isBlank() || closed.get() || removingAccount()) return false
         val ref = LibraryEntityRef(target.kind.toCore(), target.rawId)
         onReader {
             val library = composed()?.session?.myLibrary
@@ -934,7 +936,7 @@ public class AndroidLibraryReader internal constructor(
         field: MutationField,
         apply: (LibraryFavourites, LibraryEntityRef) -> Unit,
     ): Boolean {
-        if (target.rawId.isBlank() || closed.get()) return false
+        if (target.rawId.isBlank() || closed.get() || removingAccount()) return false
         val ref = LibraryEntityRef(target.kind.toCore(), target.rawId)
         onReader {
             val favourites = composed()?.session?.favourites

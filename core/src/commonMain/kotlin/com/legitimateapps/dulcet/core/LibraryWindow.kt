@@ -65,11 +65,9 @@ internal abstract class ReaderHandle(
     protected var internalFailure = false
 
     /**
-     * Set when a read of this screen was not sent because the reader went offline while it waited
-     * ([ReaderSendRefused], or the offline check before a request): the read was not made, so no
-     * failure is recorded, and it is OWED. The next reconnect's revalidation makes it whatever the
-     * screen's age — as a refresh would — and clears the flag. A read of the screen's own pages;
-     * an owed "load more" beyond them is [owesMore], and the reconnect makes that too.
+     * A read refused offline waits for reconnect. A route change can also leave a read owed
+     * while still online, with no reconnect coming, so the foreground retry picks it up.
+     * This covers the screen's own pages. An owed "load more" beyond them is [owesMore].
      */
     protected var readOwed = false
 
@@ -164,8 +162,9 @@ internal abstract class ReaderHandle(
     /** The last read failed in a way that passes, so however fresh the content is, it is read again. */
     protected val hasUnansweredRead: Boolean get() = failure?.automaticRetryFloorMillis() != null
 
-    /** The floor under the wait before this screen is read again by itself; null when nothing failed, or only a person can help. */
-    private val retryFloorMillis: Long? get() = (failure ?: owedFailure())?.automaticRetryFloorMillis()
+    /** An owed read follows the usual backoff even though it recorded no failure. */
+    private val retryFloorMillis: Long?
+        get() = (failure ?: owedFailure())?.automaticRetryFloorMillis() ?: if (readOwed) 0L else null
 
     /** During [readFailedAgain] the screen goes on saying what failed until there is an answer, so its line doesn't come and go. */
     private var readsFailedAgain = false

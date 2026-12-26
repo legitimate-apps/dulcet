@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.playback
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
@@ -173,6 +174,7 @@ class PlaybackService : MediaLibraryService() {
     fun ensurePlayback(): AndroidPlaybackController? {
         val store = AndroidAccountCredentialStore(this)
         val activeId = store.activeAccountId()
+        if (activeId != null && AndroidAccountData.removalInProgress(activeId)) return null
         val account = try { store.load() }
         catch (_: CredentialStoreException) {
             if (playback != null) releasePlayback()
@@ -421,6 +423,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        fun showWidgetPaused(context: Context) = PlaybackWidgetState.markStopped(context)
+
         const val LOCAL_BIND = "com.legitimateapps.dulcet.playback.BIND"
         const val ACTION_TOGGLE_FAVOURITE = "com.legitimateapps.dulcet.action.TOGGLE_FAVOURITE"
         const val ACTION_TOGGLE_SHUFFLE = "com.legitimateapps.dulcet.action.TOGGLE_SHUFFLE"

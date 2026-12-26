@@ -38,7 +38,7 @@ public interface AccountCredentialStore {
     ): StoredAccount
     /** A server-authenticated continuation retains its provider namespace, including password
      * refreshes and a canonical username confirmed by the server. Unsupported stores return null. */
-    fun saveAuthenticatedContinuation(expected: StoredAccount, confirmed: StoredAccount): StoredAccount? = null
+    fun saveAuthenticatedContinuation(expected: StoredAccount, confirmed: StoredAccount, enroll: Boolean = false): StoredAccount? = null
     fun delete()
     /** All encrypted saved accounts; switching never destroys another account's namespace. */
     fun remove(id: String) { if (activeAccountId() == id) delete() }
@@ -53,7 +53,7 @@ public interface AccountCredentialStore {
     fun savedAccountIds(): Set<String> = setOfNotNull(activeAccountId())
     fun activate(id: String): StoredAccount? = load()?.takeIf { it.id == id }
     /** Adds an authenticated server, keeping the accounts already saved. */
-    fun saveAdditional(account: StoredAccount): StoredAccount = save(account.serverName, account.serverUrl,
+    fun saveAdditional(account: StoredAccount, enroll: Boolean = false): StoredAccount = save(account.serverName, account.serverUrl,
         account.username, account.password, account.allowLocalHttp)
 
     /**
@@ -158,7 +158,8 @@ public class AndroidAccountCredentialStore public constructor(
         return account
     }
 
-    override fun saveAdditional(account: StoredAccount): StoredAccount = writeNew(account.copy(id = UUID.randomUUID().toString()), true)
+    override fun saveAdditional(account: StoredAccount, enroll: Boolean): StoredAccount =
+        writeNew(account.copy(id = UUID.randomUUID().toString()), true, enroll)
 
     override fun save(
         serverName: String,
@@ -170,7 +171,7 @@ public class AndroidAccountCredentialStore public constructor(
         return writeNew(StoredAccount(UUID.randomUUID().toString(), serverName, serverUrl, username, password, allowLocalHttp), false)
     }
 
-    private fun writeNew(account: StoredAccount, keepPrevious: Boolean): StoredAccount {
+    private fun writeNew(account: StoredAccount, keepPrevious: Boolean, enroll: Boolean = false): StoredAccount {
         val previousId = preferences.getString(ACTIVE_ACCOUNT_KEY, null)
         return try {
             val encoded = Base64.encodeToString(
@@ -186,6 +187,7 @@ public class AndroidAccountCredentialStore public constructor(
             )
             val committed = preferences.edit()
                 .putString(payloadKey(account.id), encoded)
+                .apply { if (enroll) putLong(enrollmentKey(account.id), 0L) }
                 .putString(ACTIVE_ACCOUNT_KEY, account.id)
                 .commit()
             if (!committed) {
@@ -193,7 +195,8 @@ public class AndroidAccountCredentialStore public constructor(
             }
 
             if (!keepPrevious && previousId != null && previousId != account.id) {
-                preferences.edit().remove(payloadKey(previousId)).apply()
+                AccountEnrollment.cancel(previousId)
+                preferences.edit().remove(payloadKey(previousId)).clearEnrollment(previousId).apply()
                 // The new account is already committed, so old-key deletion is best-effort.
                 // A stale keystore entry is preferable to destroying the active credential.
                 runCatching { cipher.delete(previousId) }
@@ -208,7 +211,7 @@ public class AndroidAccountCredentialStore public constructor(
             // A failed secure write must not leave the new account selected, even if a
             // SharedPreferences disk commit reported failure after updating its in-memory map.
             preferences.edit()
-                .remove(payloadKey(account.id))
+                .remove(payloadKey(account.id)).clearEnrollment(account.id)
                 .apply {
                     if (previousId == null) remove(ACTIVE_ACCOUNT_KEY)
                     else putString(ACTIVE_ACCOUNT_KEY, previousId)
@@ -220,15 +223,40 @@ public class AndroidAccountCredentialStore public constructor(
         }
     }
 
-    override suspend fun enrollConnections(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest) {
-        if (!account.serverUrl.startsWith("https://")) return
-        com.legitimateapps.dulcet.core.AndroidConnections(applicationContext).enroll(
-            com.legitimateapps.dulcet.core.ConnectionEnrollmentRequest(
-                com.legitimateapps.dulcet.core.OwnershipAnchor(account.id, account.serverUrl, account.username,
-                    acceptedServerIdentity(account)), request.copy(serverUrl = account.serverUrl)))
+    private fun enrollmentKey(id: String) = "enroll.$id"
+    private fun android.content.SharedPreferences.Editor.clearEnrollment(id: String) =
+        remove(enrollmentKey(id)).remove("enrollDelay.$id")
+
+    internal fun enrollmentDue(id: String): Boolean =
+        preferences.getLong(enrollmentKey(id), Long.MAX_VALUE) <= System.currentTimeMillis()
+
+    internal fun enrolled(id: String) {
+        synchronized(AccountEnrollment) { preferences.edit().clearEnrollment(id).apply() }
     }
 
-    override fun saveAuthenticatedContinuation(expected: StoredAccount, confirmed: StoredAccount): StoredAccount? {
+    override suspend fun enrollConnections(account: StoredAccount, request: com.legitimateapps.dulcet.core.AccountConnectionRequest) {
+        if (!account.serverUrl.startsWith("https://") || !enrollmentDue(account.id)) return
+        val result = runCatching {
+            com.legitimateapps.dulcet.core.AndroidConnections(applicationContext).enroll(
+                com.legitimateapps.dulcet.core.ConnectionEnrollmentRequest(
+                    com.legitimateapps.dulcet.core.OwnershipAnchor(account.id, account.serverUrl, account.username,
+                        acceptedServerIdentity(account)), request.copy(serverUrl = account.serverUrl)))
+        }.getOrNull()
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        synchronized(AccountEnrollment) {
+            if (job?.isActive != true || !preferences.contains(enrollmentKey(account.id))) return
+            if (result is com.legitimateapps.dulcet.core.ConnectionEnrollmentResult.Enrolled) {
+                enrolled(account.id)
+            } else {
+                val delayKey = "enrollDelay.${account.id}"
+                val delay = (preferences.getLong(delayKey, 5_000L) * 2).coerceAtMost(300_000L)
+                preferences.edit().putLong(delayKey, delay)
+                    .putLong(enrollmentKey(account.id), System.currentTimeMillis() + delay).apply()
+            }
+        }
+    }
+
+    override fun saveAuthenticatedContinuation(expected: StoredAccount, confirmed: StoredAccount, enroll: Boolean): StoredAccount? {
         fun endpoint(value: StoredAccount) = com.legitimateapps.dulcet.core.PlaybackEndpointAccount(
             value.id, value.serverUrl, value.username, value.password, value.allowLocalHttp,
         )
@@ -253,7 +281,12 @@ public class AndroidAccountCredentialStore public constructor(
         }
         // Other account choices must not be overwritten by an old authentication result.
         if (load(expected.id) != expected) throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
-        if (!preferences.edit().putString(payloadKey(confirmed.id), encoded).commit()) {
+        AccountEnrollment.cancel(expected.id)
+        val edit = preferences.edit().putString(payloadKey(confirmed.id), encoded)
+        val pending = preferences.contains(enrollmentKey(expected.id))
+        if (enroll) edit.putLong(enrollmentKey(confirmed.id), 0L)
+        if (!edit.commit()) {
+            if (!pending) preferences.edit().clearEnrollment(expected.id).apply()
             preferences.edit().putString(payloadKey(expected.id), previousPayload).commit()
             throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
         }
@@ -283,9 +316,11 @@ public class AndroidAccountCredentialStore public constructor(
     override fun delete() { activeAccountId()?.let(::remove) }
 
     override fun remove(id: String) {
+        AccountEnrollment.cancel(id)
         val wasActive = activeAccountId() == id
         val payload = preferences.getString(payloadKey(id), null)
-        val edit = preferences.edit().remove(payloadKey(id))
+        val pending = preferences.contains(enrollmentKey(id))
+        val edit = preferences.edit().remove(payloadKey(id)).clearEnrollment(id)
         if (wasActive) {
             val next = (savedAccountIds() - id).sorted().firstOrNull()
             if (next == null) edit.remove(ACTIVE_ACCOUNT_KEY) else edit.putString(ACTIVE_ACCOUNT_KEY, next)
@@ -295,6 +330,7 @@ public class AndroidAccountCredentialStore public constructor(
             // process goes on seeing the account that is still on disk rather than no account.
             val restore = preferences.edit()
             if (wasActive) restore.putString(ACTIVE_ACCOUNT_KEY, id)
+            if (pending) restore.putLong(enrollmentKey(id), 0L)
             if (payload != null) restore.putString(payloadKey(id), payload)
             restore.apply()
             throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)

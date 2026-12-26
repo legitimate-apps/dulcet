@@ -244,8 +244,10 @@ internal data class ConnectionOwnershipFence(
     val mediaEpoch: String?,
     val acceptedIdentity: String,
 ) {
+    /** The library may open meanwhile: a cache of the same account that wasn't there before is no other owner. */
     fun checkCurrent(database: DulcetDatabase, anchor: OwnershipAnchor) {
-        if (capture(database, anchor) != this) throw ConnectionEnrollmentFailure(DomainError.Transport.Cancelled)
+        val now = capture(database, anchor)
+        if ((if (cacheScope == null) now.copy(cacheScope = null) else now) != this) throw ConnectionEnrollmentFailure(DomainError.Transport.Cancelled)
     }
     companion object {
         fun capture(database: DulcetDatabase, anchor: OwnershipAnchor): ConnectionOwnershipFence {

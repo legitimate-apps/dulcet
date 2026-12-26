@@ -235,6 +235,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
         val current = query
         if (current !is LibraryQuery.ArtistTopSongs || !reader.online) { emitSnapshot(); return }
         attempted = true
+        readOwed = false
         try {
             // getTopSongs names the artist, so the name must be known. An artist page opened from an
             // album, a song or search opens this window alongside the artist's own read, before the
@@ -253,9 +254,11 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
             serverTopSongs = tracks.map { it.rawId }.takeIf { it.isNotEmpty() }
             readAt = cache.now()
             serverTopSongs?.let { reader.topSongsRead[current.rawId] = it to cache.now() } ?: reader.topSongsRead.remove(current.rawId)
+            failure = null
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (thrown: Throwable) { readFailed(thrown) }
         answered = true
+        revalidationPending = false
         emitSnapshot()
     }
     override fun snapshot(): LibraryPublication {

@@ -127,11 +127,15 @@ internal fun TvConnectScreen(
     val context = LocalContext.current
     val replacement = remember(store) { com.legitimateapps.dulcet.AndroidAccountReplacement(context, store) }
     val replacementOffer by replacement.offer.collectAsStateWithLifecycle()
-    replacementOffer?.let { offer ->
+    replacementOffer?.let showOffer@{ offer ->
+        offer.warning?.let { warning ->
+            TvSignOutDialogs(warning, replacement.callbacks(offer))
+            return@showOffer
+        }
         androidx.compose.ui.window.Dialog(onDismissRequest = { replacement.answer(false) }) {
             Surface(Modifier.width(640.dp).testTag("account.replacement")) {
                 Column(Modifier.padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(stringResource(com.legitimateapps.dulcet.shared.R.string.account_replacement_title))
+                    Text(stringResource(com.legitimateapps.dulcet.shared.R.string.account_replacement_title, offer.serverName))
                     Text(stringResource(com.legitimateapps.dulcet.shared.R.string.account_replacement_body, offer.downloadCount))
                     Button(onClick = { replacement.answer(false) }, modifier = Modifier.testTag("account.replacement.cancel")) {
                         Text(stringResource(R.string.tv_cancel)) }
