@@ -1400,6 +1400,36 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         }
     }
 
+    func testRemovingAndRequestingAgainStartsOnlyTheNewDownload() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let audio = try Data(contentsOf: audioURL)
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-remove-race-\(UUID())")
+        let name = "dulcet-remove-race-\(UUID()).db"
+        let account = DulcetPlaybackAccount(providerInstanceID: "loopback-provider",
+            normalizedServerURL: server.baseURL.absoluteString, username: "fixture", password: "fixture",
+            allowLocalHTTP: true, credentialGeneration: 1)
+        let controller = DulcetCoreDownloadController(databaseName: name, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer { controller.disconnect(); try? FileManager.default.removeItem(at: root); removeAdapterTestDatabase(name) }
+        var held: (() -> Void)?
+        controller.preparedDownloadDelivery = { held = $0 }
+        controller.configure(account: account)
+        controller.setAutomaticDownloadsEnabled(false)
+        let track = rejectionTrack("requested-again")
+        controller.requestDownload(track)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "Real core preparation did not complete") { held != nil }
+        let deliver = try XCTUnwrap(held)
+        controller.preparedDownloadDelivery = nil
+        XCTAssertTrue(controller.removeDownload(track.id).removedRawIDs.contains(track.id.rawID))
+        controller.requestDownload(track)
+        deliver()
+        try await waitUntil(timeout: .seconds(5), failureMessage: "The new download did not finish") {
+            controller.status(for: track.id).isLocallyPlayable
+        }
+        XCTAssertEqual(server.requestQueries.count, 1)
+    }
+
     func testACompletedDeliveryWinsAgainstALatePreparedDownload() async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
@@ -1452,6 +1482,66 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
             controller.status(for: ordinary.id).isLocallyPlayable
         }
         XCTAssertEqual(server.requestQueries.count, 1, "Only the new ordinary track may fetch after delivery reconciliation")
+    }
+
+    /// Nobody would see on the screen that a cut download begins again at zero, or goes on over mobile data. A request made of
+    /// resume data that may use mobile data is dropped and the download begins anew, so the ranges prove both.
+    func testADownloadLimitedToWiFiGoesOnWhereEachCutLeftIt() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let audio = try Data(contentsOf: audioURL)
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
+        server.breakOff(answers: 2)
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-cut-download-\(UUID())")
+        let name = "dulcet-cut-download-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: name, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer { controller.disconnect(); try? FileManager.default.removeItem(at: root); removeAdapterTestDatabase(name) }
+        controller.configure(account: DulcetPlaybackAccount(providerInstanceID: "loopback-provider",
+            normalizedServerURL: server.baseURL.absoluteString, username: "fixture", password: "fixture",
+            allowLocalHTTP: true, credentialGeneration: 1))
+        controller.setAutomaticDownloadsEnabled(false)
+        let track = rejectionTrack("cut-twice")
+        controller.requestDownload(track)
+        // The app asks again 5 s after the first cut and 10 s after the second.
+        try await waitUntil(timeout: .seconds(40), failureMessage: "the cut download never came whole") {
+            controller.status(for: track.id).isLocallyPlayable
+        }
+        // Of the last bytes before a cut some may not have arrived.
+        let starts = server.rangeHeaders.map { header in header.flatMap { Int($0.dropFirst("bytes=".count).dropLast()) } }
+        guard starts.count == 3, starts[0] == nil, let first = starts[1], let second = starts[2] else {
+            return XCTFail("a cut download asks for the rest and nothing else: \(server.rangeHeaders)")
+        }
+        XCTAssertTrue(0 < first && first <= audio.count / 2 && first < second, "\(first), \(second)")
+    }
+
+    /// What is left of a cut download holds the sign-in it began with. Refused, the song is asked for once from its start, and
+    /// refused again it waits for a new sign-in.
+    func testADownloadRefusedWhereItWasCutBeginsAnewAfterSigningInAgain() async throws {
+        let audio = try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3")))
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
+        server.breakOff(answers: 1, thenRefuse: 2)
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-refused-download-\(UUID())")
+        let name = "dulcet-refused-download-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: name, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer { controller.disconnect(); try? FileManager.default.removeItem(at: root); removeAdapterTestDatabase(name) }
+        func signIn(_ password: String, generation: Int64) {
+            controller.configure(account: DulcetPlaybackAccount(providerInstanceID: "loopback-provider",
+                normalizedServerURL: server.baseURL.absoluteString, username: "fixture", password: password,
+                allowLocalHTTP: true, credentialGeneration: generation))
+        }
+        signIn("old", generation: 1)
+        controller.setAutomaticDownloadsEnabled(false)
+        let track = rejectionTrack("cut-and-refused")
+        controller.requestDownload(track)
+        try await waitUntil(timeout: .seconds(20), failureMessage: "the cut download never asked for the rest and then for all") {
+            server.rangeHeaders.count == 3 && controller.status(for: track.id) == .interrupted
+        }
+        signIn("new", generation: 2)
+        try await waitUntil(timeout: .seconds(20), failureMessage: "the download never came after the new sign-in") {
+            controller.status(for: track.id).isLocallyPlayable
+        }
+        XCTAssertEqual(server.rangeHeaders.map { $0 == nil }, [true, false, true, true], "\(server.rangeHeaders)")
     }
 
     func testAnAuthorizedNativeDeliveryPromotesOfflineWithoutAnotherIdentityRequest() async throws {
@@ -1934,6 +2024,327 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: unrelated), Data("unrelated".utf8))
         XCTAssertEqual(controller.offlineLibraryStorage.downloadBytes, 0)
         XCTAssertEqual(controller.offlineLibraryStorage.cacheBytes, 0)
+    }
+
+    func testEnrolledRestoredDeliveryPromotesSavedRouteAndDiscardsMismatchedWithoutRetry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-enrolled-restore-\(UUID())")
+        let databaseName = "dulcet-enrolled-restore-\(UUID()).db"
+        let serverID = "enrolled-restore-\(UUID().uuidString)"
+        let hostSuffix = UUID().uuidString.lowercased()
+        let anchor = "https://home-\(hostSuffix).example.invalid/music"
+        let secondary = "https://remote-\(hostSuffix).example.invalid/music"
+        let identity = #"["dulcet","lineage-restore-a"]"#
+        let audio = bindingPCMWave(seconds: 1)
+        let endpointAccount = PlaybackEndpointAccount(
+            providerInstanceId: serverID, normalizedBaseUrl: anchor, username: "alice",
+            password: "fixture", allowLocalHttp: false
+        )
+        let playbackAccount = DulcetPlaybackAccount(
+            providerInstanceID: serverID, normalizedServerURL: anchor, username: "alice",
+            password: "fixture", allowLocalHTTP: false, credentialGeneration: 2
+        )
+        XCTAssertTrue(AppleMediaBindingClient.shared.acceptServerIdentity(
+            databaseName: databaseName, providerInstanceId: serverID, identity: identity
+        ))
+        let seed = AppleDownloadClient(account: endpointAccount, databaseName: databaseName, downloadRootPath: root.path)
+        XCTAssertNil(seed.reconcile(outstandingTaskIdentifiers: [], credentialGeneration: 2).errorKind)
+        XCTAssertTrue(seed.enqueueOriginalDownload(
+            rawId: "saved-route", sourceContainer: .wav, durationMilliseconds: 1000,
+            credentialGeneration: 2, wallClockMilliseconds: 1, downloadNow: false
+        ))
+        XCTAssertTrue(seed.enqueueOriginalDownload(
+            rawId: "wrong-route", sourceContainer: .wav, durationMilliseconds: 1000,
+            credentialGeneration: 2, wallClockMilliseconds: 2, downloadNow: false
+        ))
+        seed.close()
+        let databaseFile = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support/databases").appendingPathComponent(databaseName)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseFile.path, &db), SQLITE_OK)
+        func downloadID(for rawID: String) throws -> String {
+            var stmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT download_id FROM download WHERE raw_id='\(rawID)'", -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+            return String(cString: try XCTUnwrap(sqlite3_column_text(stmt, 0)))
+        }
+        let savedID = try downloadID(for: "saved-route")
+        let wrongID = try downloadID(for: "wrong-route")
+        let sql = """
+        INSERT INTO connection_enrollment VALUES ('\(serverID)','\(anchor)','alice','\(identity)','principal-1',1,'\(anchor)','home',1,'{}');
+        INSERT INTO server_route VALUES ('\(serverID)','home','\(anchor)','Home','private',10,1,0,1,1);
+        INSERT INTO server_route VALUES ('\(serverID)','remote','\(secondary)','Remote','public',20,1,0,1,1);
+        """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let connections = AppleConnectionsClient(databaseName: databaseName)
+        let restoredRoutes = connections.restore(
+            accountId: serverID, anchorUrl: anchor, username: "alice", serverIdentity: identity
+        )
+        XCTAssertTrue(restoredRoutes.enrolled)
+        let inbox = root.appendingPathComponent(".incoming", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        func writeReceipt(downloadID: String, url: String) throws -> String {
+            let id = UUID().uuidString
+            try audio.write(to: inbox.appendingPathComponent("\(id).download"))
+            let meta: [String: Any] = [
+                "identifier": id, "downloadIdentifier": downloadID, "statusCode": 200,
+                "contentType": "audio/wav", "contentLength": String(audio.count),
+                "deliveredFileLength": audio.count, "requestURL": url,
+                "credentialGeneration": 2, "serverIdentity": identity,
+            ]
+            try JSONSerialization.data(withJSONObject: meta).write(to: inbox.appendingPathComponent("\(id).json"))
+            return id
+        }
+        let goodReceipt = try writeReceipt(downloadID: savedID, url: "\(secondary)/rest/stream.view?id=saved-route")
+        let badReceipt = try writeReceipt(downloadID: wrongID, url: "https://other.example.invalid/music/rest/stream.view?id=wrong-route")
+        let controller = DulcetCoreDownloadController(databaseName: databaseName, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer {
+            controller.disconnect()
+            try? FileManager.default.removeItem(at: root)
+            removeAdapterTestDatabase(databaseName)
+        }
+        controller.networkPathChanged(reachable: false, restricted: false)
+        controller.configure(account: playbackAccount)
+        let savedTrack = DulcetTrack(
+            id: .init(providerInstanceID: serverID, rawID: "saved-route"), title: "Saved", credits: [],
+            albumTitle: nil, duration: .seconds(1), sourceContainer: .wav, mediaSourceID: nil,
+            artwork: DulcetArtwork(seed: "saved-route", palette: .indigoCoral)
+        )
+        let wrongTrack = DulcetTrack(
+            id: .init(providerInstanceID: serverID, rawID: "wrong-route"), title: "Wrong", credits: [],
+            albumTitle: nil, duration: .seconds(1), sourceContainer: .wav, mediaSourceID: nil,
+            artwork: DulcetArtwork(seed: "wrong-route", palette: .indigoCoral)
+        )
+        try await waitUntil(timeout: .seconds(5), failureMessage: "enrolled restored delivery did not settle") {
+            controller.status(for: savedTrack.id) == .downloaded &&
+                !FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(badReceipt).json").path)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inbox.appendingPathComponent("\(goodReceipt).download").path))
+        XCTAssertNotEqual(controller.status(for: wrongTrack.id), .downloaded)
+        let check = AppleDownloadClient(account: endpointAccount, databaseName: databaseName, downloadRootPath: root.path)
+        defer { check.close() }
+        XCTAssertNil(check.reconcile(outstandingTaskIdentifiers: [], credentialGeneration: 2).errorKind)
+        XCTAssertEqual(check.retryAttemptCount(rawId: "wrong-route"), 0, "mismatched address must be discarded without costing a retry")
+    }
+
+    func testRestoredWholeDownloadPromotesOfflineWithoutNetwork() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-plane-restore-\(UUID())")
+        let databaseName = "dulcet-plane-restore-\(UUID()).db"
+        let serverID = "plane-restore-\(UUID().uuidString)"
+        let anchor = "http://127.0.0.1:9"
+        let identity = #"["navidrome",""]"#
+        let audio = bindingPCMWave(seconds: 1)
+        let endpointAccount = PlaybackEndpointAccount(
+            providerInstanceId: serverID, normalizedBaseUrl: anchor, username: "alice",
+            password: "fixture", allowLocalHttp: true
+        )
+        let playbackAccount = DulcetPlaybackAccount(
+            providerInstanceID: serverID, normalizedServerURL: anchor, username: "alice",
+            password: "fixture", allowLocalHTTP: true, credentialGeneration: 3
+        )
+        XCTAssertTrue(AppleMediaBindingClient.shared.acceptServerIdentity(
+            databaseName: databaseName, providerInstanceId: serverID, identity: identity
+        ))
+        let seed = AppleDownloadClient(account: endpointAccount, databaseName: databaseName, downloadRootPath: root.path)
+        XCTAssertNil(seed.reconcile(outstandingTaskIdentifiers: [], credentialGeneration: 3).errorKind)
+        XCTAssertTrue(seed.enqueueOriginalDownload(
+            rawId: "plane-song", sourceContainer: .wav, durationMilliseconds: 1000,
+            credentialGeneration: 3, wallClockMilliseconds: 1, downloadNow: false
+        ))
+        seed.close()
+        let databaseFile = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support/databases").appendingPathComponent(databaseName)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseFile.path, &db), SQLITE_OK)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT download_id FROM download WHERE raw_id='plane-song'", -1, &stmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+        let downloadID = String(cString: try XCTUnwrap(sqlite3_column_text(stmt, 0)))
+        sqlite3_finalize(stmt)
+        sqlite3_close(db)
+        let inbox = root.appendingPathComponent(".incoming", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let receiptID = UUID().uuidString
+        try audio.write(to: inbox.appendingPathComponent("\(receiptID).download"))
+        let meta: [String: Any] = [
+            "identifier": receiptID, "downloadIdentifier": downloadID, "statusCode": 200,
+            "contentType": "audio/wav", "contentLength": String(audio.count),
+            "deliveredFileLength": audio.count, "requestURL": "\(anchor)/rest/stream.view?id=plane-song",
+            "credentialGeneration": 3, "serverIdentity": identity,
+        ]
+        try JSONSerialization.data(withJSONObject: meta).write(to: inbox.appendingPathComponent("\(receiptID).json"))
+        let controller = DulcetCoreDownloadController(databaseName: databaseName, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        defer {
+            controller.disconnect()
+            try? FileManager.default.removeItem(at: root)
+            removeAdapterTestDatabase(databaseName)
+        }
+        controller.networkPathChanged(reachable: false, restricted: false)
+        controller.configure(account: playbackAccount)
+        let track = DulcetTrack(
+            id: .init(providerInstanceID: serverID, rawID: "plane-song"), title: "Plane", credits: [],
+            albumTitle: nil, duration: .seconds(1), sourceContainer: .wav, mediaSourceID: nil,
+            artwork: DulcetArtwork(seed: "plane-song", palette: .indigoCoral)
+        )
+        try await waitUntil(timeout: .seconds(5), failureMessage: "whole restored file did not promote offline") {
+            controller.status(for: track.id) == .downloaded
+        }
+        let asset = try XCTUnwrap(controller.offlinePlaybackAsset(for: track))
+        let local = await load(resource: asset.resource, range: .init(start: 0, endInclusive: Int64(audio.count - 1)))
+        if case let .loaded(bytes, _) = local { XCTAssertEqual(bytes, audio) }
+        else { XCTFail("offline promoted file must play back its exact bytes") }
+    }
+
+    func testPinnedLocalHttpDownloadMatchesSavedHostWithoutWritingQuery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-pinned-http-\(UUID())")
+        let databaseName = "dulcet-pinned-http-\(UUID()).db"
+        let serverID = "pinned-http-\(UUID().uuidString)"
+        let anchor = "http://localhost:4533"
+        let identity = #"["navidrome",""]"#
+        let audio = bindingPCMWave(seconds: 1)
+        let endpointAccount = PlaybackEndpointAccount(
+            providerInstanceId: serverID, normalizedBaseUrl: anchor, username: "alice",
+            password: "fixture", allowLocalHttp: true
+        )
+        let playbackAccount = DulcetPlaybackAccount(
+            providerInstanceID: serverID, normalizedServerURL: anchor, username: "alice",
+            password: "fixture", allowLocalHTTP: true, credentialGeneration: 3
+        )
+        XCTAssertTrue(AppleMediaBindingClient.shared.acceptServerIdentity(
+            databaseName: databaseName, providerInstanceId: serverID, identity: identity
+        ))
+        let seed = AppleDownloadClient(account: endpointAccount, databaseName: databaseName, downloadRootPath: root.path)
+        XCTAssertNil(seed.reconcile(outstandingTaskIdentifiers: [], credentialGeneration: 3).errorKind)
+        XCTAssertTrue(seed.enqueueOriginalDownload(
+            rawId: "pinned-song", sourceContainer: .wav, durationMilliseconds: 1000,
+            credentialGeneration: 3, wallClockMilliseconds: 1, downloadNow: false
+        ))
+        seed.close()
+        let databaseFile = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support/databases").appendingPathComponent(databaseName)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseFile.path, &db), SQLITE_OK)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT download_id FROM download WHERE raw_id='pinned-song'", -1, &stmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+        let downloadID = String(cString: try XCTUnwrap(sqlite3_column_text(stmt, 0)))
+        sqlite3_finalize(stmt)
+        sqlite3_close(db)
+
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-pinned-src-\(UUID())")
+        try audio.write(to: source)
+        let controller = DulcetCoreDownloadController(databaseName: databaseName, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        let session = URLSession(configuration: .ephemeral)
+        defer {
+            session.invalidateAndCancel()
+            controller.disconnect()
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: root)
+            removeAdapterTestDatabase(databaseName)
+        }
+        var pinnedRequest = URLRequest(url: URL(string: "http://127.0.0.1:4533/rest/stream.view?u=alice&t=secret-token&s=salt")!)
+        pinnedRequest.setValue("localhost:4533", forHTTPHeaderField: "Host")
+        let task = session.downloadTask(with: pinnedRequest)
+        task.taskDescription = "\(downloadID)\n3\n\(identity)\n\(anchor)"
+        controller.urlSession(session, downloadTask: task, didFinishDownloadingTo: source)
+
+        let inbox = root.appendingPathComponent(".incoming", isDirectory: true)
+        let jsonFile = try XCTUnwrap(try FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)
+            .first { $0.pathExtension == "json" })
+        let jsonText = try String(contentsOf: jsonFile, encoding: .utf8)
+        XCTAssertFalse(jsonText.contains("secret-token"))
+        XCTAssertFalse(jsonText.contains("?"))
+        XCTAssertFalse(jsonText.contains("127.0.0.1"))
+        XCTAssertTrue(jsonText.contains("localhost:4533"))
+
+        // Supply the 200 Content-Length headers the unstarted URLSessionDownloadTask lacked.
+        var meta = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: jsonFile)) as? [String: Any])
+        meta["statusCode"] = 200
+        meta["contentType"] = "audio/wav"
+        meta["contentLength"] = String(audio.count)
+        try JSONSerialization.data(withJSONObject: meta).write(to: jsonFile)
+
+        controller.networkPathChanged(reachable: false, restricted: false)
+        controller.configure(account: playbackAccount)
+        let trackID = DulcetProviderItemID(providerInstanceID: serverID, rawID: "pinned-song")
+        try await waitUntil(timeout: .seconds(5), failureMessage: "pinned plain-HTTP delivery was not promoted offline") {
+            controller.status(for: trackID) == .downloaded
+        }
+    }
+
+    func testRefusedSecuredDeliveryRequeuesDownloadingRowWithoutSpendingRetry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-refused-requeue-\(UUID())")
+        let databaseName = "dulcet-refused-requeue-\(UUID()).db"
+        let serverID = "refused-requeue-\(UUID().uuidString)"
+        let anchor = "https://home-\(UUID().uuidString.lowercased()).example.invalid/music"
+        let identity = #"["dulcet","lineage-refused-a"]"#
+        let audio = bindingPCMWave(seconds: 1)
+        let endpointAccount = PlaybackEndpointAccount(
+            providerInstanceId: serverID, normalizedBaseUrl: anchor, username: "alice",
+            password: "fixture", allowLocalHttp: false
+        )
+        let playbackAccount = DulcetPlaybackAccount(
+            providerInstanceID: serverID, normalizedServerURL: anchor, username: "alice",
+            password: "fixture", allowLocalHTTP: false, credentialGeneration: 2
+        )
+        XCTAssertTrue(AppleMediaBindingClient.shared.acceptServerIdentity(
+            databaseName: databaseName, providerInstanceId: serverID, identity: identity
+        ))
+        let seed = AppleDownloadClient(account: endpointAccount, databaseName: databaseName, downloadRootPath: root.path)
+        XCTAssertNil(seed.reconcile(outstandingTaskIdentifiers: [], credentialGeneration: 2).errorKind)
+        XCTAssertTrue(seed.enqueueOriginalDownload(
+            rawId: "refused-song", sourceContainer: .wav, durationMilliseconds: 1000,
+            credentialGeneration: 2, wallClockMilliseconds: 1, downloadNow: false
+        ))
+        seed.close()
+        let databaseFile = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support/databases").appendingPathComponent(databaseName)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseFile.path, &db), SQLITE_OK)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT download_id FROM download WHERE raw_id='refused-song'", -1, &stmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+        let downloadID = String(cString: try XCTUnwrap(sqlite3_column_text(stmt, 0)))
+        sqlite3_finalize(stmt)
+        sqlite3_close(db)
+
+        let controller = DulcetCoreDownloadController(databaseName: databaseName, downloadRootURL: root, sessionConfiguration: .ephemeral)
+        let session = URLSession(configuration: .ephemeral)
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-refused-src-\(UUID())")
+        try audio.write(to: source)
+        defer {
+            session.invalidateAndCancel()
+            controller.disconnect()
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: root)
+            removeAdapterTestDatabase(databaseName)
+        }
+        var reconciled = false
+        controller.setStateRefreshHandler { reconciled = true }
+        controller.networkPathChanged(reachable: false, restricted: false)
+        controller.configure(account: playbackAccount)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile") { reconciled }
+
+        // Place the row in downloading state as if an in-flight transfer had just delivered.
+        XCTAssertEqual(sqlite3_open(databaseFile.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "UPDATE download SET state = 'downloading' WHERE download_id = '\(downloadID)'", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let trackID = DulcetProviderItemID(providerInstanceID: serverID, rawID: "refused-song")
+        XCTAssertEqual(controller.status(for: trackID), .downloading)
+
+        let task = session.downloadTask(with: URL(string: "https://other.example.invalid/music/rest/stream.view")!)
+        task.taskDescription = "\(downloadID)\n2\n\(identity)\nhttps://other.example.invalid/music"
+        controller.urlSession(session, downloadTask: task, didFinishDownloadingTo: source)
+
+        let inbox = root.appendingPathComponent(".incoming", isDirectory: true)
+        let remaining = (try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertTrue(remaining.isEmpty, "refused payload and metadata must be removed")
+        XCTAssertEqual(controller.status(for: trackID), .queued, "refused file must return its row to waiting, not leave it loading")
+        let check = AppleDownloadClient(account: endpointAccount, databaseName: databaseName, downloadRootPath: root.path)
+        defer { check.close() }
+        XCTAssertNil(check.reconcile(outstandingTaskIdentifiers: [], credentialGeneration: 2).errorKind)
+        XCTAssertEqual(check.retryAttemptCount(rawId: "refused-song"), 0, "refused delivery must not spend a retry attempt")
     }
 
     /// Drive the downloads-first entry with real promoted files and real current/prepared players.
@@ -3830,6 +4241,12 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
     var advertisesAtmos = false
     var mp3RangeVersion = 1
 
+    private var answersToBreakOff: Int?
+    private var answersToRefuse = 0
+    /// The next songs' answers break off half way, and those after them refuse the sign-in. Every song's answer then names an
+    /// ETag, as Dulcet Server's do.
+    func breakOff(answers: Int, thenRefuse refused: Int = 0) { lock.withLock { answersToBreakOff = answers; answersToRefuse = refused } }
+
     func holdIdentityAnswers() { lock.withLock { holdingIdentity = true } }
     func releaseIdentityAnswers() {
         let answers = lock.withLock {
@@ -4035,6 +4452,18 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
         }
         let bounds = requestedBounds(from: rangeHeader)
         let body = audio.subdata(in: bounds.start..<(bounds.endInclusive + 1))
+        let (left, refuses) = lock.withLock {
+            let left = answersToBreakOff
+            answersToBreakOff = left.map { max(0, $0 - 1) }
+            guard left == 0, answersToRefuse > 0 else { return (left, false) }
+            answersToRefuse -= 1
+            return (left, true)
+        }
+        if refuses {
+            connection.send(content: Data("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
+                completion: .contentProcessed { _ in connection.cancel() })
+            return
+        }
         let status = rangeHeader == nil ? "200 OK" : "206 Partial Content"
         var headers = [
             "HTTP/1.1 \(status)",
@@ -4043,13 +4472,14 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
             "Accept-Ranges: bytes",
             "Connection: close",
         ]
+        if left != nil { headers.append("ETag: \"song\"") }
         if rangeHeader != nil {
             headers.append(
                 "Content-Range: bytes \(bounds.start)-\(bounds.endInclusive)/\(audio.count)"
             )
         }
         var response = Data((headers.joined(separator: "\r\n") + "\r\n\r\n").utf8)
-        response.append(body)
+        response.append(left ?? 0 > 0 ? body.prefix(body.count / 2) : body)
         let responseBytes = response
         let send: @Sendable () -> Void = {
             connection.send(content: responseBytes, completion: .contentProcessed { _ in connection.cancel() })

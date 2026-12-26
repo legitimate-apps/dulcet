@@ -315,7 +315,7 @@ public sealed interface DomainError {
          * An HTTP error status (400–599) whose body is not a Subsonic envelope: the server or a proxy
          * in front of it refused the HTTP request itself. 413 and 414 mean the request was too large;
          * 502, 503 and 504 are a gateway that could not reach the server; 401, 403 and 407 refuse
-         * access (spec §18.6). Produced only by the library's one checked request path, which serves
+         * access (spec §18.6). Produced by the library's checked request path, which serves
          * the library reader (browsing, playlists, favourites), the library sync, the catalog epoch's
          * reads and the legacy browse alike; it names a bare 401 [Auth.InvalidCredentials] and any 429
          * [Busy] instead, as playback does, and a 403 stays a status there, because [Auth.Forbidden]
@@ -323,11 +323,9 @@ public sealed interface DomainError {
          * refusal, not a hold.
          *
          * The other paths name a bare status their own way: playback maps 401, 403 and 429 to
-         * [Auth.InvalidCredentials], [Auth.Forbidden] and [Busy], and any other to [Unknown] with the
-         * status as its code; artwork reports a 404 as unavailable and any other as [Unknown];
-         * scrobble maps 429 to [Busy] and reports any other status with no envelope as
-         * `Protocol.MalformedEnvelope` — [Unknown] only for an envelope without an error code at an
-         * error status; search reports it as `Protocol.MalformedEnvelope`.
+         * [Auth.InvalidCredentials], [Auth.Forbidden] and [Busy], keeps a gateway's [HttpStatus]
+         * and maps other statuses to [Unknown]. Artwork reports a 404 as unavailable and treats
+         * a 503 with Retry-After as [Busy]. Search uses the same mapping as the library.
          */
         public data class HttpStatus(val status: Int) : Server
     }
@@ -932,9 +930,9 @@ public class AccountConnector internal constructor(
                 socketTimeoutMillis = FIRST_CONTACT_TIMEOUT_MILLIS
             }
         }.execute { response ->
-            // Asked before anything else, a busy server or a gateway's page is "not now", as it is for a ping.
-            if (firstContact && response.status.value.let { it == 429 || it in 500..599 })
-                throw RedirectPolicyFailure(statusWithoutEnvelope(response.status.value, response.headers[HttpHeaders.RetryAfter]))
+            if (response.status.value.let { it == 429 || it in 500..599 })
+                throw RedirectPolicyFailure(readBusyStatus(response.status.value, response.headers[HttpHeaders.RetryAfter])
+                    ?: statusWithoutEnvelope(response.status.value, response.headers[HttpHeaders.RetryAfter]))
             if (response.status.value != 200) throw RedirectPolicyFailure(DomainError.Protocol.MalformedEnvelope)
             smallBody(response)
         }
@@ -1039,11 +1037,17 @@ public class AccountConnector internal constructor(
                 throw UnsupportedAuthenticationChallengeFailure()
             }
             if (response.status.value !in REDIRECT_STATUS_CODES) {
+                val status = response.status.value
+                val body = logSink.accountPhase("$endpoint.body") { response.bodyAsText() }
+                val retryAfter = response.headers[HttpHeaders.RetryAfter]
+                readBusyStatus(status, retryAfter, body)?.let { throw RedirectPolicyFailure(it) }
+                if (status.isGatewayStatus && parseEnvelope(body) == null)
+                    throw RedirectPolicyFailure(DomainError.Server.HttpStatus(status))
                 return WireResponse(
-                    statusCode = response.status.value,
-                    body = logSink.accountPhase("$endpoint.body") { response.bodyAsText() },
+                    statusCode = status,
+                    body = body,
                     logicalRequestUrl = traceRecorder.latestRedactedUrl(),
-                    retryAfter = response.headers[HttpHeaders.RetryAfter],
+                    retryAfter = retryAfter,
                 )
             }
 

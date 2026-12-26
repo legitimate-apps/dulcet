@@ -287,11 +287,16 @@ final class DulcetShelfPageModel {
         openDiscover()
     }
 
+    var isVisitingDiscover: Bool { visits > 0 && layout.slots.contains(where: \.isPlaceless) }
+
     func disappear() {
         visits = max(0, visits - 1)
         guard visits == 0 else { return }
         for window in windows.values { window.close() }
         discover?.close()
+        if session?.homePage?.isVisitingDiscover != true, session?.newPage?.isVisitingDiscover != true {
+            session?.discover?.closeHome()
+        }
     }
 
     /// A page scrolled down keeps what is above the screen as it is; one at its top takes everything.
@@ -710,6 +715,10 @@ final class DulcetShelfPageModel {
             wait.load(picture.reference, picture.bucket, from: store)
         }
         await wait.finish(within: DulcetShelfPageMetrics.pictureLimit)
+        if Task.isCancelled {
+            wait.cancel()
+            return
+        }
         if !isReady { show(store: store, width: width, scale: scale) }
     }
 
@@ -809,11 +818,14 @@ final class DulcetShelfPageModel {
 @MainActor
 private final class DulcetPictureWait {
     private var left = 0
+    private var operations: [any DulcetArtworkFetchOperation] = []
 
     func load(_ reference: DulcetArtworkReference, _ bucket: DulcetArtworkSizeBucket, from store: DulcetPresentationStore) {
         guard store.cachedArtwork(reference, sizeBucket: bucket, allowingOtherSizes: false) == nil else { return }
         left += 1
-        store.loadArtwork(reference, sizeBucket: bucket) { [self] _ in left -= 1 }
+        if let op = store.loadArtwork(reference, sizeBucket: bucket, completion: { [self] _ in left -= 1 }) {
+            operations.append(op)
+        }
     }
 
     func finish(within limit: Duration) async {
@@ -821,6 +833,11 @@ private final class DulcetPictureWait {
         while left > 0, ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(8))
         }
+    }
+
+    func cancel() {
+        operations.forEach { $0.cancel() }
+        operations.removeAll()
     }
 }
 
@@ -983,10 +1000,12 @@ struct DulcetShelfPagePictures: View {
 
     var body: some View {
         let accessibilityText = textSize.isAccessibilitySize
+        let mayPrepare = page.isReady && next?.storedPageWasRead == true
+            && store.librarySession?.isMeteredNetwork != true
         Color.clear.frame(height: 0)
             .accessibilityHidden(true)
-            .task(id: page.isReady && next?.storedPageWasRead == true) {
-                guard page.isReady, let next else { return }
+            .task(id: mayPrepare) {
+                guard mayPrepare, let next else { return }
                 await next.prepare(store: store, width: width, scale: scale, accessibilityText: accessibilityText)
             }
     }

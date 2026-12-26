@@ -11,7 +11,7 @@ struct DulcetLibraryArtistPage: View {
 
     var body: some View {
         let albums = DulcetLibraryArtistAlbum.albums(of: id, in: store.librarySession)
-        if let artist = store.librarySession?.myLibrary.artists.first(where: { $0.id == id }), !albums.isEmpty {
+        if let artist = store.librarySession?.myLibrary.unfilteredArtists.first(where: { $0.id == id }), !albums.isEmpty {
             Group {
 #if os(iOS)
                 if listTitle == nil { covers(artist, albums) } else { songs(artist, albums) }
@@ -113,8 +113,9 @@ extension DulcetPresentationStore {
     func playMyLibraryArtist(_ artist: DulcetReaderItem, _ albums: [DulcetLibraryArtistAlbum], shuffle: Bool) {
         guard let session = librarySession else { return }
         var read: [Int: [DulcetTrack]] = [:]
+        let stillWanted = beginReaderPlay()
         let finish = {
-            guard read.count == albums.count else { return }
+            guard read.count == albums.count, stillWanted() else { return }
             self.playReaderTracks(albums.indices.flatMap { read[$0] ?? [] }, shuffle: shuffle,
                                   sourceKind: .artist, sourceID: artist.id, sourceName: artist.displayTitle)
         }
@@ -204,18 +205,18 @@ struct DulcetLibraryArtistAlbum: Identifiable {
     /// The artist's albums, newest first, and the albums of others that have songs of theirs.
     @MainActor static func albums(of artist: DulcetProviderItemID, in session: DulcetLibrarySession?) -> [Self] {
         guard let session else { return [] }
-        return albums(of: artist, among: session.myLibrary.albums, in: session, songs: songsByAlbum(in: session))
+        return albums(of: artist, among: session.myLibrary.unfilteredAlbums, in: session, songs: songsByAlbum(in: session))
     }
 
     @MainActor static func songsByAlbum(in session: DulcetLibrarySession) -> [DulcetProviderItemID: [DulcetReaderItem]] {
-        Dictionary(grouping: session.myLibrary.songs.filter { $0.albumID != nil }) { $0.albumID! }
+        Dictionary(grouping: session.myLibrary.unfilteredSongs.filter { $0.albumID != nil }) { $0.albumID! }
     }
 
     /// Every artist's albums at once, for a page that has them all: each header looks through its own, not the whole library.
     @MainActor static func albumsByArtist(in session: DulcetLibrarySession) -> [DulcetProviderItemID: [Self]] {
         let songs = songsByAlbum(in: session)
         var found: [DulcetProviderItemID: [DulcetReaderItem]] = [:]
-        for album in session.myLibrary.albums {
+        for album in session.myLibrary.unfilteredAlbums {
             for artist in Set([album.artistID].compactMap { $0 } + (songs[album.id] ?? []).compactMap(\.artistID)) {
                 found[artist, default: []].append(album)
             }
@@ -330,7 +331,7 @@ struct DulcetLibraryArtistAlbumView: View {
         return VStack(spacing: 0) {
             ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
                 DulcetReaderTrackRow(
-                    item: song, index: song.trackNumber ?? index + 1, showsAlbum: false, showsArtwork: false,
+                    item: song, index: song.trackNumber ?? index + 1, showsAlbum: false, offersAlbum: true, showsArtwork: false,
                     albumArtists: album.item.artistName.map { [$0] } ?? []
                 ) { track in
                     store.playReaderTracks(playable, startingAt: track, sourceKind: .album, sourceID: album.id,

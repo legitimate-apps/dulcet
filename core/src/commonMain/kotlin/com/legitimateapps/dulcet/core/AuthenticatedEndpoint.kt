@@ -16,6 +16,7 @@ import io.ktor.http.URLBuilder
 import io.ktor.http.contentType
 import io.ktor.utils.io.readAvailable
 import io.ktor.util.AttributeKey
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -123,24 +124,26 @@ internal class AuthenticatedEndpointClient(
     private val deviceKey = DeviceKey.of(credentials.password)
     private val localHttpPolicy = LocalHttpConnectionPolicy(hostResolver)
     /**
-     * The client of the ordinary requests, a new one after every [ConnectionNetworkEvents] change of topology. An old one
+     * The client of the ordinary requests, a new one whenever [ConnectionNetworkEvents.connections] moves. An old one
      * can't be told to leave its connections: over HTTP/2 every request shares a single one, and neither
      * `URLSession.flush` nor `reset` gives it up (OBSERVED 2026-12-25), nor does OkHttp while a request is still on it.
      */
-    private class Ordinary(val client: HttpClient, val topology: Long) { var requests = 0; var isRetired = false }
+    private class Ordinary(val client: HttpClient, val connections: Long) { var requests = 0; var isRetired = false }
     private val ordinaryLock = Mutex()
-    private var ordinary = Ordinary(endpointClient(strictMediaFraming = false), ConnectionNetworkEvents.generation())
-    private var isClosed = false
+    private var ordinary = Ordinary(endpointClient(strictMediaFraming = false), ConnectionNetworkEvents.connections())
+    @Volatile private var isClosed = false
 
     /** Runs [request] on the present client; a retired one closes after its last request. */
     private suspend fun <T> onOrdinary(request: suspend (HttpClient) -> T): T {
         val held = ordinaryLock.withLock {
-            val now = ConnectionNetworkEvents.generation()
-            if (ordinary.topology < now && !isClosed) {
+            val now = ConnectionNetworkEvents.connections()
+            if (ordinary.connections < now && !isClosed) {
                 val old = ordinary
                 ordinary = Ordinary(endpointClient(strictMediaFraming = false), now)
                 old.isRetired = true
                 if (old.requests == 0) old.client.close()
+                // Closed meanwhile, outside this lock.
+                if (isClosed) ordinary.client.close()
             }
             ordinary.also { it.requests += 1 }
         }
@@ -295,12 +298,18 @@ internal class AuthenticatedEndpointClient(
                     setBody(jsonBody)
                 }
                 val answer = ConnectionNetworkEvents.pace.Answer()
-                statement.execute { response ->
+                statement.execute read@{ response ->
                     ConnectionNetworkEvents.heard()
                     options.answering()
-                    if (response.status.value in setOf(401, 403, 429))
-                        validatedRefusal = response.toSnapshot(ByteArray(0))
-                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer))
+                    // A directory refusal cannot supply routes, even if its body looks valid or exceeds the limit.
+                    if (endpoint == "getDulcetConnections" && (response.status.value == 429 || response.status.value in 500..599)) {
+                        return@read response.toSnapshot(ByteArray(0)).also { validatedRefusal = it }
+                    }
+                    val read = endpoint.isLibraryRead
+                    if (response.status.value in setOf(401, 403, 429) ||
+                        (read && readBusyStatus(response.status.value, response.headers[HttpHeaders.RetryAfter]) != null)
+                    ) validatedRefusal = response.toSnapshot(ByteArray(0))
+                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer, read))
                 }
             } catch (failure: Throwable) {
                 if (clientTransport.challengeTracker.consumeUnsupported()) {
@@ -441,8 +450,8 @@ internal class AuthenticatedEndpointClient(
      * into its own buffer until the cancellation reaches the task, so several megabytes more cross
      * the network before the refusal (§18.4 residual 1 has the measurements).
      */
-    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?, pace: LinePace.Answer): ByteArray {
-        val refusal = bodyBeyondLimit(status.value, headers[HttpHeaders.RetryAfter])
+    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?, pace: LinePace.Answer, read: Boolean): ByteArray {
+        val refusal = bodyBeyondLimit(status.value, headers[HttpHeaders.RetryAfter], read)
         val declared = headers[HttpHeaders.ContentLength]?.toLongOrNull()
         if (limit != null && declared != null && declared > limit) throw AuthenticatedEndpointFailure(refusal)
         val channel = bodyAsChannel()

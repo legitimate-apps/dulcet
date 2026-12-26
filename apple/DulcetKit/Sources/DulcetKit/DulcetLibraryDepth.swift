@@ -88,8 +88,9 @@ public extension DulcetLibrarySession {
     }
 
     private func shuffleSongs(of query: DulcetLibraryQuery, using store: DulcetPresentationStore) {
+        let stillWanted = store.beginReaderPlay()
         resolveTracks(of: query, waitForFresh: query == .shuffleSongs) { [weak self, weak store] tracks, _ in
-            guard let self, let store else { return }
+            guard stillWanted(), let self, let store else { return }
             // A server that went away mid-read leaves its sample empty, which is the offline case too.
             if tracks.isEmpty, let next: DulcetLibraryQuery = query == .shuffleSongs ? .downloaded : query == .downloaded ? .songs : nil {
                 self.shuffleSongs(of: next, using: store)

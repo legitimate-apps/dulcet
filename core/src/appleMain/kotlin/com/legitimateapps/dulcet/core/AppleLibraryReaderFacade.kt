@@ -13,11 +13,14 @@ import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import platform.Foundation.NSDate
 import platform.Foundation.timeIntervalSince1970
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /**
  * The Apple facade over one account's reader (spec §16.18, the Apple paragraph; §7.1–§7.3).
@@ -291,9 +294,15 @@ public class AppleLibraryReaderClient internal constructor(
     public fun subscribeLibraryWindow(
         request: AppleLibraryWindowRequest,
         listener: AppleLibraryWindowListener,
+    ): AppleLibraryWindowSubscription = subscribeLibraryWindow(request, forCar = false, listener = listener)
+
+    public fun subscribeLibraryWindow(
+        request: AppleLibraryWindowRequest,
+        forCar: Boolean,
+        listener: AppleLibraryWindowListener,
     ): AppleLibraryWindowSubscription {
         val subscription = AppleLibraryWindowSubscription(this, listener)
-        if (!onReader { subscription.open(composition, request) }) subscription.emitClosed()
+        if (!onReader { subscription.open(composition, request, forCar) }) subscription.emitClosed()
         return subscription
     }
 
@@ -383,7 +392,9 @@ public class AppleLibraryReaderClient internal constructor(
      */
     public fun pendingChangeCount(completion: (AppleLibraryPendingChanges) -> Unit): AppleLibraryReaderOperation =
         operation(completion, failed = { kind -> AppleLibraryPendingChanges(null, kind) }) { session ->
-            val count = session.pendingChangeCount()
+            val changes = session.pendingChangeCount()
+            val other = composition?.pendingOtherChanges?.invoke()
+            val count = if (changes != null && other != null) changes + other else null
             AppleLibraryPendingChanges(count, if (count == null) "internalFailure" else null)
         }
 
@@ -421,8 +432,32 @@ public class AppleLibraryReaderClient internal constructor(
      * this operation stops only the wait, not the reconnect.
      */
     public fun reconnect(completion: (AppleLibraryReaderConnection) -> Unit): AppleLibraryReaderOperation =
+        reconnect(onlyCar = false, completion = completion)
+
+    public fun reconnect(
+        onlyCar: Boolean,
+        completion: (AppleLibraryReaderConnection) -> Unit,
+    ): AppleLibraryReaderOperation =
         operation(completion, failed = ::failedConnection) { session ->
-            session.connection(session.reader.reconnect())
+            session.connection(session.reader.reconnect(onlyCar))
+        }
+
+    /**
+     * Sends pending changes before signing out (§14.7): flushes the reader's outboxes via
+     * reconnect and, if the server answered, drains unsent plays within a short bound.
+     */
+    public fun submitPendingChanges(completion: (AppleLibraryReaderConnection) -> Unit): AppleLibraryReaderOperation =
+        operation(completion, failed = ::failedConnection) { session ->
+            val outcome = session.reader.reconnect()
+            if (outcome is ReaderConnectionOutcome.Read) {
+                try {
+                    composition?.flushOtherChanges?.invoke()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                }
+            }
+            session.connection(outcome)
         }
 
     /**
@@ -490,7 +525,11 @@ public class AppleLibraryReaderClient internal constructor(
 
     /** A restored transport path retires a reconnect still waiting on the previous path. */
     public fun networkPathRestored() {
-        onReader { composition?.session?.reader?.setOnline(true, newPath = true) }
+        networkPathRestored(onlyCar = false)
+    }
+
+    public fun networkPathRestored(onlyCar: Boolean) {
+        onReader { composition?.session?.reader?.setOnline(true, newPath = true, onlyCar = onlyCar) }
     }
 
     /**
@@ -766,6 +805,8 @@ public class AppleLibraryReaderClient internal constructor(
 internal class AppleLibraryReaderComposition(
     val session: LibraryReaderSession,
     val searchConfig: LibrarySearchConfig = LibrarySearchConfig(searchLyrics = true),
+    val pendingOtherChanges: () -> Long? = { 0L },
+    val flushOtherChanges: suspend () -> Unit = {},
     val release: () -> Unit = {},
 )
 
@@ -811,12 +852,18 @@ private fun productionComposer(
         ).also { transport = it }
         val cache = SeenCacheStore(opened, AppleLibraryReaderWallClock)
             .bind(CacheBinding(account.providerInstanceId, account.normalizedBaseUrl, account.username))
+        val scrobbleClock = OutboxWallClock { AppleLibraryReaderWallClock.nowEpochMilliseconds() }
+        val validateIdentity: suspend () -> DomainError? = {
+            val error = ServerIdentityGate(opened.database, account.providerInstanceId,
+                AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
+            if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
+            if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
+        }
         AppleLibraryReaderComposition(
             // The download source is the same database's `download` table, where this device keeps
             // downloads; tvOS keeps none (§14.5) and is given no source.
-            // Playlist editing reaches the shells through [AppleLibraryPlaylistClient]. The account
-            // does not carry the server's extensions, so `formPost` is off: without it an edit is
-            // batched within the parameter budget (§18.6), never refused for want of it.
+            // Playlist editing reaches the shells through [AppleLibraryPlaylistClient], using the
+            // server's advertised `formPost` capability (remembered across launches).
             session = LibraryReaderSession(
                 opened.database, cache, live, scope,
                 LibraryReaderConfig(keepsWholeAlbumList = true),
@@ -825,16 +872,50 @@ private fun productionComposer(
                 } else {
                     DownloadedTrackSource.None
                 },
-                formPost = false,
+                formPost = null,
                 foreground = foreground,
                 identityAuthorization = authorization::currentToken,
-                validateServerIdentity = {
-                    val error = ServerIdentityGate(opened.database, account.providerInstanceId,
-                        AccountConnectionRequest(account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)).validate()
-                    if (error == DomainError.Protocol.ServerIdentityChanged) authorization.reject()
-                    if (authorization.currentToken() == null) DomainError.Protocol.ServerIdentityChanged else error
-                },
+                validateServerIdentity = validateIdentity,
             ),
+            pendingOtherChanges = {
+                try {
+                    PersistentScrobbleOutbox(opened.database, scrobbleClock)
+                        .pending(ServerId(account.providerInstanceId)).size.toLong()
+                } catch (_: Throwable) {
+                    null
+                }
+            },
+            flushOtherChanges = {
+                val outbox = PersistentScrobbleOutbox(opened.database, scrobbleClock)
+                if (outbox.pending(ServerId(account.providerInstanceId)).isNotEmpty()) {
+                    val sender = ScrobbleEndpointSender(
+                        PlaybackEndpointAccount(
+                            providerInstanceId = account.providerInstanceId,
+                            normalizedBaseUrl = account.normalizedBaseUrl,
+                            username = account.username,
+                            password = account.password,
+                            allowLocalHttp = account.allowLocalHttp,
+                        ),
+                        authorization::currentToken,
+                    )
+                    val monotonicOrigin = TimeSource.Monotonic.markNow()
+                    try {
+                        withTimeoutOrNull(5.seconds) {
+                            ScrobbleOutboxDeliveryWorker(
+                                serverId = ServerId(account.providerInstanceId),
+                                outbox = outbox,
+                                sender = sender,
+                                wallClock = scrobbleClock,
+                                monotonicClock = OutboxMonotonicClock { monotonicOrigin.elapsedNow() },
+                                diagnosticSink = ScrobbleOutboxDiagnosticSink {},
+                                validateServerIdentity = validateIdentity,
+                            ).onForeground()
+                        }
+                    } finally {
+                        sender.close()
+                    }
+                }
+            },
             release = {
                 live.close()
                 opened.close()
@@ -1117,7 +1198,7 @@ public class AppleLibraryWindowSubscription internal constructor(
 
     // ---- Reader thread ----------------------------------------------------------------------------------------
 
-    internal fun open(composition: AppleLibraryReaderComposition?, request: AppleLibraryWindowRequest) {
+    internal fun open(composition: AppleLibraryReaderComposition?, request: AppleLibraryWindowRequest, forCar: Boolean = false) {
         if (listener.load() == null) return
         client.register(this)
         if (composition == null) {
@@ -1130,7 +1211,7 @@ public class AppleLibraryWindowSubscription internal constructor(
         clock = reader.cache::now
         try {
             when (val target = request.toTarget()) {
-                is AppleLibraryWindowTarget.Screen -> handle = reader.open(target.query, ::publish)
+                is AppleLibraryWindowTarget.Screen -> handle = reader.open(target.query, forCar, ::publish)
                 is AppleLibraryWindowTarget.HomeRow -> {
                     val row = reader.openHome(listOf(target.row)) { _, publication -> publish(publication) }
                     home = row

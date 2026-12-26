@@ -32,7 +32,7 @@ if has_wifi_gate:
     bodies += '\n' + method('taskMatchesNetworkPolicy')
     refusal_start = source.index('        if let urlError = error as? URLError,', source.index('private func finishInterruptedTask'))
     refusal_end = source.index('        if rejectedResumeData {', refusal_start)
-    refusal = source[refusal_start:refusal_end]
+    refusal = source[refusal_start:refusal_end].replace('return false', 'return')
 strict = (ROOT / 'apple/DulcetKit/Sources/DulcetKit/DulcetStrictMediaTransport.swift').read_text()
 a = strict.index('        let parameters: NWParameters\n')
 b = strict.index('        let connection = MediaConnection(', a)
@@ -47,6 +47,7 @@ func strictParameters(_ request: URLRequest) -> NWParameters {
 __PARAMETERS__
     return parameters
 }
+''' + source[source.index('private extension URL {'):source.index('private extension URLSessionTask {')] + r'''
 struct DulcetProviderItemID { let rawID: String }
 enum DulcetDownloadState: String { case downloading, downloaded, stale }
 struct ApplePreparedDownloadDto {
@@ -59,13 +60,40 @@ struct ApplePreparedDownloadDto {
 @MainActor final class Client {
     var useResumeData = false
     var discardedResumeData = false
+    var acceptedServerIdentity: String? = "server-identity"
     func discardResumeData(downloadIdentifier: String) { discardedResumeData = true }
     func isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Int64) -> Bool { true }
     func status(rawId: String) -> (errorKind: String?, state: String) { (nil, "downloading") }
+    func canStartDownload(downloadIdentifier: String) -> Bool { ownsDownloadTask(downloadIdentifier: downloadIdentifier) }
     func ownsDownloadTask(downloadIdentifier: String) -> Bool { downloadIdentifier == "same-download-id" }
     func allowsRestoredRequest(url: String) -> Bool { true }
-    func resumeData(downloadIdentifier: String, wallClockMilliseconds: Int64) -> (errorKind: String?, data: NSData?) {
+    func isRestoredRequestOnCurrentRoute(url: String) -> Bool { true }
+    func resumeData(downloadIdentifier: String, routeBaseUrl: String, wallClockMilliseconds: Int64) -> (errorKind: String?, data: NSData?) {
         (nil, useResumeData ? NSData(data: Data([1])) : nil)
+    }
+}
+struct DownloadTaskStamp {
+    let downloadIdentifier: String
+    let credentialGeneration: Int64?
+    let serverIdentity: String?
+    let routeBaseURL: String?
+    var encoded: String {
+        guard let credentialGeneration, let serverIdentity, !serverIdentity.isEmpty else { return downloadIdentifier }
+        if let routeBaseURL, !routeBaseURL.isEmpty {
+            return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)\n\(routeBaseURL)"
+        }
+        return "\(downloadIdentifier)\n\(credentialGeneration)\n\(serverIdentity)"
+    }
+    static func decode(_ value: String) -> DownloadTaskStamp? {
+        let parts = value.split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false)
+        guard let first = parts.first, !first.isEmpty else { return nil }
+        if parts.count >= 3, let gen = Int64(parts[1]), !parts[2].isEmpty {
+            let route = parts.count == 4 && !parts[3].isEmpty ? String(parts[3]) : nil
+            return DownloadTaskStamp(downloadIdentifier: String(first), credentialGeneration: gen,
+                serverIdentity: String(parts[2]), routeBaseURL: route)
+        }
+        return DownloadTaskStamp(downloadIdentifier: String(first), credentialGeneration: nil,
+            serverIdentity: nil, routeBaseURL: nil)
     }
 }
 extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
@@ -73,11 +101,15 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     static var next = 0
     let taskIdentifier: Int
     var taskDescription: String?
+    var downloadTaskStamp: DownloadTaskStamp? { taskDescription.flatMap(DownloadTaskStamp.decode) }
+    var downloadIdentifier: String? { downloadTaskStamp?.downloadIdentifier }
+    var restoredDownloadAddress: String? { downloadTaskStamp?.routeBaseURL ?? originalRequest?.url?.absoluteString }
+    var currentRequest: URLRequest?
     let originalRequest: URLRequest?
     let configuration: URLSessionConfiguration
     init(request: URLRequest, configuration: URLSessionConfiguration) {
         Self.next += 1; taskIdentifier = Self.next
-        originalRequest = request; self.configuration = configuration
+        originalRequest = request; currentRequest = request; self.configuration = configuration
     }
     func cancel() {}
     func resume() {
@@ -104,18 +136,23 @@ typealias URLSessionTask = SessionTask
     static var path = 0
     static var resumptions = 0
     static var dispatched = 0
-    static var opaqueResumptions = 0
+    static var resumeCurrentURL: URL?
     static var legacyRestrictedResume = false
+    static var wifiOnlyResume = false
     let configuration: URLSessionConfiguration
     init(configuration: URLSessionConfiguration, delegate: FramingDownloadDelegate? = nil, delegateQueue: OperationQueue? = nil) {
         self.configuration = configuration.copy() as! URLSessionConfiguration
     }
     func downloadTask(with request: URLRequest) -> SessionTask { SessionTask(request: request, configuration: configuration) }
     func downloadTask(withResumeData data: Data) -> SessionTask {
-        Self.opaqueResumptions += 1
+        // It keeps the limits of the request it was cut from.
         var request = URLRequest(url: URL(string: "https://alternate.example.invalid/music/rest/stream")!)
-        request.allowsCellularAccess = !Self.legacyRestrictedResume
-        return downloadTask(with: request)
+        request.allowsCellularAccess = !Self.legacyRestrictedResume && !Self.wifiOnlyResume
+        request.allowsExpensiveNetworkAccess = !Self.wifiOnlyResume
+        request.allowsConstrainedNetworkAccess = !Self.wifiOnlyResume
+        let task = downloadTask(with: request)
+        if let url = Self.resumeCurrentURL { task.currentRequest?.url = url }
+        return task
     }
     func downloadTask(with request: URLRequest, completionHandler: @escaping (URL?, URLResponse?, Error?) -> Void) -> SessionTask {
         downloadTask(with: request)
@@ -140,6 +177,7 @@ enum DulcetMediaTransport {
     let sessionConfiguration: URLSessionConfiguration
     lazy var session = Session(configuration: sessionConfiguration)
     var client: Client? = Client()
+    var credentialGeneration: Int64 = 0
     var remoteEligible = true
     var identityRejected = false
     var reconciliationGeneration = 1
@@ -155,12 +193,15 @@ enum DulcetMediaTransport {
     var refreshDownloadNetworkPath: (() -> Void)?
     var scheduledRetry = false
     var pausedForWiFi = false
+    var keptData: Data?
     func networkPathChanged(reachable: Bool, restricted: Bool) {
         networkReachable = reachable
         allowAutomaticDownloadsOnCurrentNetwork = !restricted
     }
     func scheduleRetry(at: Int64) { scheduledRetry = true }
-    func routePolicyFailure(_ error: Error?, downloadIdentifier: String) {
+    func routePolicyFailure(_ error: Error?, downloadIdentifier: String, resumeData: Data? = nil) {
+        let routeBaseURL: String? = nil
+        let task = (countOfBytesReceived: Int64(1), taskIdentifier: 1)
 __REFUSAL__
     }
     var missingFileRawIDs: Set<String> = []
@@ -177,10 +218,11 @@ __REFUSAL__
     var framingVerificationSessions: [UUID: FramingVerification] = [:]
     init(_ configuration: URLSessionConfiguration) { sessionConfiguration = configuration }
     func requiresWiFi(_ identifier: String) -> Bool { wifiOnly }
-    func pauseDownloadForWiFi(identifier: String) { pausedForWiFi = true }
+    func pauseDownloadForWiFi(identifier: String, resumeData: Data? = nil, routeBaseURL: String? = nil, receivedBytes: Int64 = 0) { pausedForWiFi = true; keptData = resumeData }
     func status(for item: DulcetProviderItemID) -> DulcetDownloadState { .downloading }
     func publish(_ state: DulcetDownloadState, for item: DulcetProviderItemID) {}
     func scheduleNextDownload() { scheduledNext = true }
+    func finishBackgroundEventsIfReady() {}
     func probe(_ message: String) {}
     func framingVerificationFailed(task: SessionTask, error: Error) { fatalError("unexpected framing refusal") }
     func handleCompletedDownload(task: SessionTask, location: URL, verifiedResponse: HTTPURLResponse?, authorizedGenerationOverride: Int?, deliveryAuthorityOverride: DeliveryAuthority?) {}
@@ -207,7 +249,8 @@ __BODIES__
             controller.refreshDownloadNetworkPath = { refreshed = true }
             let error = URLError(.notConnectedToInternet, userInfo: [NSURLErrorNetworkUnavailableReasonKey: 2])
             precondition(error.networkUnavailableReason == .constrained)
-            controller.routePolicyFailure(error, downloadIdentifier: "refused")
+            controller.routePolicyFailure(error, downloadIdentifier: "refused", resumeData: Data([1]))
+            precondition(controller.keptData == Data([1]), "what was loaded before the refusal must be kept")
             precondition(refreshed && controller.pausedForWiFi && controller.allowAutomaticDownloadsOnCurrentNetwork &&
                          controller.scheduledRetry, "a transfer refusal must re-read the path and keep Wi-Fi available")
         case "legacy-resume":
@@ -235,6 +278,15 @@ __BODIES__
                 runReviewControl(control)
             }
             Session.legacyRestrictedResume = false
+            let controller = Controller(URLSessionConfiguration.ephemeral)
+            controller.client!.useResumeData = true
+            let url = URL(string: "https://alternate.example.invalid/music/rest/stream")!
+            Session.resumeCurrentURL = URL(string: "https://other.example.invalid/music/rest/stream")!
+            Session.dispatched = 0
+            controller.startTask(prepared: ApplePreparedDownloadDto(), itemID: .init(rawID: "song"), request: URLRequest(url: url))
+            precondition(Session.dispatched == 1 && controller.resumedTaskIdentifiers.isEmpty &&
+                         controller.knownTasks.values.first?.currentRequest?.url == url)
+            Session.resumeCurrentURL = nil
         }
         var count = 0
         for path in 0..<3 {
@@ -282,16 +334,16 @@ __BODIES__
         }
         if __HAS_WIFI_GATE__ {
             for path in 0..<3 {
-                for mode in ["fresh", "resume", "framing"] {
+                for mode in ["fresh", "resume", "resume limited to Wi-Fi", "framing"] {
                     let configuration = URLSessionConfiguration.ephemeral
                     let controller = Controller(configuration)
                     controller.wifiOnly = true
-                    controller.client!.useResumeData = mode == "resume"
+                    controller.client!.useResumeData = mode.hasPrefix("resume")
+                    Session.wifiOnlyResume = mode == "resume limited to Wi-Fi"
                     let request = URLRequest(url: URL(string: "https://alternate.example.invalid/music/rest/stream")!)
                     Session.path = path
                     Session.resumptions = 0
                     Session.dispatched = 0
-                    Session.opaqueResumptions = 0
                     if mode == "framing" {
                         let old = SessionTask(request: request, configuration: configuration)
                         old.taskDescription = "same-download-id"
@@ -301,7 +353,8 @@ __BODIES__
                     }
                     precondition(Session.resumptions == 1 && Session.dispatched == 0,
                                  "Wi-Fi-only request must stage without dispatching on the restricted path")
-                    precondition(Session.opaqueResumptions == 0, "an old resume blob must not widen the Wi-Fi-only policy")
+                    precondition(controller.resumedTaskIdentifiers.count == (Session.wifiOnlyResume ? 1 : 0),
+                                 "a Wi-Fi-only download goes on with resume data that has the same limits, and with no other")
                     count += 1
                 }
             }

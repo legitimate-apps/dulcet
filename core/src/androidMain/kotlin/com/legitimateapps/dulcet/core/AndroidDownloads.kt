@@ -636,7 +636,8 @@ public class AndroidDownloadController internal constructor(
         }
         publish()
         val removedRawIds = release.removed.mapTo(mutableSetOf()) { it.identity.rawId }
-        if (removedRawIds.isNotEmpty()) onDownloadedChanged(removedRawIds)
+        val changed = removedRawIds + release.deferredProtectedRawIds
+        if (changed.isNotEmpty()) onDownloadedChanged(changed)
         scheduleNext()
         return AndroidDownloadRemovalOutcome(
             removedRawIds = removedRawIds,
@@ -809,6 +810,7 @@ public class AndroidDownloadController internal constructor(
         val transferJob = Job(currentCoroutineContext()[Job])
         val active = ActiveTransfer(downloadId, transferJob, allowMetered)
         activeTransfers[downloadId] = active
+        val bytesBefore = temporary.length()
         val outcome = try {
             if (!allowDownloadsOnCurrentNetwork && !active.allowMetered) throw PauseForWiFiException()
             val transferred = withContext(transferJob) {
@@ -860,7 +862,8 @@ public class AndroidDownloadController internal constructor(
                     if (closed || authorization == null || authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) || !engine.isMediaBindingCurrent())
                         return@withContext AndroidDownloadRunOutcome.NotRunnable
                     if (!failure.keepsPartialFile()) temporary.delete()
-                    if (recordFailureLocked(id, error, wall(), serverAnswered)) AndroidDownloadRunOutcome.WillRetry
+                    val gotFurther = temporary.length() > bytesBefore
+                    if (recordFailureLocked(id, error, wall(), serverAnswered, gotFurther)) AndroidDownloadRunOutcome.WillRetry
                     else AndroidDownloadRunOutcome.NotRunnable
                 }
             }
@@ -891,7 +894,7 @@ public class AndroidDownloadController internal constructor(
         return AndroidDownloadRunOutcome.PausedForWiFi
     }
 
-    private fun recordFailureLocked(id: DownloadId, error: DomainError, now: Long, serverAnswered: Boolean): Boolean {
+    private fun recordFailureLocked(id: DownloadId, error: DomainError, now: Long, serverAnswered: Boolean, gotFurther: Boolean = false): Boolean {
         val row = engine.record(id) ?: return false
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return false
         if (!serverAnswered && error is DomainError.Transport) {
@@ -900,7 +903,7 @@ public class AndroidDownloadController internal constructor(
         serverAwayUntil = null
         unreachableAttempts = 0
         unreachableDeferredIds.remove(id.value)
-        return engine.recordFailure(id, error, now) != null
+        return engine.recordFailure(id, error, now, gotFurther) != null
     }
 
     /**
@@ -1246,7 +1249,7 @@ public class AndroidDownloadController internal constructor(
                     throw AndroidDownloadTransferFailure(when (response.status) {
                         401 -> DomainError.Auth.InvalidCredentials
                         403 -> DomainError.Auth.Forbidden
-                        429 -> DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
+                        429, 503 -> DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
                         in 200..299 -> DomainError.Protocol.UnexpectedBinary
                         else -> DomainError.Server.Unknown(response.status)
                     })
@@ -1345,14 +1348,16 @@ public class AndroidDownloadController internal constructor(
         try {
             withContext(database) {
                 if (closed || !engine.isMediaBindingCurrent()) return@withContext
+                val removed = store.database.deferredRemovals()
                 val rows = engine.records(account.providerInstanceId)
                 val waiting = waitingForWiFiPredicateLocked()
                 synchronized(publicationLock) {
                     if (closed || !engine.isMediaBindingCurrent()) return@synchronized
                     mutableOfflineSettings.value = offline.settings(account.providerInstanceId)
                     mutableOfflineStats.value = offline.stats(account.providerInstanceId, waiting)
-                    playableRawIds = rows.filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
-                        .mapTo(mutableSetOf()) { it.identity.rawId }
+                    playableRawIds = rows.filter {
+                        it.identity !in removed && (it.state == DownloadState.Complete || it.state == DownloadState.Stale)
+                    }.mapTo(mutableSetOf()) { it.identity.rawId }
                     mutableStatuses.value = rows
                         .filterNot { engine.isCacheOnly(it.identity) }
                         .sortedBy { it.identity.transcodeProfile == DownloadIdentity.ORIGINAL_PROFILE }

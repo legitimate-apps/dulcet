@@ -54,6 +54,14 @@ enum DulcetStrings {
     static let appName = text("app.name", "Dulcet")
     static let addToLibrary = text("action.library.add", "Add to My Library")
     static let removeFromLibrary = text("action.library.remove", "Remove from My Library")
+    static let remove = text("action.remove", "Remove")
+    static func removeFromLibraryQuestion(_ song: String) -> String {
+        formatted("library.remove.song.question", "Remove “%@” from My Library?", song)
+    }
+    static func removeFromLibraryQuestion(_ count: Int) -> String {
+        pluralized("library.remove.songs.question", fallback: "Remove %d songs from My Library?", count: count)
+    }
+    static let menuHelp = text("menu.help", "Dulcet Help")
     static let removeAlbumFromLibrary = text("action.library.removeAlbum", "Remove Album from My Library")
     static let myLibraryRefresh = text("myLibrary.refresh", "Refresh Library")
     static let myLibraryRefreshFailedTitle = text("myLibrary.refreshFailedTitle", "Couldn\u{2019}t Refresh")
@@ -141,6 +149,7 @@ enum DulcetStrings {
     static func radioNothingToPlay(_ title: String) -> String { formatted("radio.nothing", "%@ has nothing to play right now.", title) }
     static func radioCouldNotStart(_ title: String) -> String { formatted("radio.failed", "Couldn't start %@.", title) }
     static let homeEmptyTitle = text("home.empty.title", "Nothing Played Yet")
+    static let homeScanningTitle = text("home.scanning.title", "Your Server Is Adding Music")
     static let homeHearTheRest = text("home.hearTheRest", "Hear the Rest")
     static let homeBecauseYouPlayAnyone = text("home.because", "Because You Play")
     static func homeBecauseYouPlay(_ artist: String) -> String { formatted("home.becauseArtist", "Because You Play %@", artist) }
@@ -326,8 +335,6 @@ enum DulcetStrings {
     static let controlOn = text("control.on", "On")
     static let controlOff = text("control.off", "Off")
     static let buffering = text("player.buffering", "Buffering…")
-    static let paused = text("player.paused", "Paused")
-    static let readyToPlay = text("player.ready", "Ready to play")
     static let favorite = text("action.favorite", "Add to Favorites")
     static let unfavorite = text("action.unfavorite", "Remove from Favorites")
     static let volume = text("action.volume", "Volume")
@@ -603,6 +610,7 @@ enum DulcetStrings {
     static let crossfadeTitle = text("settings.crossfade.title", "Crossfade")
     static let crossfadeOff = text("settings.crossfade.off", "Off")
     static let equalizer = text("settings.equalizer", "EQ")
+    static let siri = text("settings.siri", "Siri")
     static let soundCheck = text("settings.soundCheck", "Sound Check")
     static let soundCheckFootnote = text("settings.soundCheckFootnote", "Evens out volume between songs.")
     static let dolbyAtmos = text("settings.dolbyAtmos.title", "Dolby Atmos")
@@ -818,11 +826,25 @@ enum DulcetStrings {
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
     static let readerFavorites = text("reader.section.favorites", "Favorites")
     static let readerSongs = text("reader.section.songs", "Songs")
-    static let readerRecentlyAdded = text("reader.home.recentlyAdded", "Recently Added")
-    static let readerRecentlyPlayed = text("reader.home.recentlyPlayed", "Recently Played")
-    static let readerMostPlayed = text("reader.home.mostPlayed", "Most Played")
     static let readerSortBy = text("reader.sort", "Sort By")
     static let readerSortTitle = text("reader.sort.title", "Title")
+    static let getInfo = text("action.getInfo", "Get Info")
+    static let infoTrack = text("info.track", "Track")
+    static let infoDisc = text("info.disc", "Disc")
+    static let infoYear = text("info.year", "Year")
+    static let infoComposer = text("info.composer", "Composer")
+    static let infoAdded = text("info.added", "Date Added")
+    static let infoKind = text("info.kind", "Kind")
+    static let infoBitRate = text("info.bitRate", "Bit Rate")
+    static let infoSampleRate = text("info.sampleRate", "Sample Rate")
+    static let infoBitDepth = text("info.bitDepth", "Bit Depth")
+    static let infoChannels = text("info.channels", "Channels")
+    static let infoMono = text("info.mono", "Mono")
+    static let infoStereo = text("info.stereo", "Stereo")
+    static let infoSize = text("info.size", "Size")
+    static let infoComment = text("info.comment", "Comments")
+    static func infoKbps(_ rate: Int) -> String { formatted("info.kbps", "%lld kbps", rate) }
+    static func infoBits(_ depth: Int) -> String { formatted("info.bits", "%lld-bit", depth) }
     static let songColumnTime = text("songs.column.time", "Time")
     static let songColumnGenre = text("songs.column.genre", "Genre")
     static let songColumnPlays = text("songs.column.plays", "Plays")
@@ -1211,6 +1233,7 @@ enum DulcetReaderCountKind {
 
 enum DulcetLinks {
     static let privacyPolicy = URL(string: "https://getdulcet.com/privacy")!
+    static let support = URL(string: "https://getdulcet.com/support")!
     /// Apple's standard licence agreement, which covers every app that brings none of its own.
     static let termsOfUse = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
     /// The App Store's own page for changing and cancelling subscriptions. A Mac opens it, because

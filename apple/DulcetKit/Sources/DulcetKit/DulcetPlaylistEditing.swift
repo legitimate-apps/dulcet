@@ -702,6 +702,9 @@ public final class DulcetPlaylistEditor {
             enqueue(question)
         }
         problems[outcome.playlistID] = DulcetPlaylistPresentation.problem(for: outcome)
+        if case let .held(error) = outcome.kind, error.isRefusedSignIn {
+            session?.onSignInRefused?()
+        }
         if let message = DulcetPlaylistPresentation.notice(for: outcome) ?? published(by: outcome) {
             session?.post(message)
         }

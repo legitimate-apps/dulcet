@@ -65,12 +65,10 @@ struct ShelfPageHostingTests {
     }
 
     /// A tap aimed at a row of the Library reaches that row, whatever the connection says meanwhile.
-    @Test(arguments: ["library", "browse"])
-    func theConnectionMessageMovesNoRow(_ name: String) async throws {
+    @Test func theConnectionMessageMovesNoRow() async throws {
         let source = ShelfPageSource()
         let store = DulcetPresentationStore(source: source)
-        let page = name == "library" ? AnyView(DulcetMyLibraryView()) : AnyView(DulcetReaderHomeView())
-        let (window, hosting) = host(page.environment(store), height: 900)
+        let (window, hosting) = host(DulcetMyLibraryView().environment(store), height: 900)
         defer { window.close(); source.librarySession?.close() }
         for _ in 0..<15 { try await settle(hosting) }
         let before = try rows(of: hosting)

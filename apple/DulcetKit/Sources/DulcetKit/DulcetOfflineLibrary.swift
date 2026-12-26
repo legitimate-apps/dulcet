@@ -49,6 +49,8 @@ public enum DulcetArtworkCacheIntent: Sendable, Equatable {
 @MainActor
 public protocol DulcetOfflineLibraryControlling: AnyObject {
     var offlineLibraryStorage: DulcetOfflineLibraryStorage { get }
+    var downloadsLackSpace: Bool { get }
+    var downloadsLibraryAdditions: Bool { get }
     func setAutomaticDownloadsEnabled(_ enabled: Bool)
     func setDownloadAtmos(_ enabled: Bool)
     func setAutomaticDownloadsOnCellular(_ enabled: Bool)
@@ -57,6 +59,8 @@ public protocol DulcetOfflineLibraryControlling: AnyObject {
 }
 
 public extension DulcetOfflineLibraryControlling {
+    var downloadsLackSpace: Bool { offlineLibraryStorage.lacksSpace }
+    var downloadsLibraryAdditions: Bool { offlineLibraryStorage.bringsMore }
     func setDownloadAtmos(_ enabled: Bool) {}
     func setAutomaticDownloadsOnCellular(_ enabled: Bool) {}
 }
@@ -115,13 +119,16 @@ public extension DulcetPlaylistDownloading {
 /// result, range, completion timing, or cancellation delivered to the player.
 public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResourceLoading, @unchecked Sendable {
     private let source: any DulcetPlaybackResourceLoading
+    public let cachesRemoteResponses: Bool
     private let observe: @Sendable (DulcetPlaybackResourceLoadRequest, Data, DulcetPlaybackContentInformation) -> Void
     private let release: @Sendable () -> Void
 
     public init(source: any DulcetPlaybackResourceLoading,
+                cachesRemoteResponses: Bool = true,
                 observe: @escaping @Sendable (DulcetPlaybackResourceLoadRequest, Data, DulcetPlaybackContentInformation) -> Void,
                 release: @escaping @Sendable () -> Void = {}) {
         self.source = source
+        self.cachesRemoteResponses = cachesRemoteResponses
         self.observe = observe
         self.release = release
         if let progressive = source as? any DulcetProgressivePlaybackResourceLoading,
@@ -180,7 +187,9 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
     public func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
         source.observeTransfers(observer)
     }
-    public func holdTransfers(_ held: Bool) { source.holdTransfers(held) }
+    public func holdTransfers(_ held: Bool, interrupting: Bool) {
+        source.holdTransfers(held, interrupting: interrupting)
+    }
     public func wakeTransportRetries(topologyChanged: Bool) {
         source.wakeTransportRetries(topologyChanged: topologyChanged)
     }
@@ -200,7 +209,7 @@ struct DulcetOfflineLibrarySection: View {
     @State private var confirmsAutomaticOff = false
     private var storage: DulcetOfflineLibraryStorage { store.offlineLibraryStorage ?? .init() }
     var body: some View {
-        if store.offlineLibraryStorage != nil {
+        if store.offersOfflineStorage {
             // Three groups, as the system's storage pages have: what is kept offline, what it
             // occupies, and the streaming cache with its own action. A Form gives each control
             // its own row; one shared row would let a picker's hit area take a neighbour's tap.

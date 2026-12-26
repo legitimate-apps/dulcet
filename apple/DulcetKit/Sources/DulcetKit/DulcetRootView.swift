@@ -74,8 +74,16 @@ public struct DulcetRootView: View {
     }
 
 #if os(macOS)
+    /// The person's own choice. The window remembers how it stood at the end, which is without a sidebar when the player was open.
+    @AppStorage("dulcet.sidebar.hidden") private var hidesSidebar = false
+    private var playerFillsWindow: Bool { store.selectedDestination == .nowPlaying }
+
     private var macColumns: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: Binding(
+            // The player takes the whole window, as Music's does; the sidebar is back as it was when it closes.
+            get: { playerFillsWindow || hidesSidebar ? .detailOnly : .all },
+            set: { if !playerFillsWindow { hidesSidebar = $0 == .detailOnly } }
+        )) {
             DulcetMacSidebar(store: store)
         } detail: {
             // The Mac's now-playing bar floats over the detail column as glass, and
@@ -107,7 +115,9 @@ public struct DulcetRootView: View {
                 }
             }
         }
-        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase, showsLibraryPresentations: songLink == nil))
+        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase,
+                                             showsLibraryPresentations: songLink == nil,
+                                             showsAccountAlerts: !store.settingsWindowOpen && songLink == nil))
         .dulcetSongLinkSheet($songLink, store: store)
         .onOpenURL(perform: open)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { open($0.webpageURL) }
@@ -118,6 +128,7 @@ public struct DulcetRootView: View {
         .environment(store)
         .background(DulcetMacSpaceKey(store: store))
         .modifier(DulcetMacPlaylistDialogs(store: store))
+        .modifier(DulcetMacSongInfoSheet(store: store))
         .modifier(DulcetJoinNotice(model: store.joining))
         .modifier(DulcetNewDeviceQuestion(store: store))
         .dulcetPlainWindowToolbar()
@@ -139,6 +150,7 @@ public struct DulcetRootView: View {
             NavigationStack {
                 DulcetAccountConnectionView(store: store)
             }
+            .dulcetAccountAlerts(store: store)
             .environment(\.dulcetCloseAccount, { accountPresented = false })
             .environment(store)
             .presentationDetents([.large])
@@ -152,7 +164,7 @@ public struct DulcetRootView: View {
             }
         }
         .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase,
-                                             showsLibraryPresentations: !playerTransition.isPresented && songLink == nil))
+                                             showsLibraryPresentations: !playerTransition.isPresented && songLink == nil && !accountPresented))
         // The player shows it itself while it is up.
         .dulcetSongLinkSheet($songLink, store: store, isActive: !playerTransition.isPresented && !accountPresented)
         .onOpenURL(perform: open)
@@ -197,6 +209,7 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
     @Bindable var store: DulcetPresentationStore
     let scenePhase: ScenePhase
     var showsLibraryPresentations = true
+    var showsAccountAlerts: Bool? = nil
 
     func body(content: Content) -> some View {
         content
@@ -204,19 +217,8 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
             // The Mac draws them above the player bar, where they cover no title.
             .dulcetLibraryNotices(store: store, isActive: showsLibraryPresentations)
 #endif
-            .dulcetSignOutOffer(store: store)
+            .dulcetAccountAlerts(store: store, isActive: showsAccountAlerts ?? showsLibraryPresentations)
             .dulcetPlaylistSheets(store: store, isActive: showsLibraryPresentations)
-            .alert(DulcetStrings.serverReplacementTitle, isPresented: Binding(
-                get: { store.pendingDownloadRemovalCount != nil },
-                set: { if !$0 { store.cancelServerReplacement() } }
-            )) {
-                Button(DulcetStrings.serverReplacementAction, role: .destructive) { store.confirmServerReplacement() }
-                    .accessibilityIdentifier("dulcet.account.confirm-replacement")
-                Button(DulcetStrings.cancel, role: .cancel) { store.cancelServerReplacement() }
-                    .accessibilityIdentifier("dulcet.account.cancel-replacement")
-            } message: {
-                Text(DulcetStrings.serverReplacementBody(downloadCount: store.pendingDownloadRemovalCount ?? 0))
-            }
             // The same account's pages read again by themselves when its reader is made anew; another account's are other pages.
             .onChange(of: store.librarySession?.account?.providerInstanceID) { _, _ in store.resetReaderNavigation() }
             // Foreground is "not in the background": an inactive app -- another window in
@@ -401,21 +403,34 @@ final class DulcetArrivalFocus {
     }
 }
 
-#if os(tvOS)
 /// Asked for while a page is still arriving or a menu closes, focus is lost without a sign, and the engine
 /// leaves it on the section bar or on the page's first control. This asks until it has held for a moment, and
 /// leaves off as soon as the person moves it or it is no longer `wanted`.
-@MainActor func dulcetHoldFocus(_ focused: FocusState<Bool>.Binding, after wait: Duration = .zero,
-                                unlessMoved arrivalFocus: DulcetArrivalFocus?, while wanted: () -> Bool) async {
+@MainActor func dulcetHoldFocus(
+    after wait: Duration = .zero,
+    interval: Duration = .milliseconds(150),
+    unlessMoved arrivalFocus: DulcetArrivalFocus?,
+    while wanted: () -> Bool,
+    isFocused: () -> Bool,
+    setFocused: (Bool) -> Void
+) async {
     let moves = arrivalFocus?.moves
     if wait > .zero { try? await Task.sleep(for: wait) }
     var held = 0
     for _ in 0..<20 where held < 3 {
         guard !Task.isCancelled, wanted(), arrivalFocus?.moves == moves else { return }
-        focused.wrappedValue = true
-        try? await Task.sleep(for: .milliseconds(150))
-        held = focused.wrappedValue ? held + 1 : 0
+        setFocused(true)
+        try? await Task.sleep(for: interval)
+        guard !Task.isCancelled, wanted(), arrivalFocus?.moves == moves else { return }
+        held = isFocused() ? held + 1 : 0
     }
+}
+
+#if os(tvOS)
+@MainActor func dulcetHoldFocus(_ focused: FocusState<Bool>.Binding, after wait: Duration = .zero,
+                                unlessMoved arrivalFocus: DulcetArrivalFocus?, while wanted: () -> Bool) async {
+    await dulcetHoldFocus(after: wait, unlessMoved: arrivalFocus, while: wanted,
+                          isFocused: { focused.wrappedValue }, setFocused: { focused.wrappedValue = $0 })
 }
 
 /// The platform tab bar owns section appearance and remote navigation.
@@ -470,6 +485,7 @@ private struct DulcetTVSectionNavigation: View {
                     }
                     .navigationDestination(for: DulcetReaderRoute.self) { route in
                         DulcetReaderRouteView(route: route).environment(\.dulcetReaderPage, route)
+                            .background { DulcetTVPushedPageFocus(isTop: store.readerPath.last == route) }
                             // This handler belongs only to a pushed page. Read the live path
                             // when Menu arrives; a nil action captured during registration
                             // lets the remote leave the app while this page is still visible.
@@ -547,6 +563,15 @@ private struct DulcetTVSectionNavigation: View {
 private struct DulcetTVPlayerCover: View {
     let store: DulcetPresentationStore
     @State private var arrivalFocus = DulcetArrivalFocus()
+    /// The UI tests wait on the player without touching the remote, and look for its controls afterwards.
+    private var growsCalm: Bool {
+#if DEBUG
+        !ProcessInfo.processInfo.arguments.contains("-dulcet-debug-scrobble-delivery-marker") && !DulcetUIProofMarkers.isEnabled
+            || ProcessInfo.processInfo.arguments.contains("-dulcet-debug-calm-player")
+#else
+        true
+#endif
+    }
 
     var body: some View {
         ZStack {
@@ -561,7 +586,7 @@ private struct DulcetTVPlayerCover: View {
             default:
                 // Also while it leaves, when the page behind is the one showing again.
                 if let player = store.snapshot.nowPlaying {
-                    DulcetNowPlayingView(player: player, onControl: store.sendPlaybackControl, onEdit: store.editQueue)
+                    DulcetNowPlayingView(player: player, growsCalm: growsCalm, onControl: store.sendPlaybackControl, onEdit: store.editQueue)
                 }
             }
         }
@@ -572,9 +597,147 @@ private struct DulcetTVPlayerCover: View {
         // What the root draws and asks lies under this.
         .dulcetPlaybackFeedback(store: store, drawsNotices: true)
         .dulcetLibraryNotices(store: store)
+        .dulcetAccountAlerts(store: store)
         .dulcetPlaylistSheets(store: store)
         .modifier(DulcetJoinNotice(model: store.joining))
+        .background {
+            DulcetTVTabFocusObserver { isOnBar, directional in
+                arrivalFocus.nativeFocusChanged(isOnBar: isOnBar, directional: directional)
+            }
+        }
         .environment(arrivalFocus)
+    }
+}
+
+/// Holds remote focus inside a pushed page while it has no focusable control of its own
+/// (loading, offline, or gone), so Menu pops the page instead of leaving the app from the bar.
+/// Only where the system lost the focus: a person who presses Up for the bar gets there.
+private struct DulcetTVPushedPageFocus: UIViewRepresentable {
+    let isTop: Bool
+    func makeUIView(context: Context) -> CatchView { CatchView(isTop: isTop) }
+    func updateUIView(_ view: CatchView, context: Context) { view.update(isTop: isTop) }
+
+    final class CatchView: UIView {
+        private var isTop: Bool
+        private var holding = false { didSet { isUserInteractionEnabled = holding } }
+
+        init(isTop: Bool) {
+            self.isTop = isTop
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            NotificationCenter.default.addObserver(self, selector: #selector(focusMoved(_:)),
+                name: UIFocusSystem.didUpdateNotification, object: nil)
+        }
+        required init?(coder: NSCoder) { nil }
+        isolated deinit { NotificationCenter.default.removeObserver(self) }
+
+        override var canBecomeFocused: Bool { holding && !bounds.isEmpty }
+        override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { holding = false } else if isTop { scheduleCatch() } }
+        override func layoutSubviews() { super.layoutSubviews(); if isTop, !holding, !bounds.isEmpty { scheduleCatch() } }
+
+        func update(isTop: Bool) {
+            let becameTop = isTop && !self.isTop
+            self.isTop = isTop
+            if !isTop { holding = false } else if becameTop { scheduleCatch() }
+        }
+
+        override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+            if holding, context.previouslyFocusedView === self, context.focusHeading.isEmpty,
+               let next = context.nextFocusedView, let pageView = page?.view, !next.isDescendant(of: pageView) {
+                return false
+            }
+            return super.shouldUpdateFocus(in: context)
+        }
+
+        override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+            super.didUpdateFocus(in: context, with: coordinator)
+            if context.nextFocusedView !== self { holding = false }
+        }
+
+        private var page: UIViewController? {
+            var responder: UIResponder? = self
+            while let next = responder, !(next is UIViewController) { responder = next.next }
+            return responder as? UIViewController
+        }
+
+        private func scheduleCatch() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.catchIfOutsidePage(focused: UIFocusSystem.focusSystem(for: self)?.focusedItem as? UIView)
+            }
+        }
+
+        @objc private func focusMoved(_ notification: Notification) {
+            guard let update = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+            guard update.focusHeading.isEmpty else { holding = false; return }
+            catchIfOutsidePage(focused: update.nextFocusedView)
+        }
+
+        private func catchIfOutsidePage(focused: UIView?) {
+            guard isTop, let window, !bounds.isEmpty, let page, let pageView = page.view,
+                  page.presentedViewController == nil, window.rootViewController?.presentedViewController == nil else { return }
+            if let focused {
+                guard focused.window === window else { return }
+                guard !focused.isDescendant(of: pageView) else {
+                    if focused !== self { holding = false }
+                    return
+                }
+            }
+            holding = true
+            UIFocusSystem.focusSystem(for: self)?.requestFocusUpdate(to: self)
+        }
+    }
+}
+
+/// Tells whether the focus is on something in this view's own page, not in a menu over it, and of every press and touch of the
+/// remote there.
+struct DulcetTVRemoteWatch: UIViewRepresentable {
+    let focusMoved: (_ isInside: Bool) -> Void
+    let used: () -> Void
+    func makeUIView(context: Context) -> Watcher { Watcher(self) }
+    func updateUIView(_ view: Watcher, context: Context) { view.watch = self }
+
+    final class Watcher: UIView {
+        var watch: DulcetTVRemoteWatch
+        private let uses = Uses()
+        init(_ watch: DulcetTVRemoteWatch) {
+            self.watch = watch
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            uses.used = { [weak self] in self?.watch.used() }
+            NotificationCenter.default.addObserver(self, selector: #selector(focusMoved(_:)), name: UIFocusSystem.didUpdateNotification, object: nil)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        isolated deinit { NotificationCenter.default.removeObserver(self) }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            uses.view?.removeGestureRecognizer(uses)
+            if window != nil { page?.view.addGestureRecognizer(uses) }
+        }
+
+        private var page: UIViewController? {
+            var responder: UIResponder? = self
+            while let next = responder, !(next is UIViewController) { responder = next.next }
+            return responder as? UIViewController
+        }
+
+        @objc private func focusMoved(_ notification: Notification) {
+            guard let update = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext else { return }
+            watch.focusMoved(page.flatMap { page in update.nextFocusedView.map { $0.isDescendant(of: page.view) } } ?? true)
+        }
+    }
+
+    /// Sees each press and touch begin, and leaves it to whatever it is meant for.
+    private final class Uses: UIGestureRecognizer {
+        var used: () -> Void = {}
+        init() {
+            super.init(target: nil, action: nil)
+            allowedPressTypes = [UIPress.PressType.upArrow, .downArrow, .leftArrow, .rightArrow, .select, .playPause].map { NSNumber(value: $0.rawValue) }
+            cancelsTouchesInView = false
+        }
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) { used(); state = .failed }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { used(); state = .failed }
     }
 }
 
@@ -709,6 +872,7 @@ private struct DulcetIOSShell: View {
                 content: {
                     AnyView(DulcetNowPlayingSheet(store: store, presentation: compact ? .sheet : .fullScreen, onClose: closePlayer)
                         .dulcetLibraryNotices(store: store)
+                        .dulcetAccountAlerts(store: store, isActive: songLink == nil)
                         .dulcetPlaylistSheets(store: store, isActive: songLink == nil)
                         .dulcetSongLinkSheet($songLink, store: store, isActive: playerTransition.isPresented, onNavigate: closePlayer)
                         .environment(store)
@@ -1430,7 +1594,7 @@ struct DulcetDestinationStack: View {
             .modifier(DulcetAccountToolbar(isEnabled: showsRoot && !rootDrawsAccount))
 #if os(macOS)
             .modifier(DulcetMacShowsPageBar())
-            .modifier(DulcetMacPlayerBackButton(store: store))
+            .modifier(DulcetMacPlayerWindowButtons(store: store))
 #endif
             // Also without an account: a bar whose title changes its kind while it is up leaves the title small.
             .modifier(DulcetRootTitle(isEnabled: showsLibraryPages))

@@ -102,8 +102,6 @@
 "control.on" = "On";
 "control.off" = "Off";
 "player.buffering" = "Buffering…";
-"player.paused" = "Paused";
-"player.ready" = "Ready to play";
 "action.favorite" = "Add to Favorites";
 "action.unfavorite" = "Remove from Favorites";
 "action.volume" = "Volume";
@@ -405,9 +403,6 @@
 "reader.section.playlists" = "Playlists";
 "reader.section.favorites" = "Favorites";
 "reader.section.songs" = "Songs";
-"reader.home.recentlyAdded" = "Recently Added";
-"reader.home.recentlyPlayed" = "Recently Played";
-"reader.home.mostPlayed" = "Most Played";
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
 "songs.column.time" = "Time";
@@ -501,6 +496,9 @@
 
 "action.library.add" = "Add to My Library";
 "action.library.remove" = "Remove from My Library";
+"action.remove" = "Remove";
+"library.remove.song.question" = "Remove “%@” from My Library?";
+"menu.help" = "Dulcet Help";
 "action.library.removeAlbum" = "Remove Album from My Library";
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
@@ -531,6 +529,7 @@
 "sidebar.home" = "Home";
 "sidebar.new" = "New";
 "home.empty.title" = "Nothing Played Yet";
+"home.scanning.title" = "Your Server Is Adding Music";
 "home.hearTheRest" = "Hear the Rest";
 "home.because" = "Because You Play";
 "home.becauseArtist" = "Because You Play %@";
@@ -611,6 +610,7 @@
 "settings.crossfade.title" = "Crossfade";
 "settings.crossfade.off" = "Off";
 "settings.equalizer" = "EQ";
+"settings.siri" = "Siri";
 "settings.soundCheck" = "Sound Check";
 "settings.soundCheckFootnote" = "Evens out volume between songs.";
 "settings.dolbyAtmos.title" = "Dolby Atmos";
@@ -1064,3 +1064,20 @@
 "devices.new.body.by" = "%1$@ let it in on %2$@. It’s signed in as %3$@. If you don’t know it, remove it.";
 "devices.new.body" = "It was let in on %1$@ and is signed in as %2$@. If you don’t know it, remove it.";
 "devices.remove.question" = "Remove %@?";
+"action.getInfo" = "Get Info";
+"info.track" = "Track";
+"info.disc" = "Disc";
+"info.year" = "Year";
+"info.composer" = "Composer";
+"info.added" = "Date Added";
+"info.kind" = "Kind";
+"info.bitRate" = "Bit Rate";
+"info.sampleRate" = "Sample Rate";
+"info.bitDepth" = "Bit Depth";
+"info.channels" = "Channels";
+"info.mono" = "Mono";
+"info.stereo" = "Stereo";
+"info.size" = "Size";
+"info.comment" = "Comments";
+"info.kbps" = "%lld kbps";
+"info.bits" = "%lld-bit";

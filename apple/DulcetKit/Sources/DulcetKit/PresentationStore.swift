@@ -151,6 +151,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     /// One album list in one order: a home row's "See All".
     case albumList(DulcetAlbumListType)
     case listenNowShelf(DulcetListenNowShelf)
+    /// The songs of such a shelf as the mix its card on Home names.
+    case mix(DulcetListenNowShelf)
     case songs
     case downloaded
     /// One of the lists Downloaded opens on iPhone and iPad.
@@ -194,6 +196,10 @@ public final class DulcetPresentationStore {
     @ObservationIgnored private let source: any DulcetDataSource
     public var connectionsManager: (any DulcetAccountConnectionsManaging)?
     @ObservationIgnored private var isApplyingSourceSnapshot = false
+#if os(macOS)
+    /// Whether the Settings window is open, so account alerts present there instead of the main window.
+    var settingsWindowOpen = false
+#endif
 
     /// Reading the snapshot keeps account chrome invalidated by source publications.
     public var savedServers: [DulcetSavedServer] {
@@ -209,9 +215,17 @@ public final class DulcetPresentationStore {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.offersSignOutWhileRefused ?? false
     }
+    var canSignOut: Bool {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.canSignOut ?? snapshot.accountConnection.isConnected
+    }
     public var pendingDownloadRemovalCount: Int? {
         _ = snapshot
         return (source as? any DulcetSavedServerManaging)?.pendingDownloadRemovalCount
+    }
+    public var pendingReplacementChanges: DulcetSignOutOffer? {
+        _ = snapshot
+        return (source as? any DulcetSavedServerManaging)?.pendingReplacementChanges
     }
     var downloadsOfAccount: Int { (source as? any DulcetSavedServerManaging)?.downloadsOfAccount ?? 0 }
     /// Read with the snapshot, which the retry publishes as `.connecting`.
@@ -244,6 +258,7 @@ public final class DulcetPresentationStore {
     }
     public func answerPlainHTTPOffer(connect: Bool) { (source as? any DulcetSavedServerManaging)?.answerPlainHTTPOffer(connect: connect) }
     public func confirmServerReplacement() { (source as? any DulcetSavedServerManaging)?.confirmServerReplacement() }
+    public func sendChangesThenConfirmReplacement() { (source as? any DulcetSavedServerManaging)?.sendChangesThenConfirmReplacement() }
     public func cancelServerReplacement() { (source as? any DulcetSavedServerManaging)?.cancelServerReplacement() }
 
     /// What the source published last.
@@ -549,8 +564,12 @@ public final class DulcetPresentationStore {
     var refreshablePages = 0
     /// Dulcet's own volume on the Mac.
     @ObservationIgnored public let playerVolume = DulcetMacPlayerVolume()
+    @ObservationIgnored public let songInfo = DulcetMacSongInfo()
     /// What the player bar has open beside the page.
     var sidePanel: DulcetMacSidePanel?
+    /// What the player shows beside its song, and what a key asked it to show or hide.
+    var playerPanel: DulcetMacSidePanel?
+    var askedPlayerPanel: DulcetMacSidePanel?
     /// What the window remembers between launches, installed by the app that keeps it.
     @ObservationIgnored public var sidebarMemory: DulcetMacSidebarMemory?
     @ObservationIgnored var hasRestoredSidebar = false
@@ -645,6 +664,15 @@ public final class DulcetPresentationStore {
         return dismissedPlaybackFailure == (snapshot.playbackFailure ?? .undescribed).identity
     }
     public var downloadsEnabled: Bool { source.downloadsEnabled }
+    var offersOfflineStorage: Bool { downloadsEnabled && source is any DulcetOfflineLibraryControlling }
+    var downloadsLackSpace: Bool {
+        _ = downloadStateRevision
+        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.downloadsLackSpace == true
+    }
+    var downloadsLibraryAdditions: Bool {
+        _ = downloadStateRevision
+        return downloadsEnabled && (source as? any DulcetOfflineLibraryControlling)?.downloadsLibraryAdditions == true
+    }
     public var offlineLibraryStorage: DulcetOfflineLibraryStorage? {
         let revision = downloadStateRevision
         guard downloadsEnabled, let source = source as? any DulcetOfflineLibraryControlling else { return nil }
@@ -986,7 +1014,12 @@ public final class DulcetPresentationStore {
 
     public func removeAccount() {
         guard let session = librarySession, session.reader != nil else {
-            removeAccountNow()
+            let pending = (source as? any DulcetSavedServerManaging)?.pendingAccountChangeCount()
+            if pending == 0 {
+                removeAccountNow()
+            } else {
+                offerSignOut(pending: pending, phase: .asking(online: false))
+            }
             return
         }
         // Changes that have not reached the server are offered first: signing out discards them.
@@ -1066,28 +1099,43 @@ public final class DulcetPresentationStore {
     /// Adds songs to a queue started from a whole list before it runs out.
     @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 
-    /// A playback choice that sends nothing yet: a station tapped, whose songs are still loading.
-    public func notePlaybackChoice() {
+    @ObservationIgnored public var onPendingPlaybackChoice: (@MainActor () -> Void)?
+
+    /// A playback choice whose songs are still loading.
+    @discardableResult
+    public func notePlaybackChoice() -> Int {
         playbackChoice += 1
+        onPendingPlaybackChoice?()
+        return playbackChoice
+    }
+
+    func beginReaderPlay() -> @MainActor () -> Bool {
+        let choice = notePlaybackChoice()
+        let session = librarySession
+        let generation = session?.readerGeneration
+        return { [weak self, weak session] in
+            guard let self, let session else { return false }
+            return playbackChoice == choice && librarySession === session && session.readerGeneration == generation
+        }
     }
 
     public func playLibrary(shuffle: Bool) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playLibrary(shuffle: shuffle))
     }
 
     public func playAlbum(_ id: DulcetProviderItemID, shuffle: Bool) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playAlbum(id, shuffle: shuffle))
     }
 
     public func activateTrack(albumID: DulcetProviderItemID, trackID: DulcetProviderItemID) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.activateTrack(albumID: albumID, trackID: trackID))
     }
@@ -1097,7 +1145,10 @@ public final class DulcetPresentationStore {
     }
 
     public func sendPlaybackControl(_ intent: DulcetPlaybackControlIntent) {
-        playbackChoice += 1
+        switch intent {
+        case .seek, .setShuffle, .cycleRepeat: break
+        case .play, .pause, .toggle, .next, .previous, .retry: playbackChoice += 1
+        }
         dismissedPlaybackFailure = nil
         source.send(.playbackControl(intent))
     }
@@ -1141,10 +1192,18 @@ public final class DulcetPresentationStore {
     /// none, it pauses the song or goes on with it.
     func remotePlayPressed() {
         let player = snapshot.nowPlaying
-        if let music = musicUnderRemote, !playerCoversPage, music.target == nil || music.target != player?.sourceCollection {
+        if let music = musicUnderRemote, !playerCoversPage, !matchesCurrent(music.target, in: player) {
             music.play()
         } else if let player {
             sendPlaybackControl(player.isPlaying ? .pause : .play)
+        }
+    }
+
+    private func matchesCurrent(_ target: DulcetPlayTarget?, in player: DulcetNowPlaying?) -> Bool {
+        guard let target, let player else { return false }
+        switch target {
+        case .collection: return target == player.sourceCollection
+        case let .song(id): return player.current.id == id
         }
     }
 #endif
@@ -1397,7 +1456,7 @@ public final class DulcetPresentationStore {
         guard let session = librarySession,
               let track = snapshot.nowPlaying?.current,
               let favourite = nowPlayingFavourite(for: track) else { return nil }
-        return (favourite.target, session.isFavourite(track.id, published: favourite.published))
+        return (favourite.target, session.isFavourite(favourite.target, published: favourite.published))
     }
 
     /// The heart Now Playing draws for `track`, on every Apple platform: offered only while the
@@ -1411,7 +1470,7 @@ public final class DulcetPresentationStore {
               track.id.providerInstanceID == session.account?.providerInstanceID else { return nil }
         return (
             DulcetFavouriteTarget(kind: .track, id: track.id),
-            session.knownFavourites[track.id] ?? track.isFavorite
+            session.knownFavourites[DulcetFavouriteKey(kind: .track, id: track.id)] ?? track.isFavorite
         )
     }
 
@@ -1460,9 +1519,20 @@ public final class DulcetPresentationStore {
     /// Plays tracks a reader screen resolved.
     public func playTracks(_ intent: DulcetPlaybackQueueIntent) {
         queueFeeder.stop()
-        playbackChoice += 1
+        notePlaybackChoice()
         dismissedPlaybackFailure = nil
         source.send(.playTracks(intent))
+    }
+
+    func currentQueueCheck() -> @MainActor () -> Bool {
+        let queue = (source as? any DulcetQueueIdentifying)?.queueGeneration
+        let session = librarySession
+        let reader = session?.readerGeneration
+        return { [weak self, weak session] in
+            guard let self, let session else { return false }
+            return librarySession === session && session.readerGeneration == reader
+                && (source as? any DulcetQueueIdentifying)?.queueGeneration == queue
+        }
     }
 
     /// Whether the playback controller can edit the live queue. Play Next and Add to Queue are
@@ -1519,8 +1589,9 @@ public final class DulcetPresentationStore {
     public func editQueue(_ intent: DulcetQueueEditIntent) {
         switch intent {
         case .move, .remove, .goOn: break
-        // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
-        case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
+        case .playNext, .playLater:
+            if !hasPlayer && snapshot.playbackFailure?.queueEntryID == nil { playbackChoice += 1 }
+        case .clearUpcoming, .jump: playbackChoice += 1
         }
         if intent == .clearUpcoming { queueFeeder.stop() }
         source.send(.editQueue(intent))

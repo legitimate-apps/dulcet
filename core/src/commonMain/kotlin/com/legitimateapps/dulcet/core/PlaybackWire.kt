@@ -14,6 +14,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -381,11 +383,44 @@ public sealed interface PlaybackLoadResult {
     ) : PlaybackLoadResult
 }
 
+@OptIn(ExperimentalAtomicApi::class)
+internal class KnownSourceBitRates(private val limit: Int = 8_192) {
+    private val entries = AtomicReference<Map<Pair<String, String>, Int>>(emptyMap())
+
+    fun get(providerInstanceId: String, rawId: String): Int? =
+        entries.load()[providerInstanceId to rawId]
+
+    fun remember(providerInstanceId: String, rawId: String, kbps: Int) {
+        if (providerInstanceId.isBlank() || rawId.isBlank() || kbps <= 0) return
+        rememberAll(providerInstanceId, listOf(rawId to kbps))
+    }
+
+    fun rememberAll(providerInstanceId: String, rates: Iterable<Pair<String, Int>>) {
+        if (providerInstanceId.isBlank()) return
+        val updates = rates.mapNotNull { (rawId, kbps) ->
+            if (rawId.isNotBlank() && kbps > 0) (providerInstanceId to rawId) to kbps else null
+        }
+        if (updates.isEmpty()) return
+        while (true) {
+            val current = entries.load()
+            val base = if (current.size + updates.size <= limit) current else emptyMap()
+            val next = base + updates
+            if (next == current) return
+            if (entries.compareAndSet(current, next)) return
+        }
+    }
+
+    companion object {
+        val shared = KnownSourceBitRates()
+    }
+}
+
 public class PlaybackWireClient private constructor(
     private val account: PlaybackEndpointAccount,
     private val transport: PlaybackEndpointTransport,
     private val attemptIdSource: PlaybackAttemptIdSource,
     val transcodeBudget: PlaybackTranscodeBudget,
+    private val knownBitRates: KnownSourceBitRates?,
     @Suppress("UNUSED_PARAMETER") ownsTransportLifetime: Boolean,
 ) {
     constructor(
@@ -398,6 +433,7 @@ public class PlaybackWireClient private constructor(
         transport = KtorPlaybackEndpointTransport(account, saltSource, logSink, hostResolver),
         attemptIdSource = SecurePlaybackAttemptIdSource,
         transcodeBudget = PlaybackTranscodeBudget(),
+        knownBitRates = KnownSourceBitRates.shared,
         ownsTransportLifetime = true,
     )
 
@@ -406,7 +442,8 @@ public class PlaybackWireClient private constructor(
         transport: PlaybackEndpointTransport,
         attemptIdSource: PlaybackAttemptIdSource = SecurePlaybackAttemptIdSource,
         transcodeBudget: PlaybackTranscodeBudget = PlaybackTranscodeBudget(),
-    ) : this(account, transport, attemptIdSource, transcodeBudget, true)
+        knownBitRates: KnownSourceBitRates? = null,
+    ) : this(account, transport, attemptIdSource, transcodeBudget, knownBitRates, true)
 
     /** What the server says it offers, read once. */
     internal val extensions = AtmosAdvertisement { readOpenSubsonicExtensionsOrNull() }
@@ -713,14 +750,20 @@ public class PlaybackWireClient private constructor(
         return request.copy(legacyPreference = LegacyPlaybackPreference(format = null, maxBitRateKbps = null))
     }
 
-    internal suspend fun sourceBitRateKbps(rawId: String): Int? = try {
+    internal suspend fun sourceBitRateKbps(rawId: String): Int? {
+        knownBitRates?.get(account.providerInstanceId, rawId)?.let { return it }
+        val fetched = sourceSong(rawId)?.bitRateKbps
+        if (fetched != null) knownBitRates?.remember(account.providerInstanceId, rawId, fetched)
+        return fetched
+    }
+
+    /** What the server says of a song and of its file. Null when it did not answer, or answered for another song. */
+    internal suspend fun sourceSong(rawId: String): SourceSong? = try {
         val response = transport.get(SONG_ENDPOINT, linkedMapOf("id" to rawId))
         val envelope = parseLibraryEnvelope(response.body.decodeToString())
         val song = envelope?.takeIf { response.statusCode in 200..299 && it.status == "ok" }
             ?.payload?.get("song") as? JsonObject
-        (song?.get("id") as? JsonPrimitive)?.contentOrNull?.takeIf { it == rawId }?.let {
-            (song["bitRate"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { kbps -> kbps > 0 }
-        }
+        song?.takeIf { (it["id"] as? JsonPrimitive)?.contentOrNull == rawId }?.let(::SourceSong)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Throwable) {
@@ -782,9 +825,8 @@ public class PlaybackWireClient private constructor(
 
     private fun responseError(response: AuthenticatedEndpointResponse): DomainError? {
         val envelope = response.body.inspectSubsonicBinaryEnvelope()
-        if (response.statusCode == 429) {
-            return DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
-        }
+        readBusyStatus(response.statusCode, response.headers.retryAfter,
+            envelopeCode = (envelope as? SubsonicBinaryEnvelopeInspection.Error)?.code)?.let { return it }
         if (envelope is SubsonicBinaryEnvelopeInspection.Error) {
             return AccountConnectionContract.mapSubsonicError(
                 envelope.code,
@@ -792,6 +834,7 @@ public class PlaybackWireClient private constructor(
                 requestUrl = response.redactedUrl,
             )
         }
+        if (response.statusCode.isGatewayStatus) return DomainError.Server.HttpStatus(response.statusCode)
         if (response.statusCode !in 200..299) return when (response.statusCode) {
             401 -> DomainError.Auth.InvalidCredentials
             403 -> DomainError.Auth.Forbidden
@@ -1000,6 +1043,26 @@ private fun String.toPlaybackDeliveryProtocolOrNull(): PlaybackDeliveryProtocol?
     "http", "https" -> PlaybackDeliveryProtocol.HttpProgressive
     "hls" -> PlaybackDeliveryProtocol.Hls
     else -> null
+}
+
+/** One `getSong` answer, read where it is asked for and never kept. A zero or an empty text is the server not knowing. */
+internal class SourceSong(private val song: JsonObject) {
+    val bitRateKbps: Int? get() = integer("bitRate")
+    val sampleRateHz: Int? get() = integer("samplingRate")
+    val bitDepth: Int? get() = integer("bitDepth")
+    val channels: Int? get() = integer("channelCount")
+    val sizeBytes: Long? get() = number("size")
+    val year: Int? get() = integer("year")
+    val plays: Long? get() = number("playCount")
+    val genre: String? get() = text("genre")
+    val composer: String? get() = text("displayComposer")
+    val comment: String? get() = text("comment")
+    val addedAtEpochMillis: Long? get() = text("created")?.let(::parseIsoInstantMillis)
+    val playedAtEpochMillis: Long? get() = text("played")?.let(::parseIsoInstantMillis)
+
+    private fun integer(name: String): Int? = number(name)?.takeIf { it <= Int.MAX_VALUE }?.toInt()
+    private fun number(name: String): Long? = (song[name] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 }
+    private fun text(name: String): String? = song.requiredString(name)?.takeIf(String::isNotBlank)
 }
 
 private fun JsonObject.requiredString(name: String): String? =

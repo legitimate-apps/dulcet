@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import app.cash.sqldelight.db.QueryResult
 import com.legitimateapps.dulcet.database.DulcetDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -163,8 +164,13 @@ internal sealed interface MutationOutcome {
     val target: LibraryEntityRef
     val field: MutationField
 
-    /** The server acknowledged the change; its value is now the published value. */
-    data class Saved(override val target: LibraryEntityRef, override val field: MutationField, val value: Int) : MutationOutcome
+    /** The change settled at [value]. [sent] is false when nothing was written to the server. */
+    data class Saved(
+        override val target: LibraryEntityRef,
+        override val field: MutationField,
+        val value: Int,
+        val sent: Boolean = true,
+    ) : MutationOutcome
 
     /**
      * The server refused the change (the item no longer exists; this user may not change it), or it
@@ -269,6 +275,17 @@ internal class MutationOutbox(
         queries.selectPendingMutations(cache.serverId).executeAsList().mapNotNull { row ->
             decode(row.target_id, row.field_, row.value_, row.local_sequence, row.wall_clock)
         }
+
+    /** The first of [all] that [matching] takes. It reads no further, so sending thousands of changes doesn't read them all for each one. */
+    fun first(matching: (PendingMutation) -> Boolean): PendingMutation? =
+        queries.selectPendingMutations(cache.serverId).execute { rows ->
+            var found: PendingMutation? = null
+            while (found == null && rows.next().value) {
+                found = decode(rows.getString(0)!!, rows.getString(1)!!, rows.getString(2)!!, rows.getLong(3)!!, rows.getLong(4)!!)
+                    ?.takeIf(matching)
+            }
+            QueryResult.Value(found)
+        }.value
 
     /**
      * Every favourites row this account has queued — including a row [all] cannot decode, which is
@@ -645,7 +662,7 @@ internal class LibraryFavourites(
         }
         if (withdrawn == null) return MutationRecord.Unchanged
         endRunIfIdle()
-        changed(setOf(target.rawId))
+        changed(setOf(target.rawId), field)
         return if (withdrawn.attemptedValues.isEmpty()) MutationRecord.CompactedAway else MutationRecord.AlreadySent
     }
 
@@ -662,11 +679,17 @@ internal class LibraryFavourites(
         if (record == MutationRecord.Pending || record == MutationRecord.CompactedAway) {
             if (record == MutationRecord.CompactedAway) endRunIfIdle()
             // Synchronously, before any send is launched: the tap's publication carries the change.
-            changed(setOf(target.rawId))
-            // Not merely online: a change made while a reconnect runs is sent too, by that
-            // reconnect's flush or right behind it (the flush lock orders them). Never while the
-            // platform's last report says unreachable and no reconnect is running.
-            if (reader.canSend) launchFlush(reader.scope)
+            changed(setOf(target.rawId), field)
+            if (record == MutationRecord.CompactedAway) {
+                emit(MutationOutcome.Saved(target, field, value, sent = false))
+            } else if (reader.canSend) {
+                // Not merely online: a change made while a reconnect runs is sent too, by that
+                // reconnect's flush or right behind it (the flush lock orders them). Never while the
+                // platform's last report says unreachable and no reconnect is running.
+                launchFlush(reader.scope)
+            }
+        } else if (record == MutationRecord.Unchanged) {
+            emit(MutationOutcome.Saved(target, field, value, sent = false))
         }
         return record
     }
@@ -691,9 +714,12 @@ internal class LibraryFavourites(
         }
     }
 
-    private fun changed(rawIds: Set<String>) {
+    internal var onUserStateChanged: (() -> Unit)? = null
+
+    private fun changed(rawIds: Set<String>, field: MutationField) {
         guarded(Unit) { reader.republishPendingChanges(rawIds) }
         changeListeners.toList().forEach { listener -> guarded(Unit) { listener(rawIds) } }
+        if (field != MutationField.InLibrary) guarded(Unit) { onUserStateChanged?.invoke() }
     }
 
     /**
@@ -749,7 +775,7 @@ internal class LibraryFavourites(
             // this flush too.
             stoppedBy = reader.busyError()
             if (stoppedBy != null) break
-            val change = outbox.all().firstOrNull { "${it.target.rawId}|${it.key}" !in deferred } ?: break
+            val change = outbox.first { "${it.target.rawId}|${it.key}" !in deferred } ?: break
             if (change.field == MutationField.InLibrary) {
                 when (membershipDelivery?.availability() ?: MyLibraryAvailability.Unknown) {
                     MyLibraryAvailability.Available -> Unit
@@ -760,7 +786,7 @@ internal class LibraryFavourites(
                     MyLibraryAvailability.Unavailable -> {
                         outbox.removeIfUnchanged(change)
                         refused += 1
-                        changed(setOf(change.target.rawId))
+                        changed(setOf(change.target.rawId), change.field)
                         emit(MutationOutcome.NotSaved(change.target, change.field, DomainError.CapabilityUnsupported(CapabilityFeature.MyLibrary)))
                         continue
                     }
@@ -773,12 +799,13 @@ internal class LibraryFavourites(
                 DeliveryDecision.AlreadyApplied -> {
                     outbox.removeIfUnchanged(change)
                     adopted += 1
-                    changed(setOf(change.target.rawId))
+                    changed(setOf(change.target.rawId), change.field)
+                    emit(MutationOutcome.Saved(change.target, change.field, change.value, sent = false))
                 }
                 is DeliveryDecision.ServerWins -> {
                     outbox.removeIfUnchanged(change)
                     superseded += 1
-                    changed(setOf(change.target.rawId))
+                    changed(setOf(change.target.rawId), change.field)
                     emit(MutationOutcome.Superseded(change.target, change.field, decision.serverValue))
                 }
                 DeliveryDecision.Send -> {
@@ -809,7 +836,7 @@ internal class LibraryFavourites(
                     if (failure == null) {
                         outbox.acknowledge(attempted, reader.cache.issue())
                         saved += 1
-                        changed(setOf(change.target.rawId))
+                        changed(setOf(change.target.rawId), change.field)
                         emit(MutationOutcome.Saved(change.target, change.field, change.value))
                         continue
                     }
@@ -832,7 +859,7 @@ internal class LibraryFavourites(
                         FailureClass.Refused -> {
                             outbox.removeIfUnchanged(attempted)
                             refused += 1
-                            changed(setOf(change.target.rawId))
+                            changed(setOf(change.target.rawId), change.field)
                             emit(MutationOutcome.NotSaved(change.target, change.field, error))
                         }
                         FailureClass.ThisChange -> {
@@ -840,7 +867,7 @@ internal class LibraryFavourites(
                             if (failures != null && failures >= MAX_FAILURES) {
                                 outbox.removeIfUnchanged(attempted)
                                 refused += 1
-                                changed(setOf(change.target.rawId))
+                                changed(setOf(change.target.rawId), change.field)
                                 emit(MutationOutcome.NotSaved(change.target, change.field, error))
                             } else {
                                 deferred += "${change.target.rawId}|${change.key}"
@@ -937,8 +964,8 @@ internal class LibraryReaderSession(
     config: LibraryReaderConfig = LibraryReaderConfig(),
     downloads: DownloadedTrackSource = DownloadedTrackSource.None,
     otherOutboxes: ReconnectOutboxes = ReconnectOutboxes.None,
-    /** Required: whether the account's server advertises the OpenSubsonic `formPost` extension (§18.6). */
-    formPost: Boolean,
+    /** Whether the server advertises `formPost` (§18.6); null discovers and remembers it from the server. */
+    formPost: Boolean? = null,
     /** Required: whether the app is in the foreground at construction (§16.14). */
     foreground: Boolean,
     /**
@@ -1011,20 +1038,22 @@ internal class LibraryReaderSession(
 
     val favourites = LibraryFavourites(reader, outbox).also { favouritesRef = it }
 
-    /** Playlist editing (§18.6): create, rename, add, remove, reorder, delete — shown at once. */
+    private val usesFormPost: () -> Boolean = { formPost ?: reader.rememberedFormPost() }
+
+    /** Playlist editing (§18.6): create, rename, add, remove, reorder, delete, shown at once. */
     val playlists = PlaylistEditor(database, { reader }, formPost).also { playlistsRef = it }
 
     /** Who is in a playlist, and which shared ones were opened (§29.9). */
-    val playlistPeople = PlaylistPeople(reader, discoverStore, formPost).also { peopleRef = it }
+    val playlistPeople = PlaylistPeople(reader, discoverStore, usesFormPost).also { peopleRef = it }
 
     /** What the person sorts their playlists into (§29.9). One made here is put into its folder once the server has it. */
-    val playlistFolders = PlaylistFolders(database, reader, formPost).also { folders ->
+    val playlistFolders = PlaylistFolders(database, reader, usesFormPost).also { folders ->
         foldersRef = folders
         playlists.addOutcomeListener { if (it is PlaylistEditOutcome.Created) folders.launchFlush() }
     }
 
     /** Playlists the server keeps to rules (§29.9). */
-    val smartPlaylists = SmartPlaylists(reader, discoverStore, formPost)
+    val smartPlaylists = SmartPlaylists(reader, discoverStore, usesFormPost)
 
     /**
      * My Library (§29.9): offered only while the account's server advertises `dulcetLibrary`; on
@@ -1040,7 +1069,7 @@ internal class LibraryReaderSession(
     val radio = RadioReader(reader, discoverStore)
 
     /** Playlists made on request (§30.6): nothing of it is there without a maker on the server. */
-    val playlistMaker = PlaylistMakerReader(reader, discoverStore, formPost)
+    val playlistMaker = PlaylistMakerReader(reader, discoverStore, usesFormPost)
     val streamingServices = StreamingServicesReader(reader)
 
     private val searches = mutableListOf<LibrarySearchSession>()

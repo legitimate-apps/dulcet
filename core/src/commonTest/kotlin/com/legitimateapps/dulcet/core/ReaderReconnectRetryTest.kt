@@ -81,7 +81,7 @@ class ReaderReconnectRetryTest {
      */
     @Test
     fun aListThatFailedWhileTheServerRestartedIsReadAgainByItself() = sessionTest { env ->
-        val session = env.session()
+        val session = env.session(config = LibraryReaderConfig(monotonic = testScheduler.timeSource))
         session.reader.connect()
         session.reader.setForeground(true)
         val seen = Recorder<LibraryPublication>(env.server)
@@ -107,6 +107,27 @@ class ReaderReconnectRetryTest {
         runCurrent()
         assertEquals("Live", seen.last.freshness.label())
         session.reader.setForeground(false)
+    }
+
+    @Test
+    fun aShortRetryDoesNotWakeAListThatWasAskedToWaitLonger() = sessionTest { env ->
+        val reader = env.session(config = LibraryReaderConfig(monotonic = testScheduler.timeSource)).reader
+        reader.connect()
+        reader.setForeground(true)
+        env.server.failWithError["getArtists"] = DomainError.Server.HttpStatus(502)
+        env.server.failWithError["getPlaylists"] = DomainError.Server.Busy(90.seconds)
+        reader.open(LibraryQuery.Artists()) {}
+        runCurrent()
+        reader.open(LibraryQuery.Playlists) {}
+        runCurrent()
+        env.server.failWithError.clear()
+        advanceTimeBy(2_001)
+        assertEquals(2, env.server.count("getArtists"))
+        advanceTimeBy(87_999)
+        assertEquals(1, env.server.count("getPlaylists"))
+        runCurrent()
+        assertEquals(2, env.server.count("getPlaylists"))
+        reader.setForeground(false)
     }
 
     // ---- A transient failure is retried, in the foreground only ----------------------------------------

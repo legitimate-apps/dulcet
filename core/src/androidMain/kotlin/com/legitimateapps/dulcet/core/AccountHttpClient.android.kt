@@ -50,7 +50,7 @@ internal actual fun createAccountHttpClient(
     // A request is never sent again by itself, so none may go out on a connection the server has already
     // closed: the next song would fail after a long one. Dulcet Server closes an idle one after 45 seconds.
     val pool = ConnectionPool(MAX_IDLE_CONNECTIONS, IDLE_CONNECTION_SECONDS, TimeUnit.SECONDS)
-    val observedTopology = AtomicLong(ConnectionNetworkEvents.generation())
+    val observedTopology = AtomicLong(ConnectionNetworkEvents.connections())
     HttpClient(OkHttp) {
         engine {
             // Use one hostname-validating transport for account and media requests.
@@ -63,7 +63,7 @@ internal actual fun createAccountHttpClient(
                 addInterceptor { chain ->
                     // Retire idle sockets only. Active held responses keep their captured route and
                     // finish normally; the next demand after a topology change dials afresh.
-                    val version = ConnectionNetworkEvents.generation()
+                    val version = ConnectionNetworkEvents.connections()
                     while (true) {
                         val previous = observedTopology.get()
                         if (version <= previous) break
