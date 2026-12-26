@@ -37,7 +37,7 @@ struct DulcetMacSidePanelColumn: ViewModifier {
     @State private var room = DulcetMacPanelRoom()
 
     private var panel: DulcetMacSidePanel? {
-        store.selectedDestination == .nowPlaying || !store.readerOwnsLibrary ? nil : store.sidePanel
+        store.selectedDestination == .nowPlaying || !store.readerOwnsLibrary ? nil : room.isMade ? store.sidePanel : nil
     }
 
     func body(content: Content) -> some View {
@@ -55,22 +55,26 @@ struct DulcetMacSidePanelColumn: ViewModifier {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
         .background { DulcetMacWindowReader { room.window = $0 }.accessibilityHidden(true) }
         .onAppear {
+            room.isMade = store.sidePanel != nil
             guard store.sidePanel == nil, let panel = store.sidebarMemory?.sidePanel else { return }
             // The window comes back as wide as it was with its panel.
             room.panelComesBack = true
             store.sidePanel = panel
         }
         .onChange(of: store.sidePanel != nil) { _, isOpen in room.panelChanged(isOpen: isOpen) }
+        .onChange(of: store.selectedDestination == .nowPlaying) { _, isPlayer in if !isPlayer { room.holdWidth() } }
     }
 }
 
 /// The window makes room for the panel at its edge, as Music's does, so the page keeps its width. It
 /// gives the room back when the panel closes, unless someone has resized the window since.
-@MainActor
+@MainActor @Observable
 final class DulcetMacPanelRoom {
-    weak var window: NSWindow?
-    var panelComesBack = false
-    private var made: (width: CGFloat, windowWidth: CGFloat)?
+    @ObservationIgnored weak var window: NSWindow?
+    @ObservationIgnored var panelComesBack = false
+    /// The panel stands once there is room for it.
+    var isMade = false
+    @ObservationIgnored private var made: (width: CGFloat, windowWidth: CGFloat)?
 
     static func panelWidth(windowWidth: CGFloat) -> CGFloat {
         min(DulcetMetrics.macSidePanelMaxWidth, max(DulcetMetrics.macSidePanelMinWidth, windowWidth * DulcetMetrics.macSidePanelShare))
@@ -86,7 +90,31 @@ final class DulcetMacPanelRoom {
     }
 
     func panelChanged(isOpen: Bool) {
-        guard !panelComesBack else { return panelComesBack = false }
+        if panelComesBack {
+            panelComesBack = false
+            isMade = isOpen
+            return
+        }
+        // Inside SwiftUI's update the window grew by the panel twice (OBSERVED on macOS 26.7).
+        DispatchQueue.main.async { [self] in
+            resizeWindow(isOpen: isOpen)
+            isMade = isOpen
+        }
+    }
+
+    /// The player gives the sidebar its place back, and AppKit made the window wider by it (OBSERVED on macOS 26.7).
+    func holdWidth() {
+        guard let window, !window.styleMask.contains(.fullScreen), let content = window.contentView else { return }
+        let width = content.widthAnchor.constraint(equalToConstant: content.frame.width)
+        width.priority = .init(999)
+        width.isActive = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            width.isActive = false
+        }
+    }
+
+    private func resizeWindow(isOpen: Bool) {
         guard let window, window.isVisible, !window.styleMask.contains(.fullScreen), let screen = window.screen else { return }
         if isOpen {
             // The panel's share is of the window with the panel in it.
