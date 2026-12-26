@@ -3516,7 +3516,8 @@ public class AndroidPlaybackController internal constructor(
         val next = snapshot.entries.getOrNull(currentIdx + 1)
             ?: (if (snapshot.repeatMode == QueueRepeatMode.All) snapshot.entries.firstOrNull() else null) ?: return
         // Near its end, too, a song with little in hand keeps the line: the next one begins once that is all here.
-        val canBeginRemote = exo.asRealExoPlayer() == null || boundaries?.prepareSource != null || initialLimit > 0L
+        val realExo = exo.asRealExoPlayer()
+        val canBeginRemote = realExo == null || boundaries?.prepareSource != null || initialLimit > 0L
         if (localPlans?.isLocallyPlayable(next.itemId.rawId) != true && !canBeginRemote) return
         val boundary = "${session.currentAttempt.attemptId}:${next.queueEntryId}:$overlapMs:${streamingQuality.currentQuality}:$soundCheckEnabled"
         if (preloadTriedBoundary == boundary) return
