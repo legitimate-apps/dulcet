@@ -10,6 +10,7 @@ import com.legitimateapps.dulcet.server.media.Mp3Layout
 import com.legitimateapps.dulcet.server.media.transcodeFile
 import com.legitimateapps.dulcet.server.media.transcodeKey
 import com.legitimateapps.dulcet.server.media.transcodeStamp
+import com.legitimateapps.dulcet.server.v1.hash
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
@@ -120,11 +121,18 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, ctx.wholeSongs, cached, type, cached = it) }
             if (serveReady()) return@withContext
             val readyDir = runCatching { Files.createDirectories(cached.parent) }.isSuccess
-            if (readyDir && call.ktor.request.headers[HttpHeaders.Range] != null) {
-                try { ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch, beforeEncode = conversion::start) }
-                catch (_: java.io.IOException) {}
-                if (serveReady()) return@withContext
-            } else if (ctx.transcoder.awaitMaking(cached) && serveReady()) return@withContext
+            val waited = try {
+                if (readyDir && call.ktor.request.headers[HttpHeaders.Range] != null) {
+                    ctx.transcoder.convert(media.path, cached, format, bitrate, channels, prefetch) {
+                        ctx.wholeSongs.Conversion(media.path).apply { start() }
+                    }
+                    true
+                } else ctx.transcoder.awaitMaking(cached)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                call.ktor.respond(HttpStatusCode.GatewayTimeout)
+                return@withContext
+            } catch (_: java.io.IOException) { false }
+            if (waited && serveReady()) return@withContext
             // Only ffmpeg can write a FLAC's length into the header of the file it keeps, and it stops altogether when that file has no room left.
             val alone = format == OutputFormat.FLAC
             // Some drives say 0 when they can't tell.
@@ -176,9 +184,12 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             val image = withContext(Dispatchers.IO) {
                 com.legitimateapps.dulcet.server.streaming.ServiceKind.symbol(id)?.let { com.legitimateapps.dulcet.server.media.Image(it, "image/png") } ?: if (ctx.serviceSongs.isId(id) || ctx.serviceSongs.isShown(call.user.id, id)) ctx.serviceSongs.cover(call.user.id, id, call.intOrNull("size")) else ctx.artwork.image(id, call.intOrNull("size"), call.user)
             } ?: throw SubsonicError.notFound("Artwork")
-            // An artist's stand-in for a photo the Connections layer may still supply is kept briefly, not for years.
+            val tag = "\"${hash(image.bytes)}\""
+            call.ktor.response.headers.append(HttpHeaders.ETag, tag)
             call.ktor.response.headers.append(HttpHeaders.CacheControl, "private, max-age=${image.cacheSeconds ?: 315360000}")
-            call.ktor.respond(ByteContent(image.bytes, ContentType.parse(image.contentType)))
+            if (call.ktor.request.headers[HttpHeaders.IfNoneMatch]?.split(',')?.map(String::trim)?.any { it == tag || it == "W/$tag" || it == "*" } == true)
+                call.ktor.respond(HttpStatusCode.NotModified)
+            else call.ktor.respond(ByteContent(image.bytes, ContentType.parse(image.contentType)))
             Reply.Handled
         },
         "getTranscodeDecision" to handler@{ call ->

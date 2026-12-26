@@ -210,11 +210,11 @@ class Scanner(
         val inParts = importing || rehearsedChanges > 0 && due.size > rehearsedChanges
         val changed = if (inParts) {
             val most = if (importing) part else (rehearsedChanges / 2).coerceAtLeast(1)
-            // A song that moved is recognized when its old and its new place are seen at once.
+            // Changed paths can exchange recordings. See them together, along with possible moves.
             val gone = removed.mapTo(HashSet()) { existing.getValue(it).size }
-            val (moved, others) = due.filter { it.relative !in tried }.partition { it.size in gone }
-            partial = others.isNotEmpty() && moved.size + others.size > most
-            if (partial) moved + others.take(endOfPart(others, (most - moved.size).coerceAtLeast(0))) else moved + others
+            val (together, arrivals) = due.filter { it.relative !in tried }.partition { it.relative in existing || it.size in gone }
+            partial = arrivals.isNotEmpty() && together.size + arrivals.size > most
+            if (partial) together + arrivals.take(endOfPart(arrivals, (most - together.size).coerceAtLeast(0))) else together + arrivals
         } else due
         if (inParts) changed.mapTo(tried) { it.relative }
         val taken = changed.mapTo(HashSet()) { it.relative }
@@ -250,8 +250,8 @@ class Scanner(
         // Adopting pictures goes the long way once: an album may have gained or lost its cover since the last scan.
         if (!force && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
             if (files.any { it.relative !in waitingPaths && previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet(), removed) }
-            if (importing) db.write { execute("DELETE FROM meta WHERE key=?", FIRST_IMPORT) }
             if (mixes != null && mixes.hasChanges) rehearsed(changes = 0) { mixes.attach(this, clock()) }
+            if (db.read { scanInProgress() }) db.write { finishScan() }
             afterLyricsScan()
             log.info("scan unchanged in {} ms: tracks={} tags_read=0 unreadable={} identities_adopted={}", clock()-started, unchanged, waiting.size, files.count { it.relative !in previousIdentities })
             return ScanResult(added = 0, updated = 0, removed = 0, unchanged = unchanged, failed = 0)
@@ -564,8 +564,8 @@ class Scanner(
             val tracksJson=pending("track_ids",trackIds);val albumsJson=pending("album_ids",albumIds);val artistsJson=pending("artist_ids",artistIds)
             execute("INSERT INTO wishlist_scan_pending VALUES('pending',?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET scan_id=excluded.scan_id,track_ids=excluded.track_ids,album_ids=excluded.album_ids,artist_ids=excluded.artist_ids,next_attempt=0",scanId,tracksJson,albumsJson,artistsJson)
             }
-            if (importing && !finishing) execute("INSERT INTO meta(key,value) VALUES(?,'going on') ON CONFLICT(key) DO NOTHING", FIRST_IMPORT)
-            else if (importing) execute("DELETE FROM meta WHERE key=?", FIRST_IMPORT)
+            if (finishing) finishScan()
+            else execute("INSERT INTO meta(key,value) VALUES(?,'going on') ON CONFLICT(key) DO NOTHING", if (importing) FIRST_IMPORT else PARTIAL_SCAN)
             execute("INSERT INTO meta(key,value) VALUES('discover_scan_stamp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",scanId)
             execute("INSERT INTO meta(key, value) VALUES('last_scan', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", Instant.ofEpochMilli(now).toString())
             if (finishing) mixes?.attach(this, now)
@@ -1154,6 +1154,13 @@ class Scanner(
 }
 
 private const val FIRST_IMPORT = "first_import"
+private const val PARTIAL_SCAN = "partial_scan"
+
+private fun Db.Session.finishScan() {
+    execute("DELETE FROM meta WHERE key IN (?,?)", FIRST_IMPORT, PARTIAL_SCAN)
+}
+
+internal fun Db.Session.scanInProgress(): Boolean = string("SELECT value FROM meta WHERE key IN (?,?)", FIRST_IMPORT, PARTIAL_SCAN) != null
 
 /** While this is so, a song that isn't here may only not have been read yet. */
 internal fun Db.Session.firstImportGoesOn(): Boolean = string("SELECT value FROM meta WHERE key=?", FIRST_IMPORT) != null

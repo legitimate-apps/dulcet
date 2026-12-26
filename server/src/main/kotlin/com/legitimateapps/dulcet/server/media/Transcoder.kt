@@ -4,13 +4,27 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.Semaphore
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.future.await
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val SONG_TIMEOUT_MILLIS = 600_000L
 
 internal data class TranscodeCacheFile(val key: String, val path: Path)
 
@@ -116,41 +130,66 @@ class Transcoder(private val ffmpeg: String) {
 
     val active: Boolean get() = slots.availablePermits() < 4
 
-    private val making = ConcurrentHashMap<Path, CompletableDeferred<Unit>>()
+    private val workers = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val making = HashMap<Path, Conversion>()
+    internal var graceMillis = 30_000L
 
-    /** Waits for an in-flight [convert] for [target], returning true when one was running. */
-    suspend fun awaitMaking(target: Path): Boolean = making[target]?.let { it.join(); true } ?: false
+    private class Conversion(val work: Deferred<Unit>) {
+        var listeners = 0
+        var idle: Job? = null
+    }
 
-    /**
-     * Converts a whole song into [target], once for all who ask at the same time: who comes later waits for the one
-     * at work. That one keeps its thread to the end, so a listener who skips on or closes the app takes nothing from
-     * the others, and the song lies ready the next time. Where it fails, the next one tries; [target] is then missing.
-     */
-    suspend fun convert(
-        source: Path, target: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?,
-        prefetch: Boolean = false, nice: Boolean = false, timeoutMillis: Long = 0, beforeEncode: () -> Unit = {},
-    ) {
-        val mine = CompletableDeferred<Unit>()
-        while (true) {
-            if (Files.exists(target)) return
-            (making.putIfAbsent(target, mine) ?: break).join()
+    /** A plain request waiting for a range request's file counts as a listener too. */
+    suspend fun awaitMaking(target: Path): Boolean = share(target, null)
+
+    private suspend fun share(target: Path, encode: (suspend () -> Unit)?): Boolean {
+        val song = synchronized(making) {
+            val current = making[target] ?: run {
+                if (encode == null) return false
+                val next = Conversion(workers.async { encode() })
+                making[target] = next
+                next.work.invokeOnCompletion { synchronized(making) { making.remove(target, next) } }
+                next
+            }
+            current.idle?.cancel()
+            current.listeners++
+            current
         }
         try {
-            // The one before may have finished between the look and the turn.
-            if (Files.exists(target)) return
-            val part = Files.createTempFile(target.parent, target.fileName.toString().substringBefore('.'), ".part")
-            try {
-                beforeEncode()
-                val process = start(source, format, bitrateKbps, channels, 0, prefetch, file = part, live = false, nice = nice)
-                try {
-                    val ok = if (timeoutMillis > 0) process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS) && process.exitValue() == 0
-                    else process.waitFor() == 0
-                    if (ok) Files.move(part, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-                } finally { process.destroyForcibly() }
-            } finally { Files.deleteIfExists(part) }
+            song.work.await()
+            return true
         } finally {
-            making.remove(target, mine)
-            mine.complete(Unit)
+            synchronized(making) {
+                if (--song.listeners == 0 && song.work.isActive) song.idle = workers.launch {
+                    delay(graceMillis)
+                    synchronized(making) {
+                        if (isActive && song.listeners == 0 && making.remove(target, song)) song.work.cancel()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Converts a whole song once for everyone waiting, independently of the request that came first. */
+    suspend fun convert(
+        source: Path, target: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?,
+        prefetch: Boolean = false, nice: Boolean = false, timeoutMillis: Long = SONG_TIMEOUT_MILLIS, holdSource: () -> AutoCloseable? = { null },
+    ) {
+        share(target) {
+            if (Files.exists(target)) return@share
+            holdSource().use {
+                currentCoroutineContext().ensureActive()
+                val part = Files.createTempFile(target.parent, target.fileName.toString().substringBefore('.'), ".part")
+                try {
+                    val process = start(source, format, bitrateKbps, channels, 0, prefetch, file = part, live = false, nice = nice)
+                    val limit = timeoutMillis.takeIf { it in 1..SONG_TIMEOUT_MILLIS } ?: SONG_TIMEOUT_MILLIS
+                    val exit = try {
+                        withTimeoutOrNull(limit) { process.onExit().await().exitValue() }
+                    } finally { process.destroyForcibly() }
+                    if (exit == null) throw TimeoutException("Song conversion timed out")
+                    if (exit == 0) Files.move(part, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } finally { Files.deleteIfExists(part) }
+            }
         }
     }
 

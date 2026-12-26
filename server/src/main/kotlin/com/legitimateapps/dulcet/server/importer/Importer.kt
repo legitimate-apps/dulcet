@@ -1,6 +1,6 @@
 package com.legitimateapps.dulcet.server.importer
 
-import com.legitimateapps.dulcet.server.scan.firstImportGoesOn
+import com.legitimateapps.dulcet.server.scan.scanInProgress
 import com.legitimateapps.dulcet.server.Ids
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.USER_AGENT
@@ -161,7 +161,7 @@ class Importer(private val ctx: ServerContext) {
 
     fun run(source: ImportSource, options: ImportOptions): ImportReport {
         val report = ImportReport()
-        require(!ctx.db.read { firstImportGoesOn() }) { "The music folder is still being read for the first time. Import again when that is done, or playlists would come with gaps." }
+        require(!ctx.db.read { scanInProgress() }) { "The music folder is still being read for the first time. Import again when that is done, or playlists would come with gaps." }
         val local = ctx.db.read {
             val artists = HashMap<String, MutableList<String>>()
             query("SELECT track_id, artist_id FROM track_artist WHERE role IN ('artist','albumartist')") { artists.getOrPut(it.string("track_id")) { ArrayList() }.add(it.string("artist_id")) }

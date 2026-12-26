@@ -11,6 +11,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.server.request.contentType
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.http.HttpRequestLifecycle
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.queryString
 import java.io.ByteArrayOutputStream
@@ -156,13 +157,18 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
     }
 
     fun install(route: Route) {
+        for (method in listOf("stream", "getTranscodeStream")) for (suffix in listOf("", ".view")) {
+            route.route("/rest/$method$suffix") {
+                install(HttpRequestLifecycle) { cancelCallOnClose = true }
+                handle { dispatch(call, method) }
+            }
+        }
         route.route("/rest/{method}") {
-            handle { dispatch(call) }
+            handle { dispatch(call, call.parameters["method"].orEmpty().removeSuffix(".view")) }
         }
     }
 
-    private suspend fun dispatch(call: ApplicationCall) {
-        val method = call.parameters["method"].orEmpty().removeSuffix(".view")
+    private suspend fun dispatch(call: ApplicationCall, method: String) {
         val handler = handlers[method]
         if (handler == null) {
             call.respondText("404 page not found\n", ContentType.Text.Plain, HttpStatusCode.NotFound)

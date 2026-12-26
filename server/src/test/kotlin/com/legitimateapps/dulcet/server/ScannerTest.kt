@@ -1071,7 +1071,8 @@ class ScannerTest {
         Files.move(first, tmp); Files.move(second, first); Files.move(tmp, second)
         Fixtures.track(third, seconds = 3.2, tags = thirdTags)
         for (file in listOf(first, second, third)) Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
-        ctx.scanner.scan()
+        com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music,
+            com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe), rehearsedChanges = 2).scan()
         assertEquals(idB, idAt("MixSwap/01.flac"))
         assertEquals(idA, idAt("MixSwap/02.flac"))
         assertEquals(idC, idAt("MixSwap/03.flac"))
