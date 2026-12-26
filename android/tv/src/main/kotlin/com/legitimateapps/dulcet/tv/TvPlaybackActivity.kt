@@ -37,6 +37,7 @@ import androidx.tv.material3.IconButtonDefaults
 import com.legitimateapps.dulcet.core.AndroidRepeatMode
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
@@ -125,6 +126,7 @@ import com.legitimateapps.dulcet.ui.ArtworkEntity
  * this activity while it has focus.
  */
 class TvPlaybackActivity : ComponentActivity() {
+    private var accountRead: Job? = null
     private var loaded by mutableStateOf<Result<SearchAccount?>?>(null)
     private var controller: AndroidPlaybackController? = null
 
@@ -162,7 +164,10 @@ class TvPlaybackActivity : ComponentActivity() {
     }
 
     private fun reloadAccount() {
-        lifecycleScope.launch {
+        accountRead?.cancel()
+        loaded = null
+        controller = null
+        accountRead = lifecycleScope.launch {
             loaded = withContext(AndroidPlaybackStorage.dispatcher) {
                 runCatching { ProductionSearchHostDependencies.loadAccount(this@TvPlaybackActivity) }
             }
