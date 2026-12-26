@@ -534,7 +534,7 @@ private fun serve(ctx: ServerContext, env: Map<String, String>) {
         } catch (_: InterruptedException) {}
     }, "transcode-sweep").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     // Reserve the scan synchronously before any measurement can be admitted.
-    if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
+    if (ctx.config.scanOnStart) ctx.scanner.startOrJoin(force = false) { launchBackground(it) }
     ctx.lyricsSearch.request()
     ctx.startLoudness()
     ctx.startFirstYears()

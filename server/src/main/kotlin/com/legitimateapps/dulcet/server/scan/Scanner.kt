@@ -50,7 +50,7 @@ class Scanner(
     private val running = AtomicBoolean(false)
     private val progress = AtomicInteger(0)
     private val lifecycle = Any()
-    private var rescanRequested = false
+    private var rescanForce: Boolean? = null
     /** Whether the last [scanOnce] left songs for the next one. Only the running scan touches it. */
     private var partial = false
     private var active: Run? = null
@@ -87,9 +87,9 @@ class Scanner(
     }
 
     private fun reserve(force:Boolean,rescan:Boolean):Pair<Run,Boolean> = synchronized(lifecycle) {
-        active?.let { if(rescan) rescanRequested=true; return@synchronized it to false }
+        active?.let { if(rescan) rescanForce=force || rescanForce==true; return@synchronized it to false }
         val run=Run(java.util.UUID.randomUUID().toString(),clock(),force,java.util.concurrent.CompletableFuture())
-        rescanRequested=false
+        rescanForce=null
         active=run
         lastScanReadable=false
         running.set(true)
@@ -98,13 +98,14 @@ class Scanner(
 
     private fun executeRun(run:Run):ScanResult {
         try {
+            var force = run.force
             while(true) {
-                val result=try { scanInParts(run.force) } catch (error:java.io.IOException) {
+                val result=try { scanInParts(force) } catch (error:java.io.IOException) {
                     log.warn("scan refused: music folder could not be read ({}); catalog retained", error.javaClass.simpleName)
                     ScanResult(0,0,0,0,1,"Music folder could not be read; catalog retained")
                 }
                 val repeat=synchronized(lifecycle) {
-                    if(rescanRequested) { rescanRequested=false; true }
+                    if(rescanForce != null) { force=rescanForce!!; rescanForce=null; true }
                     else {
                         lastScanReadable=result.refused==null && result.failed==0
                         active=null; running.set(false); false
@@ -120,7 +121,7 @@ class Scanner(
 
     private fun finish(run:Run,result:ScanResult?,error:Throwable?) {
         synchronized(lifecycle) {
-            if(active === run) { active=null; running.set(false); rescanRequested=false }
+            if(active === run) { active=null; running.set(false); rescanForce=null }
         }
         if(error!=null) run.completion.completeExceptionally(error) else run.completion.complete(result!!)
     }
@@ -170,12 +171,22 @@ class Scanner(
             files.clear(); folderArt.clear()
             walk(root, root, files, folderArt, mixesRoot, missing)
         }
+        val previousMounts = db.read { sourceStamps(MOUNTS).keys }
+        val mounted = missing.mounts()
+        val away = if (force) emptySet() else previousMounts - mounted
+        fun onMissingDrive(path: String) = away.any { path.startsWith("$it/") }
+        files.removeAll { onMissingDrive(it.relative) }
+        val mounts = mounted + away
         if (files.isEmpty() && existing.isNotEmpty()) {
             log.warn("scan refused: no music files found; catalog retained")
             return ScanResult(0, 0, 0, 0, 1, "No music files found; catalog retained")
         }
         val present = files.associateBy { it.relative }
-        val removed = existing.keys.filter { it !in present }
+        // Even before the first scan with a mount history, an empty top folder may be an unmounted drive.
+        val tops = files.mapTo(HashSet()) { it.relative.substringBefore('/') }
+        val removed = existing.keys.filter { path ->
+            path !in present && (force || !onMissingDrive(path) && ('/' !in path || path.substringBefore('/') in tops))
+        }
         // Migration seeds old ids without fingerprints; fill them before an unchanged file moves.
         val missingFingerprints = db.read { query("SELECT path FROM track_identity WHERE fingerprint IS NULL OR fingerprint NOT LIKE 'packet-sha256:%'") { it.string("path") }.toSet() }
         // Versioned and separate from track rows: older scanners cannot overwrite the baseline.
@@ -248,7 +259,7 @@ class Scanner(
         // All of that folder is read at once, so the last part of a first import does it.
         val mixes = if (partial) null else AtmosScan.read(db, atmosFolder, probe)
         // Adopting pictures goes the long way once: an album may have gained or lost its cover since the last scan.
-        if (!force && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
+        if (!force && mounts == previousMounts && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
             if (files.any { it.relative !in waitingPaths && previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet(), removed) }
             if (mixes != null && mixes.hasChanges) rehearsed(changes = 0) { mixes.attach(this, clock()) }
             if (db.read { scanInProgress() }) db.write { finishScan() }
@@ -571,6 +582,7 @@ class Scanner(
             if (finishing) mixes?.attach(this, now)
             execute("INSERT INTO meta(key, value) VALUES('folder_count', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", folderArt.size.toString())
             execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",FOLDER_ART_STAMP,artStamp)
+            if (mounts != previousMounts) saveSourceStamps(MOUNTS, mounts.associateWith { "" })
             if (artChanged || !picturesKnown) saveSourceStamps(FOLDER_ART_SOURCES, folderPictures)
             ScanDelta(scanId,trackIds,albumIds,artistIds)
         }.also { delta ->
@@ -1136,6 +1148,7 @@ class Scanner(
     }
 
     companion object {
+        private const val MOUNTS = "music_mounts"
         // Keep format-specific baselines separate from keys an older scanner can overwrite
         // during an image rollback. Bump these versions when their identity format changes.
         private const val FOLDER_ART_STAMP = "folder_art_stamp_v3"

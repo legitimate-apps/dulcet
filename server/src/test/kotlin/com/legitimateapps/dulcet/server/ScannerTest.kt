@@ -115,7 +115,7 @@ class ScannerTest {
         assertEquals(2L, moved())
         assertEquals(before, songs())
         val seen = mutableListOf<Long>()
-        val result = scanner { seen += moved(); assertEquals(before, songs()) }.scan(force = false)!!
+        val result = scanner { seen += moved(); assertEquals(before, songs()) }.scan()!!
         assertEquals(listOf(4L, 6L), seen)
         assertEquals(ScanResultCounts(4, 0, 4, 2), counts(result))
         assertEquals(ScanResultCounts(0, 0, 0, 6), counts(ctx.scanner.scan()!!))
@@ -943,7 +943,7 @@ class ScannerTest {
         assertEquals(id, idAt("A/02.flac"))
     }
 
-    @Test fun aDrivePartlyGoneAndBackKeepsIdsPlaylistsAndAddedDates() {
+    @Test fun aDrivePartlyGoneAndBackKeepsIdsPlaylistsAndAddedDates() = testApplication {
         putAnother()
         for (album in 1..4) for (track in 1..5)
             put("Drive/$album/$track.mp3", 1.0 + album / 10.0 + track / 100.0, mapOf("title" to "Song $track", "artist" to "Artist", "album" to "Album $album", "track" to "$track"))
@@ -961,8 +961,11 @@ class ScannerTest {
         val away = root.resolve("away")
         Files.move(music.resolve("Drive"), away)
         ctx.scanner.scan(force = false)
-        assertEquals(1, songs().size)
-        assertEquals(20, remembered().size)
+        assertEquals(before, songs())
+        val id = idAt("Drive/1/1.mp3")!!
+        application { dulcetModule(ctx) }
+        val at = System.currentTimeMillis().toString()
+        repeat(2) { client.rest("scrobble", user.name, "pw", "id" to id, "time" to at) }
         // Two albums are back first, then the rest.
         Files.createDirectories(music.resolve("Drive"))
         for (albums in listOf(1..2, 3..4)) {
@@ -971,6 +974,7 @@ class ScannerTest {
         }
         assertEquals(before, songs())
         assertEquals(rows, playlist())
+        assertEquals(1L, ctx.db.read { long("SELECT play_count FROM annotation WHERE item_id=?", id) })
         assertEquals(emptySet(), remembered())
     }
 
