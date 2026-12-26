@@ -240,6 +240,31 @@ import Testing
         #expect(link.queue.state.turn == 2 && player.listenRows?.current == "C")
     }
 
+    @MainActor @Test func aGuestStationContinuesFromItsLatestPageWhenTheGuestLeaves() {
+        let rows = [DulcetListenRows.Row(id: "a", track: track("A"))]
+        let player = Player(rows: .init(rows: rows, current: "a", session: "1", plays: true))
+        let host = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }
+        _ = host.begin(hosts: true) { _ in }
+        let other = Player(rows: .init(rows: [], current: nil, session: nil, plays: false))
+        let guest = DulcetListenLink(me: Self.b, player: other, token: "t", providerInstanceID: "p") { _ in [] }
+        _ = guest.begin(hosts: false) { _ in }
+        guest.receive(host.queue.state)
+        func station(_ offset: Int) -> DulcetStationQueue {
+            .init(source: "genre", id: "jazz", title: "Jazz", session: "order", nextOffset: offset)
+        }
+        other.listenRows = .init(rows: [.init(id: "b", track: track("B"))], current: "b", session: "2", plays: true, station: station(1))
+        guest.pickedQueue()
+        host.receive(guest.queue.state)
+        #expect(!host.supplies && guest.supplies)
+        other.listenRows?.rows.append(.init(id: "c", track: track("C")))
+        other.listenRows?.station = station(2)
+        guest.queueChanged(removing: [])
+        host.receive(guest.queue.state)
+        host.participantsLeft([Self.b])
+        #expect(host.supplies && host.nextEntryID == "c" && player.listenRows?.station == station(2))
+        #expect(player.starts == 1)
+    }
+
     @MainActor @Test func aCompletedListArrivesStoppedEvenIfThePlayerStillWantsSound() {
         let player = Player(rows: .init(rows: [.init(id: "a", track: track("A"))], current: "a", session: "1", plays: true))
         let host = DulcetListenLink(me: Self.a, player: player, token: "t", providerInstanceID: "p") { _ in [] }

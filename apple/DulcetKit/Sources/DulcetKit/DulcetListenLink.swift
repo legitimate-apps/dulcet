@@ -265,7 +265,8 @@ public enum DulcetListenWait: Equatable, Sendable {
         search?.cancel()
         missing = nil
         waiting = nil
-        let end = min(rows.rows.count, now + 1 + DulcetListenState.maximumUpcoming)
+        // A list picked for everyone travels with the group. Only the invitation has a private tail.
+        let end = picked ? rows.rows.count : min(rows.rows.count, now + 1 + DulcetListenState.maximumUpcoming)
         remaining = rows.rows[end...]
         let first = max(0, now - DulcetListenState.maximumPlayed)
         let songs = rows.rows[first..<end].map(entry)
