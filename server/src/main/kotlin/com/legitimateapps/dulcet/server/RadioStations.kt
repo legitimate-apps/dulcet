@@ -675,7 +675,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             }
         }
         // It needs nothing of the library's: whoever is new here has played nothing of it yet.
-        ctx.serviceSongs.discovery(user, MIN_SONGS)?.let { add(Tile("discovery", "Discovery", "discovery", it)) }
+        ctx.serviceSongs.discovery(user)?.let { add(Tile("discovery", "Discovery", "discovery", it)) }
         val unheard = unheardSongs(library, listener)
         if (unheard.size >= MIN_SONGS) add(Tile("unheard", "Unheard", "unheard", "al-${unheard.first().albumId}"))
         if (leftSongs(library, listener).size >= MIN_SONGS) add(Tile("rest", "Keep Going", "rest", listener.startedAlbums.maxBy { it.value }.key.let { "al-$it" }))

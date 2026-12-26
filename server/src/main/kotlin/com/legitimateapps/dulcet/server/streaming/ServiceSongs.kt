@@ -222,11 +222,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         this["dulcetService"] = song.service
     }
 
-    /** Whether [userId] has enough new songs for a station of nothing else, and one of them for its picture. */
-    fun discovery(userId: String, least: Int): String? {
+    /** One of [userId]'s new songs for Discovery's picture, or null while there are too few to begin with. It has the library's between them where they are few. */
+    fun discovery(userId: String): String? {
         if (finder == null || !connected(userId)) return null
         finder.refresh(userId)
-        return finder.picks(userId).takeIf { it.size >= if (finder.searching(userId, "")) FIRST else least }?.maxBy { it.weight }?.id
+        return finder.picks(userId).takeIf { it.size >= FIRST }?.maxBy { it.weight }?.id
     }
 
     /** What each station was given so far. An order once given out stays as it is, whatever is found, heard or forgotten later. */
@@ -310,8 +310,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     suspend fun shown(userId: String, station: String, artists: () -> List<TasteArtist>): List<Shown> {
         val finder = finder ?: return emptyList()
         if (!connected(userId)) return withTimeoutOrNull(FIRST_MILLIS) { scope.async(Dispatchers.IO) { finder.finds(userId, pool(station), artists) }.await() }.orEmpty().map { Shown(it.id, it.row.title, it.row.artist) }
-        withTimeoutOrNull(FIRST_MILLIS) { while (finder.picks(userId, pool(station)).isEmpty()) delay(FIRST_LOOK_MILLIS) }
-        val picks = finder.picks(userId, pool(station)).sortedByDescending { it.weight }.take(3).map { it.id }
+        // Whoever asks has this station on, most likely since before the service was connected: its own search starts now, not with its next page.
+        val pool = pool(station)
+        if (pool.isEmpty()) finder.refresh(userId) else finder.refresh(userId, pool, artists = artists)
+        withTimeoutOrNull(FIRST_MILLIS) { while (finder.picks(userId, pool).isEmpty()) delay(FIRST_LOOK_MILLIS) }
+        val picks = finder.picks(userId, pool).sortedByDescending { it.weight }.take(3).map { it.id }
         val songs = byId(userId, picks)
         return picks.mapNotNull(songs::get).map { Shown(it.id, it.title, it.artist) }
     }
