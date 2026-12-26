@@ -1045,8 +1045,12 @@ internal class LibraryReader(
         val busy: DomainError.Server.Busy? get() = hold?.error
 
         /** An answer ends the wait, also one that a person asked for before it was over. */
-        fun answered() {
-            list?.let { busyReads.remove(it) }
+        fun answered(listKey: String?) {
+            val wait = busyReads.remove(list ?: return) ?: return
+            if (listKey == null) return
+            for (handle in visibleHandles()) {
+                if (handle is ListWindow && handle.query.serverList == list) handle.listAnswered(listKey, wait.error)
+            }
         }
 
         var due: ComparableTimeMark? = null
@@ -1068,7 +1072,9 @@ internal class LibraryReader(
                     val until = maxOf(due ?: next, held?.until ?: next, next)
                     due = until
                     if (list != null && error is DomainError.Server.Busy) {
-                        busyReads.entries.removeAll { it.key !in owedListRereads && it.value.until.hasPassedNow() }
+                        busyReads.entries.removeAll { (query, wait) ->
+                            wait.until.hasPassedNow() && query !in owedListRereads && handles.none { it.query.serverList == query }
+                        }
                         busyReads[list] = BusyRead(error, until)
                     }
                 }

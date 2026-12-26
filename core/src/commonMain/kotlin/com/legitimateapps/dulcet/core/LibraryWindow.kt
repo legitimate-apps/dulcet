@@ -67,11 +67,11 @@ internal abstract class ReaderHandle(
     // The first cache access can fail while the phone is locked. Give it one more try without polling a broken store.
     private var retryFirstListRead = this is ListWindow
 
-    protected fun readSucceeded() {
+    protected fun readSucceeded(listKey: String? = null) {
         retryFirstListRead = false
         internalFailure = false
         deferredForCar = false
-        retry.answered()
+        retry.answered(listKey)
     }
 
     /**
@@ -2000,9 +2000,18 @@ internal class ListWindow(
 
     private fun markLive(spec: ListRequestSpec = this.spec) {
         failure = null
-        readSucceeded()
         if (spec === this.spec) readAnew = false
         reader.liveListReads[spec.listKey] = cache.now()
+        readSucceeded(spec.listKey)
+    }
+
+    fun listAnswered(listKey: String, busy: DomainError.Server.Busy) {
+        if (closed || spec.listKey != listKey || failure !== busy) return
+        failure = null
+        readOwed = false
+        readAnew = false
+        retry.update(null)
+        emitSnapshot()
     }
 
     /** The order the last publication said its songs are in: a letter means a place in those rows. */
