@@ -291,7 +291,7 @@ public class AndroidAccountCredentialStore public constructor(
             throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
         }
         if (confirmed.serverIdentity.isNotEmpty()) com.legitimateapps.dulcet.core.AndroidServerIdentity.accept(
-            applicationContext, confirmed.id, confirmed.serverIdentity)
+            applicationContext, confirmed.id, confirmed.serverIdentity, continuesSavedAccount = true)
         return confirmed
     }
 
