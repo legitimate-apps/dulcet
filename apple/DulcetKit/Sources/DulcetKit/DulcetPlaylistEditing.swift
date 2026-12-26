@@ -23,6 +23,8 @@ public enum DulcetPlaylistChangeKind: String, Sendable, Hashable, CaseIterable {
 public enum DulcetPlaylistEdit: Sendable, Hashable {
     /// `inServerLibrary`: everyone on the server has it from the start (spec §29.9).
     case create(name: String, songs: [String], inServerLibrary: Bool = false)
+    /// With the album's songs in it, or not at all.
+    case createFromAlbum(name: String, albumID: String, inServerLibrary: Bool = false)
     case rename(playlistID: String, name: String)
     case append(playlistID: String, songs: [String])
     case appendAlbum(playlistID: String, albumID: String)
@@ -245,11 +247,13 @@ public enum DulcetPlaylistPresentation {
         switch result.record {
         case .pending, .compactedAway, .unchanged, .none:
             if case let .create(name, _, _) = edit, result.record == .pending { return DulcetStrings.playlistCreated(name) }
+            if case let .createFromAlbum(name, _, _) = edit, result.record == .pending { return DulcetStrings.playlistCreated(name) }
             if case .append = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             if case .appendAlbum = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             return nil
         case .invalid:
             if case .create = edit { return DulcetStrings.playlistNameRequired }
+            if case .createFromAlbum = edit { return DulcetStrings.playlistNameRequired }
             if case .rename = edit { return DulcetStrings.playlistNameRequired }
             return DulcetStrings.playlistEditInvalid
         case .notEditable:
@@ -295,7 +299,7 @@ public enum DulcetPlaylistPresentation {
         case let .rename(id, _), let .append(id, _), let .appendAlbum(id, _), let .remove(id, _, _),
              let .move(id, _, _, _), let .delete(id), let .publish(id, _):
             playlistID = id
-        case .create, .withdraw, .chooseCreated:
+        case .create, .createFromAlbum, .withdraw, .chooseCreated:
             return nil
         }
         return (playlistID, DulcetPlaylistProblem(message: DulcetStrings.playlistDeleted, withdrawable: nil))
@@ -642,10 +646,7 @@ public final class DulcetPlaylistEditor {
         case let .songs(songs, _):
             perform(.create(name: name, songs: songs, inServerLibrary: inServerLibrary))
         case let .album(album, _):
-            perform(.create(name: name, songs: [], inServerLibrary: inServerLibrary)) { [weak self] result in
-                guard result.record == .pending, let localID = result.localID else { return }
-                self?.perform(.appendAlbum(playlistID: localID, albumID: album))
-            }
+            perform(.createFromAlbum(name: name, albumID: album, inServerLibrary: inServerLibrary))
         case nil:
             perform(.create(name: name, songs: [], inServerLibrary: inServerLibrary)) { [weak self] result in
                 if let folder, let localID = result.localID { self?.session?.playlistFolders?.put(newPlaylist: localID, into: folder) }
