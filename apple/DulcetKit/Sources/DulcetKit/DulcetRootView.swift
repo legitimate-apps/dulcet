@@ -184,6 +184,8 @@ public struct DulcetRootView: View {
         .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase,
                                              showsLibraryPresentations: !store.playerCoversPage))
         .modifier(DulcetJoinNotice(model: store.joining, shows: !store.playerCoversPage))
+        .dulcetServiceHintSheet(store: store, isActive: !store.playerCoversPage)
+        .modifier(DulcetServiceHintWatch(store: store, scenePhase: scenePhase))
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
@@ -588,6 +590,7 @@ private struct DulcetTVPlayerCover: View {
         .dulcetAccountAlerts(store: store)
         .dulcetPlaylistSheets(store: store)
         .modifier(DulcetJoinNotice(model: store.joining))
+        .dulcetServiceHintSheet(store: store)
         .background {
             DulcetTVTabFocusObserver { isOnBar, directional in
                 arrivalFocus.nativeFocusChanged(isOnBar: isOnBar, directional: directional)

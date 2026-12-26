@@ -290,7 +290,6 @@ struct DulcetRadioView: View {
     /// Discovery plays songs of streaming services alone, so the server has none for whoever connected no service. Its
     /// place says so, and leads there; once one is connected it waits there for Discovery's first songs.
     private func withDiscovery(_ sections: [DulcetRadioSection]) -> [DulcetRadioSection] {
-#if os(iOS) || os(macOS)
         guard let services = store.librarySession?.streamingServices, services.isOffered, services.connections.isEmpty || services.isArriving,
               !sections.contains(where: { $0.stations.contains { $0.kind == "discovery" } }) else { return sections }
         let place = DulcetRadioStation(id: DulcetRadioStation.discoveryPlaceID, title: DulcetStrings.radioDiscovery, kind: "discovery", source: String(), artworkKey: nil, artistID: nil,
@@ -303,7 +302,6 @@ struct DulcetRadioView: View {
         } else {
             sections.insert(DulcetRadioSection(id: "yours", title: DulcetStrings.radioMadeForYou, stations: [place]), at: 0)
         }
-#endif
         return sections
     }
 
@@ -494,6 +492,12 @@ private struct DulcetDiscoveryPlace: View {
                     .inset(by: DulcetMetrics.outlineDotSize / 2)
                     .stroke(.tint, style: StrokeStyle(lineWidth: DulcetMetrics.outlineDotSize, lineCap: .round, dash: [0.01, dotSpacing]))
             }
+#if os(tvOS)
+            // The remote's focus lifts the whole place, as it does a station; on nothing it would lift the symbol.
+            .background(Color.dulcetWindow, in: RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
+            .dulcetTVArtworkFocusEffect(cornerRadius: DulcetRadioMetrics.cornerRadius)
+#endif
             .contentShape(Rectangle())
         }
         .dulcetMediaButtonStyle(hover: .lift)

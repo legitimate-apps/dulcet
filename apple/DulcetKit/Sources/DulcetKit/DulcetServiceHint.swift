@@ -154,7 +154,51 @@ import SwiftUI
     }
 }
 
-#if os(iOS) || os(macOS)
+/// `dulcet://services/#s=…`, the square on a television: it opens Streaming Services on a phone that is signed in to the same server.
+/// It names that server and carries nothing else, no account and no address.
+enum DulcetServicesLink {
+    /// The development app on the phone has a scheme of its own, and a television has none to go by.
+    private static let scheme = Bundle.main.bundleIdentifier?.contains(".dev") == true ? "dulcet-dev" : "dulcet"
+
+    @MainActor static func text(for store: DulcetPresentationStore) -> String {
+        scheme + "://services/" + (server(of: store).map { "#s=" + $0 } ?? "")
+    }
+
+    /// The instance the server says it is, out of its identity, `["dulcet","…"]`.
+    @MainActor static func server(of store: DulcetPresentationStore) -> String? {
+        guard case let .connected(account) = store.snapshot.accountConnection,
+              let parts = try? JSONDecoder().decode([String].self, from: Data(account.serverIdentity.utf8)), parts.count == 2,
+              !parts[1].isEmpty else { return nil }
+        return parts[1].addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_.")))
+    }
+}
+
+/// The covers of the songs the hint means, one half over the next.
+struct DulcetServiceHintCovers: View {
+    let songs: [DulcetStationFinds.Song]
+    let size: CGFloat
+    let overlap: CGFloat
+    @Environment(DulcetPresentationStore.self) private var store
+
+    var body: some View {
+        if !songs.isEmpty {
+            let server = store.librarySession?.account?.providerInstanceID
+            HStack(spacing: -overlap) {
+                ForEach(songs) { song in
+                    DulcetArtworkView(artwork: DulcetArtwork(
+                        seed: song.id, palette: .indigoCoral,
+                        remoteReference: server.flatMap { server in song.artworkID.map { DulcetArtworkReference(serverID: server, artworkKey: $0) } }), size: size)
+                        .padding(DulcetMetrics.serviceHintCoverRing)
+                        .background(Color.dulcetWindow, in: RoundedRectangle(
+                            cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size) + DulcetMetrics.serviceHintCoverRing, style: .continuous))
+                        .padding(-DulcetMetrics.serviceHintCoverRing)
+                }
+            }
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 /// Watches what plays, for the hint.
 struct DulcetServiceHintWatch: ViewModifier {
     let store: DulcetPresentationStore
@@ -196,8 +240,15 @@ private struct DulcetServiceHintSheet: ViewModifier {
     private var hint: DulcetServiceHint { store.serviceHint }
     let isActive: Bool
 
+    private var isPresented: Binding<Bool> {
+        Binding(get: { isActive && hint.isConnecting == true }, set: { if !$0 { hint.isConnecting = false } })
+    }
+
     func body(content: Content) -> some View {
-        content.sheet(isPresented: Binding(get: { isActive && hint.isConnecting == true }, set: { if !$0 { hint.isConnecting = false } })) {
+#if os(tvOS)
+        content.fullScreenCover(isPresented: isPresented) { DulcetTVConnectService().environment(store) }
+#else
+        content.sheet(isPresented: isPresented) {
             if let services = store.librarySession?.streamingServices {
                 NavigationStack { DulcetStreamingServicesPage(services: services, isSheet: true) }
                     .environment(\.dulcetCloseAccount) { hint.isConnecting = false }
@@ -206,6 +257,6 @@ private struct DulcetServiceHintSheet: ViewModifier {
 #endif
             }
         }
+#endif
     }
 }
-#endif

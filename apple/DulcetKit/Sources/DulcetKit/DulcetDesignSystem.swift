@@ -31,6 +31,8 @@ enum DulcetMetrics {
 #if os(tvOS)
     static let joinPageWidth: CGFloat = 1000
     static let joinSquareSize: CGFloat = 340
+    /// Read from the sofa, so larger than the one a new television shows beside its form.
+    static let servicesSquareSize: CGFloat = 480
     static let joinDigitsSize: CGFloat = 88
 #else
     static let joinPageWidth: CGFloat = 420
@@ -137,8 +139,13 @@ extension DulcetMetrics {
     /// The sign on a playlist that is only an idea yet, as a share of its cover, up to `coverButtonSize`.
     static let ideaSignShare: CGFloat = 0.36
     /// The dots around a playlist while it is being made, and the distance from one to the next.
+#if os(tvOS)
+    static let outlineDotSize: CGFloat = 5
+    static let outlineDotSpacing: CGFloat = 14
+#else
     static let outlineDotSize: CGFloat = 3
     static let outlineDotSpacing: CGFloat = 8
+#endif
     /// The circle at the top of the page of an artist without a photo.
     static let artistPlainArtworkSize: CGFloat = 140
     /// Play and Shuffle over a list keep to the width of a phone on iPad.

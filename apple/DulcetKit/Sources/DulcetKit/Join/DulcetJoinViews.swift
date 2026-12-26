@@ -27,6 +27,7 @@ struct DulcetJoinDigits: View {
 struct DulcetJoinQR: View {
     let text: String
     let side: CGFloat
+    var label = DulcetStrings.joinPanelQR
 
     private var picture: CGImage? {
         let filter = CIFilter.qrCodeGenerator()
@@ -44,7 +45,7 @@ struct DulcetJoinQR: View {
                 .padding(side / 16)
                 .background(.white, in: RoundedRectangle(cornerRadius: DulcetMetrics.joinSquareCornerRadius, style: .continuous))
                 .accessibilityElement()
-                .accessibilityLabel(DulcetStrings.joinPanelQR)
+                .accessibilityLabel(label)
         }
     }
 }
@@ -151,7 +152,7 @@ private struct DulcetJoinButton: View {
     }
 }
 
-private extension View {
+extension View {
     /// Somebody looks from one screen to another here: neither goes dark meanwhile.
     @ViewBuilder func staysOn(_ on: Bool = true) -> some View {
 #if os(macOS)

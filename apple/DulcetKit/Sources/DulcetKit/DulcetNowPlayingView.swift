@@ -234,7 +234,9 @@ struct DulcetNowPlayingView: View {
                 ScrollView {
                     HStack(alignment: .center, spacing: DulcetSpacing.xxl) {
                         playerCover(size: Self.televisionArtworkSize(height: geometry.size.height))
+                            .overlay(alignment: .bottom) { DulcetTVServiceHint() }
                             .scaleEffect(isCalm ? 1.1 : 1)
+                            .focusSection()
                         VStack(alignment: .leading, spacing: Self.coverToTitleSpacing) {
                             if isCalm {
                                 identityText
@@ -373,7 +375,9 @@ struct DulcetNowPlayingView: View {
 
     private var calmWait: CalmWait {
         CalmWait(canCome: growsCalm && player.isPlaying && scrubPreview?.selection != DulcetScrubSelection(player)
-                     && !showingLyrics && !showingQueue && !remoteIsElsewhere && !voiceOverRuns && !dynamicTypeSize.isAccessibilitySize,
+                     && !showingLyrics && !showingQueue && !remoteIsElsewhere && !voiceOverRuns
+                     // In the calm, Left is the song before, and never comes to the hint's button.
+                     && !store.serviceHint.isShown && !dynamicTypeSize.isAccessibilitySize,
                  // A song that ends by itself leaves the calm alone.
                  uses: remoteUses, song: isCalm ? nil : player.current.id)
     }

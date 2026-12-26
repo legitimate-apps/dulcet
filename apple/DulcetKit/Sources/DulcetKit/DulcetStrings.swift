@@ -20,6 +20,10 @@ enum DulcetStrings {
         guard !names.isEmpty else { return nil }
         return services.count > most ? formatted("streaming.hint.more", "%@ and more", names.joined(separator: ", ")) : names.formatted(.list(type: .and))
     }
+    static let streamingWithPhone = text("streaming.withPhone", "Connect with your phone")
+    static let streamingOnPhone = text("streaming.onPhone", "or in Dulcet on your phone: Account › Streaming Services")
+    static let streamingSquare = text("streaming.square", "Square code that opens Streaming Services in Dulcet on your phone")
+    static let serviceHintStations = text("streaming.hint.stations", "Hear new songs on your stations")
     static let streamingServices = text("settings.streaming", "Streaming Services")
     static let streamingNotConnected = text("streaming.notConnected", "Not Connected")
     static let streamingDisconnect = text("streaming.disconnect", "Disconnect")
