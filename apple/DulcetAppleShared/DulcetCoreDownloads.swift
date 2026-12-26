@@ -224,7 +224,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         request: URLRequest, generation: Int)] = [:]
     private var queuePrepareOperation: (any AppleDownloadOperation)?
     private var retryTask: Task<Void, Never>?
-    private var preparingServerCheck: (any AppleDownloadOperation)?
     private var serverCheck: URLSessionDownloadTask?
     private static let serverCheckPrefix = "\nserver-check:"
     private var restoredServerCheck: URLSessionTask?
@@ -242,7 +241,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     #endif
 
     private var hasPendingBackgroundWork: Bool {
-        !earlyEnds.isEmpty || hasActiveFramingVerifications || restoredServerCheck != nil || preparingServerCheck != nil ||
+        !earlyEnds.isEmpty || hasActiveFramingVerifications || restoredServerCheck != nil ||
             awaitingInitialMembership || validatingRemoteAccess || !validatingDeliveries.isEmpty ||
             queuePrepareOperation != nil || freeSpaceRead != nil || !waitingForReport.isEmpty
     }
@@ -2518,29 +2517,20 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
-    // A sleeping process cannot run the retry clock. Leave one public discovery request
-    // with the background session. Its completion only wakes the normal authenticated check.
     private func scheduleServerCheck(at boundary: Int64) {
-        guard sessionConfiguration.identifier != nil, let client else { return }
-        preparingServerCheck = client.prepareServerCheck { [weak self] address, host in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                preparingServerCheck = nil
-                defer { finishBackgroundEventsIfReady() }
-                guard let address, let url = URL(string: address), let account else { return }
-                var request = URLRequest(url: url)
-                if let host { request.setValue(host, forHTTPHeaderField: "Host") }
-                let metered = automaticDownloadsOnCellular || !client.meteredDownloadIdentifiers().isEmpty
-                request.allowsCellularAccess = metered
-                request.allowsExpensiveNetworkAccess = metered
-                request.allowsConstrainedNetworkAccess = metered
-                let task = session.downloadTask(with: request)
-                task.taskDescription = Self.serverCheckPrefix + "\(client.unavailableAttempts)\n\(account.providerInstanceID)"
-                task.earliestBeginDate = Date(timeIntervalSince1970: Double(boundary) / 1000)
-                serverCheck = task
-                task.resume()
-            }
-        }
+        guard sessionConfiguration.identifier != nil, let client, let account,
+              let url = URL(string: client.serverCheckAddress) else { return }
+        let metered = automaticDownloadsOnCellular || !client.meteredDownloadIdentifiers().isEmpty
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = "HEAD"
+        request.allowsCellularAccess = metered
+        request.allowsExpensiveNetworkAccess = metered
+        request.allowsConstrainedNetworkAccess = metered
+        let task = session.downloadTask(with: request)
+        task.taskDescription = Self.serverCheckPrefix + "\(client.unavailableAttempts)\n\(account.providerInstanceID)"
+        task.earliestBeginDate = Date(timeIntervalSince1970: Double(boundary) / 1000)
+        serverCheck = task
+        task.resume()
     }
 
     private func restoreServerWait(_ task: URLSessionTask) {
@@ -2551,8 +2541,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func cancelRetry() {
-        preparingServerCheck?.cancel()
-        preparingServerCheck = nil
         serverCheck?.cancel()
         serverCheck = nil
         retryTask?.cancel()

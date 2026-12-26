@@ -568,16 +568,13 @@ public class AppleDownloadClient(
         unavailableAttempts = maxOf(unavailableAttempts, attempts.coerceIn(0, 9))
     }
 
-    public fun prepareServerCheck(completion: (String?, String?) -> Unit): AppleDownloadOperation =
-        AppleDownloadOperationImpl(scope) {
+    // A local HTTP name must be resolved and pinned afresh for real traffic. When we cannot
+    // delegate that to the system, the end of a delayed lookup alone wakes the signed-in path.
+    public val serverCheckAddress: String
+        get() {
             val base = selectedDownloadRoute ?: account.normalizedBaseUrl
-            val target = try {
-                LocalHttpConnectionPolicy(systemHostResolver()).targetFor(
-                    "${base.trimEnd('/')}/.well-known/dulcet", account.allowLocalHttp,
-                )
-            } catch (_: Throwable) { null }
-            currentCoroutineContext().ensureActive()
-            try { completion(target?.url, target?.hostHeader) } catch (_: Throwable) { }
+            return if (base.startsWith("https://")) "${base.trimEnd('/')}/.well-known/dulcet"
+            else "https://wake.invalid/"
         }
 
     public fun checkServerNow() {

@@ -27,6 +27,13 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalForeignApi::class)
 class AppleDownloadFacadeCacheTest {
     @Test
+    fun aLocalNameNeedsNoResolutionToLeaveAWake() {
+        fixtureWithName("http://music.local") { client, _ ->
+            assertEquals("https://wake.invalid/", client.serverCheckAddress)
+        }
+    }
+
+    @Test
     fun aServerOutageHoldsEvenTheNextSongWithoutUsingAnyTries() = fixture { client ->
         assertTrue(client.enqueueOriginalDownload("first", AudioContainer.Mp3, 1000, 1, 1, downloadNow = true))
         val id = client.meteredDownloadIdentifiers().single()
@@ -298,7 +305,7 @@ class AppleDownloadFacadeCacheTest {
 
     private fun fixture(block: (AppleDownloadClient) -> Unit) = fixtureWithName { client, _ -> block(client) }
 
-    private fun fixtureWithName(block: (AppleDownloadClient, String) -> Unit) {
+    private fun fixtureWithName(base: String = "https://music.invalid", block: (AppleDownloadClient, String) -> Unit) {
         val name = "dulcet-apple-cache-bridge-${NSUUID().UUIDString}.db"
         val root = FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "dulcet-apple-cache-bridge-${NSUUID().UUIDString}"
         val locator = DulcetDriverFactory(name).openDulcetDatabase()
@@ -308,7 +315,7 @@ class AppleDownloadFacadeCacheTest {
         }, 0).value
         locator.close()
         val client = AppleDownloadClient(
-            PlaybackEndpointAccount("provider:cache-bridge", "https://music.invalid", "fixture", "fixture", false),
+            PlaybackEndpointAccount("provider:cache-bridge", base, "fixture", "fixture", base.startsWith("http://")),
             name, root.toString(),
         )
         try {
