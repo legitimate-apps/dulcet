@@ -3386,9 +3386,13 @@ struct DulcetReaderTrackListPage: View {
         .toolbar { pageToolbar(model.window) }
 #elseif os(macOS)
         .modifier(DulcetMacFindInAlbum(typed: $typed, isAlbum: kind == .album))
-        // A song that Find leaves out is not one the Song menu may still act on.
-        .onChange(of: typed) {
-            if let window = model.window { store.songSelection.keep(only: Set(rows(of: window).map(\.item.id))) }
+        .onChange(of: typed) { store.songSelection.reconcile(in: songList) }
+        .onChange(of: model.window?.items) { _, items in
+            if items?.isEmpty == true {
+                songList.clear(in: store)
+            } else if items != nil {
+                store.songSelection.reconcile(in: songList)
+            }
         }
 #endif
     }

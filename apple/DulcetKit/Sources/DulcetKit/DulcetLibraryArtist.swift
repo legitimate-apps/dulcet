@@ -350,6 +350,7 @@ struct DulcetLibraryArtistAlbumView: View {
         }
 #if os(macOS)
         .environment(\.dulcetMacSongList, songList)
+        .onChange(of: songs) { store.songSelection.reconcile(in: songList) }
 #endif
     }
 }

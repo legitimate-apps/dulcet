@@ -26,6 +26,11 @@ final class DulcetMacSongList {
         }
     }
 
+    func clear(in store: DulcetPresentationStore) {
+        songs = []
+        store.songSelection.reconcile(in: self)
+    }
+
     fileprivate func place(of row: Row?) -> Int? { songs.firstIndex { $0.row == row } }
 }
 
@@ -65,10 +70,10 @@ final class DulcetMacSongSelection {
     @ObservationIgnored var shareHost: Namespace.ID?
     @ObservationIgnored private let anchors = NSHashTable<DulcetMacSongRowAnchorView>.weakObjects()
 
-    func select(_ row: Row, menu: @escaping () -> AnyView, play: @escaping () -> Void) {
+    func select(_ row: Row, in list: DulcetMacSongList? = nil, menu: @escaping () -> AnyView, play: @escaping () -> Void) {
         self.play = play
         self.menu = menu
-        list = nil
+        self.list = list
         lead = row
         if !others.isEmpty { others = [] }
         if songToReveal != nil { songToReveal = nil }
@@ -90,6 +95,7 @@ final class DulcetMacSongSelection {
         let back = uncovered
         uncovered = nil
         back?()
+        if let list { reconcile(in: list) }
     }
 
     func clear() {
@@ -162,10 +168,13 @@ final class DulcetMacSongSelection {
         lead = row
         selected = row
         if others.isEmpty, let item = list.songs.first(where: { $0.row == row })?.item, let track = item.playableTrack {
-            play = { [weak list] in list?.play(track) }
+            play = { [weak list] in if !item.isUnavailableOffline { list?.play(track) } }
             menu = { [weak list] in AnyView(DulcetMacSongMenu(song: item, onPlay: { list?.play(track) })) }
         } else {
-            play = { [weak self, weak list] in self.map { list?.playSeveral($0.several) } }
+            play = { [weak self, weak list] in
+                guard let songs = self?.several, !songs.isEmpty else { return }
+                list?.playSeveral(songs)
+            }
             menu = { [weak self, weak list] in list?.menuForSeveral(self?.several ?? []) ?? AnyView(EmptyView()) }
         }
     }
@@ -177,12 +186,16 @@ final class DulcetMacSongSelection {
         return list.menuForSeveral(several)
     }
 
-    /// The songs a list no longer shows are not chosen any more.
-    func keep(only songs: Set<DulcetProviderItemID>) {
-        guard let selected else { return }
-        guard songs.contains(selected.song) else { return clear() }
-        let kept = others.filter { songs.contains($0.song) }
-        if kept != others, let list { choose(selected, with: kept, in: list) }
+    /// Album rows have new numbers after a refresh. Keep the range anchor and the end Shift moved.
+    func reconcile(in list: DulcetMacSongList) {
+        guard self.list === list, let selected else { return }
+        let ids = Set(others.map(\.song) + [selected.song])
+        let kept = list.songs.map(\.row).filter { ids.contains($0.song) }
+        guard let anchor = kept.first(where: { $0.song == selected.song }) ?? kept.first else { return clear() }
+        let end = kept.first { $0.song == lead?.song }
+        if let keyboardRow { self.keyboardRow = list.songs.first { $0.row.song == keyboardRow.song }?.row }
+        choose(anchor, with: Set(kept).subtracting([anchor]), in: list)
+        lead = end ?? anchor
     }
 
     // MARK: Moving with the arrow keys
@@ -293,13 +306,13 @@ private struct DulcetMacSongRowInteraction: ViewModifier {
                 if focused {
                     selection.keyboardRow = row
                     // The keyboard comes with the mouse button's press, before the click says what Shift or Command do.
-                    if !selection.holds(row), clickKeys.isEmpty { selection.select(row, menu: menu, play: play) }
+                    if !selection.holds(row), clickKeys.isEmpty { selection.select(row, in: list, menu: menu, play: play) }
                 } else if selection.keyboardRow == row {
                     selection.keyboardRow = nil
                 }
             }
             // Downloaded or changed since the click: the menu bar offers what the row's own menu does now.
-            .onChange(of: track) { _, _ in if selection.selected == row, selection.others.isEmpty { selection.select(row, menu: menu, play: play) } }
+            .onChange(of: track) { _, _ in if selection.selected == row, selection.others.isEmpty { selection.select(row, in: list, menu: menu, play: play) } }
             .onKeyPress(.return, phases: .down) { _ in
                 selection.playSelected(from: row, orElse: play)
                 return .handled
@@ -335,7 +348,7 @@ private struct DulcetMacSongRowInteraction: ViewModifier {
     }
 
     private func choose() {
-        selection.select(row, menu: menu, play: play)
+        selection.select(row, in: list, menu: menu, play: play)
         focus.wrappedValue = true
     }
 }
