@@ -70,21 +70,24 @@ public suspend fun connectAndSaveAccount(
         val again = (outcome as? AccountConnectOutcome.Failed)?.error is DomainError.Transport
         val keys = ((savedAccounts + listOfNotNull(previousActive)).map(StoredAccount::request) + request)
             .filter { isDeviceKey(it.password) && !(again && it == request) }.distinct()
-        // A successful save and leaving the cancellable form must occupy the same main-thread turn.
-        val held = when {
-            keys.isEmpty() -> null
-            outcome is AccountConnectOutcome.Connected -> heldKeys(store)
-            else -> readingSaved { heldKeys(store) }
+        suspend fun endUnusedKeys() {
+            val held = readingSaved { heldKeys(store) } ?: return
+            keys.filterNot { it.password in held }.forEach {
+                endKey(if (it.password == joined?.password) joined else it)
+            }
         }
-        held?.let { now -> keys.filterNot { it.password in now }
-            .forEach { endKey(if (it.password == joined?.password) joined else it) } }
+        if (keys.isNotEmpty()) {
+            // Post past the form's current turn so Cancel retires together with a successful save.
+            if (outcome is AccountConnectOutcome.Connected) afterwards.launch(Dispatchers.Main) { endUnusedKeys() }
+            else endUnusedKeys()
+        }
     }
 }
 
 private fun StoredAccount.request() = AccountConnectionRequest(serverUrl, username, password, allowLocalHttp)
 
 /** Null when what is saved can't be read: then nothing is known to be nobody's. */
-private fun heldKeys(store: AccountCredentialStore): Set<String>? = try {
+internal fun heldKeys(store: AccountCredentialStore): Set<String>? = try {
     val saved = store.savedAccounts()
     // An account that can't be read just now is left out of the list.
     if (saved.size != store.savedAccountIds().size) null
