@@ -442,7 +442,8 @@ internal abstract class ReaderHandle(
             val overlay = pending[CacheListMember(row.kind, row.rawId)]
             val item: LibraryItem = row.album?.toItem(overlay)
                 ?: row.artist?.toItem(overlay)
-                ?: row.track?.toItem(overlay, reader.trackPlayability(row.rawId, downloaded))
+                ?: row.track?.toItem(overlay, reader.trackPlayability(row.rawId, downloaded),
+                    if (query == LibraryQuery.Downloaded) row.track.record?.let(cache::downloadedArtist)?.artistRawId else null)
                 ?: row.playlist?.let { reader.playlistOverlay.item(it, overlay, covers[row.rawId].orEmpty()) }
                 ?: LibraryItem.Genre(row.rawId)
             items += item
@@ -2559,10 +2560,7 @@ internal class AlbumDetailWindow(
     private fun headerFromItsSongs(
         songs: List<CacheTrackRecord> = cache.allTrackIdsForAlbum(album.rawId).mapNotNull { cache.track(it)?.record },
     ): LibraryItem.Album? {
-        val title = songs.firstNotNullOfOrNull { it.albumTitle } ?: return null
-        val credits = songs.map { it.credits }.distinct().singleOrNull().orEmpty()
-        val genre = songs.mapNotNull { it.genre }.distinct().singleOrNull()
-        val record = CacheAlbumRecord(album.rawId, title, credits, genre = genre, artworkKey = songs.firstNotNullOfOrNull { it.artworkKey })
+        val record = songs.albumFromSongs(album.rawId) ?: return null
         val member = CacheListMember(CacheItemKind.Album, album.rawId)
         return record.toItem(reader.overlay.pending(cache.serverId, setOf(member))[member], detailComplete = false)
     }
@@ -2944,7 +2942,9 @@ internal fun CachedArtist.toItem(pending: PendingUserState?) = LibraryItem.Artis
     userRating = pending?.userRating ?: record.userState.userRating,
 )
 
-internal fun CachedTrack.toItem(pending: PendingUserState?, playability: LibraryPlayability): LibraryItem.Track {
+internal fun CachedTrack.toItem(
+    pending: PendingUserState?, playability: LibraryPlayability, downloadedArtistRawId: String? = null,
+): LibraryItem.Track {
     val artist = record?.credits?.firstOrNull()
     return LibraryItem.Track(
         rawId = rawId,
@@ -2953,6 +2953,7 @@ internal fun CachedTrack.toItem(pending: PendingUserState?, playability: Library
         albumTitle = record?.albumTitle,
         artistName = artist?.name,
         artistRawId = artistLinkRawId,
+        downloadedArtistRawId = downloadedArtistRawId,
         discNumber = record?.discNumber,
         trackNumber = record?.trackNumber,
         durationMilliseconds = record?.durationMilliseconds,

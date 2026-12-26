@@ -195,6 +195,7 @@ public sealed interface AndroidLibraryItem {
         val metadataMissing: Boolean,
         val trackGainDb: Double? = null,
         val trackPeak: Double? = null,
+        val downloadedArtistRawId: String? = null,
     ) : AndroidLibraryItem
 
     public data class Playlist(
@@ -551,7 +552,7 @@ internal fun LibraryItem.toAndroid(): AndroidLibraryItem = when (this) {
         rawId, title, albumRawId, albumTitle, artistName, artistRawId, discNumber, trackNumber, durationMilliseconds,
         sourceContainer, artworkKey, favourite = starred, rating = userRating, playCount = playCount,
         playability = playability.toAndroid(), metadataMissing = metadataMissing,
-        trackGainDb = trackGainDb, trackPeak = trackPeak,
+        trackGainDb = trackGainDb, trackPeak = trackPeak, downloadedArtistRawId = downloadedArtistRawId,
     )
     is LibraryItem.Playlist -> AndroidLibraryItem.Playlist(
         rawId, name, songCount, durationMilliseconds, owner, artworkKey,
