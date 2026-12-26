@@ -424,7 +424,7 @@ class AndroidDownloadReliabilityTest {
                         if (code == 200) {
                             WireReply(200, """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"1"}}""".toByteArray(), "application/json")
                         } else {
-                            WireReply(code, byteArrayOf(), "text/plain")
+                            WireReply(code, byteArrayOf(), "application/json")
                         }
                     }
                     request.path.startsWith("/rest/getSong") -> {

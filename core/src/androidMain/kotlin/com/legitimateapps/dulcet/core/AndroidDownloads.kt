@@ -136,8 +136,7 @@ public data class AndroidDownloadRemovalOutcome(
  * - **A stopped transfer resumes.** The executor's work may be stopped at any point — WorkManager
  *   stops ordinary work after about ten minutes — and runs again; the next run asks for the rest of
  *   the file with a `Range` request from the temporary file's length, and appends only when the
- *   server answers with exactly that range of a file of the length it first declared. Any other
- *   answer restarts from byte zero, so a changed file is never stitched onto an old prefix.
+ *   server confirms the same strong ETag, exact remaining range and total length.
  * - **One transfer at a time**, so a download never competes with playback for more than one
  *   connection.
  *
@@ -349,11 +348,7 @@ public class AndroidDownloadController internal constructor(
                         // The binding epoch already isolates endpoint/username changes; password
                         // refreshes retain that namespace and its live controller/leases.
                         mapOf(account.providerInstanceId to CREDENTIAL_GENERATION),
-                        // A row of this account holding Range resume data — the exact length its
-                        // first response declared — has a partial file the next run continues with
-                        // a Range request. The worker that recorded its end has finished, so no
-                        // task owns the file at relaunch; the run's own rules decide whether the
-                        // file is still usable (a mismatched answer restarts from zero).
+                        // A stopped worker can leave a validated prefix without an outstanding task.
                         resumesTemporaryFile = { row ->
                             row.identity.serverId == account.providerInstanceId &&
                                 row.platformResumeData?.let(::decodeRangeResume) != null

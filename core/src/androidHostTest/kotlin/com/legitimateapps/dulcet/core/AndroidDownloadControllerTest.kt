@@ -299,7 +299,7 @@ class AndroidDownloadControllerTest {
      */
     @Test fun aTrackTheLibraryReadIsNotLookedUpAndAFailedLookupStillDownloads() = runBlocking {
         val refuse = java.util.concurrent.atomic.AtomicBoolean(false)
-        WireServer(lookup = { request -> if (refuse.get()) WireReply(500, byteArrayOf(), contentType = "text/plain")
+        WireServer(lookup = { request -> if (refuse.get()) WireReply(500, byteArrayOf(), contentType = "application/json")
             else songReply(request.query["id"].orEmpty().single()) }) { WireReply(200, AUDIO) }.use { server ->
             val read = "song:read-by-the-library"
             SeenCacheStore(inspect(), SeenCacheWallClock { NOW }).bind(CacheBinding(SERVER_ID, server.url, USER)).let { cache ->
@@ -385,19 +385,23 @@ class AndroidDownloadControllerTest {
         }
     }
 
-    @Test fun aResumeAnsweredForADifferentFileRestartsFromZeroAndNeverStitches() = runBlocking {
+    @Test fun aResumeAnsweredForADifferentFileRestartsFromZeroAndNeverStitches() =
+        restartOnMismatch(AUDIO + ByteArray(333), TAG)
+
+    @Test fun anEqualLengthRecordingWithAnotherTagRestartsFromZero() =
+        restartOnMismatch(AUDIO.copyOf().also { it[STOP_AT - 1] = 7 }, "\"new\"")
+
+    private fun restartOnMismatch(changed: ByteArray, tag: String) = runBlocking {
         val stopped = CountDownLatch(1)
-        val changed = AUDIO.copyOf().also { it[STOP_AT - 1] = 7 }
         WireServer { request ->
             val range = request.headers["range"]
             when {
                 range == null && stopped.count > 0 -> rangeAware(request, stopped)
                 range == null -> WireReply(200, changed)
-                // The server ignored If-Range and the new recording has exactly the same length.
                 else -> {
                     val start = range.removePrefix("bytes=").removeSuffix("-").toInt()
                     WireReply(206, changed.copyOfRange(start, changed.size),
-                        headers = mapOf("ETag" to "\"new\"", "Content-Range" to "bytes $start-${changed.size - 1}/${changed.size}"))
+                        headers = mapOf("ETag" to tag, "Content-Range" to "bytes $start-${changed.size - 1}/${changed.size}"))
                 }
             }
         }.use { server ->
@@ -590,10 +594,10 @@ class AndroidDownloadControllerTest {
      * transfer is cut off and keeps resume data. The relaunched run's lookup is refused with a 503 or
      * a 429, and the partial is still there for the run's `Range` request, which completes it.
      */
-    @Test fun aLookupRefusedWith503LeavesTheKeptPartialFileToResume() = refusedLookupResumes(WireReply(503, byteArrayOf(), contentType = "text/plain"))
+    @Test fun aLookupRefusedWith503LeavesTheKeptPartialFileToResume() = refusedLookupResumes(WireReply(503, byteArrayOf(), contentType = "application/json"))
 
     @Test fun aLookupRefusedWith429LeavesTheKeptPartialFileToResume() =
-        refusedLookupResumes(WireReply(429, byteArrayOf(), contentType = "text/plain", retryAfter = "30"))
+        refusedLookupResumes(WireReply(429, byteArrayOf(), contentType = "application/json", retryAfter = "30"))
 
     private fun refusedLookupResumes(refusal: WireReply) = runBlocking {
         val partialPath = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -641,16 +645,17 @@ class AndroidDownloadControllerTest {
         }
     }
 
-    /**
-     * The negative: a partial file whose first response declared no length has no resume data, so a
-     * relaunch deletes it and the retry starts from zero — it cannot be checked against a total.
-     */
-    @Test fun aPartialFileWithoutResumeDataIsNotKeptAcrossARelaunch() = runBlocking {
+    @Test fun aPartialFileWithoutResumeDataIsNotKeptAcrossARelaunch() = restartAfterRelaunch(omitLength = true)
+
+    @Test fun aWeakTagCannotAuthorizeAResumeEvenWithAnExactLength() = restartAfterRelaunch(omitLength = false)
+
+    private fun restartAfterRelaunch(omitLength: Boolean) = runBlocking {
         val partialPath = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val first = java.util.concurrent.atomic.AtomicBoolean(true)
         WireServer { request ->
             if (first.getAndSet(false)) {
-                WireReply(200, AUDIO, omitLength = true, pauseAfter = STOP_AT, resetAfterPause = true, pause = {
+                val tag = if (omitLength) TAG else "W/$TAG"
+                WireReply(200, AUDIO, headers = mapOf("ETag" to tag), omitLength = omitLength, pauseAfter = STOP_AT, resetAfterPause = true, pause = {
                     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                     while ((partialPath.get()?.let(::File)?.length() ?: 0L) < STOP_AT) {
                         check(System.nanoTime() < deadline) { "the executor never wrote the first bytes" }
@@ -667,7 +672,7 @@ class AndroidDownloadControllerTest {
             val partial = File(before.temporaryPathForTest(task)).also { partialPath.set(it.path) }
             assertEquals(AndroidDownloadRunOutcome.WillRetry, before.runTask(task))
             assertEquals(STOP_AT.toLong(), partial.length(), "control: the connection failure kept the bytes so far")
-            assertNull(rows().single().platform_resume_data, "control: an undeclared length records no resume data")
+            assertNull(rows().single().platform_resume_data, "a resume needs both a length and a strong tag")
             val boundary = assertNotNull(before.statuses.value.getValue(RAW_ID).retryNotBeforeWallClock)
             before.close()
 
@@ -1594,7 +1599,7 @@ class AndroidDownloadControllerTest {
                 identityRequests += request
                 val status = identityStatus()
                 if (status == 200) WireReply(status, """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"$identityType","serverVersion":"1.0.0"}}""".toByteArray(), contentType = "application/json")
-                else WireReply(status, "temporarily unavailable".toByteArray(), contentType = "text/plain")
+                else WireReply(status, "temporarily unavailable".toByteArray(), contentType = "application/json")
             } else if (identityType != null && request.path == "/.well-known/dulcet") {
                 WireReply(200, """{"standard":"dulcet","server":{"instanceId":"fixture-instance"}}""".toByteArray(), contentType = "application/json")
             } else if (request.path.startsWith("/rest/getSong")) {
