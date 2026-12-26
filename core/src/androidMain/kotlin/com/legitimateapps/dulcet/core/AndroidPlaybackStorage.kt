@@ -24,9 +24,10 @@ public class AndroidPlaybackStorage private constructor(
     private val serverId = ServerId(account.providerInstanceId)
     internal val artwork = AndroidArtworkRepository(context, account)
     internal val prefetchDir = java.io.File(context.cacheDir, "dulcet-prefetch")
+    private var queueChanges = mutableListOf<() -> Unit>()
     private var changes = mutableListOf<() -> Unit>()
-    private var committed: CompletableDeferred<Unit>? = null
-    internal val queues = PersistentQueueStore(store.database).apply { prepare(serverId) { changes.add(it) } }
+    private var committed: CompletableDeferred<Boolean>? = null
+    internal val queues = PersistentQueueStore(store.database).apply { prepare(serverId) { queueChanges.add(it) } }
     internal val currentTrack = queues.loadActive()?.let { state ->
         val rawId = state.currentIndex?.let { state.entries[it].providerItemId.rawId } ?: return@let null
         val row = store.database.seenCacheQueries.selectTrack(serverId.value, rawId).executeAsOneOrNull()
@@ -58,15 +59,29 @@ public class AndroidPlaybackStorage private constructor(
 
     internal fun record(write: () -> Unit) { changes.add(write) }
 
-    internal fun commit(): Deferred<Unit>? {
-        if (changes.isEmpty()) return committed
+    internal fun commit(): Deferred<Boolean>? {
+        if (changes.isEmpty() && queueChanges.isEmpty()) return committed
+        val edits = queueChanges
+        val order = if (edits.isEmpty()) null else queues.loadActive()
+        queueChanges = mutableListOf()
         val batch = changes
         changes = mutableListOf()
-        val done = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Boolean>()
         committed = done
-        submit {
-            store.database.transaction { batch.forEach { it() } }
-            done.complete(Unit)
+        submit(done) {
+            try {
+                store.database.transaction {
+                    edits.forEach { it() }
+                    batch.forEach { it() }
+                }
+            } catch (failure: Exception) {
+                if (order == null || !failure.isConstraint()) throw failure
+                // A delta can no longer address its rows. Rebuild from this edit's immutable order.
+                store.database.transaction {
+                    PersistentQueueStore(store.database).replaceQueue(order, activate = true)
+                    batch.forEach { it() }
+                }
+            }
         }
         return done
     }
@@ -85,13 +100,20 @@ public class AndroidPlaybackStorage private constructor(
         public val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
         private val writes = CoroutineScope(SupervisorJob() + dispatcher)
         // Keep the failed transaction at the head. Later edits depend on exactly those rows.
-        private val pending = ArrayDeque<() -> Unit>()
+        private class Write(val done: CompletableDeferred<Boolean>?, val save: () -> Unit)
+        private val pending = ArrayDeque<Write>()
+        private val full = kotlinx.coroutines.flow.MutableStateFlow(false)
+        public val lacksSpace: kotlinx.coroutines.flow.StateFlow<Boolean> = full
+
+        private fun Throwable.isConstraint() = generateSequence(this) { it.cause }.any {
+            it is android.database.sqlite.SQLiteConstraintException || it is QueueRowMissing
+        }
         private var retry: Job? = null
 
-        internal fun submit(write: () -> Unit) {
+        internal fun submit(done: CompletableDeferred<Boolean>? = null, write: () -> Unit) {
             writes.launch {
-                pending.addLast(write)
-                if (pending.size == 1) flush()
+                pending.addLast(Write(done, write))
+                flush()
             }
         }
 
@@ -101,9 +123,17 @@ public class AndroidPlaybackStorage private constructor(
 
         private fun flush(): Boolean {
             while (pending.isNotEmpty()) {
+                val write = pending.first()
                 try {
-                    pending.first().invoke()
-                } catch (_: Exception) {
+                    write.save()
+                } catch (failure: Exception) {
+                    full.value = failure.isNoSpaceError()
+                    // Give an interrupted transaction another chance before the next write.
+                    if (!full.value && failure.isConstraint() && pending.size > 1) {
+                        android.util.Log.e("PlaybackStorage", "Could not save a playback change")
+                        pending.removeFirst().done?.complete(false)
+                        continue
+                    }
                     if (retry == null) retry = writes.launch {
                         delay(5_000)
                         retry = null
@@ -111,8 +141,9 @@ public class AndroidPlaybackStorage private constructor(
                     }
                     return false
                 }
-                pending.removeFirst()
+                pending.removeFirst().done?.complete(true)
             }
+            full.value = false
             retry?.cancel()
             retry = null
             return true
@@ -126,7 +157,7 @@ public class AndroidPlaybackStorage private constructor(
                 closing.add(shutdown)
                 owner.join()
                 closing.remove(shutdown)
-                pending.addLast { store.close() }
+                pending.addLast(Write(null) { store.close() })
                 flush()
             }
         }

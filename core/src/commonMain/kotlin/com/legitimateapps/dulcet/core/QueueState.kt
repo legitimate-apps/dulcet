@@ -10,6 +10,8 @@ import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
+internal class QueueRowMissing : IllegalStateException()
+
 internal data class ServerId(val value: String) {
     init {
         require(value.isNotBlank())
@@ -497,16 +499,16 @@ internal class PersistentQueueStore(
     }
 
     private fun deleteEntry(serverId: ServerId, id: QueueEntryId) {
-        check(database.queueQueries.deleteQueueEntry(serverId.value, id.value).value == 1L)
+        if (database.queueQueries.deleteQueueEntry(serverId.value, id.value).value != 1L) throw QueueRowMissing()
     }
 
     private fun moveOriginal(serverId: ServerId, entry: QueueEntry, position: Int) {
-        check(database.queueQueries.moveOriginalQueueEntry(position.toLong(), serverId.value, entry.queueEntryId.value).value == 1L)
+        if (database.queueQueries.moveOriginalQueueEntry(position.toLong(), serverId.value, entry.queueEntryId.value).value != 1L) throw QueueRowMissing()
     }
 
     private fun saveCurrent(state: QueueState, index: Int?) {
         if (index != state.currentIndex) {
-            check(database.queueQueries.updateQueuePosition(index?.toLong(), state.serverId.value).value == 1L)
+            if (database.queueQueries.updateQueuePosition(index?.toLong(), state.serverId.value).value != 1L) throw QueueRowMissing()
         }
     }
 
@@ -584,7 +586,7 @@ internal class PersistentQueueStore(
         } else {
             queries.moveQueueEntry(position.toLong(), state.serverId.value, entry.queueEntryId.value)
         }
-        check(changed.value == 1L)
+        if (changed.value != 1L) throw QueueRowMissing()
     }
 
     /**

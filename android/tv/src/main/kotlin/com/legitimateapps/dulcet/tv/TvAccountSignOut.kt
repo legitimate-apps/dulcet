@@ -54,7 +54,9 @@ internal class TvAccountModel(application: Application) : AndroidViewModel(appli
     fun savedAccounts() = runCatching { credentials.savedAccounts() }.getOrDefault(emptyList())
     fun switchServer(id: String) { viewModelScope.launch {
         if (!com.legitimateapps.dulcet.selectSavedServer(id, credentials, playback)) {
-            notice.value = getApplication<Application>().getString(SharedR.string.library_change_not_recorded)
+            notice.value = getApplication<Application>().getString(
+                if (com.legitimateapps.dulcet.core.AndroidPlaybackStorage.lacksSpace.value) SharedR.string.download_not_enough_space
+                else SharedR.string.library_change_not_recorded)
         }
         finished.value += 1
     } }
@@ -266,7 +268,8 @@ internal fun TvSignOutDialogs(state: SignOutState, signOut: SignOutCallbacks) {
         SignOutState.Failed -> TvMessageDialog(
             "signout.failed",
             stringResource(SharedR.string.account_signout_failed_title),
-            stringResource(SharedR.string.account_signout_failed_body),
+            stringResource(if (com.legitimateapps.dulcet.core.AndroidPlaybackStorage.lacksSpace.value)
+                SharedR.string.download_not_enough_space else SharedR.string.account_signout_failed_body),
             signOut.dismissFailure,
             width = TvDialogWidth.List,
         ) {

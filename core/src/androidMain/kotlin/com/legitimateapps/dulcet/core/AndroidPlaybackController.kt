@@ -363,7 +363,7 @@ public class AndroidPlaybackController internal constructor(
      */
     public val refusedPlaysDropped: Long get() = refusedDrops.get()
     private sealed interface DeliveryWork {
-        data class Event(val event: RecordedPlaybackEvent, val saved: Deferred<Unit>?) : DeliveryWork
+        data class Event(val event: RecordedPlaybackEvent, val saved: Deferred<Boolean>?) : DeliveryWork
         data class Barrier(val pending: CompletableDeferred<Int>) : DeliveryWork
     }
     private val deliveries = Channel<DeliveryWork>(Channel.UNLIMITED)
@@ -783,8 +783,7 @@ public class AndroidPlaybackController internal constructor(
                     is RecordedPlaybackEvent.SubmittedPlay -> {
                         // Playback can continue on a full device. Delivery needs the actual
                         // outbox row, even if this batch takes several attempts to commit.
-                        work.saved?.await()
-                        if (contactOpen()) drain()
+                        if (work.saved?.await() != false && contactOpen()) drain()
                     }
                 }
             }
@@ -3192,7 +3191,11 @@ public class AndroidPlaybackController internal constructor(
      * Public verbs run on the main thread and are ignored once closed: a screen or a media key can
      * outlive the service that owned this controller, and must not crash the app by pressing it.
      */
-    private fun live(): Boolean { check(Looper.myLooper() == Looper.getMainLooper()); return !closed }
+    private fun live(): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (!closed && AndroidPlaybackStorage.lacksSpace.value) AndroidPlaybackStorage.flushPending()
+        return !closed
+    }
     private fun id() = PlaybackCommandId(UUID.randomUUID().toString())
 }
 

@@ -158,7 +158,8 @@ internal fun SignOutDialogs(state: SignOutState, callbacks: SignOutCallbacks) {
             onDismissRequest = callbacks.dismissFailure,
             modifier = Modifier.testTag("signout.failed"),
             title = { Text(stringResource(R.string.account_signout_failed_title)) },
-            text = { Text(stringResource(R.string.account_signout_failed_body)) },
+            text = { Text(stringResource(if (com.legitimateapps.dulcet.core.AndroidPlaybackStorage.lacksSpace.value)
+                R.string.download_not_enough_space else R.string.account_signout_failed_body)) },
             confirmButton = {
                 TextButton(onClick = callbacks.retry, modifier = Modifier.testTag("signout.retry")) {
                     Text(stringResource(R.string.account_signout_try_again))

@@ -1951,7 +1951,8 @@ private class NotEnoughSpace : Exception()
 
 private class PauseForWiFiException : IOException("paused for unmetered network")
 
-private fun Throwable.isNoSpaceError(): Boolean = generateSequence(this) { it.cause }.any {
+internal fun Throwable.isNoSpaceError(): Boolean = generateSequence(this) { it.cause }.any {
+    it is android.database.sqlite.SQLiteFullException ||
     (it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC) ||
         it.message?.let { m -> m.contains("ENOSPC", ignoreCase = true) || m.contains("No space left on device", ignoreCase = true) } == true
 }

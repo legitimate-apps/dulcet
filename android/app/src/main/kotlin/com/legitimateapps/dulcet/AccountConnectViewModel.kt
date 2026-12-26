@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet
 
 import android.app.Application
+import com.legitimateapps.dulcet.shared.R as SharedR
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.legitimateapps.dulcet.core.AccountConnectionRequest
@@ -121,7 +122,8 @@ internal class AccountConnectViewModel internal constructor(
         viewModelScope.launch {
             if (!selectSavedServer(id, credentialStore, playbackRelease)) {
                 android.widget.Toast.makeText(getApplication<Application>(),
-                    com.legitimateapps.dulcet.shared.R.string.library_change_not_recorded, android.widget.Toast.LENGTH_LONG).show()
+                    if (AndroidPlaybackStorage.lacksSpace.value) SharedR.string.download_not_enough_space
+                    else SharedR.string.library_change_not_recorded, android.widget.Toast.LENGTH_LONG).show()
             }
             mutableAdding.value = false
             restoreSavedAccount()

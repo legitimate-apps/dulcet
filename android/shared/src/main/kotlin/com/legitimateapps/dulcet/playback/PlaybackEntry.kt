@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -74,7 +75,13 @@ public fun rememberPlaybackController(): AndroidPlaybackController? {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 val service = (binder as? PlaybackService.LocalBinder)?.service ?: return
                 loading?.cancel()
-                loading = scope.launch { controller = service.preparePlayback().await()?.takeUnless { it.isClosed } }
+                loading = scope.launch {
+                    do {
+                        controller = service.preparePlayback().await()?.takeUnless { it.isClosed }
+                        if (controller != null || !AndroidPlaybackStorage.lacksSpace.value) break
+                        AndroidPlaybackStorage.lacksSpace.first { !it }
+                    } while (isActive)
+                }
             }
             override fun onServiceDisconnected(name: ComponentName?) { loading?.cancel(); controller = null }
         }
