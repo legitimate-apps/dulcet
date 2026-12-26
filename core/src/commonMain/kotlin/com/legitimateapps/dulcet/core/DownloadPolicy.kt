@@ -1310,6 +1310,17 @@ internal class DownloadPolicyEngine(
         return store.forServer(serverId)
     }
 
+    internal fun retainedRecordsForItems(serverId: String, rawIds: Set<String>): List<DownloadRecord> {
+        requireReconciled()
+        return database.transactionWithResult {
+            requireMediaBinding(serverId)
+            rawIds.chunked(500).flatMap { ids ->
+                database.downloadsQueries.selectRetainedDownloadsForItems(serverId, ids, mapper = ::downloadRecord)
+                    .executeAsList()
+            }
+        }
+    }
+
     fun recordsForItem(serverId: String, rawId: String): List<DownloadRecord> {
         requireReconciled()
         requireMediaBinding(serverId)

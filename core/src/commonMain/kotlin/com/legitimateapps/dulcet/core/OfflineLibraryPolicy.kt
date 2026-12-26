@@ -182,12 +182,12 @@ internal class OfflineLibraryPolicy(
         var downloaded = 0
         var pending = 0
         var waitingForWiFi = 0
-        songs.forEach { rawId ->
-            val rows = engine.recordsForItem(serverId, rawId).filterNot { isCache(it.identity) }
+        val retained = engine.retainedRecordsForItems(serverId, songs).groupBy { it.identity.rawId }
+        retained.values.forEach { rows ->
             when {
                 rows.any {
                     (it.state == DownloadState.Complete || it.state == DownloadState.Stale) &&
-                        engine.destinationMatchesMetadata(it.downloadId)
+                        engine.files.destinationMatchesMetadata(it)
                 } -> downloaded++
                 rows.any {
                     (it.state == DownloadState.Queued || it.state == DownloadState.Downloading || it.state == DownloadState.Interrupted) &&

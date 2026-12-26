@@ -717,14 +717,14 @@ public class AppleDownloadClient(
         )
     }
 
-    private fun isPendingDownload(row: DownloadRecord): Boolean =
+    private fun isPendingDownload(row: DownloadRecord, retained: Boolean): Boolean =
         row.state in setOf(DownloadState.Queued, DownloadState.Interrupted, DownloadState.Downloading) &&
-            !requireNotNull(engine).isRetryExhausted(row) && !requireNotNull(engine).isCacheOnly(row.identity)
+            !row.isRetryExhausted && (retained || !requireNotNull(engine).isCacheOnly(row.identity))
 
-    private fun waitingForWiFiPredicate(allowUnrestrictedDownloads: Boolean): (DownloadRecord) -> Boolean {
+    private fun waitingForWiFiPredicate(allowUnrestrictedDownloads: Boolean, retained: Boolean = false): (DownloadRecord) -> Boolean {
         if (allowUnrestrictedDownloads) return { false }
         val overrides = meteredDownloadIdentifiers().toHashSet()
-        return { row -> row.downloadId.value !in overrides && isPendingDownload(row) }
+        return { row -> row.downloadId.value !in overrides && isPendingDownload(row, retained) }
     }
 
     public fun startPrepareOriginalDownload(
@@ -1477,7 +1477,7 @@ public class AppleDownloadClient(
         val summary = requireNotNull(offline).playlistDownloadSummary(
             account.providerInstanceId,
             playlistId,
-            waitingForWiFiPredicate(allowAutomaticDownloads),
+            waitingForWiFiPredicate(allowAutomaticDownloads, retained = true),
         )
         ApplePlaylistDownloadDto(summary.wanted, summary.automatic, summary.songCount, summary.downloadedCount,
             summary.pendingCount, summary.songsKnown, null, summary.waitingForWiFiCount)
