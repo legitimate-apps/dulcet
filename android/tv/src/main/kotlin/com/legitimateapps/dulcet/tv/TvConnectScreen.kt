@@ -195,7 +195,10 @@ internal fun TvConnectScreen(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val outcome = connectAndSaveAccount(request, connect, store, stillWanted = { mine == generation },
                 replacement = replacement, joined = joined, endKey = { com.legitimateapps.dulcet.endKeyLater(context, it) })
-            if (mine != generation) return@launch
+            if (mine != generation) {
+                if (outcome is AccountConnectOutcome.Connected) onConnected()
+                return@launch
+            }
             finishAttempt()
             when (outcome) {
                 is AccountConnectOutcome.Connected -> onConnected()

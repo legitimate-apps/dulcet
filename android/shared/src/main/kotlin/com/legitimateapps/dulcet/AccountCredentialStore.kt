@@ -94,6 +94,11 @@ public interface AccountCredentialCipher {
     fun delete(id: String)
 }
 
+internal suspend fun <T> AccountCredentialStore.onStorage(work: suspend () -> T): T =
+    if (this is AndroidAccountCredentialStore)
+        kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.dispatcher) { work() }
+    else work()
+
 public class AndroidAccountCredentialStore public constructor(
     context: Context,
     private val cipher: AccountCredentialCipher,
@@ -149,6 +154,8 @@ public class AndroidAccountCredentialStore public constructor(
     } catch (failure: Exception) {
         throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed, failure)
     }
+
+    internal fun version(id: String): String? = recordVersion(applicationContext, id)
 
     override fun activate(id: String): StoredAccount? {
         if (id !in savedAccountIds()) return null

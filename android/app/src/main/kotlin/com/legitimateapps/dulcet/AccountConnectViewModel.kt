@@ -195,7 +195,9 @@ internal class AccountConnectViewModel internal constructor(
                 ),
                 { request ->
                     if (untouched == null) gateway.connect(request)
-                    else gateway.connectAgain(request, runCatching { credentialStore.acceptedServerIdentity(untouched) }.getOrDefault(untouched.serverIdentity))
+                    else gateway.connectAgain(request, withContext(accountDispatcher) {
+                        runCatching { credentialStore.acceptedServerIdentity(untouched) }.getOrDefault(untouched.serverIdentity)
+                    })
                 },
                 credentialStore,
                 stillWanted = { submittedGeneration == connectionGeneration },
@@ -203,7 +205,10 @@ internal class AccountConnectViewModel internal constructor(
                 joined = joined,
                 endKey = { endKeyLater(getApplication(), it) },
             )
-            if (submittedGeneration != connectionGeneration) return@launch
+            if (submittedGeneration != connectionGeneration) {
+                if (outcome is AccountConnectOutcome.Connected) restoreSavedAccount()
+                return@launch
+            }
             if (outcome == AccountConnectOutcome.Superseded) {
                 mutableState.update { it.copy(status = AccountConnectStatus.Idle) }
                 connectionJob = null
