@@ -427,7 +427,8 @@ horizontal size class**, never by the device:
   Try Again and Skip. Skip appears, on the bar and in the player alike, only when another entry
   follows the failed one, or the queue repeats onto another entry -- never onto the failed track
   itself, which a one-track queue under repeat-all would be. The core decides it and publishes it
-  with the queue as `canSkipPastCurrent`; no shell computes its own. Skip always moves forward; the
+  with the queue as `canSkipPastCurrent`; no shell computes its own. Skip always moves forward, and the
+  song it reaches plays unless the queue was paused when the other one failed; the
   automatic skip moves in the direction of travel (§12.12 rule 2), through the same core function
   with that direction. The message offers only what is there:
   it mentions skipping only when Skip is shown, and a track that stopped partway is not said to have
