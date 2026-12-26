@@ -309,7 +309,7 @@ public final class DulcetPresentationStore {
         didSet {
             navigationWrite(oldDestination: oldValue)
 #if os(macOS)
-            if selectedDestination != oldValue { leavePage() }
+            if selectedDestination != oldValue { pageChanged(from: oldValue) }
 #endif
         }
     }
@@ -553,6 +553,20 @@ public final class DulcetPresentationStore {
     @ObservationIgnored let songSelection = DulcetMacSongSelection()
     /// Called before the views of another page replace the ones showing.
     @ObservationIgnored var pageWillShow: (() -> Void)?
+    /// The place whose selection waits under the player.
+    @ObservationIgnored private var coveredPlace: DulcetSidebarDestination?
+    private func pageChanged(from old: DulcetSidebarDestination) {
+        if selectedDestination == .nowPlaying {
+            coveredPlace = old
+            songSelection.cover()
+            pageWillShow?()
+        } else if old == .nowPlaying, selectedDestination == coveredPlace {
+            songSelection.uncover()
+            pageWillShow?()
+        } else {
+            leavePage()
+        }
+    }
     private func leavePage() {
         songSelection.clear()
         pageWillShow?()

@@ -885,6 +885,9 @@ struct DulcetTrackRowSelection {
 struct DulcetTrackRow<Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dulcetNumberOnPage) private var numberOnPage
+#if os(macOS)
+    @Environment(\.dulcetMacSongList) private var songList
+#endif
     @Environment(DulcetPresentationStore.self) private var store
     let track: DulcetTrack
     let showAlbum: Bool
@@ -1117,7 +1120,9 @@ struct DulcetTrackRow<Trailing: View>: View {
 #if os(macOS)
         Group {
             if macList == nil {
-                rowControls.contextMenu { trackMenuItems }
+                // Asked for here, not in the menu: only then is the menu made anew when the selection changes.
+                let several = songList == nil ? nil : store.songSelection.menuForSeveral(with: track.id, in: songList)
+                rowControls.contextMenu { if let several { several } else { trackMenuItems } }
             } else {
                 rowControls
             }
@@ -2317,18 +2322,8 @@ private struct DulcetTrackContextMenu: ViewModifier {
     let onDownload: (() -> Void)?
     let onNavigate: () -> Void
 
-#if os(macOS)
-    @Environment(\.dulcetMacSongList) private var list
-#endif
-
     func body(content: Content) -> some View {
-        content.contextMenu {
-#if os(macOS)
-            if let several = store.songSelection.menuForSeveral(with: track.id, in: list) { several } else { items }
-#else
-            items
-#endif
-        }
+        content.contextMenu { items }
 #if !os(tvOS)
         .dulcetSongShareHost()
 #endif

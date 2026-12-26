@@ -245,6 +245,7 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
             scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
         }
         let coordinator = context.coordinator
+        coordinator.isCovered = !context.environment.isEnabled
         coordinator.sourceName = sourceName
         coordinator.category = category
         coordinator.dynamicTypeSize = dynamicTypeSize
@@ -266,6 +267,19 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     fileprivate var category = "songs"
     fileprivate var dynamicTypeSize = DynamicTypeSize.large
 
+    /// The player covers the page: Return and Delete are not for a table nobody sees. It has the keyboard back after.
+    fileprivate var isCovered = false {
+        didSet {
+            guard isCovered != oldValue, let table, let window = table.window else { return }
+            if isCovered {
+                hadKeyboard = window.firstResponder === table
+                if hadKeyboard { window.makeFirstResponder(nil) }
+            } else if hadKeyboard {
+                window.makeFirstResponder(table)
+            }
+        }
+    }
+    private var hadKeyboard = false
     private weak var table: DulcetMacSongNSTableView?
     private weak var scroll: NSScrollView?
     private let menuHost = DulcetMacSongMenuHost(rootView: AnyView(EmptyView()))
@@ -290,7 +304,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     private var isMatching = false
     private var fittedWidth: CGFloat = 0
     /// A letter was typed for a name that is not read yet: the row the reader finds takes the selection.
-    private var awaitsLetter = false
+    /// What was typed for a song that is not read yet.
+    private var awaitedName: String?
     /// What a press on + or the check asked for, drawn until My Library says the same.
     private var asked: [DulcetProviderItemID: Bool] = [:]
 
@@ -318,6 +333,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                                                name: NSView.frameDidChangeNotification, object: scroll.contentView)
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(letGo),
+                                               name: NSScrollView.didEndLiveScrollNotification, object: scroll)
     }
 
     /// Selected songs that left with their rows, or with the whole table, are no longer selected for the menu bar either.
@@ -451,15 +468,20 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         table.reloadData(forRowIndexes: IndexSet(integersIn: rows), columnIndexes: IndexSet(table.tableColumns.indices))
     }
 
-    @objc private func scrolled() {
+    /// The scroller was let go: the rows it stands on are read at once.
+    @objc private func letGo() { readShownRows(rests: true) }
+
+    @objc private func scrolled() { readShownRows(rests: false) }
+
+    private func readShownRows(rests: Bool) {
         guard let table, let rows = Range(table.rows(in: table.visibleRect)), !rows.isEmpty else { return }
         model?.showsRows((rows.lowerBound - firstRow)..<(rows.upperBound - firstRow))
-        readWhereItRests(rows)
+        readWhereItRests(rows, rests: rests)
     }
 
     /// Dragged or jumped to rows that are not read, the table waits until it rests there and has them read.
     /// Next to rows that are here the window grows by itself.
-    private func readWhereItRests(_ rows: Range<Int>) {
+    private func readWhereItRests(_ rows: Range<Int>, rests: Bool) {
         guard wholeCount != nil else { return forgetRest() }
         let loaded = firstRow..<firstRow + items.count
         if rows.overlaps(loaded) {
@@ -472,7 +494,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         if let askedRows, askedRows == (rows, firstRow, items.count) { return }
         rest?.cancel()
         rest = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
+            if !rests { try? await Task.sleep(for: .milliseconds(120)) }
             guard !Task.isCancelled, let self else { return }
             self.askedRows = (rows, self.firstRow, self.items.count)
             self.model?.jumpToPositions(rows)
@@ -530,9 +552,11 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         guard let request, request.isChosen, request != followed, let table, let row = row(of: request.id) else { return }
         followed = request
         moveTop(to: table.rect(ofRow: row).minY - headerHeight)
-        if awaitsLetter {
-            awaitsLetter = false
-            table.selectRowIndexes([row], byExtendingSelection: false)
+        if let awaitedName {
+            self.awaitedName = nil
+            let named = firstSong(named: awaitedName, in: row..<firstRow + items.count) ?? row
+            table.selectRowIndexes([named], byExtendingSelection: false)
+            if named != row { table.scrollRowToVisible(named) }
         }
     }
 
@@ -713,17 +737,20 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     func tableView(_ tableView: NSTableView, nextTypeSelectMatchFromRow startRow: Int, toRow endRow: Int,
                    for searchString: String) -> Int {
         // With nothing selected both are the first row, and the search goes all the way round.
-        let rows = startRow < endRow ? Array(startRow..<endRow) : Array(startRow..<rowCount) + Array(0..<endRow)
-        let options: String.CompareOptions = [.anchored, .caseInsensitive, .diacriticInsensitive]
-        let found = rows.first { item(at: $0)?.displayTitle.range(of: searchString, options: options) != nil }
-        if let found { return found }
+        let ranges = startRow < endRow ? [startRow..<endRow] : [startRow..<rowCount, 0..<endRow]
+        for rows in ranges { if let found = firstSong(named: searchString, in: rows) { return found } }
         // A long list is read a part at a time: the reader finds the letter in the part not read yet.
         if let window, window.growsAtEnd || window.leadingOffset > 0, let letter = searchString.first,
            DulcetCatalogIndex.isAvailable(for: .songs, songsSort: window.songsOrder?.shown ?? "title") {
-            awaitsLetter = true
+            awaitedName = searchString
             model?.jumpToLetter(letter.isLetter ? String(letter).folding(options: .diacriticInsensitive, locale: nil).uppercased() : "#")
         }
         return -1
+    }
+
+    private func firstSong(named typed: String, in rows: Range<Int>) -> Int? {
+        let options: String.CompareOptions = [.anchored, .caseInsensitive, .diacriticInsensitive]
+        return rows.clamped(to: firstRow..<firstRow + items.count).first { item(at: $0)?.displayTitle.range(of: typed, options: options) != nil }
     }
 
     // MARK: The menu
@@ -813,38 +840,48 @@ struct DulcetMacSongsMenu: View {
     var sourceKind = DulcetPlaybackQueueSourceKind.library
     var sourceID: DulcetProviderItemID? = nil
 
+    // A selection can be thousands of songs, and the menu bar asks at each change of it. So the menu asks only
+    // what it needs to show an action, most often answered by the first song, and an action finds its songs itself.
     var body: some View {
-        let playable = songs.playableNow
-        let tracks = songs.compactMap(\.playableTrack)
         Group {
             Section {
-                if !playable.isEmpty {
+                if songs.contains(where: { !$0.isUnavailableOffline && $0.kind == .track }) {
                     Button(DulcetStrings.play, systemImage: "play") {
                         store.play(selected: songs, sourceName: sourceName, sourceKind: sourceKind, sourceID: sourceID)
                     }
-                    DulcetQueueInsertionMenuItems(addition: DulcetQueueAddition(
-                        tracks: playable, sourceKind: sourceKind, sourceID: sourceID, sourceDisplayName: sourceName))
+                    if store.queueEditingEnabled {
+                        Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") {
+                            DulcetQueueInsertionMenuItems.playNext(addition, in: store)
+                        }
+                        Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") {
+                            DulcetQueueInsertionMenuItems.addToQueue(addition, in: store)
+                        }
+                    }
                 }
             }
             Section {
                 library
-                downloads(tracks)
-                DulcetMacSongsPlaylistMenuItem(tracks: tracks)
+                downloads
+                DulcetMacSongsPlaylistMenuItem(songs: songs.map(\.id))
             }
             Section { favorites }
         }
         .dulcetMenuGlyphs()
     }
 
+    private var addition: DulcetQueueAddition {
+        DulcetQueueAddition(tracks: songs.playableNow, sourceKind: sourceKind, sourceID: sourceID, sourceDisplayName: sourceName)
+    }
+
     /// Adds those that aren't in My Library yet, or takes them out when all are.
     @ViewBuilder private var library: some View {
         if let session = store.librarySession, store.libraryIsPicked {
-            let missing = songs.filter { song in
+            let isMissing = { (song: DulcetReaderItem) in
                 song.favouriteTarget.map { session.myLibraryMembership($0, albumRawID: song.albumID?.rawID) != .added } ?? false
             }
-            if !missing.isEmpty {
+            if songs.contains(where: isMissing) {
                 Button(DulcetStrings.addToLibrary, systemImage: "plus.circle") {
-                    for song in missing {
+                    for song in songs.filter(isMissing) {
                         if let target = song.favouriteTarget { session.setMyLibraryMembership(target, added: true, albumRawID: song.albumID?.rawID) }
                     }
                 }
@@ -855,21 +892,24 @@ struct DulcetMacSongsMenu: View {
     }
 
     /// Download what isn't here and isn't on its way, or remove what is.
-    @ViewBuilder private func downloads(_ tracks: [DulcetTrack]) -> some View {
-        let wanted = tracks.filter { track in
-            ![.downloaded, .stale, .queued, .downloading].contains(store.downloadState(for: track)) && store.downloadAction(for: track) != nil
-        }
-        let held = tracks.filter { [.downloaded, .stale].contains(store.downloadState(for: $0)) }
-        if !wanted.isEmpty {
+    @ViewBuilder private var downloads: some View {
+        if songs.contains(where: { $0.playability != .downloaded && wanted($0) != nil }) {
             Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
-                wanted.forEach { store.downloadAction(for: $0)?() }
+                songs.compactMap(wanted).forEach { store.downloadAction(for: $0)?() }
             }
         }
-        if !held.isEmpty {
+        if store.downloadsEnabled, songs.contains(where: { $0.playability == .downloaded }) {
             Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive) {
-                held.forEach { store.downloadAction(for: $0)?() }
+                songs.compactMap(\.playableTrack).filter { [.downloaded, .stale].contains(store.downloadState(for: $0)) }
+                    .forEach { store.downloadAction(for: $0)?() }
             }
         }
+    }
+
+    private func wanted(_ song: DulcetReaderItem) -> DulcetTrack? {
+        guard let track = song.playableTrack, ![.downloaded, .stale, .queued, .downloading].contains(store.downloadState(for: track)),
+              store.downloadAction(for: track) != nil else { return nil }
+        return track
     }
 
     @ViewBuilder private var favorites: some View {

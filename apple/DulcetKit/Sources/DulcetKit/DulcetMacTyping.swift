@@ -19,12 +19,17 @@ private struct DulcetMacTypedNames: NSViewRepresentable {
     let onType: ((String) -> Void)?
 
     func makeNSView(context: Context) -> DulcetMacTypedNamesView { DulcetMacTypedNamesView() }
-    func updateNSView(_ view: DulcetMacTypedNamesView, context: Context) { view.onType = onType }
+    func updateNSView(_ view: DulcetMacTypedNamesView, context: Context) {
+        view.onType = onType
+        view.isOn = context.environment.isEnabled
+    }
     static func dismantleNSView(_ view: DulcetMacTypedNamesView, coordinator: ()) { view.stop() }
 }
 
 final class DulcetMacTypedNamesView: NSView {
     var onType: ((String) -> Void)?
+    /// Not while the player covers the page.
+    var isOn = true
     private var monitor: Any?
     private var typed = ""
     private var lastKey: TimeInterval = 0
@@ -48,7 +53,7 @@ final class DulcetMacTypedNamesView: NSView {
 
     /// The event for whoever has the keyboard, which can now be the list, or nil once it was taken here.
     func handle(_ event: NSEvent) -> NSEvent? {
-        guard let window, event.windowNumber == window.windowNumber, window.attachedSheet == nil,
+        guard isOn, let window, event.windowNumber == window.windowNumber, window.attachedSheet == nil,
               !isHiddenOrHasHiddenAncestor, !(window.firstResponder is NSText),
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
               let characters = event.charactersIgnoringModifiers, let first = characters.first,

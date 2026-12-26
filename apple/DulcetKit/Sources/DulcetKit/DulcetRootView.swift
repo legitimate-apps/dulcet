@@ -1517,8 +1517,20 @@ struct DulcetDestinationStack: View {
     /// the stack's root, not a page pushed on one, so it has no Back.
     private var sidebarRow: DulcetReaderRoute? { destination == .library ? store.libraryRow : nil }
 
-    private var destination: DulcetSidebarDestination { tab ?? store.selectedDestination }
-    private var showing: Bool { tab.map { $0 == store.selectedDestination } ?? true }
+    private var destination: DulcetSidebarDestination { tab ?? coveredPlace ?? store.selectedDestination }
+    private var showing: Bool { coveredPlace == nil && tab.map { $0 == store.selectedDestination } ?? true }
+
+    /// The place the Mac's player was opened over. Its pages stay under the player, so that closing it finds
+    /// them as they were left.
+    private var coveredPlace: DulcetSidebarDestination? {
+#if os(macOS)
+        guard tab == nil, store.playerCoversPlace, store.readerOwnsLibrary, let place = store.placeBehindPlayer,
+              [.listenNow, .library, .browse, .radio].contains(place) else { return nil }
+        return place
+#else
+        nil
+#endif
+    }
 
     private var showsLibraryPages: Bool { [.listenNow, .library, .browse, .radio].contains(destination) }
 
@@ -1556,7 +1568,7 @@ struct DulcetDestinationStack: View {
             ZStack {
 #if os(macOS)
                 if store.readerOwnsLibrary {
-                    DulcetMacStandingPages(shown: usesReader && DulcetMacStandingPages.keeps(destination) ? destination : nil) { items in
+                    DulcetMacStandingPages(shown: showing && usesReader && DulcetMacStandingPages.keeps(destination) ? destination : nil) { items in
                         if items != listenNowShown { listenNowShown = items }
                     }
                     // Another account's pages are its own.
@@ -1594,12 +1606,13 @@ struct DulcetDestinationStack: View {
             }
             .modifier(DulcetAccountToolbar(isEnabled: showsRoot && !rootDrawsAccount))
 #if os(macOS)
-            .modifier(DulcetMacShowsPageBar())
-            .modifier(DulcetMacPlayerWindowButtons(store: store))
+            .modifier(DulcetMacShowsPageBar(isShown: showing))
+            .modifier(DulcetMacPlayerWindowButtons(store: store, isShown: showing))
+            .modifier(underPlayer(isOnTop: showsRoot))
 #endif
             // Also without an account: a bar whose title changes its kind while it is up leaves the title small.
             .modifier(DulcetRootTitle(isEnabled: showsLibraryPages))
-            .allowsHitTesting(showing)
+            .allowsHitTesting(showing || coveredPlace != nil)
             .modifier(bar(drawsNotices: showing && showsRoot))
             .navigationDestination(for: StackRoute.self) { path in
                 stackPage(path)
@@ -1630,6 +1643,16 @@ struct DulcetDestinationStack: View {
             readerPresentation.replay(request)
         }
     }
+
+#if os(macOS)
+    /// The player lies on the page itself: drawn over the stack, it was under the pages pushed on it.
+    private func underPlayer(isOnTop: Bool) -> some ViewModifier {
+        DulcetMacUnderPlayer(isCovered: coveredPlace != nil, player: coveredPlace != nil && isOnTop
+            ? AnyView(DulcetStateSurface(store: store, libraryAsStackRoot: true)
+                .modifier(DulcetMacPlayerWindowButtons(store: store, isShown: true)))
+            : nil)
+    }
+#endif
 
     private var readerPath: Binding<[StackRoute]> {
         let stackDestination = destination
@@ -1664,7 +1687,9 @@ struct DulcetDestinationStack: View {
         case let .reader(route):
             DulcetReaderRouteView(route: route)
 #if os(macOS)
-                .modifier(DulcetMacShowsPageBar())
+                .modifier(DulcetMacShowsPageBar(isShown: showing))
+                .modifier(underPlayer(isOnTop: store.readerPath(for: destination).last == route))
+                .navigationBarBackButtonHidden(!showing)
 #endif
                 .onAppear {
                     readerPresentation.appeared(route)

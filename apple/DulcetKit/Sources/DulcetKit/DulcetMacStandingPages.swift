@@ -114,6 +114,21 @@ struct DulcetMacStandingPages: View {
     private func stands(_ page: DulcetSidebarDestination) -> Bool { shown == page || opened.contains(page) }
 }
 
+/// The pages the player was opened over: unseen, and without keyboard, clicks and VoiceOver.
+struct DulcetMacUnderPlayer: ViewModifier {
+    let isCovered: Bool
+    let player: AnyView?
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(isCovered)
+            .opacity(isCovered ? 0 : 1)
+            .allowsHitTesting(!isCovered)
+            .accessibilityHidden(isCovered)
+            .overlay { player }
+    }
+}
+
 private struct DulcetMacStandsBehind: ViewModifier {
     let page: DulcetMacKeptPage
     let isShown: Bool
