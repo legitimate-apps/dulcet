@@ -105,7 +105,7 @@ public class AppleAccountConnectionClient internal constructor(
                     if (savedIdentity.isNotEmpty() && identities.read(providerInstanceId).isEmpty())
                         identities.accept(providerInstanceId, savedIdentity)
                 }
-                ServerIdentityGate(opened.database, providerInstanceId, request).validate()
+                ServerIdentityGate(opened.database, providerInstanceId, request, connectedIdentity).validate()
                     ?.let { AccountConnectionResult.Failed(it).toAppleOutcome() }
                     ?: AppleAccountConnectOutcome(null, null, null, null)
             } finally { opened.close() }

@@ -39,6 +39,22 @@ public class AppleRemotePlaybackPlanDto internal constructor(
     override fun toString(): String = "AppleRemotePlaybackPlanDto(<redacted>)"
 }
 
+/** A song and its file as the server describes them: 0 or null when it does not say. */
+public class AppleSourceSong internal constructor(song: SourceSong) {
+    public val bitRateKbps: Int = song.bitRateKbps ?: 0
+    public val sampleRateHz: Int = song.sampleRateHz ?: 0
+    public val bitDepth: Int = song.bitDepth ?: 0
+    public val channels: Int = song.channels ?: 0
+    public val sizeBytes: Long = song.sizeBytes ?: 0L
+    public val year: Int = song.year ?: 0
+    public val plays: Long = song.plays ?: 0L
+    public val genre: String? = song.genre
+    public val composer: String? = song.composer
+    public val comment: String? = song.comment
+    public val addedAtEpochMillis: Long = song.addedAtEpochMillis ?: 0L
+    public val playedAtEpochMillis: Long = song.playedAtEpochMillis ?: 0L
+}
+
 public class ApplePlaybackResolutionOutcomeDto internal constructor(
     public val plan: AppleRemotePlaybackPlanDto?,
     public val errorKind: String?,
@@ -134,6 +150,14 @@ public class ApplePlaybackWireClient(
         completion(wireClient.sourceBitRateKbps(rawId) ?: 0)
     }
 
+    /** What Get Info shows of a song beyond what the device knows. Null without an answer. */
+    public fun startSourceSong(
+        rawId: String,
+        completion: (AppleSourceSong?) -> Unit,
+    ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(scope) {
+        completion(wireClient.sourceSong(rawId)?.let(::AppleSourceSong))
+    }
+
     public fun startResolve(
         request: PlaybackResolveRequest,
         completion: (ApplePlaybackResolutionOutcomeDto) -> Unit,
@@ -162,7 +186,7 @@ public class ApplePlaybackWireClient(
                 )
                 is PlaybackResolutionResult.Failed -> ApplePlaybackResolutionOutcomeDto(
                     plan = null,
-                    errorKind = result.error.applePlaybackErrorKind(),
+                    errorKind = result.error.wireErrorKind(),
                 )
             }
         } catch (_: CancellationException) {
@@ -281,7 +305,7 @@ public class ApplePlaybackWireClient(
                 accepted = false,
                 contentLength = -1,
                 supportsByteRanges = false,
-                errorKind = validation.error.applePlaybackErrorKind(),
+                errorKind = validation.error.wireErrorKind(),
                 refreshReason = when {
                     statusCode == 401 -> "Unauthorized"
                     expired -> "Expired"
@@ -344,25 +368,27 @@ public class ApplePlaybackWireClient(
         contentType: String?,
         contentLength: Long,
         body: NSData,
+        acceptRanges: String? = null,
+        contentRange: String? = null,
     ): ApplePlaybackValidationOutcomeDto = try {
         val bytes = body.toByteArray()
         val response = AuthenticatedEndpointResponse(
             statusCode = statusCode, body = bytes, redactedUrl = "<redacted-url>",
             headers = AuthenticatedEndpointResponseHeaders(contentType = contentType,
-                contentLength = null, retryAfter = null, acceptRanges = null, contentRange = null),
+                contentLength = null, retryAfter = null, acceptRanges = acceptRanges, contentRange = contentRange),
             requestTrace = syntheticApplePlaybackTrace(),
         )
         val validation = PlaybackStreamValidator.validate(response, plan.corePlan.acceptedContainers())
         if (validation is PlaybackStreamValidationResult.Failure && bytes.size.toLong() == contentLength) {
             // The whole answer, and it is an error: it keeps its name, so a song that is gone is skipped (§12.12).
-            ApplePlaybackValidationOutcomeDto(false, -1, false, validation.error.applePlaybackErrorKind(), "ValidationFailed",
+            ApplePlaybackValidationOutcomeDto(false, -1, false, validation.error.wireErrorKind(), "ValidationFailed",
                 validation.shape.name, -1)
         } else if (statusCode != 200 || contentLength <= 0 || bytes.isEmpty() || bytes.size > 4_096 || bytes.size > contentLength ||
             validation !is PlaybackStreamValidationResult.Audio) {
             ApplePlaybackValidationOutcomeDto(false, -1, false, "protocol", "ValidationFailed",
                 PlaybackErrorResponseShape.UnexpectedSuccessfulPayload.name, -1)
         } else {
-            ApplePlaybackValidationOutcomeDto(true, contentLength, false, null, null, null, -1,
+            ApplePlaybackValidationOutcomeDto(true, contentLength, validation.supportsByteRanges, null, null, null, -1,
                 validation.container.name)
         }
     } catch (_: Throwable) {
@@ -611,3 +637,5 @@ internal const val UNEXPECTED_BINARY_KIND = "unexpectedBinary"
 internal const val CAPABILITY_UNSUPPORTED_KIND = "capabilityUnsupported"
 
 private val CONTENT_RANGE_PATTERN = Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+)", RegexOption.IGNORE_CASE)
+
+private fun DomainError.wireErrorKind(): String = if (isGatewayFailure) "transport" else applePlaybackErrorKind()

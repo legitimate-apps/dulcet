@@ -714,6 +714,71 @@ class PlaybackQueueControllerTest {
         } finally { fixture.driver.close() }
     }
 
+    @Test fun routeRecoveryKeepsRestoredResumePositionAndPausedStartIntent() {
+        val driver = createTestDriver()
+        try {
+            val database = DulcetDatabaseStore.open(driver).database
+            val positions = PersistentResumePositionStore(database)
+            var identity = 0
+            val controller = PlaybackQueueController(
+                PersistentQueueStore(database),
+                positions,
+                PlaybackIdentitySource { prefix -> "$prefix:${identity++}" },
+            )
+            controller.replaceAndStart(request(listOf("a", "b")))
+            positions.save(ProviderItemId(SERVER.value, "a"), 120.seconds)
+
+            val relaunched = PlaybackQueueController(
+                PersistentQueueStore(database),
+                positions,
+                PlaybackIdentitySource { prefix -> "$prefix:${identity++}" },
+            )
+            relaunched.selectAccount(SERVER.value)
+            val restored = assertNotNull(relaunched.restoreCurrentPaused().startDirective)
+            assertEquals(120.seconds, restored.resumePosition)
+            assertEquals(false, restored.shouldAutoPlay)
+
+            relaunched.recordPlaybackEvent(
+                PlaybackEngineEvent.FailedBeforeStart(restored.attemptId, DomainError.Transport.Unreachable),
+                awaitingRouteRecovery = true,
+            )
+            val retried = assertNotNull(relaunched.retryCurrentForRouteRecovery(shouldAutoPlay = false).startDirective)
+            assertEquals(120.seconds, retried.resumePosition)
+            assertEquals(false, retried.shouldAutoPlay)
+
+            val skipped = relaunched.recordPlaybackEvent(
+                PlaybackEngineEvent.FailedBeforeStart(retried.attemptId, DomainError.Server.Known(70)),
+            )
+            val next = assertNotNull(skipped.startDirective)
+            assertEquals("b", next.itemId.rawId)
+            assertEquals(false, next.shouldAutoPlay)
+        } finally { driver.close() }
+    }
+
+    @Test fun engineTeardownClearsRegisteredPreloadSoRestoredTrackAdvancesAtEnd() {
+        val fixture = fixture()
+        try {
+            val controller = fixture.controller
+            val first = assertNotNull(controller.replaceAndStart(request(listOf("a", "b"))).startDirective)
+            assertNotNull(controller.preloadNext(first.playbackSessionId).preloadDirective)
+
+            controller.recordPlaybackEvent(
+                PlaybackEngineEvent.EngineTornDown(first.attemptId, PlaybackEngineTeardownReason.SystemReclaimed),
+            )
+            assertNull(controller.snapshot().currentSession)
+
+            val restored = assertNotNull(controller.restoreCurrentPaused().startDirective)
+            assertEquals("a", restored.itemId.rawId)
+            controller.recordPlaybackEvent(PlaybackEngineEvent.Ready(restored.attemptId, 180.seconds, PlaybackSeekability.Seekable))
+            controller.recordPlaybackEvent(
+                PlaybackEngineEvent.PlaybackProgressBegan(restored.attemptId, PlaybackWallClockTime(1_788_000_000_000), Duration.ZERO),
+            )
+            val ended = controller.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(restored.attemptId, 180.seconds))
+            val next = assertNotNull(ended.startDirective, "restored track must advance when no preload is in the engine")
+            assertEquals("b", next.itemId.rawId)
+        } finally { fixture.driver.close() }
+    }
+
     private fun fixture(shuffleSeed: Int = 1): Fixture {
         val driver = createTestDriver()
         val database = DulcetDatabaseStore.open(driver).database

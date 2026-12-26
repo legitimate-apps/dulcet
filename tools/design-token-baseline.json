@@ -22,13 +22,13 @@
       "dp": 30
     },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneLibraryDepth.kt": {
-      "dp": 9
+      "dp": 3
     },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneLibraryRoot.kt": {
       "dp": 5
     },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneLibraryVisuals.kt": {
-      "dp": 28
+      "dp": 26
     },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneListenNow.kt": {
       "dp": 12
@@ -134,7 +134,7 @@
       "artwork-size": 1,
       "corner-radius": 2,
       "font-size": 1,
-      "frame": 7,
+      "frame": 6,
       "local-metric": 6,
       "offset": 2,
       "scaled-metric": 1
@@ -223,7 +223,7 @@
       "local-metric": 5
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetSystemAudioControls.swift": {
-      "frame": 3
+      "frame": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetTVForms.swift": {
       "frame": 2,

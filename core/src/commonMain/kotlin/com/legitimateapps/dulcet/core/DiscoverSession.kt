@@ -46,7 +46,7 @@ internal class DiscoverAccount(
         override suspend fun wish(id:String):DiscoverResult<DiscoverWish> = gated({it.canReadWishlist}) {restWishlist.wish(id)}
         override suspend fun apply(mutation:WishMutation):DiscoverResult<WishReceipt> {
             // The outbox is already flushing. Features that are no longer known say nothing about this wish.
-            detect(flushWaiting=false)
+            detectCapabilities(flushWaiting=false)
             if(active() && access.detection!="known") return DiscoverResult.Failed(DiscoverFailure("offline",null,true))
             return gated({when(mutation){
                 is WishMutation.Add -> it.canAddWish
@@ -75,7 +75,7 @@ internal class DiscoverAccount(
     val outbox=WishOutbox(store,wishlistTransport,::gates,::active,{reader.canSend},backoff=backoff,changed=::changed,captureAuthorization=reader::captureRequestAuthorization,
         ping={reader.pingAfterRefusal()?.let(::wishWriteFailure)})
     private fun changed(){clients.toList().forEach {it.publish()}}
-    private suspend fun detect(force:Boolean=false,flushWaiting:Boolean=true) = lock.withLock {
+    private suspend fun detectCapabilities(force:Boolean=false,flushWaiting:Boolean=true) = lock.withLock {
         if(!active()) {changed();return@withLock}
         if(!reader.canSend) return@withLock
         if(!force && extensionRevision==reader.extensionRevision && access.detection=="known") return@withLock
@@ -106,7 +106,7 @@ internal class DiscoverAccount(
     }
     private suspend fun <T> gated(allowed:(DiscoverFeatureAccess)->Boolean,work:suspend ()->DiscoverResult<T>):DiscoverResult<T> {
         val authorized=reader.captureRequestAuthorization()
-        detect()
+        detectCapabilities()
         if(!active() || !authorized()) return failed("identity-changed")
         val gates=gates()
         if(!allowed(gates)) return DiscoverResult.Failed(gates.error ?: DiscoverFailure("unsupported",null,false))
@@ -120,7 +120,7 @@ internal class DiscoverAccount(
     private var cancelledWait=LIBRARY_BUSY_FLOOR
     suspend fun flush(){
         if(store.pendingCount()==0L || !active() || !reader.canSend) return
-        withContext(OutboxRequests) {detect(flushWaiting=false);outbox.flush()}
+        withContext(OutboxRequests) {detectCapabilities(flushWaiting=false);outbox.flush()}
         // A change of route cancels what was on its way. Nobody else sends it again, so ask once more soon.
         if(active() && store.pendingCount()!=0L && "cancelled" in setOf(access.error?.code,outbox.lastError?.code)) {
             reader.retryWishesAfter(cancelledWait)
@@ -219,7 +219,7 @@ internal class DiscoverAccount(
         // What is asked for comes as albums, and the server's list has the albums of songs and artists too.
         private fun newSearch()=DiscoverSearch(scope,discoverTransport,store,backoff,{reader.online},{!closed&&active()},
             {if(access.requestsAvailable) listOf(DiscoverKind.Album) else DiscoverKind.entries}) {text,value ->query=text;groups=value;publish()}
-        private fun newPages()=DiscoverPages(scope,discoverTransport,store,{reader.online},{!closed&&active()},backoff)
+        private fun newPages()=DiscoverPages(scope,discoverTransport,store,{reader.online},{!closed&&active()},backoff,{reader.networkConstrained})
         private var wishlist=newWishlist()
         private var search=newSearch()
         private var pages=newPages()
@@ -262,7 +262,20 @@ internal class DiscoverAccount(
         override fun shelf(id:String,cursor:String?,completion:(DiscoverResult<DiscoverShelfPage>)->Unit)=page(completion){pages.shelf(id,cursor,it)}
         override fun playlists(query:String,cursor:String?,completion:(DiscoverResult<DiscoverPlaylistList>)->Unit)=page(completion){pages.playlists(query,cursor,it)}
         override fun playlist(mbid:String,cursor:String?,completion:(DiscoverResult<DiscoverPlaylist>)->Unit)=page(completion){pages.playlist(mbid,cursor,it)}
+        override fun detect() {
+            reader.checkConfined();if(closed || !active()) return
+            scope.launch { detectCapabilities() }
+        }
         override fun openHome() = loadHome(HomeLoad.Open)
+        override fun closeHome() {
+            reader.checkConfined()
+            visibleHome=false
+            cancelHomeLoads()
+            if(shelves.any {it.loading}) {
+                shelves=shelves.map {it.copy(loading=false)}
+                publish()
+            }
+        }
         override fun refreshHome() = loadHome(HomeLoad.Refresh)
 
         private fun cancelHomeLoads(){
@@ -288,7 +301,7 @@ internal class DiscoverAccount(
                 // Publish the cached answer while capability negotiation or a live read runs.
                 // A prepared Home keeps its loading slots until the live requests are scheduled.
                 if(gates().discoverAvailable) publish()
-                detect()
+                detectCapabilities()
                 if(!current()) return@launch
                 val access=gates()
                 if(!access.canSearch) {
@@ -300,7 +313,7 @@ internal class DiscoverAccount(
                 val cached = cachedShelves()
                 val now = reader.cache.now()
                 val refresh = cached.filter { state ->
-                    load != HomeLoad.Open || (reader.online && (state.error != null || pages.needsHomeRefresh(state.page, now)))
+                    load == HomeLoad.Refresh || (reader.online && (state.error != null || pages.needsHomeRefresh(state.page, now)))
                 }.map { it.id }.toSet()
                 shelves = cached.map { state ->
                     if (state.id in refresh) state.withoutRefreshError().copy(loading = true) else state
@@ -340,7 +353,12 @@ internal class DiscoverAccount(
         override fun refreshWishlist(filter:WishFilter){
             reader.checkConfined();if(closed)return
             this.filter=filter;visibleWishlist=true
-            refreshing?.cancel();refreshing=scope.launch {detect();if(!closed)wishlist.refresh(filter)}
+            refreshing?.cancel();refreshing=scope.launch {detectCapabilities();if(!closed)wishlist.refresh(filter)}
+        }
+        override fun closeWishlist() {
+            reader.checkConfined()
+            visibleWishlist=false
+            refreshing?.cancel();refreshing=null
         }
         override fun add(item:DiscoverItem,source:WishSource,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion,{it.canAddWish}){outbox.enqueueAdd(item,source)}
         override fun remove(rowKey:String,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion,{it.canRemoveWish}){outbox.enqueueRemove(rowKey)}
@@ -353,7 +371,7 @@ internal class DiscoverAccount(
             operation.job=scope.launch {
                 try {
                     // Saved at once when the last known answer allows it; the server may not answer for a while.
-                    if(!allowed(gates())) detect()
+                    if(!allowed(gates())) detectCapabilities()
                     operation.finish(if(active() && authorized())work() else failed("identity-changed"))
                     if(active() && authorized()) scope.launch {flush()}
                 } catch(cancelled:CancellationException){operation.cancel()}
@@ -371,9 +389,11 @@ internal class DiscoverAccount(
                 if(query.isNotEmpty() && (unresolved || access.discoverAvailable)) {
                     if(renewed)search.setQuery(query) else search.revalidate()
                 }
+                val wasRenewed = renewed
                 renewed=false
                 if(visibleWishlist && (unresolved || access.wishlistAvailable))refreshWishlist(filter)
-                if(visibleHome && (unresolved || access.discoverAvailable))loadHome(HomeLoad.Reconnect)
+                if(visibleHome && (unresolved || access.discoverAvailable))loadHome(if (wasRenewed) HomeLoad.Refresh else HomeLoad.Reconnect)
+                else if(unresolved && listeners.isNotEmpty()) detect()
             }else {
                 if(!active()) {
                     retireRequests()

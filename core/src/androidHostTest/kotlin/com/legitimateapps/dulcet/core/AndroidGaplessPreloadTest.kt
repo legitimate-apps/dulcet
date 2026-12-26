@@ -206,6 +206,12 @@ class AndroidGaplessPreloadTest {
                     }
                     assertTrue(f.exo().bufferedPosition < f.exo().duration, "s1 must be only partly loaded")
                     server.rejectNew = true; s2Tail.countDown(); c.setNetworkAvailable(false); c.seek(180_000L)
+                    awaitUntil(15_000L, { "idx=${c.state.value.currentIndex} dl=${c.state.value.playingDownload} play=${c.state.value.playWhenReady} phase=${c.state.value.phase} exo=${f.exo().playbackState} err=${c.state.value.error}" }) {
+                        c.state.value.currentIndex == 0 && c.state.value.phase == "Buffering" &&
+                            c.state.value.playWhenReady && f.exo().playbackState == Player.STATE_IDLE
+                    }
+                    assertEquals(0, c.state.value.currentIndex); assertNull(c.state.value.error)
+                    c.next()
                     awaitUntil(15_000L, { "idx=${c.state.value.currentIndex} dl=${c.state.value.playingDownload} play=${c.state.value.playWhenReady} phase=${c.state.value.phase} err=${c.state.value.error}" }) {
                         c.state.value.currentIndex == 2 && c.state.value.playingDownload && c.state.value.playWhenReady
                     }

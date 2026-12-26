@@ -1,6 +1,8 @@
 package com.legitimateapps.dulcet.library
 
 import android.content.Context
+import com.legitimateapps.dulcet.AccountEnrollment
+import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.LinkProperties
@@ -92,16 +94,23 @@ public class LibrarySession internal constructor(
     private val reader: AndroidLibraryReader,
     private val connectivity: ConnectivityManager?,
     private val savedAccountId: String? = null,
+    private val streamingOwner: StreamingServicesOwner? = null,
+    private val retryEnrollment: () -> Unit = {},
 ) : AutoCloseable {
     /**
      * [foreground]: whether the host is in the foreground now ([hostInForeground]), for the process's
      * reader if this creates it. [start] and [stop] report every change after that.
      * [restoredAccount]: paints a saved account from the device before [start] reconnects it.
      */
-    public constructor(context: Context, account: SearchAccount, foreground: Boolean, restoredAccount: Boolean = false) : this(
+    public constructor(context: Context, account: SearchAccount, foreground: Boolean, restoredAccount: Boolean = false,
+        streamingOwner: StreamingServicesOwner? = null) : this(
         AndroidLibraryReader.forAccount(context, account.toReaderAccount(), foreground),
         context.applicationContext.getSystemService(ConnectivityManager::class.java),
         account.providerInstanceId.takeIf { restoredAccount },
+        streamingOwner,
+        AndroidAccountCredentialStore(context.applicationContext).let { store ->
+            { AccountEnrollment.retry(store, account.providerInstanceId) }
+        },
     )
 
     private val mutableDepth = MutableStateFlow<com.legitimateapps.dulcet.core.LibraryDepthState?>(null)
@@ -287,11 +296,12 @@ public class LibrarySession internal constructor(
     /** The Radio page (spec §29.4), read through this session's reader. Closed with this session. */
     public val radio: RadioSession get() = radioSession ?: RadioSession(reader).also { radioSession = it }
 
-    private var streamingSession: StreamingServicesSession? = null
+    private val streaming = streamingOwner ?: StreamingServicesOwner()
+    private val refreshRadio: () -> Unit = { radioSession?.refresh(online = true) }
+    init { streaming.attach(reader, refreshRadio) }
 
-    /** The person's streaming services (spec §29.11). Closed with this session. */
-    public val streamingServices: StreamingServicesSession
-        get() = streamingSession ?: StreamingServicesSession(reader) { radioSession?.refresh(online = true) }.also { streamingSession = it }
+    /** The person's streaming services (spec §29.11). */
+    public val streamingServices: StreamingServicesSession get() = streaming.services()
 
     internal val isClosed: Boolean get() = closed
 
@@ -322,6 +332,7 @@ public class LibrarySession internal constructor(
     }
 
     private val reconnectRegistration = reader.observeReconnect { outcome ->
+        if (!closed && started && outcome.epochRead && lastReport != false) retryEnrollment()
         // Explicit reconnect callers already observe their own answers. Reader-owned retries must
         // also update a cold player with no library windows, while respecting the latest network hint.
         if (!closed && started && (connectionState.value.readerOffline() || outcome.error.meansUnreachable()) && !awaitingReconnect &&
@@ -337,7 +348,7 @@ public class LibrarySession internal constructor(
             // epoch never covers (§16.11), so a list read live earlier in this session no longer
             // says what the server holds: the next favourites list opened reads it again.
             if (outcome.field == AndroidLibraryChangeField.Favourite &&
-                (outcome is AndroidLibraryChangeOutcome.Saved || outcome is AndroidLibraryChangeOutcome.Superseded)) {
+                ((outcome is AndroidLibraryChangeOutcome.Saved && outcome.sent) || outcome is AndroidLibraryChangeOutcome.Superseded)) {
                 favouritesGeneration += 1
             }
             latestOutcomes.update { it + (LibraryOutcomeKey(outcome.target, outcome.field) to outcome) }
@@ -388,6 +399,8 @@ public class LibrarySession internal constructor(
     public fun openSongs(sort: String = "title", filter: String = ""): LibrarySurface = openSurface("songs:$sort:$filter") { reader.openWindow(AndroidLibraryQuery.Songs(sort, filter), it) }
     public fun openShuffleSongs(): LibrarySurface = openSurface("shuffleSongs") { reader.openWindow(AndroidLibraryQuery.ShuffleSongs, it) }
     public fun openDownloaded(): LibrarySurface = openSurface("downloaded") { reader.openWindow(AndroidLibraryQuery.Downloaded, it) }
+    public fun openDownloadedAlbums(): LibrarySurface = openSurface("downloadedAlbums") { reader.openWindow(AndroidLibraryQuery.DownloadedAlbums, it) }
+    public fun openDownloadedArtists(): LibrarySurface = openSurface("downloadedArtists") { reader.openWindow(AndroidLibraryQuery.DownloadedArtists, it) }
     public fun openPinned(): LibrarySurface = openSurface("pinned") { reader.openWindow(AndroidLibraryQuery.Pinned, it) }
     public fun openArtistTopSongs(rawId: String): LibrarySurface = openSurface("artistTopSongs:$rawId") {
         reader.openWindow(AndroidLibraryQuery.ArtistTopSongs(rawId), it)
@@ -441,9 +454,11 @@ public class LibrarySession internal constructor(
     public fun openPlaylist(rawId: String): LibrarySurface =
         openSurface("playlist:$rawId") { listener -> reader.openWindow(AndroidLibraryQuery.Playlist(rawId), listener) }
 
-    /** One album's detail. The caller closes it when the screen goes. */
-    public fun openAlbum(rawId: String): LibrarySurface =
-        openSurface("album:$rawId") { listener -> reader.openWindow(AndroidLibraryQuery.Album(rawId), listener) }
+    /** One album's detail. With [downloadedOnly], only the songs downloaded on this device. The caller closes it when the screen goes. */
+    public fun openAlbum(rawId: String, downloadedOnly: Boolean = false): LibrarySurface =
+        openSurface(if (downloadedOnly) "downloadedAlbum:$rawId" else "album:$rawId") { listener ->
+            reader.openWindow(AndroidLibraryQuery.Album(rawId, downloadedOnly), listener)
+        }
 
     /** One artist's detail: the artist and their albums. The caller closes it when the screen goes. */
     public fun openArtist(rawId: String): LibrarySurface =
@@ -688,7 +703,8 @@ public class LibrarySession internal constructor(
         myLibrarySession?.close()
         discoverWishlistSession?.close()
         radioSession?.close()
-        streamingSession?.close()
+        if (streamingOwner == null) streaming.close()
+        else if (streaming.radioChanged === refreshRadio) streaming.radioChanged = null
         outcomeRegistration.close()
         playlistRegistration.close()
         playlistQuestions.close()
@@ -705,8 +721,8 @@ public class LibrarySession internal constructor(
     /** The default network last reported, so registering (which replays it) is not a change. */
     private var defaultNetwork: Network? = null
 
-    private var routeCapabilities: Pair<Network, NetworkCapabilities>? = null
-    private var routeLink: Pair<Network, LinkProperties>? = null
+    private var routeCapabilities: Pair<Network, List<Boolean>>? = null
+    private var routeLink: Pair<Network, List<Any?>>? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -734,7 +750,7 @@ public class LibrarySession internal constructor(
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            val next = network to NetworkCapabilities(capabilities)
+            val next = network to capabilities.way()
             if (routeCapabilities != next) {
                 routeCapabilities = next
                 ConnectionNetworkEvents.topologyChanged()
@@ -743,7 +759,7 @@ public class LibrarySession internal constructor(
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            val next = network to linkProperties
+            val next = network to linkProperties.way()
             if (routeLink != next) {
                 routeLink = next
                 ConnectionNetworkEvents.topologyChanged()
@@ -967,11 +983,16 @@ public class LibrarySession internal constructor(
             //   it, with the flush and the epoch read a fresh reader has not had; after the reader's
             //   own retry that is one sequence more than needed (the epoch read, and the visible
             //   screen if it is due), because the facade cannot tell the two apart.
+            // - Failed with the reader still reading: one question went wrong, and the content says the
+            //   server answers again. A refused sign-in stands: an answer already under way doesn't end it.
             // In the background nothing is read (§16.11), and start() reconnects on return.
             if (started && publication.freshness == AndroidLibraryFreshness.Live) {
                 when (val state = connectionState.value) {
                     is LibraryConnectionState.Offline -> setConnection(LibraryConnectionState.Online(serverReportsNoEpoch))
-                    is LibraryConnectionState.Failed -> if (state.readerOffline) reconnect()
+                    is LibraryConnectionState.Failed -> when {
+                        state.readerOffline -> reconnect()
+                        state.isReading -> setConnection(LibraryConnectionState.Online(serverReportsNoEpoch))
+                    }
                     else -> Unit
                 }
             }
@@ -1050,6 +1071,8 @@ public class LibrarySurface internal constructor(
 
     public fun refresh(): Unit = window.refresh()
 
+    public fun jumpToLetter(letter: String): Unit = window.jumpToLetter(letter)
+
     public fun close() {
         window.close()
         onClose(this)
@@ -1089,6 +1112,11 @@ public sealed interface LibraryConnectionState {
      */
     public data object Closed : LibraryConnectionState
 }
+
+/** Whether the server is asked now: also after a reconnect that went wrong in one question only, never after a refused sign-in. */
+public val LibraryConnectionState.isReading: Boolean
+    get() = this is LibraryConnectionState.Online ||
+        this is LibraryConnectionState.Failed && !readerOffline && error !is DomainError.Auth
 
 /** Whether the reader reads nothing now, and only a reconnect changes that. */
 internal fun LibraryConnectionState.readerOffline(): Boolean =
@@ -1245,6 +1273,8 @@ public fun AndroidLibraryItem.Track.toTrack(providerInstanceId: String, album: A
         artworkKey = artworkKey ?: album?.artworkKey,
         albumRawId = albumRawId ?: album?.rawId,
         artistRawId = artistRawId,
+        trackGainDb = trackGainDb,
+        trackPeak = trackPeak,
     )
 }
 

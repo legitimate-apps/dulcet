@@ -116,7 +116,7 @@ class LibrarySearchSessionTest {
 
     /** Opens the alphabetical grid once so the cache holds albums 0000..0099 and their epoch. */
     private suspend fun TestScope.primed(env: SessionEnv): LibraryReaderSession {
-        val session = env.session()
+        val session = env.session(config = LibraryReaderConfig(lookAheadMaxPerViewport = 0, monotonic = testScheduler.timeSource))
         session.reader.connect()
         session.reader.open(grid) {}.also { advanceUntilIdle() }.close()
         assertEquals(100L, env.cache().counts().albums, "fixture: the grid's first page is what this device has seen")

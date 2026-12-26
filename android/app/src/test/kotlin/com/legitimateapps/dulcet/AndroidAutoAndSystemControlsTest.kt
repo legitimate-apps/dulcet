@@ -13,6 +13,9 @@ import androidx.media3.session.SessionError
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.playback.*
 import com.legitimateapps.dulcet.search.conformance.HostCredentialCipher
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.settleOnMain
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,10 +52,7 @@ class AndroidAutoAndSystemControlsTest {
     @After fun tearDown() {
         runCatching { browser?.release() }; browser = null
         runCatching { serviceController?.destroy() }; serviceController = null
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (!closed && System.nanoTime() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        closeLibraryReader(timeoutMillis = 30_000)
         server.close()
         SystemArtworkProvider.clearAccount()
         context.deleteDatabase("dulcet.db")
@@ -74,13 +74,7 @@ class AndroidAutoAndSystemControlsTest {
 
     /** The app's clock moves by [stepMs] in 10 real ms: no faster than real, or the app gives up on a slow machine's server. */
     private fun await(what: String, timeoutMs: Long = 15_000L, stepMs: Long = 10L, done: () -> Boolean) {
-        val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (System.nanoTime() < end) {
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(stepMs))
-            if (runCatching(done).getOrDefault(false)) return
-            Thread.sleep(10)
-        }
-        throw AssertionError("Timed out waiting for $what")
+        waitOnMain(what, timeoutMillis = timeoutMs, advanceMainByMillis = stepMs, condition = done)
     }
 
     @Test fun silentServerStillReturnsAnErrorToTheCar() {
@@ -168,7 +162,7 @@ class AndroidAutoAndSystemControlsTest {
         val first = client.getChildren(SystemMediaLibrary.ALBUMS, 0, 100, null)
         await("first albums") { first.isDone }
         val more1 = assertNotNull(first.get().value).last().mediaId
-        repeat(25) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40)); Thread.sleep(15) }
+        settleOnMain(375, advanceMainByMillis = 40, pollMillis = 15)
         assertTrue(notifications <= 1, "expected at most one initial-contact refresh, got $notifications")
         val second = client.getChildren(SystemMediaLibrary.ALBUMS, 0, 100, null)
         await("second albums") { second.isDone }
@@ -206,7 +200,7 @@ class AndroidAutoAndSystemControlsTest {
         await("offline library") { offline.isDone }
         reader.setOnline(true)
         await("reader online") { reader.isServerReachable }
-        repeat(20) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40)); Thread.sleep(10) }
+        settleOnMain(200, advanceMainByMillis = 40, pollMillis = 10)
         assertEquals(1, notifications)
     }
 }

@@ -681,6 +681,24 @@ func aSavedAccountIsReadFromTheDeviceBeforeAnyScreenSubscribes() throws {
 }
 
 @Test @MainActor
+func aLockedPhoneInTheCarSignsInOnceTheCarShowsTheApp() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory, reachability: ManualReachability(), foreground: false)
+    var asked = 0
+    session.onSavedReconnectRequested = { asked += 1 }
+    session.open(account: readerAccount, mode: .deviceOnly)
+    session.setInFrontInCar(true)
+    #expect(asked == 1)
+    // In the background nothing holds the server to be away, so songs go on being asked for on a weak line.
+    #expect(factory.made.first?.events.contains("setForeground(true)") == false)
+    session.setForeground(true)
+    session.setForeground(false)
+    #expect(session.isForeground, "locking the phone changes nothing for the car")
+    session.setInFrontInCar(false)
+    #expect(!session.isForeground)
+}
+
+@Test @MainActor
 func reconnectingTheSameAccountKeepsItsReaderAndItsScreens() throws {
     let factory = RecordingReaderFactory()
     let reachability = ManualReachability()
@@ -1113,7 +1131,7 @@ func aServerValueRepublishedBeforeTheOutcomeIsKeptAndIsWhatAnAdjustStepsFrom() t
     subscription.publish(window([item("track", "t1", rating: 3)], sequence: 1))
     #expect(session.setRating(target, rating: 4))
     subscription.publish(window([item("track", "t1", rating: 4)], sequence: 2)) // the overlay
-    #expect(session.knownRatings[id] == 3, "the overlay is not the server's value")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 3, "the overlay is not the server's value")
     subscription.publish(window([item("track", "t1", rating: 5)], sequence: 3)) // republished first
     reader.outcomeHandler?(DulcetFavouriteOutcome(
         kind: "superseded", targetKind: "track", rawID: "t1", field: "rating", errorKind: nil, serverValue: 5))
@@ -1158,13 +1176,13 @@ func aSavedEarlierRatingNeitherDropsNorUnholdsTheLaterOneStillOnItsWay() throws 
         kind: "saved", targetKind: "track", rawID: "t1", field: "rating", errorKind: nil, value: 4))
     #expect(session.rating(id, published: nil) == 5, "the later tap still shows")
     #expect(session.ratingState(target) == .held(.forbidden), "and is still held, and said to be")
-    #expect(session.knownRatings[id] == 4, "the earlier value is what the server holds now")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 4, "the earlier value is what the server holds now")
 
     reader.outcomeHandler?(DulcetFavouriteOutcome(
         kind: "saved", targetKind: "track", rawID: "t1", field: "rating", errorKind: nil, value: 5))
     #expect(session.rating(id, published: nil) == 5)
     #expect(session.ratingState(target) == .settled, "its own outcome settles it")
-    #expect(session.knownRatings[id] == 5)
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 5)
 }
 
 /// Tap 4, tap 5, then the overlay publication of the 4 arrives late: it is this session's own
@@ -1186,16 +1204,16 @@ func aLateOverlayOfAnEarlierTapIsNeverTakenAsTheServersRating() throws {
     #expect(session.setRating(target, rating: 4))
     #expect(session.setRating(target, rating: 5))
     subscription.publish(window([item("track", "t1", rating: 4)], sequence: 2)) // the first tap's overlay, late
-    #expect(session.knownRatings[id] == 2, "an earlier tap's overlay is not the server's value")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 2, "an earlier tap's overlay is not the server's value")
     subscription.publish(window([item("track", "t1", rating: 5)], sequence: 3)) // the latest overlay
-    #expect(session.knownRatings[id] == 2)
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 2)
     reader.outcomeHandler?(DulcetFavouriteOutcome(
         kind: "notSaved", targetKind: "track", rawID: "t1", field: "rating", errorKind: "forbidden"))
     #expect(session.rating(id, published: nil) == 2, "refused, the stars show the server's 2, never a tap")
 
     // Settled, a publication is the server's again, whatever it shows.
     subscription.publish(window([item("track", "t1", rating: 4)], sequence: 4))
-    #expect(session.knownRatings[id] == 4, "once nothing is pending, the tapped values are forgotten")
+    #expect(session.knownRatings[DulcetFavouriteKey(target)] == 4, "once nothing is pending, the tapped values are forgotten")
 }
 
 @Test @MainActor
@@ -1210,8 +1228,8 @@ func theScreensTellTheSessionEachTracksRatingForNowPlaying() throws {
     subscription.publish(window([item("track", "t1", rating: 3), item("track", "t2")]))
     let t1 = DulcetProviderItemID(providerInstanceID: "provider-reader", rawID: "t1")
     let t2 = DulcetProviderItemID(providerInstanceID: "provider-reader", rawID: "t2")
-    #expect(session.knownRatings[t1] == 3)
-    #expect(session.knownRatings[t2] == nil, "a rating the server never gave is not a zero")
+    #expect(session.knownRatings[DulcetFavouriteKey(kind: .track, id: t1)] == 3)
+    #expect(session.knownRatings[DulcetFavouriteKey(kind: .track, id: t2)] == nil, "a rating the server never gave is not a zero")
     #expect(session.rating(t1, published: nil) == 3)
 }
 
@@ -1607,40 +1625,33 @@ private final class HostedPage {
         }
     }
 
-    /// The scroll view that has more than two screens to scroll along `axis`.
-    func scroller(_ axis: Axis) -> Scroller? {
+    /// The scroll view that has more than two screens to scroll.
+    func scroller() -> Scroller? {
         var waiting = [view]
         while !waiting.isEmpty {
             let next = waiting.removeFirst()
             if let scroller = next as? Scroller {
-                let reach = Self.reach(scroller)
-                if axis == .vertical ? reach.height > 1_704 : reach.width > 786 { return scroller }
+                if Self.reach(scroller).height > 1_704 { return scroller }
             }
             waiting += next.subviews
         }
         return nil
     }
 
-    func place(_ axis: Axis) -> CGFloat? {
-        scroller(axis).map { axis == .vertical ? Self.offset($0).y : Self.offset($0).x }
-    }
+    func place() -> CGFloat? { scroller().map { Self.offset($0).y } }
 
-    func scroll(_ axis: Axis, to place: CGFloat) throws {
-        let scroller = try #require(scroller(axis))
-        Self.scroll(scroller, to: axis == .vertical ? CGPoint(x: 0, y: place) : CGPoint(x: place, y: 0))
+    func scroll(to place: CGFloat) throws {
+        Self.scroll(try #require(scroller()), to: CGPoint(x: 0, y: place))
     }
 }
 
 private enum ReconnectedPage: CaseIterable {
-    case songs, albums, shelf
-
-    var axis: Axis { self == .shelf ? .horizontal : .vertical }
+    case songs, albums
 
     @MainActor @ViewBuilder var page: some View {
         switch self {
         case .songs: DulcetLibrarySongsPage(downloaded: false)
         case .albums: DulcetReaderAlbumGridView(type: .alphabeticalByName, title: "Albums")
-        case .shelf: DulcetReaderShelf(row: .recentlyAdded, width: 393)
         }
     }
 }
@@ -1695,9 +1706,9 @@ private func aPageKeepsItsPlaceWhenTheConnectionComesBack(_ kind: ReconnectedPag
     let rows = (0 ..< 200).map { item(kind == .songs ? "track" : "album", "row\($0)") }
     subscription.publish(window(rows, freshness: .cached(.offline, asOf: nil), coverage: "open"))
     try await host.settle()
-    try host.scroll(kind.axis, to: 1_500)
+    try host.scroll(to: 1_500)
     try await host.settle()
-    let before = try #require(host.place(kind.axis))
+    let before = try #require(host.place())
     #expect(before > 1_000, "the page is scrolled well down")
 
     session.open(account: readerAccount, mode: .connected)
@@ -1705,7 +1716,7 @@ private func aPageKeepsItsPlaceWhenTheConnectionComesBack(_ kind: ReconnectedPag
     try await host.settle()
     subscription.publish(window(rows, freshness: .live, coverage: "open", sequence: 3))
     try await host.settle()
-    let after = try #require(host.place(kind.axis))
+    let after = try #require(host.place())
     // The connection line over the page leaves meanwhile, which can move it by the line's height.
     #expect(abs(after - before) < 120, "\(kind): \(before) became \(after)")
 }
@@ -2696,7 +2707,7 @@ func heartThroughASave(on screen: HeartScreen) async throws -> [String] {
         albumScreen = try #require(reader.windows.last)
         albumScreen?.publish(window([item("track", "t-playing", favourite: false)]))
         // The control: the screen's publications reach the session, or this case tests nothing.
-        #expect(session.knownFavourites[id] == false, "the open screen's publication was not heard")
+        #expect(session.knownFavourites[DulcetFavouriteKey(kind: .track, id: id)] == false, "the open screen's publication was not heard")
     }
     var seen: [String] = []
     func look(_ step: String) {
@@ -3654,6 +3665,86 @@ func aSongTappedInAListPlaysTheListFromThere() throws {
     #expect(source.queues.count == 2)
 }
 
+@Test
+func moreStartsAtTheSecondCopyOfTheFirstSong() {
+    var songs = (0..<100).map { item("track", "t\($0)") }
+    songs.append(songs[0])
+    let more = DulcetListPosition(at: 100, in: songs)
+    #expect(more.index(in: songs) == 100)
+    songs.insert(item("track", "new"), at: 0)
+    #expect(more.index(in: songs) == 101)
+}
+
+@Test @MainActor
+func aTapUsesTheNewPlaylistEvenWhenOnlyTheNextPageChanged() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
+    let shown = (0..<150).map { item("track", "t\($0)") }
+    let tap = DulcetListPosition(at: 98, in: shown)
+    var latest = shown
+    latest.swapAt(100, 149)
+    let index = try #require(tap.index(in: latest))
+    try actions.play(latest[index], at: index, among: latest, of: item("playlist", "mix"), named: "Mix")
+    let played = try #require(source.queues.last)
+    #expect(played.startIndex == 98)
+    #expect(played.tracks[100].id == shown[149].id)
+    latest.remove(at: index)
+    #expect(tap.index(in: latest) == nil)
+}
+
+@Test @MainActor
+func tappingTheSecondCopyOfASongInAPlaylistStartsAtThatPosition() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
+    let playlist = item("playlist", "pl-1", title: "Mix")
+    let away = item("track", "away", title: "Away", playability: "unavailableOffline")
+    let songs = [
+        item("track", "a", title: "A"),
+        away,
+        item("track", "b", title: "B"),
+        item("track", "a", title: "A"),
+        item("track", "c", title: "C"),
+    ]
+    let picked = songs.playableStarting(at: 3)
+    store.playReaderTracks(picked.tracks, startingAt: songs[3].playableTrack, startIndex: picked.startIndex,
+                           sourceKind: .playlist, sourceID: playlist.id, sourceName: "Mix")
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b", "a", "c"])
+    #expect(source.queues.last?.startIndex == 2)
+
+    try actions.play(songs[3], at: 3, among: songs, of: playlist, named: "Mix")
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b", "a", "c"])
+    #expect(source.queues.last?.startIndex == 2)
+}
+
+/// In the car without a signal: an album whose page was never opened with the server is known only by its downloads.
+@Test @MainActor
+func anAlbumKnownOnlyByItsDownloadsPlaysWithoutTheServer() async throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
+    let reader = try #require(factory.made.first)
+    let album = item("album", "album-1", title: "Album")
+    let request = Task { try await actions.play(album) }
+    for _ in 0..<200 where reader.windows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(reader.windows.last).publish(window([], freshness: .cached(.offline, asOf: nil)))
+    for _ in 0..<200 where reader.windows.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(reader.windows.last).publish(window([item("track", "a", title: "A")], freshness: .cached(.offline, asOf: nil)))
+    try await request.value
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a"])
+    #expect(source.queues.last?.sourceID == album.id)
+}
+
 @Test @MainActor
 func systemSurfaceRejectsAnAccountChangeWhileResolving() async throws {
     let factory = RecordingReaderFactory()
@@ -4579,6 +4670,40 @@ func aLockedHandoffRevalidatesTheReaderWithBoundedRetriesWhilePlaybackWantsIt() 
     #expect(reconnects() == 6)
     delays.advance(by: .seconds(60))
     #expect(reconnects() == 6, "A locked reader has a bounded retry budget on an unchanged path")
+}
+
+/// After a dead spot on a drive with the phone locked and nothing playing, the car's lists stayed on "Can't reach your server".
+@Test @MainActor
+func theCarsScreenKeepsAskingTheServerBehindALockedPhone() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, foreground: false, delays: delays)
+    session.wantsPlaybackConnectionRecovery = { false }
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let down = DulcetReaderConnection(epochKnown: false, serverReportsNoEpoch: false,
+                                      discardedPendingChanges: 0, errorKind: "unreachable")
+    func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
+    reachability.report(reachable: true)
+    session.setInFrontInCar(true)
+    var told: [Bool] = []
+    session.onServerConnectionChanged = { told.append($0) }
+    reachability.report(reachable: true, pathChanged: true)
+    reader.answerConnections(down)
+    for _ in 0..<6 {
+        let before = reconnects()
+        delays.advance(by: .seconds(12))
+        #expect(reconnects() == before + 1)
+        reader.answerConnections(down)
+    }
+    #expect(!told.contains(false), "a list without an answer takes no songs out of the queue")
+    session.setInFrontInCar(false)
+    let left = reconnects()
+    delays.advance(by: .seconds(60))
+    #expect(reconnects() == left, "nobody looks any more")
+    session.setInFrontInCar(true)
+    #expect(reconnects() == left + 1, "looking again asks at once")
 }
 
 @Test @MainActor

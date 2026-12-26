@@ -264,7 +264,7 @@ public fun Resources.errorPhrase(error: DomainError): String = getString(
     when (error) {
         DomainError.Transport.Unreachable, DomainError.Transport.Cancelled -> R.string.library_error_unreachable
         DomainError.Transport.Timeout -> R.string.library_error_timeout
-        DomainError.Protocol.ServerIdentityChanged -> R.string.account_identity_changed_message
+        DomainError.Protocol.ServerIdentityChanged -> R.string.library_error_other_server
         DomainError.Auth.InvalidCredentials -> R.string.library_error_credentials
         DomainError.Auth.DeviceRemoved -> R.string.library_error_removed
         DomainError.Auth.Forbidden -> R.string.library_error_forbidden

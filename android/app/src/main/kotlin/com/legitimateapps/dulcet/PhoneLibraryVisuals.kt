@@ -614,12 +614,14 @@ internal fun AlbumCardVisual(
 @Composable
 internal fun CardMoreButton(onClick: () -> Unit, tag: String, label: String, modifier: Modifier = Modifier) {
     IconButton(onClick, modifier.testTag(tag)) {
-        Box(Modifier.size(32.dp).background(MaterialTheme.colorScheme.surface, CircleShape)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
-            contentAlignment = Alignment.Center) {
-            Icon(DulcetIcons.MoreVert, label, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
-        }
+        CoverDisc { Icon(DulcetIcons.MoreVert, label, Modifier.size(DulcetSizes.coverMark), tint = MaterialTheme.colorScheme.onSurface) }
     }
+}
+
+@Composable
+internal fun CoverDisc(mark: @Composable () -> Unit) {
+    Box(Modifier.size(DulcetSizes.coverDisc).background(MaterialTheme.colorScheme.surface, CircleShape)
+        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape), contentAlignment = Alignment.Center) { mark() }
 }
 
 /** What a media row's reserved status box shows: the song is playing, or it is on this device. */

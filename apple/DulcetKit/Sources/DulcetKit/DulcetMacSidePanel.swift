@@ -208,8 +208,12 @@ private struct DulcetMacSidePanelMenuItems: View {
     }
 
     private func item(_ panel: DulcetMacSidePanel) -> some View {
-        Button(store.sidePanel == panel ? panel.hideTitle : panel.showTitle) { store.toggleSidePanel(panel) }
-            .disabled(!store.readerOwnsLibrary || store.selectedDestination == .nowPlaying)
+        // The player has a queue and lyrics of its own, and the keys are for those while it shows.
+        let isPlayer = store.selectedDestination == .nowPlaying
+        return Button((isPlayer ? store.playerPanel : store.sidePanel) == panel ? panel.hideTitle : panel.showTitle) {
+            if isPlayer { store.askedPlayerPanel = panel } else { store.toggleSidePanel(panel) }
+        }
+        .disabled(!store.readerOwnsLibrary || isPlayer && store.snapshot.nowPlaying == nil)
     }
 }
 #endif

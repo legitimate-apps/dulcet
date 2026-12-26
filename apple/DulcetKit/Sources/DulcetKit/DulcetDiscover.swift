@@ -354,7 +354,9 @@ public struct DulcetWishEnqueued: Sendable, Hashable {
 }
 @MainActor public protocol DulcetDiscoverReading: AnyObject {
     func observe(_ listener: @escaping @MainActor (DulcetDiscoverPublication) -> Void) -> any DulcetLibraryReaderCancellable
+    func detect()
     func openHome()
+    func closeHome()
     func refreshHome()
     @discardableResult func shelf(id: String, cursor: String?, completion: @escaping @MainActor (Result<DulcetDiscoverShelfPage, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable
     @discardableResult func playlists(query: String, cursor: String?, completion: @escaping @MainActor (Result<DulcetDiscoverPlaylistList, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable
@@ -371,8 +373,17 @@ public struct DulcetWishEnqueued: Sendable, Hashable {
     @discardableResult func add(item: DulcetDiscoverItem, source: DulcetWishSource, completion: @escaping @MainActor (Result<DulcetWishEnqueued, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable
     @discardableResult func remove(rowKey: String, completion: @escaping @MainActor (Result<DulcetWishEnqueued, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable
     @discardableResult func reject(item: DulcetDiscoverItem, libraryItem: DulcetDiscoverLibraryRef, wishId: String?, completion: @escaping @MainActor (Result<DulcetWishEnqueued, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable
+    func openWishlist()
     func refreshWishlist(_ filter: DulcetWishFilter)
+    func closeWishlist()
     func close()
+}
+
+public extension DulcetDiscoverReading {
+    func detect() {}
+    func closeHome() {}
+    func openWishlist() {}
+    func closeWishlist() {}
 }
 
 /// A delivery fence shared by the adapter's callbacks and returned cancellation handles.

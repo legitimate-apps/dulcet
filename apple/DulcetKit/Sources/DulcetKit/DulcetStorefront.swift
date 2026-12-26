@@ -718,7 +718,8 @@ private struct DulcetShelfSongRow: View {
 
     private func play(_ track: DulcetTrack) {
         store.playReaderTracks(window.playableTracks, startingAt: track,
-            sourceKind: .library, sourceID: nil, sourceName: shelf.title)
+            sourceKind: .library, sourceID: nil,
+            sourceName: DulcetListenNowPicks.mixTitle(shelf, tracks: window.items))
     }
 }
 

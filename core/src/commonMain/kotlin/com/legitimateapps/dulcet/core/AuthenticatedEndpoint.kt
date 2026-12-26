@@ -16,6 +16,7 @@ import io.ktor.http.URLBuilder
 import io.ktor.http.contentType
 import io.ktor.utils.io.readAvailable
 import io.ktor.util.AttributeKey
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,6 +49,8 @@ internal data class AuthenticatedEndpointResponseHeaders(
     val totalCount: String? = null,
     /** `Cache-Control`, read only by cover art to learn how long the server says an image stays current. */
     val cacheControl: String? = null,
+    /** Strong `ETag` for `If-Range` continuation on original streams. */
+    val etag: String? = null,
 )
 
 private data class AuthenticatedEndpointHttpSnapshot(
@@ -98,6 +101,8 @@ internal data class AuthenticatedEndpointPreparedRequest(
     val routeAttemptGeneration: Long? = null,
     /** The `Authorization` header of a device's own key. It goes to this address, never on to another host. */
     val authorization: String? = null,
+    /** The network on which the saved address said who it is; null where nobody had to ask. */
+    val askedOn: Long? = null,
 ) {
     override fun toString(): String = "AuthenticatedEndpointPreparedRequest(<redacted>)"
 }
@@ -112,7 +117,7 @@ internal class AuthenticatedEndpointClient(
     private val operationName: String,
     saltSource: SaltSource? = null,
     private val logSink: LogSink? = null,
-    hostResolver: HostResolver = systemHostResolver(),
+    private val hostResolver: HostResolver = systemHostResolver(),
     private val clientTransport: AccountClientTransport = AccountClientTransport.Default(),
     /** Explicit user-chosen enrollment bootstrap must not consult a previous route selection. */
     private val useEnrolledRoute: Boolean = true,
@@ -121,24 +126,26 @@ internal class AuthenticatedEndpointClient(
     private val deviceKey = DeviceKey.of(credentials.password)
     private val localHttpPolicy = LocalHttpConnectionPolicy(hostResolver)
     /**
-     * The client of the ordinary requests, a new one after every [ConnectionNetworkEvents] change of topology. An old one
+     * The client of the ordinary requests, a new one whenever [ConnectionNetworkEvents.connections] moves. An old one
      * can't be told to leave its connections: over HTTP/2 every request shares a single one, and neither
      * `URLSession.flush` nor `reset` gives it up (OBSERVED 2026-12-25), nor does OkHttp while a request is still on it.
      */
-    private class Ordinary(val client: HttpClient, val topology: Long) { var requests = 0; var isRetired = false }
+    private class Ordinary(val client: HttpClient, val connections: Long) { var requests = 0; var isRetired = false }
     private val ordinaryLock = Mutex()
-    private var ordinary = Ordinary(endpointClient(strictMediaFraming = false), ConnectionNetworkEvents.generation())
-    private var isClosed = false
+    private var ordinary = Ordinary(endpointClient(strictMediaFraming = false), ConnectionNetworkEvents.connections())
+    @Volatile private var isClosed = false
 
     /** Runs [request] on the present client; a retired one closes after its last request. */
     private suspend fun <T> onOrdinary(request: suspend (HttpClient) -> T): T {
         val held = ordinaryLock.withLock {
-            val now = ConnectionNetworkEvents.generation()
-            if (ordinary.topology < now && !isClosed) {
+            val now = ConnectionNetworkEvents.connections()
+            if (ordinary.connections < now && !isClosed) {
                 val old = ordinary
                 ordinary = Ordinary(endpointClient(strictMediaFraming = false), now)
                 old.isRetired = true
                 if (old.requests == 0) old.client.close()
+                // Closed meanwhile, outside this lock.
+                if (isClosed) ordinary.client.close()
             }
             ordinary.also { it.requests += 1 }
         }
@@ -230,7 +237,7 @@ internal class AuthenticatedEndpointClient(
             common.forEach { (name, value) -> this.parameters.append(name, value) }
         }.buildString()
         requireCurrent(scope)
-        return AuthenticatedEndpointPreparedRequest(url, target.hostHeader, options.range, routeBase, scope.lease?.generation, scope.lease?.attemptGeneration, deviceKey?.authorization)
+        return AuthenticatedEndpointPreparedRequest(url, target.hostHeader, options.range, routeBase, scope.lease?.generation, scope.lease?.attemptGeneration, deviceKey?.authorization, scope.askedOn)
     }
 
     private suspend fun execute(
@@ -274,6 +281,7 @@ internal class AuthenticatedEndpointClient(
             val snapshot = try {
                 val statement = if (formPost) client.preparePost(target.url) {
                     attributes.put(ROUTE_SCOPE_ATTRIBUTE, scope)
+                    scope.askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                     target.hostHeader?.let { header(HttpHeaders.Host, it) }
                     deviceKey?.let { header(HttpHeaders.Authorization, it.authorization) }
                     setBody(FormDataContent(Parameters.build {
@@ -282,20 +290,28 @@ internal class AuthenticatedEndpointClient(
                     }))
                 } else if (jsonBody == null) client.prepareGet(target.url) {
                     attributes.put(ROUTE_SCOPE_ATTRIBUTE, scope)
+                    scope.askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                     applyRequestParts(target.hostHeader, common, options, repeated)
                 } else client.preparePost(target.url) {
                     attributes.put(ROUTE_SCOPE_ATTRIBUTE, scope)
+                    scope.askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                     applyRequestParts(target.hostHeader, common, options)
                     contentType(ContentType.Application.Json)
                     setBody(jsonBody)
                 }
                 val answer = ConnectionNetworkEvents.pace.Answer()
-                statement.execute { response ->
+                statement.execute read@{ response ->
                     ConnectionNetworkEvents.heard()
                     options.answering()
-                    if (response.status.value in setOf(401, 403, 429))
-                        validatedRefusal = response.toSnapshot(ByteArray(0))
-                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer))
+                    // A directory refusal cannot supply routes, even if its body looks valid or exceeds the limit.
+                    if (endpoint == "getDulcetConnections" && (response.status.value == 429 || response.status.value in 500..599)) {
+                        return@read response.toSnapshot(ByteArray(0)).also { validatedRefusal = it }
+                    }
+                    val read = endpoint.isLibraryRead
+                    if (response.status.value in setOf(401, 403, 429) ||
+                        (read && readBusyStatus(response.status.value, response.headers[HttpHeaders.RetryAfter]) != null)
+                    ) validatedRefusal = response.toSnapshot(ByteArray(0))
+                    response.toSnapshot(response.bodyInPieces(options.maxBodyBytes, answer, read))
                 }
             } catch (failure: Throwable) {
                 if (clientTransport.challengeTracker.consumeUnsupported()) {
@@ -365,21 +381,38 @@ internal class AuthenticatedEndpointClient(
                     },
                 )
             }
+            if (scope.lease == null) scope.askedOn = askSavedAddress()
             currentUrl = nextUrl.withoutQuery()
             redirects += 1
         }
     }
 
-    private inner class RequestRouteScope(val baseUrl: String, val lease: RouteLease?, val enrolled: Boolean) {
+    private inner class RequestRouteScope(val baseUrl: String, val lease: RouteLease?, val enrolled: Boolean, var askedOn: Long? = null) {
         // One request and its redirects. A client-wide recorder retains every send (even a
         // refused connection) and can return another concurrent request's trace.
         val traceRecorder = RequestTraceRecorder(logSink, operationName)
     }
 
+    /**
+     * The one saved address. Without encryption it says who it is before a sign-in goes there, and before each redirect is followed
+     * ([KnownServers]). Returns the network on which it said so, or null where nobody had to ask.
+     */
+    internal suspend fun askSavedAddress(): Long? {
+        val address = credentials.normalizedBaseUrl
+        val word = KnownServers.shared.check(address, credentials.username, deviceKey?.instanceId) {
+            AccountConnector(hostResolver = hostResolver, clientTransport = clientTransport).whoAnswers(address, credentials.allowLocalHttp)
+        }
+        word.error?.let { throw SavedAddressFailure(it) }
+        return word.askedOn?.name
+    }
+
+    private suspend fun savedAddress() = RequestRouteScope(credentials.normalizedBaseUrl, null, false, askSavedAddress())
+
     private suspend fun requestRouteScope(): RequestRouteScope {
-        if (!useEnrolledRoute) return RequestRouteScope(credentials.normalizedBaseUrl, null, false)
+        if (!useEnrolledRoute) return savedAddress()
         val (enrolled, lease) = ConnectionRouteRegistry.acquireSelection(credentials.normalizedBaseUrl, credentials.username)
         if (lease == null && enrolled) throw AuthenticatedEndpointFailure(DomainError.Transport.Unreachable)
+        if (!enrolled) return savedAddress()
         return RequestRouteScope(lease?.baseUrl ?: credentials.normalizedBaseUrl, lease, enrolled)
     }
 
@@ -406,6 +439,7 @@ internal class AuthenticatedEndpointClient(
             contentRange = headers[HttpHeaders.ContentRange],
             totalCount = headers["X-Total-Count"],
             cacheControl = headers[HttpHeaders.CacheControl],
+            etag = headers[HttpHeaders.ETag],
         ),
         location = headers[HttpHeaders.Location],
     )
@@ -419,8 +453,8 @@ internal class AuthenticatedEndpointClient(
      * into its own buffer until the cancellation reaches the task, so several megabytes more cross
      * the network before the refusal (§18.4 residual 1 has the measurements).
      */
-    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?, pace: LinePace.Answer): ByteArray {
-        val refusal = bodyBeyondLimit(status.value, headers[HttpHeaders.RetryAfter])
+    private suspend fun io.ktor.client.statement.HttpResponse.bodyInPieces(limit: Int?, pace: LinePace.Answer, read: Boolean): ByteArray {
+        val refusal = bodyBeyondLimit(status.value, headers[HttpHeaders.RetryAfter], read)
         val declared = headers[HttpHeaders.ContentLength]?.toLongOrNull()
         if (limit != null && declared != null && declared > limit) throw AuthenticatedEndpointFailure(refusal)
         val channel = bodyAsChannel()
@@ -503,4 +537,7 @@ internal class AuthenticatedEndpointClient(
     }
 }
 
-internal class AuthenticatedEndpointFailure(val error: DomainError) : Exception()
+internal open class AuthenticatedEndpointFailure(val error: DomainError) : Exception()
+
+/** The saved address named another server, or none, before anything of the person's went there. */
+internal class SavedAddressFailure(error: DomainError) : AuthenticatedEndpointFailure(error)

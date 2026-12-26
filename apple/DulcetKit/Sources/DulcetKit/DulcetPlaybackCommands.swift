@@ -83,6 +83,14 @@ public struct DulcetPlaybackCommands: Commands {
         CommandGroup(after: .textEditing) {
             DulcetFindMenuItem(store: store)
         }
+
+#if os(macOS)
+        // The system's own item opens a help book, and there is none.
+        CommandGroup(replacing: .help) {
+            Link(DulcetStrings.menuHelp, destination: DulcetLinks.support)
+                .keyboardShortcut("?", modifiers: .command)
+        }
+#endif
     }
 }
 
@@ -119,6 +127,9 @@ private struct DulcetSongMenuItems: View {
                 }
                 Section {
                     Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {}
+                }
+                Section {
+                    Button(DulcetStrings.getInfo, systemImage: "info.circle") {}
                 }
             }
             .disabled(true)

@@ -28,10 +28,13 @@ public protocol DulcetAudioSessionManaging: AnyObject, Sendable {
     func deactivate()
     /// The sound goes to CarPlay or an AirPlay speaker (``DulcetPlaybackLot``).
     var beginsInOneLot: Bool { get }
+    /// The external output's name, such as an AirPlay speaker or HomePod; nil for the device's own output.
+    var outputName: String? { get }
 }
 
 public extension DulcetAudioSessionManaging {
     var beginsInOneLot: Bool { false }
+    var outputName: String? { nil }
 }
 
 #if os(iOS) || os(tvOS)
@@ -274,6 +277,20 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
         #endif
         return session.currentRoute.outputs.contains { [.carAudio, .airPlay].contains($0.portType) }
     }
+
+    #if os(tvOS)
+    public var outputName: String? {
+        let names = session.currentRoute.outputs.compactMap { output -> String? in
+            switch output.portType {
+            case .HDMI, .builtInSpeaker, .builtInReceiver: return nil
+            default:
+                let name = output.portName.trimmingCharacters(in: .whitespacesAndNewlines)
+                return name.isEmpty ? nil : name
+            }
+        }
+        return names.isEmpty ? nil : names.joined(separator: ", ")
+    }
+    #endif
 
     private func routeKind(_ route: AVAudioSessionRouteDescription?) -> DulcetPlaybackRouteKind {
         guard let port = route?.outputs.first?.portType else { return .unknown }

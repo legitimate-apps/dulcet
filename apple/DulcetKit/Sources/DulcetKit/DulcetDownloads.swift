@@ -143,6 +143,7 @@ public protocol DulcetDownloadControlling: AnyObject {
     /// Called whenever `status(for:)` may have changed for items no status report named: once
     /// the downloads are reconciled, and when they are put away.
     func setServerIdentityChangedHandler(_ handler: @escaping @MainActor () -> Void)
+    func setAuthenticationFailureHandler(_ handler: @escaping @MainActor () -> Void)
     func setStateRefreshHandler(_ handler: @escaping @MainActor () -> Void)
     /// Called when stored-file verification or reconciliation finds downloaded tracks whose files
     /// vanished from disk, passing the count of newly discovered missing tracks.
@@ -161,6 +162,7 @@ public extension DulcetDownloadControlling {
     func refreshWaitingAlbums() {}
 
     func rejectServerIdentity() {}
+    func setAuthenticationFailureHandler(_ handler: @escaping @MainActor () -> Void) {}
     var downloadCountToRemove: Int? { 0 }
     func adoptAuthenticatedAccount(previous: DulcetPlaybackAccount, confirmed: DulcetPlaybackAccount) throws -> Bool { false }
     func replaceUnconfirmedAccount(previous: DulcetPlaybackAccount, confirmed: DulcetPlaybackAccount) throws {}
@@ -339,14 +341,18 @@ public enum DulcetMixResponse: Equatable, Sendable {
 }
 
 extension TimeInterval {
-    static func retryDelay(_ header: String?, now: Date, fallback: TimeInterval) -> TimeInterval {
-        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines) else { return fallback }
+    static func parsedRetryAfter(_ header: String?, now: Date) -> TimeInterval? {
+        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
         if let seconds = UInt64(value) { return max(1, TimeInterval(seconds)) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
-        guard let date = formatter.date(from: value) else { return fallback }
+        guard let date = formatter.date(from: value) else { return nil }
         return max(1, date.timeIntervalSince(now))
+    }
+
+    static func retryDelay(_ header: String?, now: Date, fallback: TimeInterval) -> TimeInterval {
+        parsedRetryAfter(header, now: now) ?? fallback
     }
 }

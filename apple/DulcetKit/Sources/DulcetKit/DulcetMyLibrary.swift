@@ -42,6 +42,13 @@ public struct DulcetMyLibrarySnapshot: Sendable {
     public var albums: [DulcetReaderItem]
     public var artists: [DulcetReaderItem]
     public var songs: [DulcetReaderItem]
+    /// Unfiltered collections when a category filter hid items; nil means `albums`/`artists`/`songs` are unfiltered.
+    public var allAlbums: [DulcetReaderItem]? = nil
+    public var allArtists: [DulcetReaderItem]? = nil
+    public var allSongs: [DulcetReaderItem]? = nil
+    public var unfilteredAlbums: [DulcetReaderItem] { allAlbums ?? albums }
+    public var unfilteredArtists: [DulcetReaderItem] { allArtists ?? artists }
+    public var unfilteredSongs: [DulcetReaderItem] { allSongs ?? songs }
     /// How many songs of each album are saved, by the album's id. `songs` also lists music that is only
     /// downloaded here, so counting it would call a downloaded album saved whole.
     public var savedSongCounts: [String: Int]
@@ -83,6 +90,7 @@ public protocol DulcetMyLibraryReading: AnyObject {
     func subscribeMyLibrary(_ handler: @escaping @MainActor (DulcetMyLibrarySnapshot) -> Void) -> any DulcetLibraryReaderCancellable
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort)
     func refreshMyLibrary()
+    func refreshMyLibrary(completion: @escaping @MainActor (Bool) -> Void)
     func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership
     func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership
     func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool
@@ -94,6 +102,10 @@ public protocol DulcetMyLibraryReading: AnyObject {
 
 public extension DulcetMyLibraryReading {
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort) {}
+    func refreshMyLibrary(completion: @escaping @MainActor (Bool) -> Void) {
+        refreshMyLibrary()
+        completion(false)
+    }
     func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership {
         myLibraryMembership(target)
     }
@@ -137,5 +149,21 @@ public extension DulcetLibrarySession {
         let accepted = library.setMyLibraryMembership(target, added: added, albumRawID: albumRawID)
         if !accepted { post(DulcetStrings.readerChangeNotRecorded) }
         return accepted
+    }
+
+    /// Whether these are all in My Library and can leave without taking an album along.
+    internal func canRemoveFromMyLibrary(_ songs: [DulcetReaderItem]) -> Bool {
+        !songs.isEmpty && songs.allSatisfy { song in
+            guard let target = song.favouriteTarget else { return false }
+            return myLibraryMembership(target, albumRawID: song.albumID?.rawID) == .added
+                && !myLibraryTrackHasOnlyAlbumMembership(target, albumRawID: song.albumID?.rawID)
+        }
+    }
+
+    internal func removeFromMyLibrary(_ songs: [DulcetReaderItem]) {
+        for song in songs {
+            guard let target = song.favouriteTarget,
+                  setMyLibraryMembership(target, added: false, albumRawID: song.albumID?.rawID) else { return }
+        }
     }
 }

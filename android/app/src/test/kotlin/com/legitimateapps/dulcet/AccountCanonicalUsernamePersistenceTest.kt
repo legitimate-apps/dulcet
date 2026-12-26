@@ -37,7 +37,7 @@ class AccountCanonicalUsernamePersistenceTest {
                 override fun load() = stored
                 override fun save(serverName: String, serverUrl: String, username: String, password: String, allowLocalHttp: Boolean) =
                     StoredAccount("replacement-provider", serverName, serverUrl, username, password, allowLocalHttp).also { stored = it }
-                override fun saveAuthenticatedContinuation(expected: StoredAccount, confirmed: StoredAccount): StoredAccount? {
+                override fun saveAuthenticatedContinuation(expected: StoredAccount, confirmed: StoredAccount, enroll: Boolean): StoredAccount? {
                     assertEquals(previous, expected)
                     assertEquals(expected, stored)
                     adoptions++

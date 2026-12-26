@@ -43,6 +43,7 @@ public struct DulcetMacMiniPlayer: View {
             if let panel {
                 Divider()
                 DulcetMacPanelContent(store: store, panel: panel)
+                    .environment(\.dulcetShowsLibrary, showMainWindow)
                     .frame(height: DulcetMetrics.macMiniPlayerPanelHeight)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("\(Self.identifier).panel.\(panel.rawValue)")
@@ -172,7 +173,7 @@ public final class DulcetMacMainWindow {
         NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(Self.id) == true && (isPutAway || $0.isVisible || $0.isMiniaturized) }
     }
 
-    fileprivate func putAway() {
+    func putAway() {
         guard let window else { return }
         isPutAway = true
         window.orderOut(nil)
@@ -227,6 +228,8 @@ public struct DulcetMacMiniPlayerCommands: Commands {
 
     public var body: some Commands {
         CommandGroup(after: .windowSize) {
+            Button(DulcetStrings.appName) { DulcetMacMainWindow.shared.show(openWindow) }
+                .keyboardShortcut("0", modifiers: .command)
             let isSwitched = DulcetMacMainWindow.shared.isPutAway
             Button(isSwitched ? DulcetStrings.miniPlayerSwitchBack : DulcetStrings.miniPlayerSwitch) {
                 if isSwitched {

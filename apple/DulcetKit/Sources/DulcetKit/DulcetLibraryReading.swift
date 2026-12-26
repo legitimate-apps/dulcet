@@ -81,6 +81,11 @@ public protocol DulcetLibraryReading: AnyObject {
         _ query: DulcetLibraryQuery,
         onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
     ) -> any DulcetLibraryWindowSubscribing
+    func subscribeWindow(
+        _ query: DulcetLibraryQuery,
+        forCar: Bool,
+        onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
+    ) -> any DulcetLibraryWindowSubscribing
     /// The next rows of a list for a queue started from it: those after the first of `after` the list still
     /// holds, else from `offset`, until `count` of them can play. No page showing the list is moved.
     /// Nil when that can't be said now, as offline with nothing further here.
@@ -113,11 +118,16 @@ public protocol DulcetLibraryReading: AnyObject {
     func connect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
     @discardableResult
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
+    @discardableResult
+    func reconnect(onlyCar: Bool, completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
+    @discardableResult
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable
     /// Republishes local download playability without contacting the server.
     func downloadsChanged()
     func rejectServerIdentity()
     func setOnline(_ reachable: Bool)
     func networkPathRestored()
+    func networkPathRestored(onlyCar: Bool)
     /// Whether signing in to the saved account is under way: songs that would stream then read as
     /// playable, though the reader sends nothing yet.
     func expectServer(_ expected: Bool)
@@ -140,17 +150,31 @@ public protocol DulcetLibraryReading: AnyObject {
 }
 
 public extension DulcetLibraryReading {
+    func subscribeWindow(
+        _ query: DulcetLibraryQuery,
+        forCar: Bool,
+        onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
+    ) -> any DulcetLibraryWindowSubscribing {
+        subscribeWindow(query, onPublication: onPublication)
+    }
+    func reconnect(onlyCar: Bool, completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        reconnect(completion: completion)
+    }
     func readOn(
         _ query: DulcetLibraryQuery, after: [String], offset: Int, count: Int, sort: String?, filter: String?,
         completion: @escaping @MainActor (DulcetListRun?) -> Void
     ) { completion(nil) }
     func downloadsChanged() {}
     func networkPathRestored() { setOnline(true) }
+    func networkPathRestored(onlyCar: Bool) { networkPathRestored() }
     func expectServer(_ expected: Bool) {}
     func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {}
     func songWaits(_ waits: Bool) {}
     func observeServerAway(_ listener: @escaping @MainActor (Bool) -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
+    func submitPendingChanges(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        reconnect(completion: completion)
+    }
 }
 
 /// Part of a list, read for a queue.
@@ -266,6 +290,14 @@ public final class DulcetLibrarySession {
     @ObservationIgnored private var setupCheck: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var windows = NSHashTable<DulcetLibraryWindowModel>.weakObjects()
     @ObservationIgnored private var foreground: Bool
+    /// Observable phone/app foreground state, distinct from `isInFrontInCar`.
+    public private(set) var isAppInFront: Bool
+    /// Observable metered/constrained network state from reachability.
+    public private(set) var isMeteredNetwork = false
+    public var isMeteredBackground: Bool { isMeteredNetwork && !isAppInFront }
+    /// The car's screen shows the app, with the phone locked perhaps. The saved sign-in is tried for it as well;
+    /// what is watched and asked again goes by the device's own screen (§16.14).
+    @ObservationIgnored private var isInFrontInCar = false
     /// Observed: `isOnline` reads it, and a view that draws `isOnline` must redraw when only the
     /// network changed.
     private var lastReachable: Bool?
@@ -284,7 +316,9 @@ public final class DulcetLibrarySession {
     /// Observed: the connection's message reads it.
     private var reconnectInFlightGeneration: Int?
     @ObservationIgnored private var reconnectFollowUp = false
+    @ObservationIgnored private var reconnectTriggerCount = 0
     @ObservationIgnored private var requestedInitialMyLibraryRefresh = false
+    @ObservationIgnored private var refreshedMyLibraryInCar = false
     @ObservationIgnored private var serverAnswerRevision = 0
     @ObservationIgnored private var surfaceFailureRevision = 0
     @ObservationIgnored private var surfaceFailedDuringHeldLoss = false
@@ -292,6 +326,7 @@ public final class DulcetLibrarySession {
     /// grants the locked app a bounded retry budget.
     @ObservationIgnored private var recoveryRetry: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var recoveryDelay: Duration = .seconds(1)
+    @ObservationIgnored private var recoveryElapsed: Duration = .zero
     @ObservationIgnored private var backgroundRecoveryRetries = 0
     /// Screens whose reads got no answer. An answered reconnect does not clear a screen: the server
     /// answered that, and the screen failed again.
@@ -323,11 +358,14 @@ public final class DulcetLibrarySession {
 
     private var serverIdentityRejected = false
     public private(set) var reader: (any DulcetLibraryReading)?
+    /// CarPlay retains even hidden templates. Clear them before the next reader can publish.
+    @ObservationIgnored public var onCarAccountChange: (() -> Void)?
     public private(set) var account: DulcetLibraryReaderAccount? {
         didSet {
             // Named here before the last account's reader has stopped, so nothing later can tell the two apart.
             if account?.providerInstanceID != oldValue?.providerInstanceID || account?.username != oldValue?.username {
                 playedAlbums = DulcetPlayedAlbums()
+                onCarAccountChange?()
             }
         }
     }
@@ -348,10 +386,10 @@ public final class DulcetLibrarySession {
     public private(set) var pendingFavourites: [DulcetFavouriteKey: Bool] = [:]
     /// Favourites kept unsent (§18.3 `held`), and why.
     public private(set) var heldFavourites: [DulcetFavouriteKey: DulcetReaderErrorKind] = [:]
-    /// The favourite state this session last saw published for each entity, the tap overlay
-    /// included. Now Playing and the lock screen read it: a queued track's own copy is as old as
-    /// the queue.
-    public private(set) var knownFavourites: [DulcetProviderItemID: Bool] = [:]
+    /// The favourite state the server is last known to hold for each entity, keyed by kind and id.
+    /// Never the value tapped. Now Playing and the lock screen read it: a queued track's own copy
+    /// is as old as the queue.
+    public private(set) var knownFavourites: [DulcetFavouriteKey: Bool] = [:]
     /// Ratings set whose send has not ended, keyed by entity: the value set (0 removes it).
     public private(set) var pendingRatings: [DulcetFavouriteKey: Int] = [:]
     /// Ratings kept unsent (§18.3 `held`), and why.
@@ -361,11 +399,12 @@ public final class DulcetLibrarySession {
     /// then the overlay of the 4), so none of them is taken as the server's value until an outcome
     /// says what the server holds.
     private var tappedRatings: [DulcetFavouriteKey: Set<Int>] = [:]
-    /// The rating the SERVER is last known to hold for each entity: what a screen published while
-    /// no rating change of this session was pending for it, a saved change's value, or a superseding
-    /// server value. Never the value tapped, and never a guess: an entity with no entry is unknown,
-    /// not unrated. Now Playing reads it, because a queued track carries no rating of its own.
-    public private(set) var knownRatings: [DulcetProviderItemID: Int] = [:]
+    /// The rating the SERVER is last known to hold for each entity, keyed by kind and id: what a
+    /// screen published while no rating change of this session was pending for it, a saved change's
+    /// value, or a superseding server value. Never the value tapped, and never a guess: an entity
+    /// with no entry is unknown, not unrated. Now Playing reads it, because a queued track carries
+    /// no rating of its own.
+    public private(set) var knownRatings: [DulcetFavouriteKey: Int] = [:]
     /// The latest statement about a change or an unplayable row, for the shell to show briefly.
     public private(set) var notice: DulcetLibraryNotice?
     /// Playlist editing for the current reader, when it can edit playlists (§18.6).
@@ -406,6 +445,7 @@ public final class DulcetLibrarySession {
         self.factory = factory
         self.reachability = reachability
         self.foreground = foreground
+        self.isAppInFront = foreground
         self.delays = delays
         self.unreachableGrace = unreachableGrace
     }
@@ -417,7 +457,8 @@ public final class DulcetLibrarySession {
 
     /// Whether this app reads its library through a reader at all.
     public var isAvailable: Bool { factory != nil }
-    public var isForeground: Bool { foreground }
+    /// Whether somebody looks at the app, here or in the car.
+    public var isForeground: Bool { foreground || isInFrontInCar }
     /// The account banner owns this message; shelves retain their independent list errors.
     public var ownsConnectionMessage: Bool {
         mode == .deviceOnly || connectionFailure != nil || isDeviceOffline
@@ -448,9 +489,16 @@ public final class DulcetLibrarySession {
     func playbackLoads(_ loads: Bool) {
         guard loads != playbackIsLoading else { return }
         playbackIsLoading = loads
-        reader?.setNetworkConstrained(networkIsConstrained || loads)
+        limitReadingAhead()
         reader?.songWaits(loads)
     }
+
+    /// In the car behind a locked phone the line belongs to the music as well.
+    private func limitReadingAhead() {
+        reader?.setNetworkConstrained(networkIsConstrained || playbackIsLoading || isOnlyInCar)
+    }
+
+    private var isOnlyInCar: Bool { isInFrontInCar && !foreground }
 
     /// Told of the song that is playing, and how far it is.
     func played(_ playing: DulcetNowPlaying) {
@@ -588,6 +636,7 @@ public final class DulcetLibrarySession {
     /// editing are wired to it exactly as after a first setup.
     private func retrySetup() {
         guard readerSetupFailed, let factory, let reader, let account else { return }
+        reconnectTriggerCount += 1
         readerSetupFailed = false
         replaceReader(reader, with: OpenRequest(account: account, mode: mode), factory: factory)
     }
@@ -646,17 +695,19 @@ public final class DulcetLibrarySession {
                     self.noteSurfaceAnswered(.discoverHome)
                 }
             }
-            // The child begins unresolved. Its first refresh negotiates extensions before any
-            // feature endpoint; absent extensions stop in the core without a Wishlist request.
-            discover.refreshWishlist(.init())
+            // Negotiate extensions only; wishes are read once a wishlist page is on screen.
+            discover.detect()
         }
 #endif
         myLibrary = DulcetMyLibrarySnapshot()
         requestedInitialMyLibraryRefresh = false
+        refreshedMyLibraryInCar = false
         if let library = made as? any DulcetMyLibraryReading {
             myLibrarySubscription = library.subscribeMyLibrary { [weak self] publication in
                 guard let self, self.readerGeneration == generation else { return }
+                let previous = self.myLibrary
                 self.myLibrary = publication
+                self.observeMyLibraryUserState(publication, previous: previous)
             }
         }
         setupCheck = made.setupFailed { [weak self] failed in
@@ -831,16 +882,39 @@ public final class DulcetLibrarySession {
 
     // MARK: Reachability and foreground
 
+    /// Whether the car's screen shows the app.
+    public func setInFrontInCar(_ inFront: Bool) {
+        guard inFront != isInFrontInCar else { return }
+        isInFrontInCar = inFront
+        limitReadingAhead()
+        onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
+        if !inFront {
+            refreshedMyLibraryInCar = false
+            if !canRetryConnection() { endRecoveryRetries() }
+        } else if mode == .deviceOnly {
+            onSavedReconnectRequested?()
+        } else if connectionFailure?.isTransportFailure == true {
+            // What failed while nobody looked: with the phone locked nothing else would ask again.
+            reconnect()
+        }
+    }
+
     /// The app's foreground state; call it on every change (§16.14).
     public func setForeground(_ foreground: Bool) {
         guard foreground != self.foreground else { return }
         self.foreground = foreground
+        self.isAppInFront = foreground
+        if foreground { restartRecoveryWait() }
+        if isInFrontInCar { limitReadingAhead() }
         reader?.setForeground(foreground)
-        onConnectionEnvironmentChanged?(foreground, lastReachable != false)
+        onConnectionEnvironmentChanged?(isForeground, lastReachable != false)
         if foreground {
+            let triggersBefore = reconnectTriggerCount
             reachability?.refreshCurrentPath()
             forgetSurfaceFailures()
-            reconnect()
+            if reconnectTriggerCount == triggersBefore {
+                reconnect()
+            }
         } else if !canRetryConnection() {
             endRecoveryRetries()
         }
@@ -851,6 +925,7 @@ public final class DulcetLibrarySession {
     /// negotiation first; a running negotiation is joined. A reader whose
     /// setup failed has nothing to reconnect: it is replaced by a new one, which connects.
     public func reconnect() {
+        reconnectTriggerCount += 1
         failedWindowReconnectRearms = 0
         forgetSurfaceFailures()
         if reconnectInFlightGeneration == readerGeneration {
@@ -875,7 +950,8 @@ public final class DulcetLibrarySession {
         let generation = readerGeneration
         reconnectInFlightGeneration = generation
         reconnectFollowUp = false
-        observeConnection(start: reader.reconnect) { [weak self] _ in
+        let onlyCar = !foreground
+        observeConnection(start: { reader.reconnect(onlyCar: onlyCar, completion: $0) }) { [weak self] _ in
             // Only the reconnect this state belongs to clears it: an answer for a reader that was
             // replaced meanwhile is not this one's, and the new reader is not waiting on it.
             guard let self, self.reconnectInFlightGeneration == generation,
@@ -911,7 +987,8 @@ public final class DulcetLibrarySession {
         reachability.start { [weak self] reachable, constrained, pathChanged in
             guard let self, self.mode != .none, let reader = self.reader else { return }
             self.networkIsConstrained = constrained
-            reader.setNetworkConstrained(constrained || self.playbackIsLoading)
+            if self.isMeteredNetwork != constrained { self.isMeteredNetwork = constrained }
+            self.limitReadingAhead()
             self.receiveReachability(reachable, pathChanged: pathChanged, reader: reader)
         }
     }
@@ -942,9 +1019,12 @@ public final class DulcetLibrarySession {
             if !returningFromBlip {
                 reachabilityLog(recovers ? "reachable; the reader is told and reconnects" : "reachable")
             }
-            onConnectionEnvironmentChanged?(foreground, true)
+            onConnectionEnvironmentChanged?(isForeground, true)
             if mode == .deviceOnly {
-                if recovers { onSavedReconnectRequested?() }
+                if recovers {
+                    reconnectTriggerCount += 1
+                    onSavedReconnectRequested?()
+                }
             } else {
                 if recovers, !serverIdentityRejected {
                     beginRecoveryGrace()
@@ -953,7 +1033,7 @@ public final class DulcetLibrarySession {
                     // that answer is dropped, as a fresh reconnect's start would have dropped it; the
                     // reconnect asked for below runs as its follow-up once it has answered.
                     if reconnectInFlightGeneration == readerGeneration { connectionAttempt += 1 }
-                    reader.networkPathRestored()
+                    reader.networkPathRestored(onlyCar: !foreground)
                     reconnect()
                 } else {
                     reader.setOnline(true)
@@ -975,7 +1055,7 @@ public final class DulcetLibrarySession {
             self.connectionAttempt += 1
             self.releaseRecoveryGrace()
             self.endRecoveryRetries()
-            self.onConnectionEnvironmentChanged?(self.foreground, false)
+            self.onConnectionEnvironmentChanged?(self.isForeground, false)
             reader.setOnline(false)
         }
         heldUnreachable = (timer, ContinuousClock.now)
@@ -1022,13 +1102,19 @@ public final class DulcetLibrarySession {
         lastReachable = nil
     }
 
-    private static let failedWindowReconnectRearmLimit = 3
+    private static let failedWindowReconnectRearmLimit = 1
     private var failedWindowReconnectRearms = 0
 
-    private func endRecoveryRetries() {
+    /// The next wait is short again; the tries kept for music behind a locked screen stay.
+    private func restartRecoveryWait() {
         recoveryRetry?.cancel()
         recoveryRetry = nil
         recoveryDelay = .seconds(1)
+        recoveryElapsed = .zero
+    }
+
+    private func endRecoveryRetries() {
+        restartRecoveryWait()
         backgroundRecoveryRetries = 0
         failedWindowReconnectRearms = 0
     }
@@ -1040,11 +1126,23 @@ public final class DulcetLibrarySession {
         scheduleRecoveryRetry()
     }
 
+    /// AutoPlay keeps its own timer. Give it one prompt check without taking retries from a playing song.
+    public func retryConnectionForAutoplay() {
+        guard wantsPlaybackConnectionRecovery?() == true else { return }
+        backgroundRecoveryRetries = max(backgroundRecoveryRetries, 1)
+        scheduleRecoveryRetry(after: .seconds(1))
+    }
+
     /// Playback gave up on a server the library last heard from. One answer settles whether it is
     /// gone; without it, playback would stay on device files until the network path changed.
     public func checkConnectionAfterPlaybackFailure() {
-        guard foreground else { return }
+        guard isForeground else { return }
         scheduleRecoveryRetry()
+    }
+
+    fileprivate func noteWindowTransportFailure(_ window: DulcetLibraryWindowModel) {
+        guard foreground || window.forCar else { return }
+        noteSurfaceTransportFailure(from: DulcetReaderSurface(window))
     }
 
     /// A screen's read got no answer. The first failures ask for a reconnect at once, because the
@@ -1110,13 +1208,15 @@ public final class DulcetLibrarySession {
         if wantsPlaybackConnectionRecovery?() != true {
             backgroundRecoveryRetries = 0
         }
-        return foreground || backgroundRecoveryRetries > 0
+        return isForeground || backgroundRecoveryRetries > 0
     }
+
+    private static let promptRecoveryDuration: Duration = .seconds(120)
 
     private func scheduleRecoveryRetry(after slow: Duration? = nil) {
         guard canRetryConnection(), lastReachable == true, heldUnreachable == nil,
               mode == .connected, !serverIdentityRejected else { return }
-        let wait = slow ?? recoveryDelay
+        let wait = slow ?? (isOnlyInCar ? min(recoveryDelay, .seconds(12)) : recoveryDelay)
         if let recoveryRetry {
             // A screen's slow retry never holds back one the connection or playback needs sooner.
             guard wait < recoveryRetryWait else { return }
@@ -1124,9 +1224,13 @@ public final class DulcetLibrarySession {
         }
         let generation = readerGeneration
         recoveryRetryWait = wait
-        // A server can restart on the same path. Leave time within the five-second recovery
-        // target for the reconnect and revalidation even when earlier retries all failed.
-        if slow == nil { recoveryDelay = min(recoveryDelay * 2, .seconds(3)) }
+        // Stay up to 3 s for the first two minutes on the phone, then grow to 30 s; in the car stay at 12 s.
+        if slow == nil {
+            recoveryElapsed += wait
+            let cap: Duration = isOnlyInCar ? .seconds(12)
+                : (recoveryElapsed >= Self.promptRecoveryDuration ? .seconds(30) : .seconds(3))
+            recoveryDelay = min(recoveryDelay * 2, cap)
+        }
         recoveryRetry = delays.schedule(after: wait) { [weak self] in
             guard let self else { return }
             self.recoveryRetry = nil
@@ -1134,8 +1238,8 @@ public final class DulcetLibrarySession {
             if self.heldUnreachable != nil { self.surfaceFailedDuringHeldLoss = true }
             guard self.readerGeneration == generation, self.canRetryConnection(), !self.serverIdentityRejected,
                   self.lastReachable == true, self.heldUnreachable == nil, self.mode == .connected else { return }
-            if !self.foreground { self.backgroundRecoveryRetries -= 1 }
-            self.reachabilityLog("server retry while foreground=\(self.foreground)")
+            if !self.isForeground { self.backgroundRecoveryRetries -= 1 }
+            self.reachabilityLog("server retry while foreground=\(self.foreground) car=\(self.isInFrontInCar)")
             self.performReconnect()
         }
     }
@@ -1151,7 +1255,10 @@ public final class DulcetLibrarySession {
 
     private func receive(_ connection: DulcetReaderConnection, surfaceFailedDuringAttempt: Bool) {
         guard !serverIdentityRejected || connection.error == .serverIdentityChanged else { return }
-        onServerConnectionChanged?(connection.error == nil && !serverIdentityRejected)
+        // A list that fails in the car mustn't take the coming songs out of the queue: the player finds out by itself.
+        if !isOnlyInCar || connection.error?.isTransportFailure != true {
+            onServerConnectionChanged?(connection.error == nil && !serverIdentityRejected)
+        }
         if connection.error == .serverIdentityChanged {
             rejectServerIdentity()
             onServerIdentityChanged?()
@@ -1159,10 +1266,15 @@ public final class DulcetLibrarySession {
         // Start My Library detection on the first successful connection of each reader, and
         // refresh again on reconnect unless the server is already known to lack My Library (§29.9).
         if connection.error == nil,
+           foreground || (isInFrontInCar && !refreshedMyLibraryInCar),
            !requestedInitialMyLibraryRefresh || myLibrary.availability != .unavailable,
            let library = reader as? any DulcetMyLibraryReading {
             requestedInitialMyLibraryRefresh = true
-            library.refreshMyLibrary()
+            let generation = readerGeneration
+            library.refreshMyLibrary { [weak self] succeeded in
+                guard succeeded, let self, self.readerGeneration == generation, self.isInFrontInCar else { return }
+                self.refreshedMyLibraryInCar = true
+            }
         }
         if connection.epochKnown {
             answeredReconnects += 1
@@ -1263,11 +1375,45 @@ public final class DulcetLibrarySession {
             if item.kind == .track, let track = item.playableTrack { tracks.append(track) }
             if item.kind == .album { onArtworkOwnerSeen?(.album(item.id), item.artworkKey) }
             if item.kind == .artist { onArtworkOwnerSeen?(.artist(item.id), item.artworkKey) }
-            recordPublishedRating(item.rating, for: item.id)
-            guard let favourite = item.isFavourite, knownFavourites[item.id] != favourite else { continue }
-            knownFavourites[item.id] = favourite
+            guard let target = item.favouriteTarget else { continue }
+            let key = DulcetFavouriteKey(target)
+            recordPublishedRating(item.rating, for: key)
+            guard let favourite = item.isFavourite, knownFavourites[key] != favourite,
+                  pendingFavourites[key] == nil else { continue }
+            knownFavourites[key] = favourite
         }
         if !tracks.isEmpty { onTracksSeen?(tracks) }
+    }
+
+    private func observeMyLibraryUserState(_ publication: DulcetMyLibrarySnapshot, previous: DulcetMyLibrarySnapshot) {
+        let lists: [[DulcetReaderItem]] = [
+            publication.unfilteredAlbums != previous.unfilteredAlbums ? publication.unfilteredAlbums : [],
+            publication.unfilteredArtists != previous.unfilteredArtists ? publication.unfilteredArtists : [],
+            publication.unfilteredSongs != previous.unfilteredSongs ? publication.unfilteredSongs : [],
+        ]
+        guard lists.contains(where: { !$0.isEmpty }) else { return }
+        var nextFavourites = knownFavourites
+        var nextRatings = knownRatings
+        var favouritesChanged = false
+        var ratingsChanged = false
+        for items in lists {
+            for item in items {
+                guard let target = item.favouriteTarget else { continue }
+                let key = DulcetFavouriteKey(target)
+                if let rating = item.rating, nextRatings[key] != rating,
+                   pendingRatings[key] == nil || tappedRatings[key]?.contains(rating) != true {
+                    nextRatings[key] = rating
+                    ratingsChanged = true
+                }
+                if let favourite = item.isFavourite, nextFavourites[key] != favourite,
+                   pendingFavourites[key] == nil {
+                    nextFavourites[key] = favourite
+                    favouritesChanged = true
+                }
+            }
+        }
+        if ratingsChanged { knownRatings = nextRatings }
+        if favouritesChanged { knownFavourites = nextFavourites }
     }
 
     func observe(_ rows: [DulcetReaderSearchRow]) {
@@ -1277,9 +1423,12 @@ public final class DulcetLibrarySession {
         }
 #endif
         for row in rows {
-            recordPublishedRating(row.rating, for: row.id)
-            guard let favourite = row.isFavourite, knownFavourites[row.id] != favourite else { continue }
-            knownFavourites[row.id] = favourite
+            guard let target = row.favouriteTarget else { continue }
+            let key = DulcetFavouriteKey(target)
+            recordPublishedRating(row.rating, for: key)
+            guard let favourite = row.isFavourite, knownFavourites[key] != favourite,
+                  pendingFavourites[key] == nil else { continue }
+            knownFavourites[key] = favourite
         }
     }
 
@@ -1304,13 +1453,14 @@ public final class DulcetLibrarySession {
 
     /// The favourite state to draw for an entity: the tap, while it is pending, then what the
     /// screens last published. `published` is the value in the row being drawn.
-    public func isFavourite(_ id: DulcetProviderItemID, published: Bool?) -> Bool {
-        if let kind = pendingKind(for: id), let pending = pendingFavourites[kind] { return pending }
-        return published ?? knownFavourites[id] ?? false
+    public func isFavourite(_ target: DulcetFavouriteTarget, published: Bool?) -> Bool {
+        let key = DulcetFavouriteKey(target)
+        if let pending = pendingFavourites[key] { return pending }
+        return published ?? knownFavourites[key] ?? false
     }
 
-    private func pendingKind(for id: DulcetProviderItemID) -> DulcetFavouriteKey? {
-        pendingFavourites.keys.first { $0.rawID == id.rawID && $0.providerInstanceID == id.providerInstanceID }
+    public func isFavourite(_ id: DulcetProviderItemID, published: Bool?) -> Bool {
+        isFavourite(DulcetFavouriteTarget(kind: .track, id: id), published: published)
     }
 
     /// Whether a change for this entity is waiting to be sent, or held.
@@ -1335,14 +1485,13 @@ public final class DulcetLibrarySession {
         }
         pendingFavourites[key] = favourite
         heldFavourites[key] = nil
-        knownFavourites[target.id] = favourite
         return true
     }
 
     /// Flips what the person sees.
     @discardableResult
     public func toggleFavourite(_ target: DulcetFavouriteTarget, published: Bool?) -> Bool {
-        setFavourite(target, favourite: !isFavourite(target.id, published: published))
+        setFavourite(target, favourite: !isFavourite(target, published: published))
     }
 
     // MARK: Ratings
@@ -1350,17 +1499,14 @@ public final class DulcetLibrarySession {
     /// The rating to draw for an entity -- 0 is unrated, nil is UNKNOWN: the value set, while it is
     /// pending, then the row's own published value, then what the server is last known to hold.
     /// A track no screen of this session has published (a restored queue's) is unknown, never 0.
+    public func rating(_ target: DulcetFavouriteTarget, published: Int?) -> Int? {
+        let key = DulcetFavouriteKey(target)
+        if let pending = pendingRatings[key] { return pending }
+        return published ?? knownRatings[key]
+    }
+
     public func rating(_ id: DulcetProviderItemID, published: Int?) -> Int? {
-        if let pending = pendingRating(for: id) { return pending }
-        return published ?? knownRatings[id]
-    }
-
-    private func pendingRating(for id: DulcetProviderItemID) -> Int? {
-        pendingRatings.first { $0.key.rawID == id.rawID && $0.key.providerInstanceID == id.providerInstanceID }?.value
-    }
-
-    private func tappedRatings(for id: DulcetProviderItemID) -> Set<Int> {
-        tappedRatings.first { $0.key.rawID == id.rawID && $0.key.providerInstanceID == id.providerInstanceID }?.value ?? []
+        rating(DulcetFavouriteTarget(kind: .track, id: id), published: published)
     }
 
     /// A published rating is the server's unless it may be this session's own overlay: while a
@@ -1369,10 +1515,10 @@ public final class DulcetLibrarySession {
     /// the server's (the core overlays every publication while a change is pending, so a value this
     /// session never set means the change has already ended there -- the core republishes BEFORE it
     /// tells the outcome).
-    private func recordPublishedRating(_ rating: Int?, for id: DulcetProviderItemID) {
-        guard let rating, knownRatings[id] != rating else { return }
-        if pendingRating(for: id) != nil, tappedRatings(for: id).contains(rating) { return }
-        knownRatings[id] = rating
+    private func recordPublishedRating(_ rating: Int?, for key: DulcetFavouriteKey) {
+        guard let rating, knownRatings[key] != rating else { return }
+        if pendingRatings[key] != nil, tappedRatings[key]?.contains(rating) == true { return }
+        knownRatings[key] = rating
     }
 
     /// The entity's ratings have settled: nothing is pending, and no value set is still in flight.
@@ -1410,13 +1556,13 @@ public final class DulcetLibrarySession {
         return true
     }
 
-    private func receiveRating(_ outcome: DulcetFavouriteOutcome, key: DulcetFavouriteKey, id: DulcetProviderItemID) {
+    private func receiveRating(_ outcome: DulcetFavouriteOutcome, key: DulcetFavouriteKey) {
         // What the server is known to hold is never erased here: the core republishes before it
         // tells the outcome, so a screen may already have recorded the server's value; and where no
         // screen shows the track, the value known before the change is still the server's.
         switch outcome.kind {
         case .saved:
-            if let saved = outcome.value ?? pendingRatings[key] { knownRatings[id] = saved }
+            if let saved = outcome.value ?? pendingRatings[key] { knownRatings[key] = saved }
             if let saved = outcome.value, let pending = pendingRatings[key], saved != pending {
                 // An earlier value reached the server while a later one is still on its way (tap 4,
                 // tap 5, then Saved(4)): the server holds 4 now, and the 5 stays pending -- shown,
@@ -1430,12 +1576,13 @@ public final class DulcetLibrarySession {
             post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
         case let .held(error):
             heldRatings[key] = error
+            if error.isRefusedSignIn { onSignInRefused?() }
             post(error == .serverBusy
                 ? DulcetStrings.readerChangeHeldBusy
                 : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
         case .superseded:
             // The server's value wins, and is what shows.
-            if let server = outcome.serverValue { knownRatings[id] = server }
+            if let server = outcome.serverValue { knownRatings[key] = server }
             settleRatings(key)
             post(DulcetStrings.readerChangeSuperseded)
         case .notRecorded:
@@ -1449,7 +1596,9 @@ public final class DulcetLibrarySession {
             switch outcome.kind {
             case .saved: break
             case let .notSaved(error): post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
-            case let .held(error): post(error == .serverBusy ? DulcetStrings.readerChangeHeldBusy : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
+            case let .held(error):
+                if error.isRefusedSignIn { onSignInRefused?() }
+                post(error == .serverBusy ? DulcetStrings.readerChangeHeldBusy : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
             case .superseded: post(DulcetStrings.readerChangeSuperseded)
             case .notRecorded: post(DulcetStrings.readerChangeNotRecorded)
             }
@@ -1459,8 +1608,7 @@ public final class DulcetLibrarySession {
            let providerInstanceID = account?.providerInstanceID {
             receiveRating(
                 outcome,
-                key: DulcetFavouriteKey(kind: targetKind, providerInstanceID: providerInstanceID, rawID: outcome.targetRawID),
-                id: DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: outcome.targetRawID)
+                key: DulcetFavouriteKey(kind: targetKind, providerInstanceID: providerInstanceID, rawID: outcome.targetRawID)
             )
             return
         }
@@ -1471,31 +1619,34 @@ public final class DulcetLibrarySession {
             providerInstanceID: providerInstanceID,
             rawID: outcome.targetRawID
         )
-        let id = DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: outcome.targetRawID)
         switch outcome.kind {
         case .saved:
+            let savedFavourite = outcome.value.map { $0 != 0 } ?? pendingFavourites[key]
+            if let savedFavourite { knownFavourites[key] = savedFavourite }
+            if outcome.value != nil, let savedFavourite,
+               let pending = pendingFavourites[key], savedFavourite != pending {
+                break
+            }
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
         case let .notSaved(error):
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
-            // The overlay is gone and the server's value shows; the screens republish it.
-            knownFavourites[id] = nil
             post(DulcetStrings.readerChangeNotSaved(DulcetStrings.readerErrorPhrase(error)))
         case let .held(error):
             heldFavourites[key] = error
+            if error.isRefusedSignIn { onSignInRefused?() }
             post(error == .serverBusy
                 ? DulcetStrings.readerChangeHeldBusy
                 : DulcetStrings.readerChangeHeldRefused(DulcetStrings.readerHeldPhrase(error)))
         case .superseded:
+            if let server = outcome.serverValue { knownFavourites[key] = server != 0 }
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
-            knownFavourites[id] = nil
             post(DulcetStrings.readerChangeSuperseded)
         case .notRecorded:
             pendingFavourites[key] = nil
             heldFavourites[key] = nil
-            knownFavourites[id] = nil
             post(DulcetStrings.readerChangeNotRecorded)
         }
     }
@@ -1518,7 +1669,7 @@ public final class DulcetLibrarySession {
             completion(false)
             return
         }
-        observeConnection(start: reader.reconnect) { connection in
+        observeConnection(start: reader.submitPendingChanges) { connection in
             completion(connection.epochKnown)
         }
     }
@@ -1589,6 +1740,10 @@ public struct DulcetFavouriteKey: Sendable, Hashable {
         self.rawID = rawID
     }
 
+    public init(kind: DulcetFavouriteTargetKind, id: DulcetProviderItemID) {
+        self.init(kind: kind, providerInstanceID: id.providerInstanceID, rawID: id.rawID)
+    }
+
     public init(_ target: DulcetFavouriteTarget) {
         self.init(kind: target.kind, providerInstanceID: target.id.providerInstanceID, rawID: target.id.rawID)
     }
@@ -1616,6 +1771,7 @@ public struct DulcetListAnchorRequest: Sendable, Equatable {
 @Observable
 public final class DulcetLibraryWindowModel {
     public let query: DulcetLibraryQuery
+    public let forCar: Bool
     public private(set) var window: DulcetLibraryWindow?
     /// Set by each publication that asks the list to move: to a letter, or to hold its place when
     /// rows arrive above what is on screen (§16.12's rebase).
@@ -1646,8 +1802,9 @@ public final class DulcetLibraryWindowModel {
     /// Called after each publication, for a page that decides what of itself to show.
     @ObservationIgnored var onPublication: (() -> Void)?
 
-    public init(query: DulcetLibraryQuery) {
+    public init(query: DulcetLibraryQuery, forCar: Bool = false) {
         self.query = query
+        self.forCar = forCar
     }
 
     /// Opens the window on `session`'s reader, if it is not already open there.
@@ -1762,7 +1919,7 @@ public final class DulcetLibraryWindowModel {
 #if !os(tvOS)
         rowsOwner = session.account?.providerInstanceID
 #endif
-        subscription = reader.subscribeWindow(query) { [weak self] window in
+        subscription = reader.subscribeWindow(query, forCar: forCar) { [weak self] window in
             guard let self, self.subscriptionRevision == revision,
                   self.session?.readerGeneration == generation else { return }
             self.receive(window)
@@ -1786,7 +1943,7 @@ public final class DulcetLibraryWindowModel {
         // which is being read; until then it is loading, not a list that begins at P.
         if self.window == nil, window.leadingOffset > 0, case .cached(.revalidating, _) = window.freshness { return }
         if window.freshness.isConnectionFailure, !(window.freshness.isOffline && session?.isReconnecting == true) {
-            session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
+            session?.noteWindowTransportFailure(self)
         } else if window.freshness.isRefusedSignIn {
             if self.window?.freshness.isRefusedSignIn != true { session?.onSignInRefused?() }
         } else if window.freshness == .live, self.window?.freshness != .live {
@@ -1867,14 +2024,15 @@ public final class DulcetLibraryWindowModel {
         anchorRequest = DulcetListAnchorRequest(id: id, sequence: -scrollsAsked, isChosen: true)
     }
 
-    /// A table says at once which rows it shows, and holds its own place when rows arrive above them.
-    func showsRows(_ rows: Range<Int>) {
+#endif
+
+    /// A table, or a page in the car, says at once which rows it shows, and holds its own place when rows arrive above them.
+    public func showsRows(_ rows: Range<Int>) {
         guard let items = window?.items else { return }
         visible = Dictionary(rows.clamped(to: items.indices).map { (items[$0].id, VisibleRow(index: $0, views: 1)) },
                              uniquingKeysWith: { first, _ in first })
         scheduleViewport()
     }
-#endif
 
     func rowMoved(id: DulcetProviderItemID?, to frame: CGRect?) {
         guard let id else { return }
@@ -2156,7 +2314,6 @@ public extension DulcetLibraryReading {
     ) -> any DulcetLibrarySearchSubscribing { subscribeSearch(onPublication: onPublication) }
 }
 
-#if !os(tvOS)
 extension DulcetReaderItem {
     /// An artist or album that was found, as the library's own tiles draw it, with their menu and drag.
     init?(found result: DulcetSearchResult, row: DulcetReaderSearchRow?) {
@@ -2175,4 +2332,3 @@ extension DulcetReaderItem {
         )
     }
 }
-#endif

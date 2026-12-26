@@ -101,8 +101,6 @@
 "control.on" = "On";
 "control.off" = "Off";
 "player.buffering" = "Buffering…";
-"player.paused" = "Paused";
-"player.ready" = "Ready to play";
 "action.favorite" = "Add to Favorites";
 "action.unfavorite" = "Remove from Favorites";
 "action.volume" = "Volume";
@@ -213,13 +211,8 @@
 "settings.streamingQuality.limitedNetworks" = "Streaming on Limited Networks";
 "settings.downloadQuality.row" = "Downloads";
 "settings.streamingQuality.limitedFootnote" = "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song.";
-"settings.streamingQuality.footnote" = "Changes apply to the next song.";
 "settings.streamingQuality.automatic" = "Automatic";
 "settings.streamingQuality.automaticFootnote" = "Automatic plays the original when your connection can keep up, and a lighter version when it can't.";
-"settings.audioQuality.downloadsFootnote" = "Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.";
-"settings.audioQuality.limitedDownloadsFootnote" = "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.";
-"settings.audioQuality.automaticDownloadsFootnote" = "Automatic plays the original when your connection can keep up, and a lighter version when it can't. Download quality is for new downloads. Songs already on this device stay as they are.";
-"settings.audioQuality.onlyDownloadsFootnote" = "Download quality is for new downloads. Songs already on this device stay as they are.";
 "settings.streamingQuality.original" = "Original";
 "settings.streamingQuality.kbps" = "%@ kbps";
 "account.remove.confirm.title" = "Sign Out of This Server?";
@@ -406,9 +399,6 @@
 "reader.section.playlists" = "Playlists";
 "reader.section.favorites" = "Favorites";
 "reader.section.songs" = "Songs";
-"reader.home.recentlyAdded" = "Recently Added";
-"reader.home.recentlyPlayed" = "Recently Played";
-"reader.home.mostPlayed" = "Most Played";
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
 "songs.column.time" = "Time";
@@ -502,6 +492,9 @@
 
 "action.library.add" = "Add to My Library";
 "action.library.remove" = "Remove from My Library";
+"action.remove" = "Remove";
+"library.remove.song.question" = "Remove “%@” from My Library?";
+"menu.help" = "Dulcet Help";
 "action.library.removeAlbum" = "Remove Album from My Library";
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
@@ -532,6 +525,7 @@
 "sidebar.home" = "Home";
 "sidebar.new" = "New";
 "home.empty.title" = "Nothing Played Yet";
+"home.scanning.title" = "Your Server Is Adding Music";
 "home.hearTheRest" = "Hear the Rest";
 "home.because" = "Because You Play";
 "home.becauseArtist" = "Because You Play %@";
@@ -612,7 +606,7 @@
 "settings.crossfade.title" = "Crossfade";
 "settings.crossfade.off" = "Off";
 "settings.equalizer" = "EQ";
-"settings.equalizerFootnote" = "EQ doesn’t apply to songs playing in Dolby Atmos.";
+"settings.siri" = "Siri";
 "settings.soundCheck" = "Sound Check";
 "settings.soundCheckFootnote" = "Evens out volume between songs.";
 "settings.dolbyAtmos.title" = "Dolby Atmos";
@@ -678,7 +672,6 @@
 "offline.automaticOff.action" = "Turn Off";
 "offline.automaticOff.body" = "%1$@ (%2$@) will be removed from this device. Music you downloaded yourself stays.";
 "offline.automaticDownloads.cellular" = "Download Over Cellular";
-"offline.automaticHint" = "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
 "offline.downloads" = "Downloads";
 "offline.streamingCache" = "Streaming Cache";
 "offline.cache.section" = "Cache";
@@ -689,7 +682,6 @@
 "offline.cache.512mb" = "512 MB";
 "offline.cache.1gb" = "1 GB";
 "offline.cache.2gb" = "2 GB";
-"offline.cache.hint" = "Downloaded music stays protected when the streaming cache is cleared.";
 "offline.cache.clear" = "Clear Streaming Cache";
 "offline.storage" = "Storage";
 "action.download.keep" = "Keep Download";
@@ -811,7 +803,7 @@
 "account.error.localPersistenceFailed.recovery" = "Quit and reopen Dulcet, then try again. If it keeps happening, update Dulcet.";
 
 "reader.page.offline" = "You’re offline";
-"reader.page.signInRefused" = "Your sign-in wasn’t accepted";
+"reader.page.signInRefused" = "Sign-in wasn’t accepted";
 "reader.page.deviceRemoved" = "This device was removed";
 "reader.page.serverUnreachable" = "Can’t reach your server";
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";
@@ -1070,3 +1062,20 @@
 "devices.letIn" = "Let in on %@";
 "devices.lastUsed" = "Last used %@";
 "devices.remove.question" = "Remove %@?";
+"action.getInfo" = "Get Info";
+"info.track" = "Track";
+"info.disc" = "Disc";
+"info.year" = "Year";
+"info.composer" = "Composer";
+"info.added" = "Date Added";
+"info.kind" = "Kind";
+"info.bitRate" = "Bit Rate";
+"info.sampleRate" = "Sample Rate";
+"info.bitDepth" = "Bit Depth";
+"info.channels" = "Channels";
+"info.mono" = "Mono";
+"info.stereo" = "Stereo";
+"info.size" = "Size";
+"info.comment" = "Comments";
+"info.kbps" = "%lld kbps";
+"info.bits" = "%lld-bit";

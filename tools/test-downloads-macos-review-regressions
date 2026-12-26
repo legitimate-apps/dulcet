@@ -31,10 +31,11 @@ resume_branch_end = controller.index("} else if ", resume_branch_start)
 resume_branch = controller[resume_branch_start:resume_branch_end]
 assert "rejectResumeData" in resume_branch
 assert "recordFailure" not in resume_branch
-assert "scheduleNextDownload()" in resume_branch
-# Enrolled aliases cannot safely resume an opaque task prepared for another address.
-resume_data_start = controller.index("let resumeData", resume_branch_end)
-assert "!client.connectionsEnrolled" in controller[resume_branch_end:resume_data_start]
+assert "return true" in resume_branch  # another one can start
+# A cut transfer goes on only with the sign-in and at the address it was prepared for.
+kept = controller.index("let resumeData = canResume")
+assert " current &&" in controller[kept:controller.index("\n", kept)]
+assert "candidate.originalRequest?.url?.downloadAddressWithoutQuery == address" in controller
 
 downloads = next(feature for feature in features["features"] if feature["id"] == "downloads.offline")
 handoff_tests = {
@@ -88,13 +89,11 @@ assert "killed-process-" + "relaunch-harness" not in (ROOT / "FEATURES.yml").rea
 
 # A launch into a saved account configures downloads, so the launch reconciles what the system
 # finished while the app was gone (the defect the handoff proofs found).
-# Playback has its own saved-account setup branch. Downloads reconcile only after their
-# observers are installed, so find that branch after the refresh-handler registration.
-restored_start = presentation.index(
-    "if let providerInstanceID, let restored = restoredForReader {",
-    presentation.index("downloadController?.setStateRefreshHandler"),
-)
-restored_branch = presentation[restored_start:presentation.index("\n        }\n", restored_start)]
-assert "downloadController?.configure(account:" in restored_branch
+# Downloads reconcile only after their observers are installed, so the saved account is restored after the
+# refresh-handler registration, and the downloads get it before the player asks for what is on the device.
+assert presentation.index("restoreSavedAccount(fallbackForm: initialRequest") > presentation.index("downloadController?.setStateRefreshHandler")
+restored_start = presentation.index("private func restoreSavedAccount(")
+restored_function = presentation[restored_start:presentation.index("\n    }\n", restored_start)]
+assert 0 < restored_function.find("downloadController?.configure(account:") < restored_function.find("playbackController?.configureOffline(account:")
 
 print("Apple downloads adversarial-review regression contracts valid")

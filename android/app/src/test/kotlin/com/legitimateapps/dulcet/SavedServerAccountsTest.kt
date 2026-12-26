@@ -90,7 +90,7 @@ class SavedServerAccountsTest {
         val accepted = connected("alice", connectedType, "2").let { it.copy(account = it.account.copy(serverIdentity = connectedIdentity)) }
         val pending = async { connectAndSaveAccount(AccountConnectionRequest(original.serverUrl, "alice", original.password, false),
             { accepted }, store, replacement = replacement,
-            checkLibrary = { _, _ -> com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged }) }
+            checkLibrary = { _, _, _ -> com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged }) }
         yield()
         assertEquals(8, replacement.offer.value?.downloadCount, "Accepted database lineage must survive stale credentials")
         assertEquals(original, store.load(), "Identity lookup must not rewrite the credential or selection")
@@ -100,12 +100,41 @@ class SavedServerAccountsTest {
         assertTrue(log.isEmpty(), "Cancelling preserves playback and every local store")
     }
 
+    @Test fun replacementAsksAboutAPlayRecordedDuringConfirmation() = runBlocking {
+        val original = store.saveAdditional(record("https://music.invalid", "alice"))
+        var pending = PendingChanges(emptySet(), 0)
+        val data = object : AccountDataGateway by CoreAccountDataGateway(context) {
+            override suspend fun pendingChanges(account: StoredAccount) = pending
+            override suspend fun removeAccountData(serverId: String) = error("Discard was declined")
+        }
+        val replacement = AndroidAccountReplacement(context, store, PlaybackRelease {
+            if (pending.plays.isEmpty()) pending = PendingChanges(setOf("last"), 0)
+            true
+        }, data) { 0 }
+        val attempt = async { replacement.confirmAndRemove(original) { true } }
+        yield()
+        replacement.answer(true)
+        yield()
+        val offer = assertNotNull(replacement.offer.value)
+        assertEquals(pending, assertIs<SignOutState.Offer>(offer.warning).pending)
+        assertTrue(com.legitimateapps.dulcet.core.AndroidAccountData.removalInProgress(original.id))
+        pending = PendingChanges(setOf("later"), 0)
+        replacement.callbacks(offer).signOut()
+        yield()
+        val updated = assertNotNull(replacement.offer.value)
+        assertEquals(pending, assertIs<SignOutState.Offer>(updated.warning).pending)
+        replacement.callbacks(updated).stay()
+        assertFalse(attempt.await())
+        assertFalse(com.legitimateapps.dulcet.core.AndroidAccountData.removalInProgress(original.id))
+        assertEquals(original, store.load())
+    }
+
     private fun swap(oldType: String, newType: String) = runBlocking {
         val original = store.saveAdditional(record("https://music.invalid", "alice").copy(
             serverName = oldType, serverIdentity = ServerIdentityPolicy.identity(oldType)))
         val log = mutableListOf<String>()
         val data = object : AccountDataGateway {
-            override suspend fun pendingChanges(account: StoredAccount): PendingChanges? = null
+            override suspend fun pendingChanges(account: StoredAccount) = PendingChanges(emptySet(), 0)
             override suspend fun send(account: StoredAccount, changes: Boolean): PendingChanges? = null
             override suspend fun removeAccountData(serverId: String) { log += "remove:$serverId"; assertNull(store.load()) }
             override suspend fun sweep(activeAccountId: () -> String?): Set<String> = emptySet()
@@ -145,8 +174,10 @@ class SavedServerAccountsTest {
         assertIs<AccountConnectOutcome.Connected>(attempt("dulcet_dk_3"))
         assertEquals(2, ended.size, "The one that is kept goes on")
         assertIs<AccountConnectOutcome.Connected>(attempt("dulcet_dk_4"))
+        awaitCleanup { ended.size >= 3 }
         assertEquals("dulcet_dk_3", ended.last(), "The next one took its place")
         attempt("a password")
+        awaitCleanup { ended.size >= 4 }
         assertEquals(listOf("dulcet_dk_1", "dulcet_dk_2", "dulcet_dk_3", "dulcet_dk_4"), ended)
         val given = AccountConnectionRequest("http://192.0.2.5:4533", "alice", "dulcet_dk_5", true)
         connectAndSaveAccount(AccountConnectionRequest("https://music.invalid", "alice", "dulcet_dk_5", false),
@@ -159,13 +190,26 @@ class SavedServerAccountsTest {
     @Test fun anAccountThatCannotBeReadKeepsItsKey() = runBlocking {
         val other = store.saveAdditional(record("https://other.invalid", "alice").copy(password = "dulcet_dk_1"))
         var unreadable = false
+        val checked = CompletableDeferred<Unit>()
         val flaky = object : AccountCredentialStore by store {
-            override fun savedAccounts() = store.savedAccounts().filterNot { unreadable && it.id == other.id }
+            override fun savedAccounts() = store.savedAccounts().filterNot { unreadable && it.id == other.id }.also {
+                if (unreadable) checked.complete(Unit)
+            }
         }
         val ended = mutableListOf<String>()
         assertIs<AccountConnectOutcome.Connected>(connectAndSaveAccount(AccountConnectionRequest("https://music.invalid", "alice", "dulcet_dk_2", false),
             { unreadable = true; connected("alice", "Navidrome", "1") }, flaky, endKey = { ended += it.password }))
+        awaitCleanup { checked.isCompleted }
         assertEquals(emptyList(), ended)
+    }
+
+    private suspend fun awaitCleanup(done: () -> Boolean) {
+        withTimeout(5_000) {
+            while (!done()) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                delay(5)
+            }
+        }
     }
 
     private fun record(url: String, username: String) = StoredAccount("new", "Navidrome", url, username, "secret", false,

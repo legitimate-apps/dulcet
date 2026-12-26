@@ -56,7 +56,8 @@ public object ArtworkImages {
     }
     private val accent = LruCache<String, Color>(512)
     private val samples = LruCache<String, IntArray>(1024)
-    private var repository: Pair<String, AndroidArtworkRepository>? = null
+    /** Kept for the whole account, its sign-in included: signing in again leaves the id as it was. */
+    private var repository: Pair<SearchAccount, AndroidArtworkRepository>? = null
 
     /**
      * Counts the decodes added to the cache. A composable that asks [cachedAtAnySize] reads it, so it
@@ -105,10 +106,10 @@ public object ArtworkImages {
 
     @Synchronized
     private fun repository(context: Context, account: SearchAccount): AndroidArtworkRepository {
-        repository?.takeIf { it.first == account.providerInstanceId }?.let { return it.second }
+        repository?.takeIf { it.first == account }?.let { return it.second }
         return AndroidArtworkRepository(context.applicationContext, PlaybackEndpointAccount(account.providerInstanceId,
             account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp))
-            .also { repository = account.providerInstanceId to it }
+            .also { repository = account to it }
     }
 
     public fun cached(account: SearchAccount, key: String, pixels: Int): ImageBitmap? =
@@ -299,7 +300,7 @@ public fun rememberArtwork(account: SearchAccount, key: String?, pixels: Int): I
         ArtworkImages.track(tile)
         onDispose { ArtworkImages.untrack(tile) }
     }
-    LaunchedEffect(account.providerInstanceId, key, pixels, cachedOnly) {
+    LaunchedEffect(account, key, pixels, cachedOnly) {
         if (key.isNullOrBlank()) return@LaunchedEffect
         tile.outcome = ArtworkOutcome.Waiting
         if (cachedOnly) {

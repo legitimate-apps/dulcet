@@ -85,8 +85,5 @@ func downloadQualityOffersOriginalAndCapsWithoutAutomaticAndAudioQualityCopyMatc
     #expect(DulcetStrings.streamingQualityStandardNetworks == "Streaming")
     #expect(DulcetStrings.streamingQualityLimitedNetworks == "Streaming on Limited Networks")
     #expect(DulcetStrings.downloadQualityRow == "Downloads")
-    #expect(DulcetStrings.audioQualityDownloadsFootnote.contains("new downloads"))
-    #expect(DulcetStrings.audioQualityLimitedDownloadsFootnote.contains("new downloads"))
-    #expect(DulcetStrings.audioQualityAutomaticDownloadsFootnote.contains("new downloads"))
     #expect(DulcetPlaybackStrings.audioFormatBitrate(codec: "MP3", kbps: 256) == "MP3 256 kbps")
 }

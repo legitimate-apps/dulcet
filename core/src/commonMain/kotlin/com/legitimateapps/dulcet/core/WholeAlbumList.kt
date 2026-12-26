@@ -70,7 +70,7 @@ internal class WholeAlbumList(private val reader: LibraryReader) {
         return true
     }
 
-    private fun mayRead() = reader.online && !reader.networkConstrained
+    private fun mayRead() = reader.online && !reader.networkConstrained && !reader.inBackground
 
     private fun isWhole(edition: String?): Boolean =
         reader.cache.listState(LIST_KEY)?.let { it.coverage == CacheCoverage.Complete && it.windowEpoch == edition } == true

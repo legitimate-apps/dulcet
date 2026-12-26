@@ -25,9 +25,9 @@ struct ListeningSessionModelTests {
         // Moves stay inside the person's rows and still name whole-queue indices.
         #expect(model.moveIntent(fromOffsets: [0], toOffset: 2) == .move(.init("entry-2"), toIndex: 3))
         #expect(model.moveIntent(fromOffsets: [0], toOffset: 3) == nil, "never into the AutoPlay rows")
-        #expect(model.removeAutoplayIntents(atOffsets: [1]) == [.remove(.init("entry-5"))])
-        #expect(model.removeAutoplayIntents(atOffsets: [2]).isEmpty)
-        #expect(model.removeIntents(atOffsets: [0]) == [.remove(.init("entry-2"))])
+        #expect(model.removeIntent(atOffsets: [1], autoplay: true) == .remove(.init("entry-5")))
+        #expect(model.removeIntent(atOffsets: [2], autoplay: true) == nil)
+        #expect(model.removeIntent(atOffsets: [0]) == .remove(.init("entry-2")))
     }
 
     @Test

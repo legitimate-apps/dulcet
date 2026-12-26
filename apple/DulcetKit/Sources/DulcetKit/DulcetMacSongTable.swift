@@ -307,6 +307,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         table.target = self
         table.doubleAction = #selector(doubleClicked)
         table.onReturn = { [weak self] in self?.playSelection() }
+        table.canDelete = { [weak self] in self?.removable.isEmpty == false }
+        table.onDelete = { [weak self] in self?.askToRemove() }
         table.menuForRow = { [weak self] row, event in self?.menu(forRow: row, event: event) }
         scroll.addSubview(menuHost, positioned: .below, relativeTo: nil)
         store.songSelection.tableHolds = { [weak self] song in self?.items.contains { $0.id == song } ?? false }
@@ -318,7 +320,16 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
     }
 
+    /// Selected songs that left with their rows, or with the whole table, are no longer selected for the menu bar either.
+    private func forgetSelection(of songs: Set<DulcetProviderItemID>) {
+        // Not while the page is being drawn.
+        Task { [store] in
+            if let selected = store.songSelection.selected, songs.contains(selected.song) { store.songSelection.clear() }
+        }
+    }
+
     fileprivate func detach() {
+        forgetSelection(of: Set(table?.selectedRowIndexes.compactMap { item(at: $0)?.id } ?? []))
         rest?.cancel()
         NotificationCenter.default.removeObserver(self)
         menuHost.rootView = AnyView(EmptyView())
@@ -414,6 +425,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
             if item.id == held?.id { heldRow = index + firstRow }
         }
         table.selectRowIndexes(selection, byExtendingSelection: false)
+        if selection.isEmpty { forgetSelection(of: selected) }
         if let held, let heldRow {
             moveTop(to: table.rect(ofRow: heldRow).minY + held.offset)
         } else if startsOver {
@@ -624,8 +636,12 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     private func playSelection() {
-        guard let row = table?.selectedRowIndexes.first else { return }
-        play(row)
+        guard let rows = table?.selectedRowIndexes, let row = rows.first else { return }
+        if rows.count > 1 {
+            store.play(selected: rows.compactMap(item(at:)), sourceName: sourceName)
+        } else {
+            play(row)
+        }
     }
 
     /// The song plays on into the ones after it, as from any list.
@@ -636,8 +652,45 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                 ? DulcetStrings.downloadMissingOfflineHint : DulcetStrings.readerPlaysOnReconnect)
             return
         }
-        store.playReaderTracks(items.compactMap(\.playableTrack).songsRun(around: track), startingAt: track,
-                               sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        let offset = row - firstRow
+        if typed.isEmpty, let model, let window {
+            store.playSong(track, in: window, of: model.query, sourceName: sourceName, at: offset)
+        } else if typed.isEmpty, category == DulcetMacMyLibrarySongsPage.category {
+            let picked = items.playableStarting(at: offset)
+            store.playSong(track, inMyLibrary: picked.tracks, sourceName: sourceName, at: picked.startIndex)
+        } else if !typed.isEmpty {
+            let picked = items.playableStarting(at: offset)
+            let run = picked.startIndex.map { picked.tracks.songsRun(aroundIndex: $0) }
+            store.playReaderTracks(run?.tracks ?? picked.tracks.songsRun(around: track), startingAt: track,
+                                   startIndex: run?.startIndex, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        } else {
+            let picked = items.playableStarting(at: offset)
+            store.playReaderTracks(picked.tracks, startingAt: track, startIndex: picked.startIndex,
+                                   sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        }
+    }
+
+    // MARK: Taking out of My Library
+
+    /// The selected songs, where they are My Library's own list and can all leave alone.
+    private var removable: [DulcetReaderItem] {
+        guard category == DulcetMacMyLibrarySongsPage.category, let table, let session = store.librarySession else { return [] }
+        let songs = table.selectedRowIndexes.compactMap(item(at:))
+        return session.canRemoveFromMyLibrary(songs) ? songs : []
+    }
+
+    /// Delete asks first, as in Music: the key is easily hit.
+    private func askToRemove() {
+        let songs = removable
+        guard let window = table?.window, let first = songs.first else { return }
+        let alert = NSAlert()
+        alert.messageText = songs.count == 1
+            ? DulcetStrings.removeFromLibraryQuestion(first.displayTitle) : DulcetStrings.removeFromLibraryQuestion(songs.count)
+        alert.addButton(withTitle: DulcetStrings.remove)
+        alert.addButton(withTitle: DulcetStrings.cancel)
+        alert.beginSheetModal(for: window) { [weak store] answer in
+            if answer == .alertFirstButtonReturn { store?.librarySession?.removeFromMyLibrary(songs) }
+        }
     }
 
     // MARK: Dragging to a playlist
@@ -735,6 +788,23 @@ struct DulcetMacSongMenu: View {
     }
 }
 
+extension [DulcetReaderItem] {
+    var playableNow: [DulcetTrack] { filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack) }
+}
+
+extension DulcetPresentationStore {
+    /// Several songs chosen play by themselves, from the menu as from Return, without those between them.
+    func play(selected songs: [DulcetReaderItem], sourceName: String, sourceKind: DulcetPlaybackQueueSourceKind = .library,
+              sourceID: DulcetProviderItemID? = nil) {
+        let tracks = songs.playableNow
+        guard !tracks.isEmpty else {
+            librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
+            return
+        }
+        playReaderTracks(tracks, sourceKind: sourceKind, sourceID: sourceID, sourceName: sourceName)
+    }
+}
+
 /// The menu of several selected songs. Each action is for all of them.
 struct DulcetMacSongsMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -744,13 +814,13 @@ struct DulcetMacSongsMenu: View {
     var sourceID: DulcetProviderItemID? = nil
 
     var body: some View {
-        let playable = songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
+        let playable = songs.playableNow
         let tracks = songs.compactMap(\.playableTrack)
         Group {
             Section {
                 if !playable.isEmpty {
                     Button(DulcetStrings.play, systemImage: "play") {
-                        store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: sourceID, sourceName: sourceName)
+                        store.play(selected: songs, sourceName: sourceName, sourceKind: sourceKind, sourceID: sourceID)
                     }
                     DulcetQueueInsertionMenuItems(addition: DulcetQueueAddition(
                         tracks: playable, sourceKind: sourceKind, sourceID: sourceID, sourceDisplayName: sourceName))
@@ -766,7 +836,7 @@ struct DulcetMacSongsMenu: View {
         .dulcetMenuGlyphs()
     }
 
-    /// Adds those that aren't in My Library yet.
+    /// Adds those that aren't in My Library yet, or takes them out when all are.
     @ViewBuilder private var library: some View {
         if let session = store.librarySession, store.libraryIsPicked {
             let missing = songs.filter { song in
@@ -778,6 +848,8 @@ struct DulcetMacSongsMenu: View {
                         if let target = song.favouriteTarget { session.setMyLibraryMembership(target, added: true, albumRawID: song.albumID?.rawID) }
                     }
                 }
+            } else if session.canRemoveFromMyLibrary(songs) {
+                Button(DulcetStrings.removeFromLibrary, systemImage: "minus.circle") { session.removeFromMyLibrary(songs) }
             }
         }
     }
@@ -814,9 +886,20 @@ struct DulcetMacSongsMenu: View {
 
 final class DulcetMacSongNSTableView: NSTableView {
     fileprivate var onReturn: () -> Void = {}
+    fileprivate var canDelete: () -> Bool = { false }
+    fileprivate var onDelete: () -> Void = {}
     fileprivate var menuForRow: (Int, NSEvent) -> NSMenu? = { _, _ in nil }
 
+    /// Edit > Delete.
+    @objc func delete(_ sender: Any?) { onDelete() }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        item.action == #selector(delete(_:)) ? canDelete() : super.validateUserInterfaceItem(item)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if event.specialKey == .delete || event.specialKey == .deleteForward,
+           event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]), canDelete() { return onDelete() }
         let isReturn = ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers)
         guard isReturn, event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else {
             return super.keyDown(with: event)

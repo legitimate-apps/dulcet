@@ -22,6 +22,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 
 /** Between two sessions over real connections: a code, a QR, wrong tries, a quiet screen, a crowd, a liar. */
@@ -56,6 +57,16 @@ class JoinSessionTest {
         } finally {
             door.close()
         }
+    }
+
+    /** Whoever says no hangs up in the same breath. */
+    @Test fun whatWasSaidLastIsHeardAfterTheOtherSideHungUp() = door { door ->
+        val out = JoinConnection.open(InetAddress.getLoopbackAddress(), door.port, here, allowLoopback = true)
+        val into = door.next()
+        out.send("no".encodeToByteArray())
+        out.close()
+        suspendCancellableCoroutine<Unit> { gone -> into.whenClosed { gone.resumeWith(Result.success(Unit)) } }
+        assertEquals("no", into.receive().decodeToString())
     }
 
     @Test fun codeFromTheTvWithWrongTriesFirst() = door { door ->
@@ -157,8 +168,8 @@ class JoinSessionTest {
             helper.meet()
             helper.answer(Way(Role.JOINER, Secret.QR))
             helper.askForCode()
-            val asNewerVersionsShowIt = ticket.text.replace("dulcet-join:", "https://getdulcet.com/join/#")
-            assertEquals(ticket, JoinTicket.parse(asNewerVersionsShowIt))
+            val asTheFirstVersionShowsIt = ticket.text.replace("https://getdulcet.com/join/#", "dulcet-join:")
+            assertEquals(ticket, JoinTicket.parse(asTheFirstVersionShowsIt))
             assertEquals(Answer.PROVEN, helper.enter(JoinTicket.parse(ticket.text)!!.secret))
             helper.joinerName()
             helper.handOver(server) { true }
