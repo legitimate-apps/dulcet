@@ -85,11 +85,11 @@ class MissingSongsTest {
         assertEquals(1, scan { it == drive }.removed)
     }
 
-    @Test fun anEmptyMountKeepsItsSongsUntilAFullScan() = library { scan ->
-        Files.delete(folder("B").resolve("1.mp3"))
-        assertEquals(0, scan { MissingSongs.deviceOf(it) }.removed)
-        assertEquals("ABC", songs())
-        val result = Scanner(this, music, Probe(Fixtures.ffprobe)).scan()!!
+    @Test fun deletedMovedAndHiddenSongsStillLeave() = library { scan ->
+        val result = scan { directory ->
+            if (directory == folder("A") && Files.exists(folder("B"))) folder("B").toFile().deleteRecursively()
+            MissingSongs.deviceOf(directory)
+        }
         assertEquals(null to 1, result.refused to result.removed)
         assertEquals("AC", songs())
         // Still there, but no longer where a scan looks: under a hidden folder, and behind a link to a folder.
@@ -97,7 +97,7 @@ class MissingSongsTest {
         Files.move(folder("C"), root.resolve("C"))
         Files.createSymbolicLink(folder("C"), root.resolve("C"))
         Fixtures.track(folder("D").resolve("1.mp3"), 0.4, mapOf("title" to "D", "album" to "D", "artist" to "D"))
-        assertEquals(2, Scanner(this, music, Probe(Fixtures.ffprobe)).scan()!!.removed)
+        assertEquals(2, scan { MissingSongs.deviceOf(it) }.removed)
         assertEquals("D", songs())
     }
 }

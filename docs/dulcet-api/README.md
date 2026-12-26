@@ -655,9 +655,9 @@ plays it at a time, as in Spotify Connect. A phone can hand playback to the livi
 and the tablet shows and controls what is playing.
 
 - **Devices.** Each client registers once with `PUT /me/devices/{deviceId}` (a UUID it keeps) and
-  sends `Dulcet-Device-Id` on every request. A device is online if it has made an authenticated
-  request carrying its `Dulcet-Device-Id` in the last two minutes. Opening a stream counts.
-  Server heartbeats do not extend that time.
+  sends `Dulcet-Device-Id` on every request. A device is online while it holds an `/events` stream
+  or has made any authenticated request carrying its `Dulcet-Device-Id` in the last two minutes.
+  A stream that takes nothing for five seconds is closed.
   Registering is such a request, so a newly registered device is online for two minutes.
 - **State and revision.** `GET /me/queue` returns the queue's `revision`, entry count, current
   entry, shuffle, repeat and `activeDeviceId`. Entries page from `/me/queue/entries`, each with its

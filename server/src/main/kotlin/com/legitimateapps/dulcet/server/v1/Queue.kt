@@ -74,11 +74,8 @@ class ApiQueue(private val ctx:ServerContext, private val clock:()->Long=System:
         db.later("seen" to key) { execute("UPDATE api_device SET last_seen=MAX(last_seen,?) WHERE user_id=? AND id=?",at,userId,deviceId) }
     }
     private fun lastSeen(userId:String,row:Db.Row):Long=maxOf(row.long("last_seen"),heard[userId to row.string("id")] ?: 0L)
-    internal fun recent(user:String,id:String,now:Long):Boolean = db.read {
-        single("SELECT id,last_seen FROM api_device WHERE user_id=? AND id=?",user,id) { lastSeen(user,it)>now-120000 } == true
-    }
     private fun device(user:String,id:String):JsonObject?=db.read { single("SELECT * FROM api_device WHERE user_id=? AND id=?",user,id) {
-        j("id" to it.string("id"),"name" to it.string("name"),"canPlay" to it.bool("can_play"),"kind" to it.stringOrNull("kind"),"client" to it.stringOrNull("client"),"lastSeenAt" to iso(lastSeen(user,it)),"online" to (lastSeen(user,it)>clock()-120000),"active" to (string("SELECT active_device FROM api_queue WHERE user_id=?",user)==id)).let { d -> JsonObject(d.filter { (name,value) -> name !in setOf("kind","client") || value!=JsonNull }) }
+        j("id" to it.string("id"),"name" to it.string("name"),"canPlay" to it.bool("can_play"),"kind" to it.stringOrNull("kind"),"client" to it.stringOrNull("client"),"lastSeenAt" to iso(lastSeen(user,it)),"online" to (lastSeen(user,it)>clock()-120000 || ctx.apiEvents.onlineAny(user,id)),"active" to (string("SELECT active_device FROM api_queue WHERE user_id=?",user)==id)).let { d -> JsonObject(d.filter { (name,value) -> name !in setOf("kind","client") || value!=JsonNull }) }
     } }
     private fun available(user:String,id:String) { val d=device(user,id);if(d==null || d["canPlay"]!=JsonPrimitive(true) || d["online"]!=JsonPrimitive(true)) throw ApiProblem(409,"device-unavailable") }
     fun register(p:Principal,id:String,body:JsonObject):JsonObject {

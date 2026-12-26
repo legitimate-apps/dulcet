@@ -63,7 +63,8 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
         listeners.add(listener)
         return AutoCloseable { listeners.remove(listener) }
     }
-    fun online(userId: String, deviceId: String): Boolean = ctx.apiQueue.recent(userId,deviceId,clock()) && connections.any {
+    fun onlineAny(userId:String,deviceId:String):Boolean = connections.any { it.principal.user.id==userId && it.device==deviceId && ctx.apiAuth.isActive(it.principal) }
+    fun online(userId: String, deviceId: String): Boolean = connections.any {
         it.principal.user.id == userId && it.device == deviceId && "command" in it.types && ctx.apiAuth.currentPrincipal(it.principal)?.let { live -> "user:read" in live.scopes } == true
     }
 

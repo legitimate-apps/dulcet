@@ -188,11 +188,7 @@ class Scanner(
             return ScanResult(0, 0, 0, 0, 1, "No music files found; catalog retained")
         }
         val present = files.associateBy { it.relative }
-        // Even before the first scan with a mount history, an empty top folder may be an unmounted drive.
-        val tops = files.mapTo(HashSet()) { it.relative.substringBefore('/') }
-        val removed = existing.keys.filter { path ->
-            path !in present && (force || !onMissingDrive(path) && ('/' !in path || path.substringBefore('/') in tops))
-        }
+        val removed = existing.keys.filter { it !in present && !onMissingDrive(it) }
         // Migration seeds old ids without fingerprints; fill them before an unchanged file moves.
         val missingFingerprints = db.read { query("SELECT path FROM track_identity WHERE fingerprint IS NULL OR fingerprint NOT LIKE 'packet-sha256:%'") { it.string("path") }.toSet() }
         // Versioned and separate from track rows: older scanners cannot overwrite the baseline.
