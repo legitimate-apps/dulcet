@@ -373,10 +373,11 @@ public class ApplePlaybackQueueClient private constructor(
         val snapshot = controller?.snapshot()
         val cache = snapshot?.let { accountCache(account) }
         if (snapshot == null || cache == null) emptyList() else {
-            snapshot.entries.distinctBy { it.itemId }.mapNotNull { entry ->
-                if (entry.itemId.providerInstanceId != account.providerInstanceId) null else
-                    cache.track(entry.itemId.rawId)?.takeUnless { it.row.gone || it.metadataMissing }
-                        ?.toItem(null, LibraryPlayability.Streamable)?.toApple(account.providerInstanceId)
+            val ids = snapshot.entries.mapNotNull { entry ->
+                entry.itemId.rawId.takeIf { entry.itemId.providerInstanceId == account.providerInstanceId }
+            }.distinct()
+            cache.queueTracks(ids).map {
+                it.toItem(null, LibraryPlayability.Streamable).toApple(account.providerInstanceId)
             }
         }
     } catch (_: Throwable) { emptyList() }
