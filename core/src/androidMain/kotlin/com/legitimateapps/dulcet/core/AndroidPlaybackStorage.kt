@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -68,7 +69,8 @@ public class AndroidPlaybackStorage private constructor(
         }
     }
 
-    internal suspend fun awaitCommit() { committed?.await() }
+    /** A device that can't save, for example a full one, still plays: the write is retried behind the music. */
+    internal suspend fun awaitCommit() { committed?.let { withTimeoutOrNull(2_000) { it.await() } } }
 
     override fun close() {
         commit()
