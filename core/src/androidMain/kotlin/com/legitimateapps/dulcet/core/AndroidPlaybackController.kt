@@ -967,7 +967,7 @@ public class AndroidPlaybackController internal constructor(
             android.util.Log.d("DulcetPlayQueue", "refused invalid-selection")
             failure = DomainError.Auth.Forbidden; publish(); return
         }
-        choosePlayback()
+        val choice = choosePlayback()
         val admittedTracks = tracks.map(::withKnownDuration)
         val admittedStartIndex = startIndex
         resetRouteRecovery(); boundaryRecoveryAttempt = null
@@ -1102,7 +1102,17 @@ public class AndroidPlaybackController internal constructor(
                 }
                 val song = if (downloaded || knownOffline) null else {
                     var resolved: Song? = null
+                    var waitingForServer = false
+                    fun superseded(): Boolean {
+                        if (generation != requestGeneration || closed) return true
+                        if (choice == playbackChoice) return false
+                        dropHeldAdditions()
+                        wantsPlay = wantsPlay && previousWantsPlay
+                        publish()
+                        return true
+                    }
                     while (resolved == null && !lineLost) {
+                        if (waitingForServer && superseded()) return@launch
                         try { resolved = loadSong(chosen.rawId) }
                         catch (cancelled: CancellationException) {
                             coroutineContext.ensureActive()
@@ -1113,10 +1123,19 @@ public class AndroidPlaybackController internal constructor(
                                 is AuthenticatedEndpointFailure -> failed.error
                                 else -> DomainError.Transport.Unreachable
                             }
+                            if (error is DomainError.Server.Busy) {
+                                if (superseded()) return@launch
+                                waitingForServer = true
+                                delay((error.retryAfter?.inWholeMilliseconds ?: 5_000L).coerceAtLeast(1_000L))
+                                if (superseded()) return@launch
+                                if (!authorizesRemoteReply(authorization) && !awaitRawContact()) break
+                                continue
+                            }
                             if (!checkedDuringTap || !error.isRouteTransportFailure()) throw failed
                             lineLost = true
                         }
                     }
+                    if (waitingForServer && superseded()) return@launch
                     resolved
                 }
                 if (generation != requestGeneration || closed) return@launch
@@ -1818,10 +1837,8 @@ public class AndroidPlaybackController internal constructor(
             }
         }
         if (!authorizesRemoteReply(authorization)) throw CancellationException("metadata authorization retired")
+        busyStatus(response.statusCode, response.headers.retryAfter)?.let { throw AndroidPlaybackIOException(it) }
         val envelope = parseLibraryEnvelope(response.body.decodeToString())
-        if (response.statusCode == 429) {
-            throw AndroidPlaybackIOException(DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter)))
-        }
         if (response.statusCode in 200..299 && envelope != null && envelope.status == "failed") {
             // The server's own answer names whose failure it is: code 70 is a song it no longer
             // has, which is the track's (spec §12.12); an unknown code is not guessed at.
