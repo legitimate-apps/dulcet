@@ -868,7 +868,14 @@ extension DulcetPresentationStore {
         readTop(of: model.query, shown: window, count: 500) { [weak self] top in
             guard stillWanted() else { return }
             let tracks = top.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
-            guard let first = tracks.first else { return }
+            guard let first = tracks.first else {
+                // Without the server, what is here may stand anywhere in the list.
+                self?.librarySession?.resolveTracks(of: .downloaded) { [weak self] tracks, _ in
+                    guard stillWanted() else { return }
+                    self?.playReaderTracks(tracks, sourceKind: .library, sourceID: nil, sourceName: DulcetStrings.libraryDownloaded)
+                }
+                return
+            }
             self?.playSong(first, inSongs: tracks, from: .songs(model.query), sourceName: sourceName) { _ in (top.passed, top.nextOffset) }
         }
     }
@@ -4613,12 +4620,11 @@ extension DulcetPresentationStore {
             guard let lookup = session.reader as? any DulcetLibrarySongLookingUp else {
                 session.post(DulcetStrings.discoverLookupUnavailable); return
             }
-            let generation = session.readerGeneration
+            let stillWanted = beginReaderPlay()
             let requestID = UUID()
             discoverLibraryLookupID = requestID
             discoverLibraryLookup = lookup.lookupLibrarySong(reference) { [weak self, weak session] item in
-                guard let self, let session, session === self.librarySession,
-                      generation == session.readerGeneration, self.discoverLibraryLookupID == requestID else { return }
+                guard stillWanted(), let self, let session, self.discoverLibraryLookupID == requestID else { return }
                 self.discoverLibraryLookupID = nil
                 self.discoverLibraryLookup = nil
                 guard let item, item.id == id, !item.isUnavailableOffline, let track = item.playableTrack else {
