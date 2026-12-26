@@ -32,7 +32,7 @@ final class WatchPlayer: ObservableObject {
         bind(commands.pauseCommand) { $0.pause() }
         bind(commands.togglePlayPauseCommand) { $0.wantsPlayback ? $0.pause() : $0.resume() }
         bind(commands.nextTrackCommand) { $0.skip(1) }
-        bind(commands.previousTrackCommand) { $0.skip(-1) }
+        bind(commands.previousTrackCommand) { $0.skip(($0.sync.library.queue?.position ?? 0) > 3 ? 0 : -1) }
         let center = NotificationCenter.default
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) {
             [weak self] note in
@@ -61,7 +61,8 @@ final class WatchPlayer: ObservableObject {
 
     private func bind(_ command: MPRemoteCommand, _ action: @escaping @MainActor @Sendable (WatchPlayer) -> Void) {
         command.isEnabled = true
-        command.addTarget { [weak self] _ in
+        // The system may ask on a queue of its own.
+        command.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in if let self { action(self) } }
             return .success
         }
@@ -223,7 +224,7 @@ final class WatchPlayer: ObservableObject {
         ]
         if queue.duration > 0 { values[MPMediaItemPropertyPlaybackDuration] = queue.duration }
         if let image = UIImage(contentsOfFile: sync.cover(queue.current.id).path) {
-            values[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            values[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
         }
         info.nowPlayingInfo = values
     }
