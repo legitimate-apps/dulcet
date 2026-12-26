@@ -275,10 +275,22 @@ enum DulcetStrings {
     static let retryDownload = text("action.download.retry", "Retry Download")
     static let downloadAgain = text("action.download.again", "Download Again")
     static let downloadFailed = text("download.state.failed", "Download Failed")
+    #if os(macOS)
+    static let downloadStoppedNotice = text(
+        "download.stopped.retryLimit.mac",
+        "Download stopped after repeated failures. Click the song to try again."
+    )
+    #elseif os(tvOS)
+    static let downloadStoppedNotice = text(
+        "download.stopped.retryLimit.tv",
+        "Download stopped after repeated failures. Select the song to try again."
+    )
+    #else
     static let downloadStoppedNotice = text(
         "download.stopped.retryLimit",
         "Download stopped after repeated failures. Tap the song to try again."
     )
+    #endif
     static let playbackRetryStoppedShort = text(
         "player.failed.retryLimit.short",
         "Stopped retrying after repeated failures"
