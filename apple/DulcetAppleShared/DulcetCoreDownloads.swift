@@ -811,13 +811,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pendingMissingNoticeRawIDs.remove(track.id.rawID)
         stoppedNoticeRawIDs.remove(track.id.rawID)
         probe("download-requested item=\(track.id.rawID)")
-        guard reconciled, !awaitingInitialMembership else {
+        guard reconciled else {
             if let index = pendingTracks.firstIndex(where: { $0.track.id == track.id }) {
                 if downloadNow { pendingTracks[index].downloadNow = true }
             } else {
                 pendingTracks.append((track, downloadNow))
             }
-            publish(!downloadNow && !allowAutomaticDownloadsOnCurrentNetwork ? .waitingForWiFi : .queued, for: track.id)
+            publish(state(of: track.id, nil), for: track.id)
             return
         }
         guard let sourceContainer = track.sourceContainer?.coreContainer,
@@ -834,7 +834,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         publish(status(for: track.id), for: track.id)
         if downloadNow { updateTaskNetworkPolicy() }
-        wakeDownloads()
+        if !awaitingInitialMembership { wakeDownloads() }
     }
 
     @discardableResult
@@ -1040,12 +1040,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func state(of id: DulcetProviderItemID, _ outcome: AppleDownloadStatusOutcomeDto?) -> DulcetDownloadState {
-        guard let outcome, outcome.errorKind == nil else {
-            if let pending = pendingTracks.first(where: { $0.track.id == id }) {
-                return !pending.downloadNow && !allowAutomaticDownloadsOnCurrentNetwork ? .waitingForWiFi : .queued
-            }
-            return .notDownloaded
+        if outcome == nil || outcome?.errorKind != nil || outcome?.state == "notDownloaded",
+           let pending = pendingTracks.first(where: { $0.track.id == id }) {
+            return !pending.downloadNow && !allowAutomaticDownloadsOnCurrentNetwork ? .waitingForWiFi : .queued
         }
+        guard let outcome, outcome.errorKind == nil else { return .notDownloaded }
         if outcome.state == "missingFile" {
             missingFileRawIDs.insert(id.rawID)
             return .missingFile
@@ -1060,7 +1059,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             return .missingFile
         }
         // What was asked for never waits for the account's limit, so there only songs nobody asked for are queued.
-        if parsed == .queued, let hold { return hold == .deviceFull ? .waitingForSpace : .notDownloaded }
+        if parsed == .queued, !awaitingInitialMembership, let hold { return hold == .deviceFull ? .waitingForSpace : .notDownloaded }
         return parsed
     }
 
@@ -2048,6 +2047,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         removedTaskIdentifiers.formUnion(removed.map(\.taskIdentifier))
         removed.forEach { $0.cancel() }
         reconciled = true
+        awaitingInitialMembership = true
         reconciledWithEnrolledConnections = client.connectionsEnrolled
         excludeDownloadRootFromBackup()
         updatePlaybackProtection()
@@ -2077,21 +2077,21 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             earlyEnds = []
             finishBackgroundEventsIfReady()
         }
-        // Apply a queued preference before membership can enqueue or schedule automatic work.
-        // Core still owns retention; suppress only new enqueueing until the inbox is reconciled.
-        guard flushPendingAutomaticDownloadsSetting(allowNewDownloads: false, scheduleDownloads: false) else {
-            finishEarlyEnds()
-            pendingTracks.forEach { publish(.failed, for: $0.track.id) }
-            pendingTracks = []
+        let settingsApplied = flushPendingAutomaticDownloadsSetting(allowNewDownloads: false, scheduleDownloads: false)
+        if settingsApplied {
+            refreshArtworkBudget()
+            processSecuredDownloads()
+        }
+        finishEarlyEnds()
+        // Save explicit ownership now. Only dispatch waits for My Library.
+        let queued = pendingTracks
+        pendingTracks = []
+        queued.forEach { requestDownload($0.track, downloadNow: $0.downloadNow) }
+        guard settingsApplied else {
+            awaitingInitialMembership = false
             notifyDownloadStateChanged()
             return
         }
-        // Settle ownership before a restored task can resume or a queued request can replace it.
-        awaitingInitialMembership = true
-        refreshArtworkBudget()
-        // Remove orphaned secured deliveries before new membership can enqueue work.
-        processSecuredDownloads()
-        finishEarlyEnds()
         requestMyLibraryReconcile()
         probe("reconciled outstanding=\(identifiers.isEmpty ? "none" : identifiers.joined(separator: ",")) cancelled=\(cancel.count)")
         notifyDownloadStateChanged()
@@ -2101,9 +2101,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func resumeAfterInitialMembership() {
-        let queued = pendingTracks
-        pendingTracks = []
-        queued.forEach { requestDownload($0.track, downloadNow: $0.downloadNow) }
         if isAppActive { clearFramingCutOffWaits(schedule: false) }
         beginRemoteValidation()
         if !networkReachable && !pendingFramingDownloads.isEmpty {
@@ -2198,9 +2195,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         for value in prepared where value.generation == reconciliationGeneration {
             handlePreparationOutcome(value.outcome, fallbackItemID: value.itemID)
         }
-        let queued = pendingTracks
-        pendingTracks = []
-        queued.forEach { requestDownload($0.track, downloadNow: $0.downloadNow) }
         scheduleNextDownload()
     }
 
@@ -2323,7 +2317,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     }
 
     private func scheduleNextDownload() {
-        guard reconciled, remoteEligible, networkReachable, !identityRejected, validatingDeliveries.isEmpty,
+        guard reconciled, !awaitingInitialMembership, remoteEligible, networkReachable, !identityRejected, validatingDeliveries.isEmpty,
               pendingAutomaticDownloadsEnabled == nil, queuePrepareOperation == nil, let client else { return }
         if !routeReports.isEmpty, waitingForRouteReport(client.selectedDownloadRoute) { return }
         guard let freeSpace = recentFreeSpace else { return readFreeSpaceThenSchedule() }
