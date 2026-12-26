@@ -199,7 +199,8 @@ public final class DulcetSystemActions {
             try enqueue(own, kind: .library, name: DulcetStrings.myLibraryTitle, id: nil, shuffle: true, after: choice, next: next, into: sameQueue)
             return
         }
-        guard allowServerFallback, session.myLibrary.availability != .unknown else { throw Failure.unavailable }
+        // Where the server keeps no library of one's own, all of it is theirs.
+        guard session.myLibrary.availability == .unavailable || allowServerFallback && session.myLibrary.availability == .available else { throw Failure.unavailable }
         try await shuffleServerLibrary(after: choice, next: next, into: sameQueue)
     }
 

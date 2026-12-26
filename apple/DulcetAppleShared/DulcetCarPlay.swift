@@ -695,13 +695,16 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             self?.observe()
         }
         guard let session, session.account != nil else { return store.prepareForExternalPlayback() }
-        guard local == nil else { return }
+        guard isServerList(in: session) else { return }
         model.open(in: session)
         if let letter {
             self.letter = nil
             model.jumpToLetter(letter)
         }
     }
+
+    /// Also the person's own list, opened before it was known that this server keeps none.
+    private func isServerList(in session: DulcetLibrarySession) -> Bool { local == nil || session.myLibrary.availability == .unavailable }
 
     private func localItems(_ session: DulcetLibrarySession) -> [DulcetReaderItem]? {
         guard let local, session.myLibrary.availability == .available else { return nil }
@@ -722,7 +725,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             return patience.waitForAccount(template, store: store)
         }
         let own = localItems(session)
-        let window = local == nil ? model.window : nil
+        let window = isServerList(in: session) ? model.window : nil
         guard var items = own ?? window?.playlists(in: folder, on: session.account?.providerInstanceID), own != nil || window?.freshness != .loading,
               !(window?.items.isEmpty == true && window?.itemsState == .loading) else { return patience.wait(template, online: session.isOnline) }
         patience.end()
